@@ -36,7 +36,8 @@ function missingOf(group: readonly SequenceRange[]): MissingRange | undefined {
 
 /** Finds the records that have to be read again after a crash. `ranges` are those of all parts; records up to `committed` are in them. */
 export function missingRanges(ranges: readonly SequenceRange[], committed: number): MissingRanges {
-	const sorted = [...ranges].sort(compareRanges);
+	// Merged parts keep one range even if it is not needed any more. The records between it and the next one are not missing.
+	const sorted = ranges.filter((range) => range.end > committed).sort(compareRanges);
 	const missing: MissingRange[] = [];
 	let next = committed + 1;
 	let end = committed;

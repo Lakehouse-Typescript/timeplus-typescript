@@ -23,6 +23,11 @@ test("gaps before and between ranges are found", () => {
 	});
 });
 
+test("records that are known to be committed are not missing, although parts name some ranges before them", () => {
+	assert.deepEqual(missingRanges([range(1, 15), range(19, 19), range(20, 25)], 18), { ranges: [], committed: 25, last: 25 });
+	assert.deepEqual(missingRanges([range(1, 15, 0, 2)], 18), { ranges: [], committed: 18, last: 18 });
+});
+
 test("parts that were not written are named", () => {
 	assert.deepEqual(missingRanges([range(1, 2), range(3, 5, 1, 4), range(3, 5, 3, 4), range(6, 6)], 0), {
 		ranges: [{ start: 3, end: 5, parts: { count: 4, missing: [0, 2] } }],
