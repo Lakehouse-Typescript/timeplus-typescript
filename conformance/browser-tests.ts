@@ -1,8 +1,10 @@
 /**
  * Runs Proton's own SQL tests in Chromium, with the library as a bundler puts it into a web page, and then what an application does there:
  * `node conformance/browser-tests.ts <folder> [options of sql-tests.ts] [--workers=2]`. Each worker is a page. It shows how much memory the
- * pages have after all of their tests. Needs esbuild and playwright: `npm install --no-save esbuild playwright`, or their folders in NODE_PATH.
+ * pages have after all of their tests. `--bundle=<file>` takes what another bundler has made of `browser-page.ts`. Needs esbuild and
+ * playwright: `npm install --no-save esbuild playwright`, or their folders in NODE_PATH.
  */
+import { readFileSync } from "node:fs";
 import { createServer } from "node:http";
 import { createRequire } from "node:module";
 import type { AddressInfo } from "node:net";
@@ -30,20 +32,28 @@ const require = createRequire(import.meta.url);
 const esbuild = require("esbuild") as Esbuild;
 const { chromium } = require("playwright") as { chromium: { launch(): Promise<Browser> } };
 
-const { outputFiles } = await esbuild.build({
-	entryPoints: [fileURLToPath(new URL("browser-page.ts", import.meta.url))],
-	bundle: true,
-	minify: true,
-	platform: "browser",
-	format: "esm",
-	write: false,
-	logLevel: "warning",
-});
+const run = new SqlTestRun(process.argv.slice(2));
+if (!run.options.has("workers")) run.options.set("workers", "2");
+if (!run.options.has("limit")) run.options.set("limit", "120");
+
+async function bundle(): Promise<Uint8Array> {
+	const { outputFiles } = await esbuild.build({
+		entryPoints: [fileURLToPath(new URL("browser-page.ts", import.meta.url))],
+		bundle: true,
+		minify: true,
+		platform: "browser",
+		format: "esm",
+		write: false,
+		logLevel: "warning",
+	});
+	return outputFiles[0]!.contents;
+}
+const given = run.options.get("bundle");
 const html = '<!doctype html><meta charset="utf-8"><script type="module" src="page.js"></script>';
 const files = new Map<string, readonly [type: string, body: string | Uint8Array, headers?: Record<string, string>]>([
 	["/", ["text/html", html]],
 	["/strict", ["text/html", html, { "content-security-policy": "default-src 'self'" }]],
-	["/page.js", ["text/javascript", outputFiles[0]!.contents]],
+	["/page.js", ["text/javascript", given ? readFileSync(given) : await bundle()]],
 	["/numbers.csv", ["text/csv", "1\n2\n3\n"]],
 ]);
 const server = createServer(({ url = "" }, response) => {
@@ -117,9 +127,6 @@ class PageRunner {
 	}
 }
 
-const run = new SqlTestRun(process.argv.slice(2));
-if (!run.options.has("workers")) run.options.set("workers", "2");
-if (!run.options.has("limit")) run.options.set("limit", "120");
 try {
 	console.log(`Chromium ${browser.version()}`);
 	await run.run(() => new PageRunner());
