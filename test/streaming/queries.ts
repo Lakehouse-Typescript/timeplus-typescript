@@ -169,7 +169,7 @@ export class TestStreams {
 		let header: Header = [];
 		for (const [name, columns] of this.#headers) {
 			const table = this.#engine.catalog.get({ database: "default", name }) as StreamTable;
-			table.read = ({ columns: names }) => {
+			table.read = async ({ columns: names }) => {
 				header = columns;
 				source = new TestSource(
 					names.map((wanted) => columns.find((column) => column.name === wanted)!),
