@@ -369,6 +369,60 @@ const groups: Record<string, () => Promise<void>> = {
 		}
 	},
 
+	async reinterpret() {
+		const from = [
+			...numbers,
+			...decimals,
+			...strange,
+			...wrapped,
+			"date32",
+			"tuple(int8, int8)",
+			"fixed_string(1)",
+			"fixed_string(40)",
+			"nullable(string)",
+		];
+		const to = [
+			...numbers,
+			"decimal(9, 2)",
+			"decimal(18, 3)",
+			"decimal(38, 10)",
+			"decimal(76, 20)",
+			...strange,
+			"date32",
+			"fixed_string(1)",
+			"fixed_string(20)",
+			"nullable(int8)",
+		];
+		for (const type of from) {
+			const value = () => (type === "tuple(int8, int8)" ? constant("(1::int8, 2::int8)") : randomColumn(type, rows));
+			await Promise.all([
+				...to
+					.filter(() => Math.random() < share)
+					.map((name) => compare("reinterpret", [value(), constant(`'${name.replaceAll("'", "\\'")}'`)])),
+				...[
+					"uint8",
+					"uint16",
+					"int32",
+					"int64",
+					"uint128",
+					"int256",
+					"float32",
+					"float64",
+					"date",
+					"datetime",
+					"uuid",
+					"string",
+					"fixed_string",
+				].map((name) => compare(`reinterpret_as_${name}`, [value()])),
+			]);
+		}
+		for (const name of ["2", "null", "'foo'", "'int8 '", "'low_cardinality(int8)'", "''"])
+			await compare("reinterpret", [constant("1"), constant(name)]);
+		await compare("reinterpret", [constant("1"), randomColumn("string", 1)]);
+		await compare("reinterpret", [constant("1")]);
+		await compare("reinterpret_as_int8", []);
+	},
+
 	async round_down() {
 		const bounds = [
 			"[1]",

@@ -5,5 +5,7 @@ import "./divisors.ts";
 import "./float-checks.ts";
 import "./least-greatest.ts";
 import "./math.ts";
+import "./random/index.ts";
+import "./reinterpret.ts";
 import "./round.ts";
 import "./unary.ts";
