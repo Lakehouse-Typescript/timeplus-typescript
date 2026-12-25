@@ -10,6 +10,7 @@ import { formatSettingsFrom } from "../../serialization/format-settings.ts";
 import { type FormatSettings, getSerialization } from "../../serialization/index.ts";
 import { ArrayType, type DataType, NullableType, types } from "../../types/index.ts";
 import { type BulkSerialization, ColumnSparsity } from "../mergetree/sparse.ts";
+import type { LogEntry } from "./entry.ts";
 
 /** What a record does to a stream. All but `insert` have a block of their own form, see {@link controlHeaders}. */
 export const operations = {
@@ -197,6 +198,26 @@ export class RecordReader {
 	constructor(schemaOf: (version: number) => Header, wanted?: Header) {
 		this.#schemaOf = schemaOf;
 		this.#wanted = wanted;
+	}
+
+	/** The record of an entry of the log. */
+	readEntry({ data, record }: LogEntry): LogRecord {
+		return record ? { ...record, block: this.#adapt(record) } : this.read(data);
+	}
+
+	/** Gives a block that was not written and read the columns that {@link read} would give it. */
+	#adapt({ schemaVersion, block }: LogRecord): Block {
+		if (schemaVersion === 0) return this.#pick(block);
+		const schema = this.#schemaOf(schemaVersion);
+		this.#targetsOf(schemaVersion, schema);
+		return new Block(
+			(this.#wanted ?? schema).map(({ name, type }) => ({
+				name,
+				type,
+				column: block.find(name)?.column ?? type.fillers(block.rows),
+			})),
+			block.rows,
+		);
 	}
 
 	read(data: Uint8Array): LogRecord {

@@ -1,4 +1,5 @@
 import { type ByteReader, ByteWriter } from "../../common/bytes.ts";
+import type { LogRecord } from "./record.ts";
 
 /** Number of the first entry of a log. */
 export const FIRST_SN = 1;
@@ -17,6 +18,8 @@ export interface LogEntry {
 	readonly data: Uint8Array;
 	/** Bytes that the entry takes in the file. */
 	readonly size: number;
+	/** What `data` says, if it was added a short time ago. */
+	readonly record?: LogRecord | undefined;
 }
 
 const LENGTH_SIZE = 4;

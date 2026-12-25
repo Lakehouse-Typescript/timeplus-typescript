@@ -269,9 +269,9 @@ export class StreamShard {
 		return this.#log?.safe();
 	}
 
-	/** Adds a record to the log and returns its number. Others get it after {@link safe}. */
-	append(data: Uint8Array, rows: number): number {
-		const sn = this.log.append(data);
+	/** Adds a record to the log and returns its number. Others get it after {@link safe}. `record` is what `data` says, if it may be kept. */
+	append(data: Uint8Array, rows: number, record?: LogRecord): number {
+		const sn = this.log.append(data, 0, record);
 		if (!this.#commits) return sn;
 		this.#pendingRows += rows;
 		this.#pendingBytes += data.length;
@@ -342,12 +342,12 @@ export class StreamShard {
 		await new Promise((resolve) => setTimeout(resolve, 0));
 	}
 
-	#read(data: Uint8Array): LogRecord {
+	#read(entry: LogEntry): LogRecord {
 		const { schemas } = this.#options;
 		if (this.#records?.version !== schemas.version) {
 			this.#records = { version: schemas.version, reader: new RecordReader(schemas.view()) };
 		}
-		return this.#records.reader.read(data);
+		return this.#records.reader.readEntry(entry);
 	}
 
 	/** Moves records to the parts. With a `range` they are those of parts that are gone. */
@@ -359,10 +359,11 @@ export class StreamShard {
 			if (!range) this.#committed = end;
 		};
 		let last = 0;
-		for (const { sn, data } of entries) {
+		for (const entry of entries) {
+			const { sn } = entry;
 			let record: LogRecord;
 			try {
-				record = this.#read(data);
+				record = this.#read(entry);
 			} catch (error) {
 				this.#logMessage("error", `Cannot read record ${sn}, which is left out: ${error}`);
 				continue;

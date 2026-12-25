@@ -75,3 +75,26 @@ test("statements are records too", () => {
 	assert.equal(read.operation, operations.truncate);
 	assert.deepEqual(rowsOf(read.block), [[1, 0n, "TRUNCATE STREAM a"]]);
 });
+
+test("a record that the log still has gives the same as its bytes", () => {
+	const record = {
+		operation: operations.insert,
+		idempotentKey: "key",
+		schemaVersion: 1,
+		block: block({ b: ["x", "y"], _tp_time: [1n, 2n] }),
+	};
+	const log = new StreamLog(new MemoryFiles(), "log");
+	log.append(encodeRecord({ ...record, positions: [1, 2] }), 0, record);
+	const [entry] = log.reader(1).read(1000);
+	assert.equal(entry!.record, record);
+	for (const wanted of [undefined, [header[1]!, header[0]!], [header[3]!]]) {
+		const reader = new RecordReader(() => header, wanted);
+		const [kept, decoded] = [reader.readEntry(entry!), reader.read(entry!.data)];
+		assert.deepEqual(
+			[kept, decoded].map((found) => [found.block.header.map(({ name, type }) => `${name} ${type.name}`), rowsOf(found.block)]),
+			Array(2).fill([(wanted ?? header).map(({ name, type }) => `${name} ${type.name}`), rowsOf(decoded.block)]),
+		);
+	}
+	const other = new RecordReader(() => header, [{ name: "a", type: parseType("string") }]);
+	assert.throws(() => other.readEntry(entry!), { codeName: "INCOMPATIBLE_SCHEMA" });
+});

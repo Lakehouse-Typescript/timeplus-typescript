@@ -1,10 +1,11 @@
+import { type Column, ColumnNullable, ColumnString, ColumnVector } from "../../columns/index.ts";
 import { Block, type Header } from "../../common/block.ts";
 import type { CompressionCodec } from "../../common/compression/codec.ts";
 import { DbError, toDbError } from "../../common/errors.ts";
 import type { QueryContext } from "../../interpreter/context.ts";
 import type { Chunk } from "../../processors/chunk.ts";
 import type { Traffic } from "../activity.ts";
-import { encodeRecord, operations } from "../nativelog/record.ts";
+import { encodeRecord, type LogRecord, operations } from "../nativelog/record.ts";
 import type { Sink } from "../table.ts";
 import type { StreamShard } from "./shard.ts";
 import type { RecordLimits, Sharding } from "./sharding.ts";
@@ -28,6 +29,25 @@ export interface StreamSinkOptions {
 function limitsOf({ settings }: QueryContext, mostEntryBytes: number): RecordLimits {
 	const bytes = settings.isChanged("max_insert_block_bytes") ? settings.number("max_insert_block_bytes") : mostEntryBytes;
 	return { rows: Math.max(1, settings.number("max_insert_block_size")), bytes: bytes || mostEntryBytes };
+}
+
+/** Bytes that cannot be freed as long as the column is there; undefined if it can look different after it was written and read. */
+function heldBytes(column: Column): number | undefined {
+	if (column instanceof ColumnVector) return column.data.buffer.byteLength;
+	if (column instanceof ColumnString) return column.offsets.buffer.byteLength + column.chars.buffer.byteLength;
+	if (!(column instanceof ColumnNullable)) return undefined;
+	const nested = heldBytes(column.nested);
+	return nested === undefined ? undefined : nested + column.nulls.buffer.byteLength;
+}
+
+/** Whether readers may get the block as it is, which the log keeps for a while then. It must not hold much more memory than its record. */
+function mayBeKept({ columns }: Block, recordBytes: number): boolean {
+	let bytes = 0;
+	for (const { column } of columns) {
+		bytes += heldBytes(column) ?? Number.POSITIVE_INFINITY;
+		if (bytes > 3 * recordBytes) return false;
+	}
+	return true;
 }
 
 /** Turns an error of the log into the one of an `INSERT`. */
@@ -68,16 +88,15 @@ export class StreamSink implements Sink {
 		for (const piece of sharding.split(block, this.#limits)) {
 			const count = counts.get(piece.shard) ?? 0;
 			counts.set(piece.shard, count + 1);
-			const data = encodeRecord({
+			const record: LogRecord = {
 				operation: operations.insert,
 				idempotentKey: this.#key && `${this.#key}-${chunk}-${count}`,
 				schemaVersion: version,
 				block: piece.block,
-				positions: this.#positions,
-				codec,
-			});
+			};
+			const data = encodeRecord({ ...record, positions: this.#positions, codec });
 			try {
-				shards[piece.shard]!.append(data, piece.block.rows);
+				shards[piece.shard]!.append(data, piece.block.rows, mayBeKept(piece.block, data.length) ? record : undefined);
 			} catch (error) {
 				failed(error);
 			}

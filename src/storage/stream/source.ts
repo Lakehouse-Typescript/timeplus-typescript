@@ -211,9 +211,10 @@ export class StreamSource extends StreamingSource {
 	#take(): Chunk | undefined {
 		const { shard } = this.#options;
 		while (this.#next < this.#entries.length || this.#fetch()) {
-			const { sn, appendTime, data } = this.#entries[this.#next++]!;
+			const entry = this.#entries[this.#next++]!;
+			const { sn, appendTime } = entry;
 			if (!this.#give(sn, appendTime)) continue;
-			const { operation, idempotentKey, schemaVersion, block } = this.#records.read(data);
+			const { operation, idempotentKey, schemaVersion, block } = this.#records.readEntry(entry);
 			if (operation !== operations.insert || block.rows === 0) continue;
 			if (idempotentKey !== "" && this.#seen && !this.#seen.add(idempotentKey, sn)) continue;
 			return this.#chunk(block, { sn, appendTime, schemaVersion, shard: shard.shard });

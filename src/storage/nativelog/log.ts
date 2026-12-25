@@ -1,6 +1,7 @@
 import { DbError } from "../../common/errors.ts";
 import type { Files } from "../files.ts";
 import { EARLIEST_SN, encodeEntry, FIRST_SN, LATEST_SN, type LogEntry } from "./entry.ts";
+import type { LogRecord } from "./record.ts";
 import { DELETED, LogSegment } from "./segment.ts";
 import { SequenceIndex } from "./sequence-index.ts";
 
@@ -232,8 +233,11 @@ export class StreamLog {
 		return this.#segments;
 	}
 
-	/** Adds a record and returns its number. It survives a crash of the process from then on, and one of the machine after {@link safe}. */
-	append(data: Uint8Array, maxEventTime = 0): number {
+	/**
+	 * Adds a record and returns its number. It survives a crash of the process from then on, and one of the machine after {@link safe}. With
+	 * `record`, which is what `data` says, readers that come soon do not have to decode it.
+	 */
+	append(data: Uint8Array, maxEventTime = 0, record?: LogRecord): number {
 		if (this.#closed) throw new DbError("RESOURCE_NOT_INITED", "Stream was shutdown already or not initialized yet");
 		if (this.#failure) throw this.#failure;
 		if (data.length > this.options.maxEntrySize) {
@@ -245,7 +249,7 @@ export class StreamLog {
 		const sn = this.#nextSn + this.#unsafe.length;
 		const appendTime = Date.now();
 		const bytes = encodeEntry(sn, appendTime, maxEventTime, data);
-		this.#unsafe.push({ sn, appendTime, maxEventTime, data, size: bytes.length });
+		this.#unsafe.push({ sn, appendTime, maxEventTime, data, size: bytes.length, record });
 		if (!this.options.inMemory) {
 			try {
 				this.#write(sn, bytes, maxEventTime);
