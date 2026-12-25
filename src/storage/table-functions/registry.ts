@@ -51,5 +51,5 @@ export function tableFunctionNames(): string[] {
 export function getTableFunction(name: string): TableFunction {
 	const found = findTableFunction(name);
 	if (found) return found;
-	throw new DbError("UNKNOWN_FUNCTION", `Unknown table function ${name}${hintsSuffix(findHints(name, tableFunctionNames()))}`);
+	throw new DbError("UNKNOWN_FUNCTION", `Unknown function ${name}${hintsSuffix(findHints(name, tableFunctionNames()))}`);
 }
