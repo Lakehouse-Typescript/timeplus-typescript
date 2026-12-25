@@ -1,7 +1,7 @@
 import { type Column, ColumnArray, type ColumnVector, concatColumns } from "../../columns/index.ts";
 import { Block, type Header, type NameAndType } from "../../common/block.ts";
 import { ByteReader } from "../../common/bytes.ts";
-import { blockSize, decompressBlock } from "../../common/compression/index.ts";
+import { blockSize, checkedContentSize, decompressBlockInto } from "../../common/compression/index.ts";
 import { DbError } from "../../common/errors.ts";
 import { castColumn } from "../../interpreter/cast.ts";
 import type { QueryContext } from "../../interpreter/context.ts";
@@ -43,36 +43,35 @@ export class BlockFile {
 
 	/** The content between two places. `limit` is where the block of `end` ends, or a place behind it. */
 	read(start: Place, end: Place, limit: number): ByteReader {
-		const parts: Uint8Array[] = [];
-		let at = start.block;
-		let source: Uint8Array | undefined;
-		const base = at;
-		let total = 0;
-		while (at < end.block || (at === end.block && end.inside > 0)) {
-			if (this.#last?.at !== at) {
-				source ??= this.#file.read(base, limit - base);
-				const size = blockSize(source, at - base);
-				if (size === undefined || at - base + size > source.length) {
-					throw new DbError("CANNOT_READ_ALL_DATA", `Cannot read all data of a compressed block in file ${this.path}`);
-				}
-				this.#last = { at, next: at + size, bytes: decompressBlock(source, at - base) };
+		const isNeeded = (at: number): boolean => at < end.block || (at === end.block && end.inside > 0);
+		if (!isNeeded(start.block)) return new ByteReader(new Uint8Array(0), start.inside, 0);
+		const known = this.#last?.at === start.block ? this.#last : undefined;
+		const base = known ? known.next : start.block;
+		if (known && !isNeeded(base))
+			return new ByteReader(known.bytes, start.inside, start.block === end.block ? end.inside : known.bytes.length);
+
+		// First the sizes, so that there is one array for all blocks.
+		const source = this.#file.read(base, limit - base);
+		let total = known?.bytes.length ?? 0;
+		let last = base;
+		let lastStart = total;
+		let next = base;
+		while (isNeeded(next)) {
+			const size = blockSize(source, next - base);
+			if (size === undefined || next - base + size > source.length) {
+				throw new DbError("CANNOT_READ_ALL_DATA", `Cannot read all data of a compressed block in file ${this.path}`);
 			}
-			parts.push(this.#last.bytes);
-			total += this.#last.bytes.length;
-			if (at === end.block) {
-				total += end.inside - this.#last.bytes.length;
-				break;
-			}
-			at = this.#last.next;
+			last = next;
+			lastStart = total;
+			total += checkedContentSize(source, next - base);
+			next += size;
 		}
-		if (parts.length === 1) return new ByteReader(parts[0]!, start.inside, total);
-		const bytes = new Uint8Array(parts.reduce((sum, { length }) => sum + length, 0));
-		let filled = 0;
-		for (const part of parts) {
-			bytes.set(part, filled);
-			filled += part.length;
-		}
-		return new ByteReader(bytes, start.inside, total);
+		const bytes = new Uint8Array(total);
+		if (known) bytes.set(known.bytes);
+		let filled = known?.bytes.length ?? 0;
+		for (let at = base; at < next; at += blockSize(source, at - base)!) filled = decompressBlockInto(source, at - base, bytes, filled);
+		this.#last = { at: last, next, bytes: lastStart === 0 ? bytes : bytes.slice(lastStart) };
+		return new ByteReader(bytes, start.inside, last === end.block ? lastStart + end.inside : total);
 	}
 
 	close(): void {

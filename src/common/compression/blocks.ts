@@ -2,6 +2,7 @@
  * Blocks of compressed data, as in the native protocol, in HTTP with `compress=1` and in the files of columns: a checksum of 16 bytes, the method
  * byte, the size of the block without the checksum, the size of the data, and the compressed data.
  */
+import type { ByteWriter } from "../bytes.ts";
 import { fail } from "../errors.ts";
 import { cityHash128Into } from "../hash/city.ts";
 import { BLOCK_HEADER_SIZE, type CompressionCodec, packBlock, packedBound, readBlockHeader, unpackBlock } from "./codec.ts";
@@ -25,14 +26,24 @@ const HARDWARE =
 
 const words = new Int32Array(4);
 
+/** Writes the block of `source[start, end)` to `out`, which has room for it from `at` on, and gives its end. */
+function writeBlock(codec: CompressionCodec, source: Uint8Array, start: number, end: number, out: Uint8Array, at: number): number {
+	const stop = packBlock(codec, source, start, end, out, at + CHECKSUM_SIZE);
+	cityHash128Into(out, at + CHECKSUM_SIZE, stop, words, 0);
+	for (let i = 0; i < CHECKSUM_SIZE; i++) out[at + i] = words[i >> 2]! >> (8 * (i & 3));
+	return stop;
+}
+
 /** Compresses `source[start, end)` to one block, which must not be empty. */
 export function compressBlock(codec: CompressionCodec, source: Uint8Array, start = 0, end: number = source.length): Uint8Array {
 	const out = new Uint8Array(CHECKSUM_SIZE + packedBound(codec, end - start));
-	const stop = packBlock(codec, source, start, end, out, CHECKSUM_SIZE);
-	cityHash128Into(out, CHECKSUM_SIZE, stop, words, 0);
-	const view = new DataView(out.buffer);
-	for (let i = 0; i < 4; i++) view.setInt32(4 * i, words[i]!, true);
-	return out.subarray(0, stop);
+	return out.subarray(0, writeBlock(codec, source, start, end, out, 0));
+}
+
+/** The same behind what `output` has already. */
+export function appendCompressedBlock(output: ByteWriter, codec: CompressionCodec, source: Uint8Array, start: number, end: number): void {
+	output.reserve(CHECKSUM_SIZE + packedBound(codec, end - start));
+	output.length = writeBlock(codec, source, start, end, output.bytes, output.length);
 }
 
 function hexOf(sum: Int32Array): string {
@@ -42,10 +53,13 @@ function hexOf(sum: Int32Array): string {
 function checkSum(source: Uint8Array, at: number, end: number): void {
 	const start = at + CHECKSUM_SIZE;
 	cityHash128Into(source, start, end, words, 0);
+	const fits = (): boolean => {
+		for (let i = 0; i < CHECKSUM_SIZE; i++) if (source[at + i] !== ((words[i >> 2]! >> (8 * (i & 3))) & 255)) return false;
+		return true;
+	};
+	if (fits()) return;
 	const view = new DataView(source.buffer, source.byteOffset, source.byteLength);
 	const expected = Int32Array.from(words, (_, i) => view.getInt32(at + 4 * i, true));
-	const fits = (): boolean => words.every((word, i) => word === expected[i]);
-	if (fits()) return;
 	const different = words.reduce((bits, word, i) => bits + (word ^ expected[i]!).toString(2).replace(/[-0]/g, "").length, 0);
 	const actual = hexOf(words);
 	let where = "";
@@ -108,6 +122,21 @@ export function decompressBlock(source: Uint8Array, at = 0, options: BlockReadOp
 	const out = new Uint8Array(size);
 	unpackBlock(codec, source, header, header + packed, out, 0, size);
 	return out;
+}
+
+/** Size of the data in the block at `at`, whose checksum is right. */
+export function checkedContentSize(source: Uint8Array, at: number): number {
+	const { packed, size } = readBlockHeader(source, at + CHECKSUM_SIZE);
+	checkSum(source, at, at + CHECKSUM_SIZE + packed);
+	return size;
+}
+
+/** Decompresses a block after {@link checkedContentSize} to a place in `out`, and gives the end of the data there. */
+export function decompressBlockInto(source: Uint8Array, at: number, out: Uint8Array, outAt: number): number {
+	const header = at + CHECKSUM_SIZE;
+	const { method, packed, size } = readBlockHeader(source, header);
+	unpackBlock(codecOfMethod(method), source, header, header + packed, out, outAt, outAt + size);
+	return outAt + size;
 }
 
 /** Collects bytes and cuts them into compressed blocks. */

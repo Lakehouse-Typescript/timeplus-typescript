@@ -6,7 +6,8 @@ import { type FileChecksum, FileHasher } from "./checksums.ts";
 export interface BlockCodec {
 	/** The same for codecs that do the same. */
 	readonly id: string;
-	compress(bytes: Uint8Array): Uint8Array;
+	/** Appends the frame of some of the bytes. */
+	compress(bytes: Uint8Array, start: number, end: number, output: ByteWriter): void;
 }
 
 const flushSize = 1 << 20;
@@ -32,6 +33,14 @@ export class FileOutput {
 	append(bytes: Uint8Array): void {
 		this.#size += bytes.length;
 		this.#pending.append(bytes);
+		if (this.#pending.length >= flushSize) this.#flush();
+	}
+
+	/** Appends a part of the bytes as a compressed block. */
+	appendBlock(codec: BlockCodec, bytes: Uint8Array, start: number, end: number): void {
+		const before = this.#pending.length;
+		codec.compress(bytes, start, end, this.#pending);
+		this.#size += this.#pending.length - before;
 		if (this.#pending.length >= flushSize) this.#flush();
 	}
 
@@ -92,7 +101,7 @@ export class CompressedOutput {
 		const bytes = buffer.view();
 		this.#hasher.update(bytes.subarray(0, length));
 		for (let start = 0; start < length; start += this.#blockSize) {
-			this.#file.append(this.#codec.compress(bytes.subarray(start, Math.min(length, start + this.#blockSize))));
+			this.#file.appendBlock(this.#codec, bytes, start, Math.min(length, start + this.#blockSize));
 		}
 		const rest = buffer.length - length;
 		buffer.bytes.copyWithin(0, length, buffer.length);

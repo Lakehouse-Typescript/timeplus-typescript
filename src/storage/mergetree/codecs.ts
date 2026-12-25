@@ -1,4 +1,5 @@
 import {
+	appendCompressedBlock,
 	blockSize,
 	type CompressionCodec,
 	codecByName as codecNamed,
@@ -39,7 +40,7 @@ function framed(codec: CompressionCodec): BlockCodec {
 	let result = known.get(codec);
 	if (!result) {
 		const id = `${codec.description.map((part) => formatNode(part)).join(", ")} ${codec.detail ?? ""}`;
-		result = { id, compress: (bytes) => compressBlock(codec, bytes) };
+		result = { id, compress: (bytes, start, end, output) => appendCompressedBlock(output, codec, bytes, start, end) };
 		known.set(codec, result);
 	}
 	return result;
