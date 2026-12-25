@@ -181,6 +181,11 @@ export class DataPart {
 		return this.#primaryIndex;
 	}
 
+	/** The same if it was needed before. */
+	get loadedIndex(): readonly Column[] | undefined {
+		return this.#primaryIndex;
+	}
+
 	/** Name of the file with a stream of a wide part, without its extension. Undefined if the part does not have it. */
 	streamFile(column: string, path: SubstreamPath, extension = ".bin"): string | undefined {
 		return fileOfStream(column, path, this.content.checksums, extension);
@@ -403,6 +408,7 @@ export function loadPart(files: Files, path: string, name: PartName, schema: Par
 		parent,
 	);
 	part.modified = files.modified(`${path}/checksums.txt`);
+	if (!settings.bool("primary_key_lazy_load")) void part.primaryIndex;
 	for (const projection of parent ? [] : schema.projections) {
 		const folder = `${projection.name}.proj`;
 		if (!has.has(folder)) continue;

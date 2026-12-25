@@ -82,9 +82,9 @@ function ttlColumns(name: string, kind: TtlKind): SystemColumns<PartItem> {
 const partName = ({ parent, name, path }: DataPart): string =>
 	parent ? path.slice(path.lastIndexOf("/") + 1, -".proj".length) : name.toString();
 
-/** Texts count with the zero that Proton puts behind them. */
+/** Nothing before the key is needed. Texts count with the zero that Proton puts behind them. */
 const keyBytes = ({ part }: PartItem): number =>
-	part.primaryIndex.reduce((total, column) => total + column.byteSize() + (column instanceof ColumnString ? column.size : 0), 0);
+	(part.loadedIndex ?? []).reduce((total, column) => total + column.byteSize() + (column instanceof ColumnString ? column.size : 0), 0);
 
 const partColumns: SystemColumns<PartItem> = {
 	partition: ["string", ({ part }) => (part.parent ?? part).partitionText],
