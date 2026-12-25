@@ -1,5 +1,5 @@
 import { DbError } from "../../common/errors.ts";
-import type { JoinKind, JoinStrictness, SelectQuery, Subquery, TableExpression } from "../../parser/ast.ts";
+import type { SelectQuery, Subquery, TableExpression } from "../../parser/ast.ts";
 import type { TableColumns } from "../tables.ts";
 import type { RewriteContext } from "./context.ts";
 
@@ -9,14 +9,6 @@ const later = (): never => {
 
 /** Whether a query joins, and whether it has aggregate or window functions. Subqueries do not count. */
 export function analyzeShape(_select: SelectQuery, _context: RewriteContext): { join: boolean; aggregates: boolean } {
-	return later();
-}
-
-/** Of the last join, with `join_default_strictness` filled in. */
-export function joinKindAndStrictness(
-	_select: SelectQuery,
-	_context: RewriteContext,
-): { type: JoinKind; strictness: JoinStrictness } | undefined {
 	return later();
 }
 

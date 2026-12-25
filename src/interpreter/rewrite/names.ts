@@ -165,6 +165,12 @@ function columnPattern(pattern: string): RegExp {
 	}
 }
 
+/** Tells whether a column is meant by `COLUMNS('pattern')`. */
+export function columnMatches(pattern: string): (name: string) => boolean {
+	const regexp = columnPattern(pattern);
+	return (name) => regexp.test(name);
+}
+
 /** Applies `APPLY`, `EXCEPT` and `REPLACE` to a list of columns. */
 export function transformColumns(columns: Expression[], transformers: readonly ColumnsTransformer[] | undefined): Expression[] {
 	for (const transformer of transformers ?? []) columns = transform(columns, transformer);

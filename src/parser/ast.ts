@@ -300,6 +300,8 @@ export interface SelectUnion {
 	kind: "union";
 	queries: (SelectQuery | SelectUnion)[];
 	modes: UnionMode[];
+	/** Two queries with `INTERSECT` or `EXCEPT` between them, taken out of a longer union. They are printed without brackets. */
+	separated?: boolean;
 	output?: QueryOutput;
 	/** `SUBSCRIBE TO SELECT …` and `RECOVER FROM …`. */
 	executeMode?: "subscribe" | "recover";

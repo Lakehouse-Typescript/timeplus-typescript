@@ -10,13 +10,8 @@ import { aliasOf, columnOf, isInOperator, nameOf, type Place, rewrite, sameTree,
 
 const subqueryPrefix = "_subquery";
 
-export interface CollectAliasesOptions {
-	/** Leave out what is inside of subqueries that stand in expressions. */
-	readonly skipSubqueries?: boolean;
-}
-
 /** Collects the aliases of a query. Subqueries in expressions without one get `_subquery1` and so on. */
-export function collectAliases(root: Rewritable, aliases: Aliases, counters: Counters): void {
+export function collectAliases(root: Rewritable, aliases: Aliases, counters: Counters, markWith = true): void {
 	function add(node: Expression): void {
 		const alias = aliasOf(node);
 		if (alias) {
@@ -55,6 +50,8 @@ export function collectAliases(root: Rewritable, aliases: Aliases, counters: Cou
 		return;
 	}
 	visitChildren(root, visitor);
+	if (!markWith) return;
+	// These are printed by name.
 	for (const item of root.with ?? []) if (item.kind === "with_expression") (item.expression as FunctionCall).preferAlias = true;
 }
 
