@@ -1,6 +1,6 @@
 import { type ColumnConst, type ColumnString, ColumnVector } from "../../columns/index.ts";
 import { bytesToString } from "../../common/bstr.ts";
-import { daysInMonth } from "../../common/days.ts";
+import { daysFromCivil, daysInMonth, isLeapYear, secondsPerDay } from "../../common/days.ts";
 import { DbError } from "../../common/errors.ts";
 import { TimeZone } from "../../common/time-zone.ts";
 import { DateTimeType, getServerTimeZone } from "../../types/index.ts";
@@ -11,7 +11,6 @@ import { monthNames, weekdayNames } from "./names.ts";
 
 const firstYear = 1970;
 const lastYear = 2106;
-const secondsPerDay = 86400;
 
 const lowerMonths = monthNames.map((name) => name.toLowerCase());
 const lowerWeekdays = weekdayNames.map((name) => name.toLowerCase());
@@ -23,14 +22,13 @@ function wrong(message: string): never {
 }
 
 const isYear = (year: number) => year >= firstYear && year <= lastYear;
-const isLeapYear = (year: number) => year % 4 === 0 && (year % 100 !== 0 || year % 400 === 0);
 
 /** Days from 1970-01-01 to a day of a year that is not before 1970. */
 function daysOfDate(year: number, month: number, day: number): number {
 	if (!(isYear(year) && day <= daysInMonth(year, month))) {
 		wrong(`Invalid date, year:${year} month:${month} day:${day}`);
 	}
-	return Date.UTC(year, month - 1, day) / 1000 / secondsPerDay;
+	return daysFromCivil(year, month, day);
 }
 
 /** Reads the parts of one time after the other, and puts them together. */

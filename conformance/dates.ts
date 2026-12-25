@@ -569,6 +569,144 @@ const groups: Record<string, () => Promise<void>> = {
 			await compare(name, [column("string", ["'2020-01-02 03:04:05'", "'2020-01-02 03:04:5'"])]);
 		}
 	},
+	/** Counts of milliseconds, microseconds and nanoseconds, and numbers of days. */
+	async ticks() {
+		const integers = [
+			..."int8 int16 int32 int64 uint8 uint16 uint32 uint64 bool".split(" ").map((type) => randomColumn(type, rows)),
+			column("int128", ["1", "-700000", "60000", "4000000"]),
+			column("uint256", ["1", "60000", "4000000"]),
+		];
+		for (const unit of ["milli", "micro", "nano"]) {
+			const to = `to_unix_timestamp64_${unit}`;
+			const from = `from_unix_timestamp64_${unit}`;
+			for (let scale = 0; scale <= 9; scale++) {
+				for (let i = 0; i < 4; i++) await compare(to, [randomColumn(`datetime64(${scale})`, rows)]);
+			}
+			for (const numbers of integers) {
+				await compare(from, [numbers]);
+				await compare(from, [numbers, constant(quote(zone()))]);
+			}
+			for (const first of [...others(), constant("now()"), constant("now64()"), constant("null"), randomColumn("nullable(int64)", rows)]) {
+				await compare(to, [first], { normalize: () => 0 });
+				await compare(from, [first]);
+				await compare(from, [first, constant("''")]);
+				await compare(from, [first, constant("'x'")]);
+				await compare(from, [first, constant("1")]);
+				await compare(from, [first, column("string", ["'UTC'"])]);
+				await compare(from, [first, constant("'UTC'"), constant("1")]);
+			}
+			await compare(to, []);
+			await compare(from, []);
+		}
+		const julian = Array.from({ length: 200 }, () => String(random(3_800_000) - 750_000));
+		const edges = ["-678942", "-678941", "2973119", "2973120", "0", "-1", "40587"];
+		const dates = Array.from({ length: 400 }, () => {
+			const parts = [String(random(10_000)).padStart(4, "0"), String(random(14)).padStart(2, "0"), String(random(33)).padStart(2, "0")];
+			return quote(parts.join("-"));
+		});
+		const wrong = ["", "2020", "2020-01", "2020-1-1", "2020/01/01", "2020-01/01", "2020-01-01 ", "x020-01-01", "2020-02-30", "1900-02-29"];
+		for (const end of ["", "_or_null"]) {
+			await compare(`from_modified_julian_day${end}`, [column("int32", [...edges, ...julian])]);
+			for (const numbers of integers) await compare(`from_modified_julian_day${end}`, [numbers]);
+			await compare(`to_modified_julian_day${end}`, [column("string", [...dates, ...wrong.map(quote)])]);
+			await compare(`to_modified_julian_day${end}`, [column("fixed_string(10)", dates.slice(0, 50))]);
+			await compare(`to_modified_julian_day${end}`, [column("fixed_string(12)", dates.slice(0, 5))]);
+			await compare(`to_modified_julian_day${end}`, [column("nullable(string)", ["'2020-01-01'", "null", "'x'"])]);
+			for (const first of [...others(), constant("null"), constant("now()")]) {
+				await compare(`from_modified_julian_day${end}`, [first]);
+				await compare(`to_modified_julian_day${end}`, [first]);
+			}
+			await compare(`from_modified_julian_day${end}`, []);
+			await compare(`to_modified_julian_day${end}`, [constant("1"), constant("1")]);
+		}
+	},
+	/** Times in ULIDs, UUIDs and snowflakes. */
+	async ids() {
+		const letters = "0123456789ABCDEFGHJKMNPQRSTVWXYZabcdefghjkmnpqrstvwxyzOoIiLl";
+		const word = (length: number, from: string) => Array.from({ length }, () => pick([...from])).join("");
+		const ulids = Array.from({ length: rows }, () => quote(random(5) ? `0${word(25, letters)}` : word(26, `${letters}U-`)));
+		const uuids = Array.from({ length: rows }, () => {
+			const hex = "0123456789abcdef";
+			return quote(`${word(8, hex)}-${word(4, hex)}-${random(4) ? 7 : random(10)}${word(3, hex)}-${word(4, hex)}-${word(12, hex)}`);
+		});
+		const idColumns = {
+			ulid_string_to_datetime: [column("string", ulids), column("fixed_string(26)", ulids), column("nullable(string)", ulids)],
+			uuidv7_to_datetime: [column("uuid", uuids), randomColumn("nullable(uuid)", rows), constant(`${uuids[0]!}::uuid`)],
+		};
+		for (const [name, columns] of Object.entries(idColumns)) {
+			for (const first of [...columns, ...others(), constant("'x'"), constant("null"), randomColumn("fixed_string(25)", 3)]) {
+				await compare(name, [first]);
+				for (const other of [constant(quote(zone())), constant("''"), constant("'x'"), constant("1"), column("string", ["'UTC'"])]) {
+					await compare(name, [first, other]);
+				}
+				await compare(name, [first, constant("'UTC'"), constant("1")]);
+			}
+			await compare(name, []);
+		}
+	},
+	/** Needs the port with streaming semantics, as `PROTON_URL=http://localhost:3218`. The other one changes these names to snake case. */
+	async snowflakes() {
+		const settings = { allow_deprecated_snowflake_conversion_functions: "1" };
+		for (const options of [{ settings }, {}]) {
+			for (const moment of times()) {
+				const name = "type" in moment && moment.type.startsWith("datetime64") ? "dateTime64ToSnowflake" : "dateTimeToSnowflake";
+				await compare(name, [moment], options);
+			}
+			for (const name of ["snowflakeToDateTime", "snowflakeToDateTime64"]) {
+				for (const type of ["int64", "int32", "uint64", "string", "nullable(int64)"]) {
+					await compare(name, [randomColumn(type, rows)], options);
+					await compare(name, [randomColumn(type, rows), constant(quote(zone()))], options);
+				}
+			}
+		}
+	},
+	async timeDelta() {
+		const names =
+			"years year yr y months month mo weeks week w days day d hours hour hr h minutes minute min m seconds second sec s " +
+			"milliseconds millisecond millisec ms microseconds microsecond microsec μs us nanoseconds nanosecond nanosec ns x µs Year .s";
+		const number = () =>
+			pick([String(random(100)), String(random(1e9)), `${random(100)}.${random(1000)}`, `${random(9)}.`, "", "1".repeat(130)]);
+		const good = () => pick([String(random(100)), `${random(100)}.${random(1000)}`]);
+		const between = () => pick(["", " ", ";", "-", "+", ",", ":", " , ", "  ", pick([";;", ".", "- -"])]);
+		const texts = Array.from({ length: 3000 }, (_, i) => {
+			const parts = Array.from({ length: 1 + random(4) }, () => {
+				const value = i % 3 ? good() : number();
+				return `${value}${pick(["", " ", "  "])}${pick(names.split(" ").slice(0, i % 3 ? -4 : undefined))}${between()}`;
+			});
+			return quote(pick(["", "", " "]) + parts.join("") + pick(["", "", ".", " .", pick(["5", "-"])]));
+		});
+		for (let i = 0; i < texts.length; i += 100) {
+			const some = texts.slice(i, i + 100);
+			if (i % 300) await compare("parse_time_delta", [column("string", some)]);
+			else for (const text of some) await compare("parse_time_delta", [constant(text)]);
+		}
+		for (const text of ["", " ", ".", ". .", "1", "a", "1a", "1.s", "1 .5s", "1h2", "\u00001s", "1s\n", "1\ts"]) {
+			await compare("parse_time_delta", [constant(quote(text))]);
+		}
+		const floats = Array.from({ length: 300 }, () => (pick([1, -1]) * Math.random() * 10 ** random(25)).toExponential());
+		const whole = Array.from({ length: 300 }, () => String(random(2) ? random(1e8) : random(400) * 86400));
+		const units = ["years", "months", "days", "hours", "minutes", "seconds", "", "weeks", "year"].map((unit) => constant(quote(unit)));
+		for (const name of ["format_readable_time_delta"]) {
+			for (const deltas of [column("float64", floats), column("float64", whole)]) {
+				await compare(name, [deltas]);
+				for (const unit of units) await compare(name, [deltas, unit]);
+			}
+			for (const type of "int8 int64 uint64 float32 float64 decimal(9,2) nullable(int32) bool datetime string".split(" ")) {
+				await compare(name, [randomColumn(type, 50)]);
+			}
+			for (const first of [...others(), constant("null"), constant("nan"), constant("-inf"), constant("-0."), constant("1::int128")]) {
+				await compare(name, [first]);
+				for (const other of [constant("1"), constant("'days'::fixed_string(4)"), constant("null"), column("string", ["'days'"])]) {
+					await compare(name, [first, other]);
+				}
+				await compare(name, [first, constant("'days'"), constant("1")]);
+				await compare("parse_time_delta", [first]);
+				await compare("parse_time_delta", [first, first]);
+			}
+			await compare(name, []);
+			await compare("parse_time_delta", []);
+		}
+	},
 	/** Numbers so large that the arithmetic wraps. */
 	async shiftFar() {
 		for (const unit of ["day", "week", "month", "quarter", "year", "hour", "second", "millisecond"]) {
