@@ -140,7 +140,7 @@ export class JsonColumnsInput extends InputFormat {
 		const columns = cells.map(({ builder }, i) => {
 			if (seen.has(i)) return builder.finish();
 			if (settings.defaultsForOmittedFields) this.missing.addRows(i, rows);
-			return header[i]!.type.defaults(rows);
+			return header[i]!.type.fillers(rows);
 		});
 		return this.finishBlock(columns, rows);
 	}

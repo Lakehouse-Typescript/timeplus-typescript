@@ -87,7 +87,7 @@ export class Joiner {
 			adaptColumn(stored[position]!.gather(rows), rightHeader[position]!.type, header[to]!.type);
 		const columns = this.left.map(({ name }, i) => {
 			const key = this.#leftKeys.get(name);
-			return key === undefined ? header[i]!.type.defaults(rows.length) : take(key, i);
+			return key === undefined ? header[i]!.type.fillers(rows.length) : take(key, i);
 		});
 		for (const [i, { right }] of this.#added.entries()) columns.push(take(right, this.left.length + i));
 		return new Chunk(columns, rows.length);

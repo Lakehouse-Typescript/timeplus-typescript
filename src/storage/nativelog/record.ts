@@ -265,7 +265,7 @@ export class RecordReader {
 			missing--;
 		}
 		return new Block(
-			header.map(({ name, type }, i): NamedColumn => ({ name, type, column: found[i] ?? type.defaults(rows) })),
+			header.map(({ name, type }, i): NamedColumn => ({ name, type, column: found[i] ?? type.fillers(rows) })),
 			rows,
 		);
 	}

@@ -21,6 +21,8 @@ export interface DefaultsOptions {
 	readonly streaming?: boolean;
 	/** For a step of a plan: {@link DefaultsFiller.actions} has to make all columns that are missing. */
 	readonly asStep?: boolean;
+	/** Columns without a default expression get what is there if nobody has given a value, see {@link DataType.fillers}. */
+	readonly fillers?: boolean;
 }
 
 const takesNull = (type: DataType): boolean => isNullable(type) || (isLowCardinality(type) && isNullable(type.nested));
@@ -41,12 +43,14 @@ export class DefaultsFiller {
 	/** Columns without an expression that expressions of others need. */
 	readonly #plain: (NameAndType & { neighbor?: string | undefined })[] = [];
 	readonly #actions: CompiledActions | undefined;
+	readonly #fillers: boolean;
 	/** What computes the columns; absent if there is nothing to compute. */
 	readonly actions: ActionsDag | undefined;
 
 	/** Makes `required` out of `available`. Columns of `available` keep their types. */
 	constructor(available: Header, required: Header, columns: ColumnsDescription, context: QueryContext, options: DefaultsOptions = {}) {
 		this.#available = available;
+		this.#fillers = options.fillers ?? false;
 		const has = new Map(available.map(({ name, type }) => [name, type]));
 		const made = new Map<string, Expression>();
 		const add = (name: string, type: DataType, nullAsDefault: boolean): void => {
@@ -104,7 +108,12 @@ export class DefaultsFiller {
 		const { rows } = block;
 		const plain = this.#plain.map(({ name, type, neighbor }) => {
 			const sizes = neighbor === undefined ? undefined : (block.find(neighbor)!.column.full() as ColumnArray).offsets;
-			const column = sizes && isArray(type) ? new ColumnArray(sizes, type.nested.defaults(sizes[rows]!)) : type.defaults(rows);
+			const column =
+				sizes && isArray(type)
+					? new ColumnArray(sizes, type.nested.defaults(sizes[rows]!))
+					: this.#fillers
+						? type.fillers(rows)
+						: type.defaults(rows);
 			return { name, type, column };
 		});
 		const columns = [...this.#available.map(({ name }) => block.find(name)!), ...plain];

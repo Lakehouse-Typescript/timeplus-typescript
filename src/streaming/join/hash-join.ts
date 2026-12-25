@@ -427,7 +427,7 @@ export class StreamingHashJoin {
 		const result = side.sources.map(({ from, position, type, target }) => {
 			if (from === "other") return adaptColumn(selection.column(position), type, target);
 			if (from === "delta") return ColumnVector.of("i8", new Int8Array(count).fill(-1));
-			if (from === "own") return target.defaults(count).full();
+			if (from === "own") return target.fillers(count).full();
 			const key = adaptColumn(keys[position]!, type, target);
 			return own ? key.gather(own) : key;
 		});

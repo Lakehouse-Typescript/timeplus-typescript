@@ -125,7 +125,7 @@ export class TotalsHavingTransform extends Transform {
 			if (mode === "before_having" || mode === "after_having_inclusive" || enough) this.#add(this.#overflow);
 		}
 		const values = this.#functions.map((call, i): Column => {
-			if (!call) return this.input.header[i]!.type.defaults(1);
+			if (!call) return this.input.header[i]!.type.fillers(1);
 			const builder = call.resultType.builder(1);
 			call.result(this.#states[i], builder);
 			return builder.finish();

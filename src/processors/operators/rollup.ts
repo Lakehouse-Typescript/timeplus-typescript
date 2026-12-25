@@ -50,7 +50,7 @@ abstract class SupergroupTransform extends GeneratorOperator {
 		for (const [i, name] of keys.entries()) {
 			if (left(i)) continue;
 			const position = header.findIndex((column) => column.name === name);
-			columns[position] = header[position]!.type.defaults(chunk.rows);
+			columns[position] = header[position]!.type.fillers(chunk.rows);
 		}
 		return this.#merge([chunk.with(columns)]);
 	}

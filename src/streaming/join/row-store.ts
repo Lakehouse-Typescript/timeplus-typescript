@@ -150,7 +150,7 @@ export class Selection {
 
 	column(position: number): Column {
 		const parts = this.#parts;
-		if (parts.length === 0) return this.#types[position]!.defaults(this.count).full();
+		if (parts.length === 0) return this.#types[position]!.fillers(this.count).full();
 		const columns = parts.map((part) => part.columns[position]!.gather(part.rows));
 		if (columns.length === 1) return columns[0]!;
 		const joined = concatColumns(columns);

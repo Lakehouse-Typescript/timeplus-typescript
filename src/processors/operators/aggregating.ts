@@ -206,7 +206,7 @@ export class GroupingSetsTransform extends GeneratorOperator {
 			const all: Column[] = [groupingSetColumn(set, rows)];
 			for (const [position, name] of keys.entries()) {
 				const used = usedKeys.indexOf(name);
-				all.push(used >= 0 ? columns[used]! : this.header[position + 1]!.type.defaults(rows));
+				all.push(used >= 0 ? columns[used]! : this.header[position + 1]!.type.fillers(rows));
 			}
 			all.push(...columns.slice(usedKeys.length));
 			yield chunk.with(all, rows);

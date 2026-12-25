@@ -95,10 +95,10 @@ class KeyValueProbe implements JoinProbe {
 		const count = matches.length;
 		const stored = this.#header.map(({ type }, i): Column => {
 			const value = columns[i - keys.length];
-			if (!value) return concatColumns([adaptColumn(keys[i]!, types[i]!, type).gather(matches).full(), type.defaults(1).full()]);
-			if (isAnti) return type.defaults(count + 1).full();
+			if (!value) return concatColumns([adaptColumn(keys[i]!, types[i]!, type).gather(matches).full(), type.fillers(1).full()]);
+			if (isAnti) return type.fillers(count + 1).full();
 			const column = adaptColumn(value.full(), this.#types[i]!, type);
-			return concatColumns([origins ? column : column.gather(matches), type.defaults(1).full()]);
+			return concatColumns([origins ? column : column.gather(matches), type.fillers(1).full()]);
 		});
 		const joiner = new Joiner({ header: this.#header, rows: count, columns: stored }, this.#join, this.#left);
 		if (kind === "left" && strictness !== "semi" && !isAnti) return [joiner.combine(chunk, pairsOfAll(matches, found))];

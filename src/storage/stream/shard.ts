@@ -479,7 +479,7 @@ export class StreamShard {
 		const key = `${version} ${header.map(({ name }) => name).join(" ")}`;
 		let filler = this.#fillers.get(key);
 		if (!filler) {
-			filler = new DefaultsFiller(header, wanted, this.storage!.metadata.columns, this.#context);
+			filler = new DefaultsFiller(header, wanted, this.storage!.metadata.columns, this.#context, { fillers: true });
 			this.#fillers.set(key, filler);
 		}
 		return filler.fill(block);

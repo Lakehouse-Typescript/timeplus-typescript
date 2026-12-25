@@ -85,7 +85,7 @@ class FilledRows {
 	}
 
 	#default(position: number): Value {
-		return this.#header[position]!.type.defaultValue();
+		return this.#header[position]!.type.fillers(1).get(0);
 	}
 
 	#start(): void {
@@ -192,7 +192,7 @@ class FilledRows {
 			const builder = this.#builders[i];
 			if (builder) return concatColumns([column, builder.finish()]).gather(own);
 			const { type } = this.#header[i]!;
-			const extra = (role === "prefix" && this.#prefix?.[i]) || type.columnOf([type.defaultValue()]);
+			const extra = (role === "prefix" && this.#prefix?.[i]) || type.fillers(1);
 			return concatColumns([column, extra]).gather(role === "prefix" ? prefixes : defaults);
 		});
 	}

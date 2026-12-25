@@ -16,7 +16,9 @@ import {
 	ColumnWide,
 	emptyDynamic,
 	isVectorKind,
+	TupleBuilder,
 	type Value,
+	VectorBuilder,
 	type VectorKind,
 	vectorWidth,
 	type WideKind,
@@ -96,8 +98,13 @@ export abstract class DataType {
 		return new ColumnConst(this.columnOf([value]), size);
 	}
 
-	/** A column of default values. */
+	/** A column of default values, as `default_value_of_type_name` gives them. */
 	defaults(size: number): Column {
+		return this.fillers(size);
+	}
+
+	/** A column for cells that nobody has given. These are zeros, also for `date32`, but the first value of enums. */
+	fillers(size: number): Column {
 		return this.createColumn().gather(new Int32Array(size).fill(-1));
 	}
 
@@ -336,7 +343,7 @@ export class DateType extends DataType {
 	}
 
 	override defaults(size: number): Column {
-		return this.id === "date" ? super.defaults(size) : new ColumnVector("i32", new Int32Array(size).fill(-25567));
+		return this.id === "date" ? this.fillers(size) : new ColumnVector("i32", new Int32Array(size).fill(-25567));
 	}
 }
 
@@ -526,6 +533,20 @@ export class Ipv6Type extends DataType {
 	}
 }
 
+/** Proton leaves a 0 where a value is missing, which it cannot read again if no name of the enum has it. */
+class EnumBuilder extends VectorBuilder {
+	readonly #first: number;
+
+	constructor(kind: "i8" | "i16", first: number, capacity?: number) {
+		super(kind, capacity);
+		this.#first = first;
+	}
+
+	override appendDefault(): void {
+		this.append(this.#first);
+	}
+}
+
 export class EnumType extends DataType {
 	readonly id: "enum8" | "enum16";
 	readonly name: string;
@@ -577,7 +598,11 @@ export class EnumType extends DataType {
 		return this.values[0]![1];
 	}
 
-	override defaults(size: number): Column {
+	override builder(capacity?: number): ColumnBuilder {
+		return new EnumBuilder(this.kind, this.values[0]![1], capacity);
+	}
+
+	override fillers(size: number): Column {
 		const data = allocateVector(this.kind, size) as Int8Array;
 		return new ColumnVector(this.kind, data.fill(this.values[0]![1]));
 	}
@@ -716,9 +741,20 @@ export class TupleType extends DataType {
 		return this.elements.map((element) => element.defaultValue());
 	}
 
+	override builder(capacity?: number): ColumnBuilder {
+		return new TupleBuilder(this.elements.map((element) => element.builder(capacity)));
+	}
+
 	override defaults(size: number): Column {
 		return new ColumnTuple(
 			this.elements.map((element) => element.defaults(size)),
+			size,
+		);
+	}
+
+	override fillers(size: number): Column {
+		return new ColumnTuple(
+			this.elements.map((element) => element.fillers(size)),
 			size,
 		);
 	}

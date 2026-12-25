@@ -72,7 +72,7 @@ export class RightRows implements StoredRows {
 	/** Columns with one row more than {@link rows}. */
 	get columns(): readonly Column[] {
 		if (!this.#columns) {
-			const last = { columns: this.header.map(({ type }) => type.defaults(1).full()) };
+			const last = { columns: this.header.map(({ type }) => type.fillers(1).full()) };
 			this.#columns = this.#blocks.length > 0 ? concatRows([...this.#blocks, last]) : last.columns;
 			this.#blocks = [];
 		}

@@ -69,8 +69,8 @@ abstract class JoiningOperator extends GeneratorOperator {
 							kind === "left" || kind === "full",
 						];
 			if (!totals || at < 0 || totals.rows === 0) {
-				if (position < 0 || !useNulls || !nullable) return type.defaults(1);
-				return adaptColumn(header[at]!.type.defaults(1), header[at]!.type, makeNullableSafe(header[at]!.type));
+				if (position < 0 || !useNulls || !nullable) return type.fillers(1);
+				return adaptColumn(header[at]!.type.fillers(1), header[at]!.type, makeNullableSafe(header[at]!.type));
 			}
 			return adaptColumn(totals.columns[at]!.slice(0, 1), header[at]!.type, type);
 		});
