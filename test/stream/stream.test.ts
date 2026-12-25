@@ -247,3 +247,23 @@ test("rows that are only in the log keep their values when columns get other nam
 	assert.equal(await live, "5350\t5650\tz");
 	await client.engine.stop();
 });
+
+test("a query that reads old rows gets each once after the parts were changed", async () => {
+	const client = await StreamClient.start();
+	for (const settings of ["", " settings min_bytes_for_wide_part = 0"]) {
+		await client.fill(
+			"s",
+			`create stream s (a int32, b int32)${settings}`,
+			"insert into s (a, b) values (1, 1)",
+			"insert into s (a, b) values (2, 1)",
+		);
+		await client.run("alter stream s update b = b + 1 where 1 settings mutations_sync = 2", "alter stream s rename column b to c");
+		const live = client.run("select a, c, _tp_sn from s limit 3 settings seek_to = 'earliest'");
+		await new Promise((resolve) => setTimeout(resolve, 20));
+		// The UPDATE is a record of the log, too.
+		await client.run("insert into s (a, c) values (3, 1)");
+		assert.equal(await live, lines("1\t2\t1", "2\t2\t2", "3\t1\t4"));
+		await client.run("drop stream s");
+	}
+	await client.engine.stop();
+});
