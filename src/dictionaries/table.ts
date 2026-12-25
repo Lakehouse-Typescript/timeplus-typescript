@@ -143,12 +143,19 @@ export class DictionaryTable extends DictionaryView {
 }
 
 /** Shows a dictionary under another name, for `ENGINE = Dictionary(name)` and the table function. */
-class DictionaryAlias extends DictionaryView {
+export class DictionaryAlias extends DictionaryView {
 	readonly #name: string;
+	readonly #changes: readonly AlterCommand["kind"][];
 
-	constructor(id: TableId, metadata: TableMetadata, name: string) {
+	/** `changes` are the kinds of `ALTER` that it can take. */
+	constructor(id: TableId, metadata: TableMetadata, name: string, changes: readonly AlterCommand["kind"][] = ["modify_comment"]) {
 		super(id, metadata);
 		this.#name = name;
+		this.#changes = changes;
+	}
+
+	override checkAlter(commands: readonly AlterCommand[]): void {
+		this.allowOnly(commands, ({ kind }) => this.#changes.includes(kind));
 	}
 
 	protected override entry({ engine, currentDatabase }: QueryContext): DictionaryEntry {

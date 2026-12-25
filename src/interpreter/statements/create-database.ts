@@ -9,6 +9,7 @@ const engines: Readonly<Record<string, { arguments?: boolean; settings?: boolean
 	Ordinary: {},
 	Memory: {},
 	Lazy: { arguments: true },
+	Dictionary: {},
 	MySQL: { arguments: true, settings: true },
 	PostgreSQL: { arguments: true },
 	Iceberg: { arguments: true, settings: true },

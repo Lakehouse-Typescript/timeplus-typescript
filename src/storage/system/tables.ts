@@ -103,7 +103,12 @@ export const tableTables = [
 			dependencies_table: ["array(string)", (item, context) => namesOf(dependents(item, context, "views"))],
 			create_table_query: [
 				"string",
-				({ table }, context) => (table.definition ? definitionText(table.definition, context.settings.bool("show_uuid")) : ""),
+				({ table, database }, context) => {
+					if (!table.definition) return "";
+					// Nobody has written down the statement of a table that another place makes up.
+					const multiline = !database || database.changes !== undefined;
+					return definitionText(table.definition, context.settings.bool("show_uuid"), { multiline });
+				},
 			],
 			engine_full: ["string", ({ table, database }) => (database ? engineText(table) : table.engine)],
 			mode: ["string", ({ table, database }) => (database && table.engine === "Stream" ? table.semantic : "")],

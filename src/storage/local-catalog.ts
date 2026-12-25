@@ -11,6 +11,9 @@ import type { Table, TableId } from "./table.ts";
 
 const DETACHED = ".detached";
 
+/** Makes databases by the name of their engine. */
+type DatabaseMakers = Readonly<Record<string, (definition: CreateQuery) => Database>>;
+
 /** Text of a definition file: everything that is needed to make the table again. Its name is that of the file. */
 function definitionText(definition: CreateQuery): string {
 	const { asTable, ifNotExists, orReplace, output, database, select, ...rest } = definition;
@@ -181,6 +184,7 @@ class LocalDatabase implements Database, DatabaseChanges {
 	}
 
 	checkName(name: string): void {
+		if (this.engine === "Lazy") throw new DbError("UNSUPPORTED_METHOD", "Lazy engine can be used only with *Log tables.");
 		const path = this.definitionPath(name);
 		if (!path || !this.#files.exists(path)) return;
 		const how = this.#files.exists(path + DETACHED) ? "detached permanently" : "detached";
@@ -197,9 +201,12 @@ export class LocalCatalog implements Catalog {
 	readonly histories: DefinitionHistories;
 	readonly #files: Files;
 	readonly #databases = new Map<string, Database>();
+	readonly #makers: DatabaseMakers;
 
-	constructor(files: Files) {
+	/** `makers` are for engines of databases whose tables are made somewhere else. */
+	constructor(files: Files, makers: DatabaseMakers = {}) {
 		this.#files = files;
+		this.#makers = makers;
 		this.histories = new DefinitionHistories(files);
 	}
 
@@ -254,7 +261,7 @@ export class LocalCatalog implements Catalog {
 			const definition = parseDefinition(this.#files, `metadata/${file}`);
 			definition.database = unescapeFileName(file.slice(0, -4));
 			delete definition.attach;
-			this.add(new LocalDatabase(this.#files, this.histories, definition));
+			this.add(this.#make(definition));
 		}
 	}
 
@@ -271,13 +278,17 @@ export class LocalCatalog implements Catalog {
 
 	/** Puts tables of the engine itself into a database, which is made if it is not there. */
 	addBuiltIn(definition: CreateQuery, tables: Iterable<readonly [name: string, make: () => Table]>): void {
-		const found = this.#databases.get(definition.database!);
-		const database = found instanceof LocalDatabase ? found : this.createDatabase(definition);
-		for (const [name, make] of tables) database.addBuiltIn(name, make);
+		const database = this.#databases.get(definition.database!) ?? this.createDatabase(definition);
+		if (database instanceof LocalDatabase) for (const [name, make] of tables) database.addBuiltIn(name, make);
 	}
 
-	createDatabase(definition: CreateQuery): LocalDatabase {
-		const database = new LocalDatabase(this.#files, this.histories, cloneNode(definition));
+	#make(definition: CreateQuery): Database {
+		const make = this.#makers[definition.storage!.engine!.name];
+		return make?.(definition) ?? new LocalDatabase(this.#files, this.histories, definition);
+	}
+
+	createDatabase(definition: CreateQuery): Database {
+		const database = this.#make(cloneNode(definition));
 		if (database.engine !== "Memory") this.#save(database);
 		this.add(database);
 		return database;

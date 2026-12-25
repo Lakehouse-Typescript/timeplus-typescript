@@ -40,9 +40,10 @@ import "./storage/table-functions/url.ts";
 import "./storage/view.ts";
 import type { AccessControl } from "./access/access-control.ts";
 import { ErrorCounts, EventCounters } from "./common/counters.ts";
-import { type LogLevel, Loggers } from "./common/loggers.ts";
+import { Loggers, type LogLevel } from "./common/loggers.ts";
 import { Settings } from "./common/settings.ts";
 import type { Host } from "./connectors/host.ts";
+import { DictionaryDatabase } from "./dictionaries/database.ts";
 import { DictionaryLoader } from "./dictionaries/loader.ts";
 import type { RemoteDatabases } from "./dictionaries/sources/remote.ts";
 import type { FunctionServices } from "./functions/function.ts";
@@ -199,7 +200,7 @@ export class LocalEngine implements Engine {
 			log: (level, message) => this.log(level, "LogStore", message),
 		});
 		this.checkpoints = new CheckpointCoordinator(this);
-		this.catalog = new LocalCatalog(this.files);
+		this.catalog = new LocalCatalog(this.files, { Dictionary: (definition) => new DictionaryDatabase(definition, this.dictionaries) });
 		this.catalog.load();
 		this.catalog.addBuiltIn(databaseDefinition("system"), [...systemTables, ...storedTables(this)]);
 		for (const name of ["INFORMATION_SCHEMA", "information_schema"] as const) {

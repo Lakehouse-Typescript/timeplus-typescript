@@ -24,7 +24,7 @@ function renameTable({ from, to, ifExists }: Element, isDictionary: boolean, con
 	}
 	const needs = catalog.dependencies.needs(found.id);
 	catalog.dependencies.remove(found.id);
-	databaseOf(catalog.getDatabase(id.database)).rename(found, to.table, context.session.user);
+	databaseOf(catalog.getDatabase(id.database), "RENAME").rename(found, to.table, context.session.user);
 	catalog.dependencies.set(found.id, needs);
 }
 

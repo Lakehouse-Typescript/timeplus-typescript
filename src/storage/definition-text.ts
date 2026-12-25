@@ -9,7 +9,7 @@ const withoutPasswords = (pairs: readonly KeyValuePair[]): KeyValuePair[] =>
 	});
 
 /** Text of a definition as `SHOW CREATE` and `system.tables` have it. Only the second one has the passwords of dictionaries in it. */
-export function definitionText(definition: CreateQuery, showUuid: boolean, { hidePasswords = false } = {}): string {
+export function definitionText(definition: CreateQuery, showUuid: boolean, { hidePasswords = false, multiline = true } = {}): string {
 	const shown = cloneNode(definition);
 	const source = hidePasswords ? shown.dictionary?.source : undefined;
 	if (source) source.pairs = withoutPasswords(source.pairs);
@@ -18,5 +18,5 @@ export function definitionText(definition: CreateQuery, showUuid: boolean, { hid
 		delete shown.toInnerUuid;
 	}
 	if (shown.input) delete shown.storage?.engine;
-	return formatNode(shown, { multiline: true });
+	return formatNode(shown, { multiline });
 }

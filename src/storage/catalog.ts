@@ -39,7 +39,7 @@ export interface DatabaseChanges {
 	rename(table: Table, name: string, user?: string): void;
 	/** Keeps the changed definition of a table. */
 	save(table: Table, user?: string): void;
-	/** Throws if the name belongs to a table that is detached. */
+	/** Throws if there cannot be a new table with the name, which may belong to one that is detached. */
 	checkName(name: string): void;
 }
 
