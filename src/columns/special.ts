@@ -260,7 +260,8 @@ export class LowCardinalityBuilder implements ColumnBuilder {
 		let index = this.#known.get(value);
 		if (index === undefined) {
 			index = this.#dictionary.size;
-			this.#dictionary.append(value);
+			// 0 and -0 are one value, and 0 is the one that stays.
+			this.#dictionary.append(value === 0 ? 0 : value);
 			this.#known.set(value, index);
 		}
 		this.#push(index);

@@ -412,7 +412,7 @@ export function executeFunction(
 			});
 			try {
 				const dictionary = executeOnConstants(definition, plain, resultType.nested, size, context).full();
-				return new ColumnLowCardinality(dictionary, source.indexes);
+				return new ColumnLowCardinality(clearZeroSigns(dictionary), source.indexes);
 			} catch (error) {
 				// An entry that no row uses may be to blame. If not, the same error comes again below.
 				if (!(error instanceof DbError)) throw error;
@@ -422,6 +422,20 @@ export function executeFunction(
 	const plain = args.map((arg) => plainArgument(arg));
 	const column = executeOnConstants(definition, plain, removeLowCardinality(resultType), rows, context);
 	return isLowCardinality(resultType) ? ColumnLowCardinality.encode(column.full()) : column;
+}
+
+/** Dictionaries have no -0, since it is equal to the default value. */
+function clearZeroSigns(column: Column): Column {
+	if (column instanceof ColumnNullable) {
+		const nested = clearZeroSigns(column.nested);
+		return nested === column.nested ? column : new ColumnNullable(nested, column.nulls);
+	}
+	if (column.kind !== "f64" && column.kind !== "f32") return column;
+	const { kind, data } = column as ColumnVector;
+	return new ColumnVector(
+		kind,
+		(data as Float64Array).map((value) => (value === 0 ? 0 : value)),
+	);
 }
 
 function plainArgument(arg: Argument): Argument {

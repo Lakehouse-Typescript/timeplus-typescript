@@ -23,7 +23,7 @@ import {
 type OnError = "throw" | "null" | "string";
 
 const integerBits: Partial<Record<TypeId, readonly [signed: boolean, bits: number]>> = {
-	bool: [false, 1],
+	bool: [false, 8],
 	uint8: [false, 8],
 	uint16: [false, 16],
 	uint32: [false, 32],
@@ -65,6 +65,7 @@ function setOrder(ids: readonly TypeId[]): string[] {
 
 /** Decimal digits that hold every value of an integer type. */
 const integerDigits: Partial<Record<TypeId, number>> = {
+	bool: 3,
 	int8: 3,
 	uint8: 3,
 	int16: 5,
@@ -254,7 +255,8 @@ function leastSupertype(list: readonly DataType[], onError: OnError): DataType |
 				" because some of them are integers and some are floating point, but there is no floating point type, that can exactly represent all required integers",
 			);
 		}
-		if (!signed && bits <= 1) return types.bool;
+		// These two are the same type to Proton, so that the first one wins.
+		if (only("bool", "uint8")) return list[0];
 		for (const width of [8, 16, 32, 64, 128, 256] as const) if (bits <= width) return types[`${signed ? "int" : "uint"}${width}`];
 		return noneOfKinds(
 			" because some of them are signed integers and some are unsigned integers, but there is no signed integer type, that can exactly represent all required unsigned integer values",
