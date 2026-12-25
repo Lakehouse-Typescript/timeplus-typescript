@@ -1,8 +1,9 @@
 /**
- * Sorts and aggregations that put parts of their data on disk: the same rows in the same blocks as in Proton. The events tell whether
- * something went to disk at all; their numbers can differ, since both measure memory in their own ways, and then groups have another order.
+ * Sorts, aggregations and joins that put parts of their data on disk: the same rows in the same blocks as in Proton. The events tell
+ * whether something went to disk at all. For sorts and aggregations their numbers can differ, since both measure memory in their own ways,
+ * and then groups have another order.
  *
- * node conformance/spilling.ts --ours=http://localhost:14123 --real=http://localhost:15123 [--only=sort] [--verbose]
+ * node conformance/spilling.ts --ours=http://localhost:14123 --real=http://localhost:15123 [--only=join] [--verbose]
  */
 
 import { createHash } from "node:crypto";
@@ -35,7 +36,59 @@ const sizes = (name: string, ...bytes: number[]): SettingsOf[] => bytes.map((siz
 const sort = sizes("max_bytes_before_external_sort", 1, 3_000_000, 20_000_000);
 const group = sizes("max_bytes_before_external_group_by", 1, 20_000_000, 100_000_000_000);
 
+/** Rows of both sides, with some keys that only one of them has. */
+const sides = (kind: string, key: (row: string) => string): string =>
+	`SELECT l.k, x, r.k, y, s FROM (SELECT ${key("number * 7 % 100003")} AS k, number AS x FROM numbers(200000)) AS l ${kind} JOIN ` +
+	`(SELECT ${key("number * 11 % 90001 + 20000")} AS k, number AS y, repeat('s', number % 20) AS s FROM numbers(150000)) AS r ON l.k = r.k`;
+const plain = (row: string): string => row;
+const text = (row: string): string => `to_string(${row})`;
+const nullable = (row: string): string => `if(number % 50 = 0, null, ${row})`;
+const grace: readonly SettingsOf[] = [
+	{ join_algorithm: "grace_hash", max_bytes_in_join: 4_000_000 },
+	{ join_algorithm: "grace_hash", max_rows_in_join: 10_000, max_block_size: 5000 },
+	{ join_algorithm: "grace_hash", grace_hash_join_initial_buckets: 8 },
+];
+/** Where a chunk ends behind the last match of a row, Proton can give the row once more without one, so one of them has no limit for chunks. */
+const partial: readonly SettingsOf[] = [
+	{ join_algorithm: "partial_merge", max_bytes_in_join: 500_000, max_block_size: 5000, join_on_disk_max_files_to_merge: 4 },
+	{
+		join_algorithm: "partial_merge",
+		max_rows_in_join: 40_000,
+		partial_merge_join_rows_in_right_blocks: 10_000,
+		max_joined_block_size_rows: 0,
+	},
+	{ join_algorithm: "auto", max_bytes_in_join: 6_000_000, max_block_size: 20_000 },
+	{ join_algorithm: "auto", default_max_bytes_in_join: 2_500_000, max_block_size: 20_000 },
+];
+
+const joins: readonly Case[] = [
+	...["INNER", "LEFT", "RIGHT", "FULL", "ANY INNER", "ANY LEFT", "ANY RIGHT", "SEMI LEFT", "SEMI RIGHT", "ANTI LEFT", "ANTI RIGHT"].map(
+		(kind): Case => ({ name: `join: ${kind.toLowerCase()} in buckets`, sql: sides(kind, plain), settings: grace }),
+	),
+	...["INNER", "LEFT", "RIGHT", "FULL", "ANY INNER", "ANY LEFT", "SEMI LEFT"].map(
+		(kind): Case => ({ name: `join: ${kind.toLowerCase()} merged`, sql: sides(kind, plain), settings: partial }),
+	),
+	{ name: "join: texts", sql: sides("FULL", text), settings: [...grace, ...partial] },
+	{ name: "join: null", sql: sides("FULL", nullable), settings: [...grace, ...partial] },
+	{
+		name: "join: more than one key",
+		sql: "SELECT * FROM (SELECT number % 7000 AS a, to_string(number % 3) AS b, number AS x FROM numbers(30000)) AS l FULL JOIN (SELECT number % 8000 AS a, to_string(number % 4) AS b, number AS y FROM numbers(40000)) AS r USING (a, b)",
+		settings: [...grace, ...partial].map((s) => ({ ...s, join_use_nulls: 1 })),
+	},
+	{
+		name: "join: conditions",
+		sql: "SELECT * FROM (SELECT number % 7000 AS a, number AS x FROM numbers(30000)) AS l LEFT JOIN (SELECT number % 8000 AS a, number AS y FROM numbers(40000)) AS r ON l.a = r.a AND l.x % 3 = 1 AND r.y % 2 = 0",
+		settings: [...grace, ...partial],
+	},
+	{
+		name: "join: too many buckets",
+		sql: sides("INNER", plain),
+		settings: [{ join_algorithm: "grace_hash", max_rows_in_join: 10_000, grace_hash_join_max_buckets: 4 }],
+	},
+];
+
 const cases: readonly Case[] = [
+	...joins,
 	{ name: "sort: numbers", sql: "SELECT number * 7919 % 1000003 AS n, number FROM numbers(1000000) ORDER BY n", settings: sort },
 	{ name: "sort: down, two keys", sql: "SELECT number % 1000 AS a, number AS b FROM numbers(700000) ORDER BY a DESC, b", settings: sort },
 	{ name: "sort: equal keys", sql: "SELECT number % 10 AS a, number FROM numbers(700000) ORDER BY a", settings: sort },
@@ -244,7 +297,15 @@ async function ask(server: string, sql: string, settings: SettingsOf = {}): Prom
 	return response.text();
 }
 
-const events = ["ExternalSortWritePart", "ExternalSortMerge", "ExternalAggregationWritePart", "ExternalAggregationMerge"] as const;
+const events = [
+	"ExternalSortWritePart",
+	"ExternalSortMerge",
+	"ExternalAggregationWritePart",
+	"ExternalAggregationMerge",
+	"ExternalJoinWritePart",
+	"ExternalJoinMerge",
+	"ExternalProcessingFilesTotal",
+] as const;
 
 async function counts(server: string): Promise<number[]> {
 	const text = await ask(server, `SELECT event, value FROM system.events WHERE event LIKE 'External%'`);
@@ -283,6 +344,7 @@ for (const { name, sql, settings, inMemory } of cases) {
 					`${sameRows ? "another order or other blocks" : "other rows"}, ${a.length} and ${b.length} lines, first at ${line}: ${a[line]} | ${b[line]}`,
 				);
 		}
+		if (name.startsWith("join") && String(ours.parts) !== String(real.parts)) problems.push("other files");
 		if (i === 0 && !inMemory && !wrote) problems.push("nothing on disk");
 		if (inMemory && wrote) problems.push("on disk");
 		if (problems.length > 0) bad++;
