@@ -218,7 +218,7 @@ export async function executeQuery(sql: string, context: QueryContext): Promise<
 }
 
 registerStatement("union", async (query, context) => {
-	const interpreter = await interpretQuery(query, context);
+	const interpreter = await interpretQuery(query, context, context.stage && { stage: context.stage });
 	if (interpreter.ignoresQuota) context.quota = undefined;
 	context.quota?.start("union");
 	const { streaming } = interpreter.facts;

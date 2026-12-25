@@ -1,0 +1,179 @@
+import { Block, type Header } from "../common/block.ts";
+import { toDbError } from "../common/errors.ts";
+import type { Settings } from "../common/settings.ts";
+import { randomUuid } from "../common/uuid.ts";
+import { VERSION } from "../common/version.ts";
+import {
+	type RemoteDatabase,
+	type RemoteDatabases,
+	type RemoteInsert,
+	type RemoteQueryOptions,
+	requireRemote,
+} from "../dictionaries/sources/remote.ts";
+import type { FunctionContext } from "../functions/function.ts";
+import { castColumn } from "../interpreter/cast.ts";
+import { stages } from "../interpreter/query.ts";
+import { matchColumns } from "../storage/remote/match-columns.ts";
+import { types } from "../types/index.ts";
+import { NetError, RemoteFailure } from "./errors.ts";
+import { type Packet, TcpLink } from "./link.ts";
+
+/** What casts need to know of a query. */
+function contextOf(settings: Settings): FunctionContext {
+	return {
+		settings,
+		queryStart: BigInt(Date.now()) * 1_000_000n,
+		timeZone: settings.string("session_timezone") || "UTC",
+		currentDatabase: "default",
+		currentUser: "",
+		queryId: "",
+		storage: new Map(),
+	};
+}
+
+function convert(block: Block, header: Header | undefined, context: FunctionContext): Block {
+	if (!header) return block;
+	const positions = matchColumns(block.columns, header);
+	return new Block(
+		header.map(({ name, type }, i) => {
+			const given = block.columns[positions[i]!]!;
+			return { name, type, column: castColumn(given.column, given.type, type, context).full() };
+		}),
+		block.rows,
+	);
+}
+
+/** Opens a connection to one of the copies of a database. Each gets as many tries as `connections_with_failover_max_tries` says. */
+async function open(database: RemoteDatabase): Promise<TcpLink> {
+	const { settings, addresses, quotaKey, isSecure } = database;
+	const tries = Math.max(1, settings.number("connections_with_failover_max_tries"));
+	const failures: string[] = [];
+	const sorted = [...addresses].sort((a, b) => a.priority - b.priority);
+	for (let i = 0; i < tries; i++) {
+		for (const address of sorted) {
+			const { user, password } = address;
+			const link = new TcpLink({
+				addresses: [address],
+				user,
+				password,
+				database: database.database,
+				quotaKey,
+				isSecure,
+				isCompressed: undefined,
+				connectTimeout: Math.max(1, settings.number("connect_timeout_with_failover_ms")),
+			});
+			try {
+				await link.open();
+				return link;
+			} catch (thrown) {
+				link.close();
+				const error = toDbError(thrown);
+				if (!(error instanceof NetError)) throw error;
+				failures.push(`${error.display()} (version ${VERSION})\n`);
+			}
+		}
+	}
+	throw new NetError(
+		"ALL_CONNECTION_TRIES_FAILED",
+		`All connection tries failed. usable_count=0 min_entries=1 Log: \n\n${failures.join("")}\n`,
+	);
+}
+
+const number = (name: string, value: number): Block => new Block([{ name, type: types.uint32, column: types.uint32.columnOf([value]) }], 1);
+
+async function start(link: TcpLink, { settings }: RemoteDatabase, text: string, options: RemoteQueryOptions = {}): Promise<void> {
+	const { stage, shard, initial } = options;
+	await link.sendQuery({
+		text,
+		id: randomUuid(),
+		settings,
+		parameters: new Map(),
+		...(initial && { initial }),
+		...(stage && { stage: stages.indexOf(stage) }),
+	});
+	if (shard) {
+		await link.sendScalar("_shard_num", number("_shard_num", shard.number));
+		await link.sendScalar("_shard_count", number("_shard_count", shard.count));
+	}
+	await link.sendBlock(undefined);
+}
+
+/** The next packet that is not an error. */
+async function next(link: TcpLink): Promise<Packet> {
+	const packet = await link.receive();
+	if (packet.kind === "exception") throw new RemoteFailure(packet.error);
+	return packet;
+}
+
+async function* ask(
+	database: RemoteDatabase,
+	query: string,
+	header?: Header,
+	options: RemoteQueryOptions = {},
+): AsyncGenerator<Block, void> {
+	const context = contextOf(database.settings);
+	const link = await open(database);
+	options.signal?.addEventListener("abort", () => link.close());
+	try {
+		if (options.signal?.aborted) return;
+		await start(link, database, query, options);
+		for (let packet = await next(link); packet.kind !== "end"; packet = await next(link)) {
+			if (packet.kind !== "data" && packet.kind !== "totals" && packet.kind !== "extremes") continue;
+			if (packet.block.rows === 0) continue;
+			const block = convert(packet.block, header, context);
+			if (packet.kind === "data") yield block;
+			else if (packet.kind === "totals") options.onTotals?.(block);
+			else options.onExtremes?.(block);
+		}
+	} finally {
+		link.close();
+	}
+}
+
+async function insert(database: RemoteDatabase, query: string): Promise<RemoteInsert> {
+	const link = await open(database);
+	const context = contextOf(database.settings);
+	try {
+		await start(link, database, query);
+		let packet = await next(link);
+		while (packet.kind !== "data") packet = await next(link);
+		const header = packet.block.columns.map(({ name, type }) => ({ name, type }));
+		return {
+			header,
+			async write(block) {
+				if (link.hasAnswer) await next(link);
+				if (block.rows > 0) await link.sendBlock(convert(block, header, context));
+			},
+			async finish() {
+				try {
+					await link.sendBlock(undefined);
+					while ((await next(link)).kind !== "end");
+				} finally {
+					link.close();
+				}
+			},
+			abort: () => link.close(),
+		};
+	} catch (error) {
+		link.close();
+		throw error;
+	}
+}
+
+/** Asks servers of Timeplus and ClickHouse with their native protocol. Other databases are left to `others`. */
+export class NativeRemotes implements RemoteDatabases {
+	readonly #others: RemoteDatabases | undefined;
+
+	constructor(others?: RemoteDatabases) {
+		this.#others = others;
+	}
+
+	query(database: RemoteDatabase, query: string, header?: Header, options?: RemoteQueryOptions): AsyncIterable<Block> {
+		if (database.kind === "timeplus" || database.kind === "clickhouse") return ask(database, query, header, options);
+		return requireRemote(this.#others, database).query(database, query, header, options);
+	}
+
+	insert(database: RemoteDatabase, query: string): Promise<RemoteInsert> {
+		return insert(database, query);
+	}
+}
