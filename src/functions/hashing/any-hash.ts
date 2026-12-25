@@ -314,6 +314,7 @@ function define(hash: AnyHash): FunctionDefinition {
 		name,
 		...(anyCase === false && { anyCase }),
 		dynamicResult: type,
+		foldable: "with arguments",
 		returnType: () => type,
 		execute(args, _resultType, rows) {
 			const words = new Int32Array(rows * width);

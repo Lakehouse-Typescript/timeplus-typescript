@@ -50,10 +50,14 @@ export interface FunctionContext {
 	pause?(milliseconds: number): void;
 	/** Throws unless the user has a right such as `demangle`. Absent if everybody may do everything. */
 	checkRight?(name: string): void;
+	/** Lets the query wait for something that never fails, once the running block is done. */
+	settle?(work: Promise<unknown>): void;
 	/** Has something closed when the query ends or is cancelled. */
 	onEnd?(close: (reason?: unknown) => void): void;
 	/** Things of the server that some functions reach for, such as dictionaries. Absent in the plain engine. */
 	readonly services?: FunctionServices;
+	/** The query reads from other servers, which compute parts of it. */
+	readonly isDistributed?: boolean;
 }
 
 /** Numbers and columns that a stateful function keeps under names of its own. */
@@ -127,8 +131,10 @@ export interface FunctionDefinition {
 	readonly deterministicInQuery?: boolean;
 	/** `true` if the result depends on the rows before, as with `running_difference`. */
 	readonly stateful?: boolean;
-	/** `false` if a call with constants must not be computed ahead of the query, as with `sleep`. */
-	readonly foldable?: boolean;
+	/** `false` if a call with constants must not be computed ahead of the query, as with `sleep`; `"with arguments"` if only one without any. */
+	readonly foldable?: boolean | "with arguments";
+	/** `true` if each server gives its own answer, so that a query for other servers must leave the call to them. */
+	readonly ofServer?: boolean;
 	/** `true` if different arguments always give different results. */
 	readonly injective?: boolean;
 	/**
@@ -273,7 +279,8 @@ function dynamicPosition(definition: FunctionDefinition, args: readonly { readon
 
 /** Whether a call with constant arguments is a constant. Calls that run for each type in a dynamic value are not. */
 export function isFoldable(definition: FunctionDefinition, args: readonly { readonly type: DataType }[]): boolean {
-	return definition.foldable !== false && dynamicPosition(definition, args) < 0;
+	const { foldable = true } = definition;
+	return (foldable === "with arguments" ? args.length > 0 : foldable) && dynamicPosition(definition, args) < 0;
 }
 
 /** The type of the result of a call, with nulls and dictionaries handled. */

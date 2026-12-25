@@ -47,9 +47,9 @@ const zeroEnded = {
 	read(input: ByteReader): Single {
 		const size = input.u32();
 		if (size === 0) return nothing();
-		const value = input.text(size - 1);
-		input.position++;
-		return { has: true, value };
+		const value = input.text(size);
+		// Some versions of ClickHouse write strings without the zero.
+		return { has: true, value: value.endsWith("\0") ? value.slice(0, -1) : value };
 	},
 };
 
@@ -171,6 +171,7 @@ class SingleValueGroups implements MaskedStates<Single> {
 		this.#store.take(groups, args[0]!, start, end);
 	}
 
+	/** As in Proton, rows to take out count like the others here. */
 	addToOne(group: number, args: readonly Column[], start: number, end: number): void {
 		this.#store.takeOne(group, args[0]!, start, end);
 	}

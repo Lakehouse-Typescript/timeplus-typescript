@@ -126,6 +126,14 @@ function precisionOf(name: string, arg: ArgumentInfo | undefined): number {
 	throw new DbError("ARGUMENT_OUT_OF_BOUND", `Argument 'precision' for function ${name} must be in range [0, 9]`);
 }
 
+/** So many seconds are fine as nanoseconds in 64 bits. */
+const safeSeconds = 9_000_000_000;
+
+const fits = (time: number, fraction: number, perSecond: number): boolean => {
+	const ticks = BigInt(time) * BigInt(perSecond) + BigInt(fraction);
+	return BigInt.asIntN(64, ticks) === ticks;
+};
+
 const makeDateTime64: FunctionDefinition = {
 	name: "make_datetime64",
 	returnType(args) {
@@ -152,7 +160,8 @@ const makeDateTime64: FunctionDefinition = {
 				}
 			}
 			if (time < 0) fraction = -fraction;
-			if (Math.abs(time) * perSecond > 2 ** 63) throw new DbError("DECIMAL_OVERFLOW", "Decimal math overflow");
+			// Close to the end, floats are too coarse to tell.
+			if (Math.abs(time) >= safeSeconds && !fits(time, fraction, perSecond)) throw new DbError("DECIMAL_OVERFLOW", "Decimal math overflow");
 			putTicks(result.words, row, time, fraction, perSecond);
 		}
 		return result;

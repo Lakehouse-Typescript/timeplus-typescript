@@ -6,7 +6,7 @@ import { digest, md5 } from "../../common/hash/digest.ts";
 import type { Settings } from "../../common/settings.ts";
 import type { QueryContext } from "../../interpreter/context.ts";
 import type { PreparedSets } from "../../interpreter/set.ts";
-import type { AlterCommand, SelectQuery } from "../../parser/index.ts";
+import type { AlterCommand, Partition, SelectQuery } from "../../parser/index.ts";
 import type { PlanStep } from "../../processors/plan.ts";
 import { ReadFromPreparedSourceStep } from "../../processors/steps/index.ts";
 import { types } from "../../types/index.ts";
@@ -17,6 +17,7 @@ import type { MergeTreeTable } from "../mergetree/table.ts";
 import { ROW_EXISTS } from "../mergetree/virtuals.ts";
 import {
 	alterTypeOf,
+	type CheckResult,
 	type MutationCommand,
 	type OptimizeRequest,
 	type PartitionCommand,
@@ -350,6 +351,10 @@ export class StreamTable extends Table {
 	override drop(): void {
 		for (const shard of this.shards) shard.drop();
 		this.#context.engine.files.remove(this.#path);
+	}
+
+	override check(partition: Partition | undefined, context: QueryContext): CheckResult[] {
+		return this.#storages.flatMap((storage) => storage.check(partition, context));
 	}
 
 	override rename(id: TableId): void {
