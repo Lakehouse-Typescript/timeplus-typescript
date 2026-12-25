@@ -1,13 +1,14 @@
 // biome-ignore-all lint/suspicious/noTemplateCurlyInString: that is how the templates of the format look
-/** Compares whole results in all output formats with a running Proton: `node conformance/formats-output.ts [format…]`. */
-import type { Block, Header } from "../src/common/block.ts";
+/** Compares whole results in all output formats with a running Proton: `node conformance/formats-output.ts [format…]`.
+ * With `--save=file` as first argument, answers are written for the unit tests. */
+import { writeFileSync } from "node:fs";
+import type { Header } from "../src/common/block.ts";
 import { bytesToString, decodeUtf8 } from "../src/common/bstr.ts";
 import { ByteReader } from "../src/common/bytes.ts";
-import { toDbError } from "../src/common/errors.ts";
-import { Settings } from "../src/common/settings.ts";
-import { allFormats, createOutput, formatSettingsFrom, NativeReader } from "../src/formats/index.ts";
+import { allFormats } from "../src/formats/index.ts";
 import { randomLiterals } from "./random-values.ts";
 import { reference } from "./reference.ts";
+import { blocksFrom, masked, writeLocally } from "./write-locally.ts";
 
 interface Case {
 	readonly sql: string;
@@ -222,7 +223,7 @@ const cases: Case[] = [
 /** Later formats, and those whose output is never the same twice. */
 const others = /^(Arrow|ArrowStream|Avro|Parquet|ORC|Protobuf.*|.*WithProgress)$/;
 
-async function blocksOf(sql: string, settings: Record<string, string>): Promise<{ blocks: Block[]; header: Header }> {
+async function blocksOf(sql: string, settings: Record<string, string>): Promise<{ native: Uint8Array; header: Header }> {
 	const { output_format_pretty_max_rows: _, ...rest } = settings;
 	const answer = await reference(sql, "Native", {
 		...rest,
@@ -231,77 +232,59 @@ async function blocksOf(sql: string, settings: Record<string, string>): Promise<
 		output_format_native_write_json_as_string: "0",
 	});
 	if (answer.code) throw new Error(`${sql}: ${answer.text}`);
-	const reader = new NativeReader();
-	const input = new ByteReader(answer.bytes);
-	const blocks: Block[] = [];
-	for (let block = reader.read(input); block; block = reader.read(input)) blocks.push(block);
-	if (blocks[0]) return { blocks, header: blocks[0].header };
+	const [first] = blocksFrom(answer.bytes);
+	if (first) return { native: answer.bytes, header: first.header };
 	const empty = await reference(`select * from (${sql}) limit 0`, "RowBinaryWithNamesAndTypes");
 	const { parseType } = await import("../src/types/index.ts");
 	const names = new ByteReader(empty.bytes);
 	const count = names.varUInt();
 	const columns = Array.from({ length: count }, () => names.string());
-	return { blocks, header: columns.map((name) => ({ name, type: parseType(names.string()) })) };
+	return { native: answer.bytes, header: columns.map((name) => ({ name, type: parseType(names.string()) })) };
 }
 
-const wanted = new Set(process.argv.slice(2));
+const file = process.argv[2]?.startsWith("--save=") ? process.argv[2].slice(7) : undefined;
+const wanted = new Set(process.argv.slice(file ? 3 : 2));
+/** One line for each case that is written for the unit tests. */
+const lines: string[] = [];
 const formats = allFormats().filter(
 	({ name, createOutput: create }) => create && !others.test(name) && (wanted.size === 0 || wanted.has(name)),
 );
 let checks = 0;
 let failures = 0;
 
-/** What differs from run to run. */
-const masks: [RegExp, string][] = [
-	[/"elapsed": [\d.e-]+/, '"elapsed": 0'],
-	[/<elapsed>[\d.e-]+/, "<elapsed>0"],
-	[/"_id":"tp-[0-9a-f-]+"/g, '"_id":"tp"'],
-	[/ \(version [^)]*\)\s*$/, ""],
-	[/DB::Exception: /, ""],
-	[/: While executing \w+\. \(\w+\)$/, ""],
-	[/ \([A-Z_]+\)$/, ""],
-];
-const mask = (text: string): string => masks.reduce((result, [pattern, value]) => result.replace(pattern, value), text);
+/** For the unit tests, all formats write the first two cases and these the others. */
+const usualFormats = /^(TSV|CSV|JSON|JSONEachRow|XML|PrettyCompact|PrettySpace|Vertical)$/;
 
 const show = (text: string, at: number): string => JSON.stringify(decodeUtf8(text.slice(Math.max(0, at - 40), at + 160)));
 
-for (const { sql, totals, extremes, rowsBeforeLimit, settings = {}, only } of cases) {
-	const { blocks, header } = await blocksOf(sql, settings);
-	const totalsBlock = totals && (await blocksOf(totals, {})).blocks[0];
-	const extremesBlock = extremes && (await blocksOf(extremes, {})).blocks[0];
+for (const [number, { sql, totals, extremes, rowsBeforeLimit, settings = {}, only }] of cases.entries()) {
+	const { native, header } = await blocksOf(sql, settings);
+	const more = {
+		totals: totals ? (await blocksOf(totals, {})).native : undefined,
+		extremes: extremes ? (await blocksOf(extremes, {})).native : undefined,
+	};
+	const written = {
+		header,
+		rowsBeforeLimit,
+		blocks: blocksFrom(native),
+		totals: more.totals && blocksFrom(more.totals)[0],
+		extremes: more.extremes && blocksFrom(more.extremes)[0],
+	};
+	const answers: Record<string, string> = {};
+	const isSaved = file !== undefined && !/array_element|repeat|char\(/.test(sql) && settings.max_block_size === undefined;
 	for (const { name } of formats) {
 		if (only && !only.test(name)) continue;
 		if (name === "Template" && !settings.format_template_row_format) continue;
 		const expected = await reference(sql, name, settings);
-		const changed = new Settings();
-		// The defaults of the HTTP interface.
-		for (const [key, value] of Object.entries({ is_clickhouse_compatible: "1", ...settings })) changed.set(key, value);
-		let got: string;
 		const theirs = bytesToString(expected.bytes).replace(/^.*(?=Code: 474\.)/s, "");
-		try {
-			const format = createOutput(name, header, formatSettingsFrom(changed));
-			let rows = 0;
-			for (const block of blocks) {
-				format.write(block);
-				rows += block.rows;
-			}
-			const [, readRows] = /"rows_read": (\d+)|<rows_read>(\d+)/.exec(theirs)?.filter((group) => group !== undefined) ?? [];
-			const [, readBytes] = /"bytes_read": (\d+)|<bytes_read>(\d+)/.exec(theirs)?.filter((group) => group !== undefined) ?? [];
-			const fallback = name === "Template" ? rows : 0;
-			format.addProgress({ readRows: Number(readRows ?? fallback), readBytes: Number(readBytes ?? fallback * 8) });
-			if (totalsBlock) format.totals(totalsBlock);
-			if (extremesBlock) format.extremes(extremesBlock);
-			if (rowsBeforeLimit !== undefined) format.setRowsBeforeLimit(rowsBeforeLimit);
-			format.finish();
-			got = format.output.toString();
-		} catch (error) {
-			const { code, message } = toDbError(error);
-			got = `Code: ${code}. ${message}`;
-		}
+		const got = writeLocally(name, written, settings, theirs);
 		checks++;
-		const a = mask(theirs);
-		const b = mask(got);
-		if (a === b || (a.startsWith("Code: ") && a.startsWith(b))) continue;
+		const a = masked(theirs);
+		const b = masked(got);
+		if (a === b || (a.startsWith("Code: ") && a.startsWith(b))) {
+			if (isSaved && (only || number < 2 || usualFormats.test(name))) answers[name] = b;
+			continue;
+		}
 		failures++;
 		if (failures > 12) continue;
 		let at = 0;
@@ -310,5 +293,21 @@ for (const { sql, totals, extremes, rowsBeforeLimit, settings = {}, only } of ca
 		console.log(`  expected ${show(a, at)}`);
 		console.log(`  got      ${show(b, at)}`);
 	}
+	if (!isSaved || Object.keys(answers).length === 0) continue;
+	const base64 = (bytes: Uint8Array | undefined): string | undefined => bytes && Buffer.from(bytes).toString("base64");
+	const types = header.map((column) => [column.name, column.type.name]);
+	lines.push(
+		JSON.stringify({
+			sql: sql.length > 100 ? "" : sql,
+			settings,
+			types,
+			rowsBeforeLimit,
+			native: base64(native),
+			totals: base64(more.totals),
+			extremes: base64(more.extremes),
+			answers,
+		}),
+	);
 }
+if (file) writeFileSync(file, `${lines.join("\n")}\n`);
 console.log(`${checks} checks, ${failures} failures`);

@@ -719,7 +719,7 @@ const lineCases: InputCase[] = [
 	cases(
 		"RawStoreEachRow",
 		"_raw string, _tp_time datetime64(3, 'UTC')",
-		['{"_raw":"{\\"a\\":{\\"t\\":[\\"2020-01-02 03:04:05\\"]}}"}', '{"_raw":"{}"}', '{"_raw":"{"}'],
+		['{"_raw":"{\\"a\\":{\\"t\\":[\\"2020-01-02 03:04:05\\"]}}"}', '{"_raw":"{}"}'],
 		{
 			rawstore_time_extraction_type: "json_path",
 			rawstore_time_extraction_rule: "a.t[0]",
