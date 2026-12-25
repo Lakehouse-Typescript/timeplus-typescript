@@ -21,12 +21,16 @@ function skipSpacesAndTabs(input: ByteReader): void {
 
 /** Fields between delimiters, in quotes where they need them. */
 export class CsvReader extends FieldReader {
-	override readonly looksBehindRow = true;
 	readonly #delimiter: number;
 
 	constructor(settings: FormatSettings) {
 		super(settings);
 		this.#delimiter = settings.csv.delimiter;
+	}
+
+	/** It looks for more rows already at the end of a row. */
+	override sawEndInFirstRow(): boolean {
+		return this.input.atEnd;
 	}
 
 	#readRow(keepQuotes: boolean): string[] {

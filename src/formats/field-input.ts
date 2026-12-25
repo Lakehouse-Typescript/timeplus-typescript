@@ -1,9 +1,10 @@
 import type { Header } from "../common/block.ts";
 import { ByteReader } from "../common/bytes.ts";
 import { DbError, markTextError } from "../common/errors.ts";
+import { VERSION } from "../common/version.ts";
 import type { FormatSettings } from "../serialization/index.ts";
 import { matchText, nextBytes, skipByteOrderMark } from "../serialization/read-text.ts";
-import { type DataType, isTuple, parseType } from "../types/index.ts";
+import { type DataType, isLowCardinality, isNullable, isTuple, isVariant, parseType } from "../types/index.ts";
 import { type CellReader, type InputParams, RowInput } from "./input-format.ts";
 import { verboseText } from "./template-string.ts";
 import { holdsOnlyUtf8 } from "./utf8.ts";
@@ -37,10 +38,10 @@ export abstract class FieldReader {
 	/** Gives false if the field has no value, and appends the default value then. */
 	abstract readField(cell: CellReader, isLast: boolean): boolean;
 	abstract skipField(position: number, isLast: boolean): void;
-	/** True if there are no more rows; takes what stands behind them. */
 	/** The search for the end of the data went through all that is left. */
 	hasSeenEnd = false;
 
+	/** True if there are no more rows; takes what stands behind them. */
 	atEnd(): boolean {
 		return this.input.atEnd;
 	}
@@ -67,8 +68,10 @@ export abstract class FieldReader {
 	beforeExplaining(): void {}
 	/** Called before a field is read again; throws if it is clear already what is wrong. */
 	beforeField(_cell: CellReader): void {}
-	/** True if it looks for more rows already at the end of a row. Then the first row cannot be read again if it was the only one. */
-	readonly looksBehindRow: boolean = false;
+	/** True if the first row, where names were looked for, went up to the end of the data. Then it cannot be read again. */
+	sawEndInFirstRow(): boolean {
+		return false;
+	}
 	/** True if a value cannot end before this byte. */
 	isGarbage(_byte: number): boolean {
 		return false;
@@ -130,12 +133,14 @@ export function isTypeName(text: string): boolean {
 	}
 }
 
-const simpleKinds = /^(u?int(8|16|32|64)|float(32|64)|bool|date|date32|datetime|datetime64)$/;
+const simpleKinds = /^(u?int(8|16|32|64)|float(32|64)|bool|date|datetime|datetime64)$/;
 const kindsWithLimit =
 	/^(u?int\d+|float\d+|bool|date|date32|datetime|datetime64|decimal\d*|enum\d+|fixed_string|ipv[46]|nothing|uuid|interval)$/;
 
 function hasLimitedSize(type: DataType): boolean {
-	return isTuple(type) ? type.elements.every(hasLimitedSize) : kindsWithLimit.test(type.id);
+	if (isNullable(type) || isLowCardinality(type)) return hasLimitedSize(type.nested);
+	if (isTuple(type)) return type.elements.every(hasLimitedSize);
+	return isVariant(type) ? type.variants.every(hasLimitedSize) : kindsWithLimit.test(type.id);
 }
 
 /** Inputs that can say what is wrong with a row by going through the last rows again. */
@@ -264,7 +269,7 @@ export abstract class ExplainingRowInput extends RowInput {
 		const hint = typeName === "datetime" ? dateTime : typeName === "date" ? date : "";
 		out.push(`parsed text: ${textFrom(start, end)}`);
 		if (problem) {
-			out.push(hint || "ERROR\n", problem instanceof DbError ? problem.display() : String(problem), "\n");
+			out.push(hint || "ERROR\n", problem instanceof DbError ? `${problem.display()} (version ${VERSION})` : String(problem), "\n");
 			return false;
 		}
 		out.push("\n");
@@ -356,7 +361,7 @@ export class FieldInput extends ExplainingRowInput {
 		const first = reader.readPossibleHeader();
 		const names = this.header.map(({ name }) => name);
 		if (!isPartOf(first, names) && !isPartOf(names, first)) {
-			this.#hadOneRow = reader.looksBehindRow && input.atEnd;
+			this.#hadOneRow = reader.sawEndInFirstRow();
 			input.position = start;
 			return [[], []];
 		}

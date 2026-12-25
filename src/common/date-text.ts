@@ -274,10 +274,16 @@ function toDate32(): number {
 	return isDateInCalendar() ? indexOfDate(year, month, day) - epochIndex : -epochIndex;
 }
 
+/** Throws the error. Short texts are read up to where they stop being a date, which can be seen in messages. */
+function failDate(input: ByteReader, error: string): never {
+	if (input.remaining < 10) input.position += /^(\d{4}(\d{1,4}|\D(\d{1,2}\D?)?)?|\d{0,3})/.exec(input.text(input.remaining))![0].length;
+	throw new DbError("CANNOT_PARSE_DATE", error);
+}
+
 /** Reads a day number for `date`. */
 export function readDateText(input: ByteReader): number {
 	const error = readDateParts(input, undefined);
-	if (error !== undefined) throw new DbError("CANNOT_PARSE_DATE", error);
+	if (error !== undefined) failDate(input, error);
 	return toDate();
 }
 
@@ -289,7 +295,7 @@ export function tryReadDateText(input: ByteReader, delimiters?: string): number 
 /** Reads a day number for `date32`. */
 export function readDate32Text(input: ByteReader): number {
 	const error = readDateParts(input, undefined);
-	if (error !== undefined) throw new DbError("CANNOT_PARSE_DATE", error);
+	if (error !== undefined) failDate(input, error);
 	return toDate32();
 }
 

@@ -66,6 +66,11 @@ export class TsvReader extends FieldReader {
 		return this.readNames();
 	}
 
+	override sawEndInFirstRow(): boolean {
+		const { bytes, position, atEnd } = this.input;
+		return atEnd && bytes[position - 1] !== 10;
+	}
+
 	override readFields(): string[] {
 		return this.#readRow(this.#isRaw ? (input) => readUntilTab(input).toString() : (input) => readTsvField(input).toString());
 	}
