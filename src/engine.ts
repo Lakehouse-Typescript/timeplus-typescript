@@ -10,6 +10,7 @@ import "./formats/inputs.ts";
 import "./formats/outputs.ts";
 import "./interpreter/statements/index.ts";
 import "./storage/engines/memory.ts";
+import "./storage/engines/merge-tree.ts";
 import "./storage/engines/null.ts";
 import "./storage/engines/view.ts";
 import "./storage/table-functions/simple.ts";

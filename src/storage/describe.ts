@@ -189,10 +189,26 @@ export class TableDescriber {
 		};
 	}
 
+	/** What the constraint computes is looked at when it is needed: Proton only then says what is wrong with it. */
 	constraint(definition: ConstraintDeclaration): ConstraintDescription {
 		const { name, type, expression } = definition;
-		const { actions, names } = this.expressions([expression]);
-		return { definition, name, mode: type, expression, actions, column: names[0]! };
+		let computed: { actions: ActionsDag; names: readonly string[] } | undefined;
+		const compute = () => {
+			computed ??= this.expressions([expression]);
+			return computed;
+		};
+		return {
+			definition,
+			name,
+			mode: type,
+			expression,
+			get actions() {
+				return compute().actions;
+			},
+			get column() {
+				return compute().names[0]!;
+			},
+		};
 	}
 
 	/** `TTL` of a column. */

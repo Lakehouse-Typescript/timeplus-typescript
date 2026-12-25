@@ -156,7 +156,7 @@ export class ReadFromMergeTree extends FilterableSource {
 		const groups: SelectedPart[][] = [];
 		for (const part of parts) {
 			const last = groups.at(-1);
-			if (last?.[0]!.part.name.partition === part.part.name.partition) last.push(part);
+			if (last && last[0]!.part.name.partition === part.part.name.partition) last.push(part);
 			else groups.push([part]);
 		}
 		// A part that was merged before has nothing to merge any more.

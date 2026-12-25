@@ -1,0 +1,71 @@
+/**
+ * Runs scripts of statements here and on a server, statement by statement, and shows where the answers differ:
+ * `node conformance/scripts.ts [--all] [--disk=folder] file.sql …`. Statements end with a semicolon at the end of a line. A comment `-- any order`
+ * before one sorts the lines of its answer, and `-- only here` or `-- only there` skips the other side.
+ */
+import { readFileSync } from "node:fs";
+import { bytesToString, encodeUtf8 } from "../src/common/bstr.ts";
+import { LocalEngine } from "../src/engine.ts";
+import { Session } from "../src/interpreter/context.ts";
+import { DiskFiles } from "../src/storage/disk-files.ts";
+import { reference } from "./reference.ts";
+import { runScript } from "./sql-script.ts";
+
+const args = process.argv.slice(2);
+const showsAll = args.includes("--all");
+const disk = args.find((arg) => arg.startsWith("--disk="))?.slice(7);
+
+function indent(text: string): string {
+	const lines = text.trimEnd().split("\n");
+	const shown = lines.length > 40 ? [...lines.slice(0, 40), `… ${lines.length - 40} more`] : lines;
+	return shown.map((line) => `    ${line.slice(0, 300)}`).join("\n");
+}
+
+/** The lines that are not the same, with their numbers. */
+function difference(ours: string, theirs: string): string {
+	const [a, b] = [ours.split("\n"), theirs.split("\n")];
+	const wrong: string[] = [];
+	for (let i = 0; i < Math.max(a.length, b.length); i++) {
+		if (a[i] === b[i]) continue;
+		wrong.push(`${i + 1} here:  ${a[i] ?? "(nothing)"}`, `${i + 1} there: ${b[i] ?? "(nothing)"}`);
+	}
+	return wrong.slice(0, 16).join("\n");
+}
+
+for (const file of args.filter((arg) => !arg.startsWith("--"))) {
+	const engine = new LocalEngine(disk ? { files: new DiskFiles(disk) } : {});
+	await engine.start();
+	const session = new Session(engine, "default");
+	const id = `scripts-${process.pid}-${file}`;
+	let same = 0;
+	let different = 0;
+	for (const statement of readFileSync(file, "utf8").split(/;[ \t]*(?:\n|$)/)) {
+		const text = statement.trim();
+		if (!text) continue;
+		const parts: string[] = [];
+		let ours = "(not run)";
+		let code = 0;
+		if (!text.includes("-- only there")) {
+			const failure = await runScript(`${encodeUtf8(text)}\n;`, session, { write: (bytes) => parts.push(bytesToString(bytes)) });
+			code = failure?.code ?? 0;
+			ours = failure ? `Code ${code}. ${failure.message}` : parts.join("");
+		}
+		let theirs = ours;
+		let theirCode = code;
+		if (!text.includes("-- only here")) {
+			const answer = await reference(text, "TabSeparated", { session_id: id, session_timeout: "600" });
+			theirs = bytesToString(answer.bytes);
+			theirCode = answer.code;
+		}
+		if (text.includes("-- any order")) [ours, theirs] = [ours, theirs].map((all) => all.split("\n").sort().join("\n")) as [string, string];
+		const isSame = text.includes("-- only") || (code || theirCode ? code === theirCode : ours === theirs);
+		if (isSame) same++;
+		else different++;
+		if (isSame && !showsAll) continue;
+		console.log(`${isSame ? "same" : "DIFFERENT"}: ${text}`);
+		if (isSame || code || theirCode) console.log(`  here:\n${indent(ours)}${isSame ? "" : `\n  there:\n${indent(theirs)}`}`);
+		else console.log(indent(difference(ours, theirs)));
+	}
+	console.log(`${file}: ${same} the same, ${different} different`);
+	await engine.stop();
+}

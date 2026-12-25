@@ -19,6 +19,7 @@ import { type BulkSerialization, PartSparsity } from "./sparse.ts";
 import { hashedName, hasDynamicStreams, streamFileName } from "./streams.ts";
 import { PartTtl } from "./ttl-info.ts";
 import { storageFormat } from "./values.ts";
+import { ROW_EXISTS } from "./virtuals.ts";
 
 /** `temporary` parts are being written, `outdated` ones have been replaced but may still be read. */
 export type PartState = "temporary" | "precommitted" | "active" | "outdated" | "deleting" | "delete_on_destroy";
@@ -121,6 +122,11 @@ export class DataPart {
 
 	get bytes(): number {
 		return this.content.checksums.totalSize;
+	}
+
+	/** Some rows were marked as deleted and are still there. */
+	get hasDeletedRows(): boolean {
+		return this.#columns.has(ROW_EXISTS);
 	}
 
 	column(name: string): NameAndType | undefined {

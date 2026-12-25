@@ -121,7 +121,8 @@ export class MemoryFiles implements Files {
 	}
 
 	modified(path: string): number {
-		return this.#file(path).modified;
+		if (!this.isFolder(path)) return this.#file(path).modified;
+		return Math.max(0, ...this.list(path).map((name) => this.modified(`${path}/${name}`)));
 	}
 
 	read(path: string): Uint8Array {

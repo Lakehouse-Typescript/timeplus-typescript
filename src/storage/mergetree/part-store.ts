@@ -1,0 +1,439 @@
+import type { Header } from "../../common/block.ts";
+import { DbError } from "../../common/errors.ts";
+import { formatReadableSize } from "../../common/readable.ts";
+import { type Engine, QueryContext, Session } from "../../interpreter/context.ts";
+import type { Files } from "../files.ts";
+import { partCodec } from "./codecs.ts";
+import { DeduplicationLog } from "./dedup-log.ts";
+import type { MergingRules } from "./merging-rules.ts";
+import { type DataPart, loadPart } from "./part.ts";
+import { PartName, parseDetachedName } from "./part-name.ts";
+import { PartOutput } from "./part-output.ts";
+import { PartSet } from "./part-set.ts";
+import type { PartitionValues } from "./partition.ts";
+import type { PartSchema } from "./schema.ts";
+import { PartSparsity } from "./sparse.ts";
+
+export interface PartStoreOptions {
+	/** Folder of the table, without a slash at the end. */
+	readonly folder: string;
+	readonly schema: PartSchema;
+	readonly rules: MergingRules;
+	/** Parts are named after their first and last day in this column: the old syntax. */
+	readonly dateColumn?: string | undefined;
+	readonly engine: Engine;
+	/** `database.table`, for messages. */
+	readonly name: () => string;
+	/** The table was there before. */
+	readonly attach: boolean;
+	/** Load the table even if many parts are broken. */
+	readonly restore?: boolean | undefined;
+}
+
+const DETACHED = "detached";
+/** Parts with these reasons are removed after some time. */
+const removableReasons = new Set(["broken", "unexpected", "noquorum", "ignored", "broken-on-start", "deleting", "clone"]);
+
+/** A part found on disk, and those that it has replaced. */
+interface FoundPart {
+	readonly name: PartName;
+	readonly folder: string;
+	readonly covered: FoundPart[];
+}
+
+/** Sorts the parts of a table into trees with the ones that cover others at the top. */
+function arrangeParts(found: { name: PartName; folder: string }[]): FoundPart[] {
+	const top: FoundPart[] = [];
+	found.sort((a, b) => b.name.level - a.name.level || b.name.mutation - a.name.mutation);
+	for (const { name, folder } of found) {
+		let list = top;
+		for (;;) {
+			const over = list.find((other) => other.name.contains(name));
+			if (!over) break;
+			list = over.covered;
+		}
+		const crossing = list.find((other) => !other.name.isDisjoint(name));
+		if (crossing) throw new DbError("LOGICAL_ERROR", `Part ${folder} intersects part ${crossing.folder}. It is a bug!`);
+		list.push({ name, folder, covered: [] });
+	}
+	return top;
+}
+
+/** The parts of a table on disk: loads them, puts new ones in the place of old ones, and removes what nobody needs. */
+export class PartStore {
+	readonly files: Files;
+	readonly folder: string;
+	readonly engine: Engine;
+	readonly rules: MergingRules;
+	readonly dateColumn: string | undefined;
+	readonly parts = new PartSet();
+	readonly deduplication: DeduplicationLog;
+	/** Folders of parts that are being written. */
+	readonly temporary = new Set<string>();
+	schema: PartSchema;
+	readonly #name: () => string;
+	#lastBlock = 0;
+	/** Some part may have rows that were marked as deleted. */
+	#hasDeletedRows = false;
+
+	constructor(options: PartStoreOptions) {
+		const { folder, schema, rules, dateColumn, engine, name, attach, restore = false } = options;
+		this.files = engine.files;
+		this.folder = folder;
+		this.schema = schema;
+		this.rules = rules;
+		this.dateColumn = dateColumn;
+		this.engine = engine;
+		this.#name = name;
+		this.#prepareFolder(attach);
+		this.#load(restore);
+		if (!attach && this.parts.active.length > 0) {
+			throw new DbError(
+				"INCORRECT_DATA",
+				"Data directory for stream already containing data parts - probably it was unclean DROP stream or manual intervention. You must either clear directory by hand or use ATTACH STREAM instead of CREATE STREAM if you need to use that parts.",
+			);
+		}
+		const window = schema.settings.number("non_replicated_deduplication_window");
+		if (window !== 0 && dateColumn) {
+			throw new DbError("BAD_ARGUMENTS", "Deduplication for the current engine in old syntax is not supported");
+		}
+		this.deduplication = new DeduplicationLog(this.files, folder, window, dateColumn !== undefined);
+	}
+
+	get name(): string {
+		return this.#name();
+	}
+
+	log(level: Parameters<Engine["log"]>[0], message: string): void {
+		this.engine.log(level, this.name, message);
+	}
+
+	/** A context for work that no query asked for. */
+	backgroundContext(): QueryContext {
+		return new QueryContext(new Session(this.engine, "default", { interface: "background" }), { internal: true });
+	}
+
+	#prepareFolder(attach: boolean): void {
+		const { files, folder } = this;
+		files.makeFolder(`${folder}/${DETACHED}`);
+		const file = `${folder}/format_version.txt`;
+		const version = this.dateColumn ? 0 : 1;
+		if (!files.exists(file)) {
+			files.write(file, new TextEncoder().encode(String(version)));
+			return;
+		}
+		const found = new TextDecoder().decode(files.read(file)).trim();
+		if (attach && Number(found) === 0 && version === 1) {
+			throw new DbError("METADATA_MISMATCH", "MergeTree data format version on disk doesn't support custom partitioning");
+		}
+	}
+
+	get #withDays(): boolean {
+		return this.dateColumn !== undefined;
+	}
+
+	#load(restore: boolean): void {
+		const { files, folder, schema, parts } = this;
+		const { settings } = schema;
+		const found: { name: PartName; folder: string }[] = [];
+		for (const entry of files.list(folder)) {
+			if (entry.startsWith("tmp") || entry === "format_version.txt" || entry === DETACHED) continue;
+			const name = PartName.tryParse(entry, this.#withDays);
+			if (!name) continue;
+			found.push({ name, folder: entry });
+			this.#lastBlock = Math.max(this.#lastBlock, name.maxBlock, name.mutation);
+		}
+		const broken: string[] = [];
+		const outdated: FoundPart[] = [];
+		const load = (part: FoundPart): void => {
+			try {
+				this.parts.add(loadPart(files, `${folder}/${part.folder}`, part.name, schema));
+				outdated.push(...part.covered);
+			} catch (error) {
+				this.log("error", `Detaching broken part ${part.folder}: ${error}`);
+				broken.push(part.folder);
+				for (const one of part.covered) load(one);
+			}
+		};
+		for (const part of arrangeParts(found)) load(part);
+		this.#checkBroken(
+			broken,
+			restore,
+			settings.number("max_suspicious_broken_parts"),
+			settings.number("max_suspicious_broken_parts_bytes"),
+		);
+		for (const part of broken) this.detach(`${folder}/${part}`, "broken-on-start");
+		for (const part of outdated) this.#loadOutdated(part);
+		this.#hasDeletedRows = parts.active.some((part) => part.hasDeletedRows);
+	}
+
+	#loadOutdated({ name, folder, covered }: FoundPart): void {
+		for (const part of covered) this.#loadOutdated(part);
+		const path = `${this.folder}/${folder}`;
+		try {
+			this.parts.addOutdated(loadPart(this.files, path, name, this.schema));
+		} catch {
+			this.files.remove(path);
+		}
+	}
+
+	#checkBroken(broken: readonly string[], restore: boolean, mostParts: number, mostBytes: number): void {
+		if (restore) return;
+		const bytes = broken.reduce((sum, part) => sum + this.folderSize(`${this.folder}/${part}`), 0);
+		if (broken.length > mostParts) {
+			throw new DbError(
+				"TOO_MANY_UNEXPECTED_DATA_PARTS",
+				`Suspiciously many (${broken.length} parts, ${formatReadableSize(bytes)} in total) broken parts to remove while maximum allowed broken parts count is ${mostParts}. You can change the maximum value with merge tree setting 'max_suspicious_broken_parts' in <merge_tree> configuration section or in table settings in .sql file (don't forget to return setting back to default value)`,
+			);
+		}
+		if (bytes > mostBytes) {
+			throw new DbError(
+				"TOO_MANY_UNEXPECTED_DATA_PARTS",
+				`Suspiciously big size (${broken.length} parts, ${formatReadableSize(bytes)} in total) of all broken parts to remove while maximum allowed broken parts size is ${formatReadableSize(mostBytes)}. You can change the maximum value with merge tree setting 'max_suspicious_broken_parts_bytes' in <merge_tree> configuration section or in table settings in .sql file (don't forget to return setting back to default value)`,
+			);
+		}
+	}
+
+	folderSize(path: string): number {
+		const { files } = this;
+		return files.isFolder(path)
+			? files.list(path).reduce((sum, name) => sum + this.folderSize(`${path}/${name}`), 0)
+			: files.exists(path)
+				? files.size(path)
+				: 0;
+	}
+
+	/** Moves a folder to those that do not count. A number is added to the name if there is such a folder. */
+	detach(path: string, reason = ""): string {
+		const base = `${reason ? `${reason}_` : ""}${path.slice(path.lastIndexOf("/") + 1)}`;
+		const name = this.freeDetachedName(base);
+		this.files.rename(path, `${this.folder}/${DETACHED}/${name}`);
+		return name;
+	}
+
+	freeDetachedName(base: string): string {
+		let name = base;
+		for (let i = 1; i < 10 && this.files.exists(`${this.folder}/${DETACHED}/${name}`); i++) name = `${base}_try${i}`;
+		return name;
+	}
+
+	/** The next number for a block or a mutation. */
+	nextBlock(): number {
+		return ++this.#lastBlock;
+	}
+
+	get lastBlock(): number {
+		return this.#lastBlock;
+	}
+
+	/** Makes sure that numbers go on after this one. */
+	reserveBlocks(last: number): void {
+		this.#lastBlock = Math.max(this.#lastBlock, last);
+	}
+
+	get hasDeletedRows(): boolean {
+		return this.#hasDeletedRows;
+	}
+
+	/** Columns that a part has for the rows that a query cannot see. */
+	get physicalHeader(): Header {
+		return this.schema.metadata.columns.physical.map(({ name, type }) => ({ name, type }));
+	}
+
+	/** Gives a part that was written its final name, and puts it in the place of those that it covers. */
+	commit(part: DataPart): readonly DataPart[] {
+		const { files, folder, parts } = this;
+		const path = `${folder}/${part.name}`;
+		if (part.path !== path) {
+			if (files.exists(path)) {
+				throw new DbError("DUPLICATE_DATA_PART", `Part ${part.name} (state Outdated) already exists`);
+			}
+			files.rename(part.path, path);
+			this.temporary.delete(folderOf(part.path));
+			part.path = path;
+		}
+		this.#hasDeletedRows ||= part.hasDeletedRows;
+		return parts.add(part);
+	}
+
+	/** Removes a part that was written but not used. */
+	discard(part: DataPart): void {
+		this.temporary.delete(folderOf(part.path));
+		this.files.remove(part.path);
+	}
+
+	/** Removes files of parts that were replaced some time ago. */
+	clearOldParts(force = false): number {
+		const now = Date.now();
+		const lifetime = this.schema.settings.number("old_parts_lifetime") * 1000;
+		const waiting = this.parts.outdated;
+		const unused = waiting.filter((part) => {
+			if (part.readers > 0) return false;
+			// An empty part hides the old ones under it, which would come back if it went first.
+			if (part.rows === 0 && waiting.some((other) => other !== part && part.name.contains(other.name))) return false;
+			return force || (part.removed <= now && now - part.removed >= lifetime);
+		});
+		if (unused.length === 0) return 0;
+		for (const part of unused) {
+			part.state = "deleting";
+			this.removeFolder(part.path);
+		}
+		this.parts.forget(unused);
+		this.log("debug", `Removed ${unused.length} old parts`);
+		return unused.length;
+	}
+
+	/** Removes a folder in a way that never leaves half of a part behind. */
+	removeFolder(path: string): void {
+		const at = path.lastIndexOf("/");
+		const temporary = `${path.slice(0, at)}/delete_tmp_${path.slice(at + 1)}`;
+		this.files.remove(temporary);
+		this.files.rename(path, temporary);
+		this.files.remove(temporary);
+	}
+
+	/** Removes folders that were left behind when something failed. */
+	clearTemporary(lifetime: number, prefixes: readonly string[] = ["tmp_", "tmp-fetch_"]): number {
+		const { files, folder } = this;
+		const deadline = Date.now() - lifetime * 1000;
+		let removed = 0;
+		for (const entry of files.list(folder)) {
+			if (!prefixes.some((prefix) => entry.startsWith(prefix)) || this.temporary.has(entry)) continue;
+			const path = `${folder}/${entry}`;
+			if (!files.isFolder(path) || files.modified(path) > deadline) continue;
+			this.log("warning", `Removing temporary directory ${path}`);
+			files.remove(path);
+			removed++;
+		}
+		return removed;
+	}
+
+	/** Removes parts that broke long ago. */
+	clearBrokenDetached(): number {
+		const { files, folder } = this;
+		const lifetime = this.schema.settings.number("merge_tree_clear_old_broken_detached_parts_ttl_timeout_seconds");
+		const deadline = Date.now() - lifetime * 1000;
+		let removed = 0;
+		for (const entry of files.list(`${folder}/${DETACHED}`)) {
+			const { reason, name } = parseDetachedName(entry);
+			const path = `${folder}/${DETACHED}/${entry}`;
+			if (!name || !removableReasons.has(reason) || files.modified(path) >= deadline) continue;
+			files.remove(path);
+			removed++;
+		}
+		return removed;
+	}
+
+	/** Takes parts without rows away, but not those for which `isBusy` is true. */
+	clearEmptyParts(isBusy: (part: DataPart) => boolean): number {
+		if (!this.schema.settings.bool("remove_empty_parts")) return 0;
+		const empty = this.parts.active.filter((part) => part.rows === 0 && !isBusy(part));
+		if (empty.length === 0) return 0;
+		this.parts.retire(empty);
+		for (const part of empty) this.deduplication.drop(part.name);
+		this.clearOldParts();
+		return empty.length;
+	}
+
+	/** Makes a part without rows that stands for others which are to go. */
+	writeEmptyPart(name: PartName, partition: PartitionValues): DataPart {
+		const { files, folder, schema } = this;
+		const path = `${folder}/tmp_empty_${name}`;
+		this.temporary.add(folderOf(path));
+		files.remove(path);
+		const columns = this.physicalHeader;
+		const { settings } = schema;
+		const output = new PartOutput({
+			files,
+			path,
+			name,
+			schema,
+			columns,
+			sparsity: new PartSparsity(columns, settings.number("ratio_of_defaults_for_sparse_serialization")),
+			codec: partCodec(),
+			compact: settings.number("index_granularity_bytes") > 0,
+			adaptive: settings.number("index_granularity_bytes") > 0,
+			settings: this.backgroundContext().settings,
+			indexes: schema.indexes,
+			partition,
+		});
+		return output.finish();
+	}
+
+	/** Removes all rows of some parts at once. They stay on disk until no query reads them. */
+	dropParts(dropped: readonly DataPart[]): void {
+		const covers = dropped.map((part) => {
+			const { partition, minBlock, maxBlock, level, mutation, days } = part.name;
+			return this.writeEmptyPart(new PartName(partition, minBlock, maxBlock, level + 1, mutation, days), part.content.partition);
+		});
+		for (const cover of covers) {
+			for (const part of this.commit(cover)) {
+				part.removed = 0;
+				this.deduplication.drop(part.name);
+			}
+		}
+	}
+
+	/** Waits, or throws, if there are so many parts that merges cannot keep up. */
+	async checkPartCount(context: QueryContext): Promise<void> {
+		const { settings } = this.schema;
+		const number = (name: string): number => settings.number(name);
+		const { active, outdated } = this.parts;
+		const tooMany = (message: string): DbError => new DbError("TOO_MANY_PARTS", message);
+		if (active.length >= number("max_parts_in_total")) {
+			throw tooMany(
+				`Too many parts (${active.length}) in all partitions in total. This indicates wrong choice of partition key. The threshold can be modified with 'max_parts_in_total' setting in <merge_tree> element in config.xml or with per-stream setting.`,
+			);
+		}
+		const [delayInactive, throwInactive] = [number("inactive_parts_to_delay_insert"), number("inactive_parts_to_throw_insert")];
+		let inactiveOver = 0;
+		if (delayInactive > 0 || throwInactive > 0) {
+			const { count } = largestPartition(outdated);
+			if (throwInactive > 0 && count >= throwInactive) {
+				throw tooMany(`Too many inactive parts (${count}). Parts cleaning are processing significantly slower than inserts`);
+			}
+			if (delayInactive > 0 && count >= delayInactive) inactiveOver = count - delayInactive + 1;
+		}
+		const { count, bytes } = largestPartition(active);
+		const average = count > 0 ? Math.floor(bytes / count) : 0;
+		const delayActive = context.settings.number("parts_to_delay_insert") || number("parts_to_delay_insert");
+		const throwActive = context.settings.number("parts_to_throw_insert") || number("parts_to_throw_insert");
+		const mostAverage = number("max_avg_part_size_for_too_many_parts");
+		const areLarge = mostAverage > 0 && average > mostAverage;
+		if (count >= throwActive && !areLarge) {
+			throw tooMany(
+				`Too many parts (${count} with average size of ${formatReadableSize(average)}). Merges are processing significantly slower than inserts`,
+			);
+		}
+		const activeOver = delayActive > 0 && count >= delayActive && !areLarge ? count - delayActive + 1 : 0;
+		if (activeOver === 0 && inactiveOver === 0) return;
+
+		let over = activeOver;
+		let allowed = throwActive - delayActive;
+		if (activeOver < inactiveOver) {
+			over = inactiveOver;
+			allowed = throwInactive > 0 ? throwInactive - delayInactive : inactiveOver;
+		}
+		const most = (number("max_delay_to_insert") || 1) * 1000;
+		const delay = allowed === 0 || over > allowed ? most : Math.max(number("min_delay_to_insert_ms"), Math.floor((most * over) / allowed));
+		this.log("information", `Delaying inserting block by ${delay} ms. because there are ${count} parts`);
+		await new Promise((resolve) => setTimeout(resolve, delay));
+	}
+}
+
+const folderOf = (path: string): string => path.slice(path.lastIndexOf("/") + 1);
+
+/** The partition with the most parts. */
+function largestPartition(parts: readonly DataPart[]): { count: number; bytes: number } {
+	const partitions = new Map<string, { count: number; bytes: number }>();
+	let most = { count: 0, bytes: 0 };
+	for (const part of parts) {
+		const { partition } = part.name;
+		let sum = partitions.get(partition);
+		if (!sum) partitions.set(partition, (sum = { count: 0, bytes: 0 }));
+		sum.count++;
+		sum.bytes += part.bytes;
+		if (sum.count > most.count) most = sum;
+	}
+	return most;
+}
