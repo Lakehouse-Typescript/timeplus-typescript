@@ -84,6 +84,8 @@ export interface FunctionDefinition {
 	readonly aliases?: readonly string[];
 	/** The name and the aliases may be written in any case. */
 	readonly anyCase?: boolean;
+	/** Those of them that have to be written exactly all the same. */
+	readonly exactNames?: readonly string[];
 	/** Number of arguments, or the least and the most. Any number if absent. */
 	readonly arity?: number | readonly [least: number, most: number];
 
@@ -228,7 +230,7 @@ export function registerFunctions(...definitions: readonly FunctionDefinition[])
 	for (const definition of definitions) {
 		for (const name of [definition.name, ...(definition.aliases ?? [])]) {
 			functions.set(name, definition);
-			if (definition.anyCase) anyCaseFunctions.set(name.toLowerCase(), definition);
+			if (definition.anyCase && !definition.exactNames?.includes(name)) anyCaseFunctions.set(name.toLowerCase(), definition);
 		}
 	}
 }
@@ -264,8 +266,7 @@ function dynamicPosition(definition: FunctionDefinition, args: readonly { readon
 export function resolveReturnType(definition: FunctionDefinition, args: readonly ArgumentInfo[], context: FunctionContext): DataType {
 	checkArity(definition, args.length);
 	const variable = definition.constantArguments?.find((position) => position < args.length && !args[position]!.constant);
-	const notConstant = () =>
-		new DbError("ILLEGAL_COLUMN", `Argument at index ${variable} for function ${definition.name} must be constant`);
+	const notConstant = () => new DbError("ILLEGAL_COLUMN", `Argument at index ${variable} for function ${definition.name} must be constant`);
 	if (dynamicPosition(definition, args) >= 0) {
 		if (variable !== undefined) throw notConstant();
 		if (definition.dynamicResult) return makeNullableSafe(definition.dynamicResult);

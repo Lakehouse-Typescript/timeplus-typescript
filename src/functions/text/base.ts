@@ -25,6 +25,7 @@ function conversion(name: string, convert: Convert, { aliases, accepts, place, s
 	return {
 		name,
 		aliases,
+		exactNames: aliases,
 		arity: 1,
 		dynamicResult: types.string,
 		returnType([arg]) {

@@ -206,7 +206,7 @@ export function normalizeFunctionNames(root: object, context: RewriteContext): v
 	const node = root as Partial<FunctionCall>;
 	if (node.kind === "function" && node.name) {
 		const definition = context.findFunction(node.name);
-		if (definition?.anyCase) node.name = definition.name;
+		if (definition?.anyCase && !definition.exactNames?.includes(node.name)) node.name = definition.name;
 		const family = findAggregateFamily(node.name);
 		if (family?.anyCase) node.name = family.name;
 	}

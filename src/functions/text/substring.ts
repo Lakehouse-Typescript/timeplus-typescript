@@ -151,7 +151,7 @@ register(
 	substringFunction("substring", new ByteSlicer(), { aliases: ["substr", "mid"] }),
 	substringFunction("substring_utf8", new CharacterSlicer(), {}),
 	endFunction("left", new ByteSlicer(), true),
-	endFunction("left_utf8", new CharacterSlicer(), true),
+	{ ...endFunction("left_utf8", new CharacterSlicer(), true), anyCase: false },
 	endFunction("right", new ByteSlicer(), false),
-	endFunction("right_utf8", new CharacterSlicer(), false),
+	{ ...endFunction("right_utf8", new CharacterSlicer(), false), anyCase: false },
 );

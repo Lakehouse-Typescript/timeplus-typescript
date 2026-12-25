@@ -158,7 +158,9 @@ function tokenFunction(name: string, fold?: Uint8Array): FunctionDefinition {
 }
 
 for (const kind of searchKinds) {
-	register(numberSearchFunction(`position${kind.suffix}`, findPositions(kind), kind.suffix === "" ? ["locate"] : []));
+	const isPlain = kind.suffix === "";
+	const position = numberSearchFunction(`position${kind.suffix}`, findPositions(kind), isPlain ? ["locate"] : []);
+	register(isPlain ? { ...position, anyCase: false } : position);
 	if (kind.suffix !== "_utf8") register(numberSearchFunction(`count_substrings${kind.suffix}`, countSubstrings(kind)));
 }
-register(tokenFunction("has_token"), tokenFunction("has_token_case_insensitive", smallAscii));
+register({ ...tokenFunction("has_token"), anyCase: false }, tokenFunction("has_token_case_insensitive", smallAscii));

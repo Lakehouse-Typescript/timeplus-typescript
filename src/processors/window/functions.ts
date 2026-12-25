@@ -230,8 +230,8 @@ registerAggregateFunctions(
 		counter(({ rowNumber }) => rowNumber),
 		true,
 	),
-	family("lag_in_frame", neighbor(-1)),
-	family("lead_in_frame", neighbor(1)),
+	family("lag_in_frame", neighbor(-1), true),
+	family("lead_in_frame", neighbor(1), true),
 	family("nth_value", nthValue, true),
 	family(
 		"exponential_time_decayed_sum",
@@ -239,6 +239,7 @@ registerAggregateFunctions(
 			memory[0] = value + factor * memory[0]!;
 			return memory[0];
 		}),
+		true,
 	),
 	family(
 		"exponential_time_decayed_max",
@@ -248,6 +249,7 @@ registerAggregateFunctions(
 			memory[0] = value < before ? before : value;
 			return memory[0];
 		}),
+		true,
 	),
 	family(
 		"exponential_time_decayed_count",
@@ -255,6 +257,7 @@ registerAggregateFunctions(
 			memory[0] = factor * memory[0]! + 1;
 			return memory[0];
 		}),
+		true,
 	),
 	family(
 		"exponential_time_decayed_avg",
@@ -267,5 +270,6 @@ registerAggregateFunctions(
 			},
 			"DateTime, DateTime64",
 		),
+		true,
 	),
 );

@@ -144,10 +144,9 @@ function monotonicityFor(target: Target): FunctionDefinition["monotonicity"] {
 }
 
 /** A function that converts values of any type. Text that cannot be read is an error, or null if the argument is nullable. */
-function converting(name: string, target: Target, aliases: readonly string[] = []): FunctionDefinition {
+function converting(name: string, target: Target): FunctionDefinition {
 	return {
 		name,
-		aliases,
 		ownNulls: true,
 		constantArguments: target === "datetime64" ? [2] : name === "to_string" ? [] : [1],
 		injective: name === "to_string",
@@ -269,11 +268,7 @@ function reading(name: string, target: Target, onBad: OnBadText, parsing: DatePa
 
 /** Functions for one type of result: the usual one, and those that give zero or null for text that cannot be read. */
 function family(id: string, target: Target): FunctionDefinition[] {
-	return [
-		converting(`to_${id}`, target, id === "date" ? ["to_date16"] : []),
-		reading(`to_${id}_or_zero`, target, "default"),
-		reading(`to_${id}_or_null`, target, "null"),
-	];
+	return [converting(`to_${id}`, target), reading(`to_${id}_or_zero`, target, "default"), reading(`to_${id}_or_null`, target, "null")];
 }
 
 const plainTargets = [
@@ -301,7 +296,9 @@ register(
 	...decimalTargets.flatMap((id) => family(id, id)),
 	...family("datetime", "datetime"),
 	...family("datetime64", "datetime64"),
-	{ ...converting("to_date32", types.date32), aliases: ["date"] },
+	converting("to_date16", types.date),
+	converting("to_date32", types.date32),
+	converting("date", types.date32),
 	converting("to_datetime32", "datetime"),
 	converting("to_int", types.int32),
 	converting("to_float", types.float32),
