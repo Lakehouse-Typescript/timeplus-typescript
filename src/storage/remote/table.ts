@@ -1,6 +1,7 @@
 import { isAggregateFunctionName } from "../../aggregates/factory.ts";
-import { Block, type Header, type NameAndType } from "../../common/block.ts";
+import type { Block, Header, NameAndType } from "../../common/block.ts";
 import { DbError } from "../../common/errors.ts";
+import { NetError } from "../../common/remote-errors.ts";
 import type { RemoteInsert } from "../../dictionaries/sources/remote.ts";
 import type { QueryContext } from "../../interpreter/context.ts";
 import { defaultOptions, isAfter, type Stage } from "../../interpreter/query.ts";
@@ -17,11 +18,15 @@ import { isInteger, types } from "../../types/index.ts";
 import type { ColumnsDescription } from "../columns.ts";
 import { TableDescriber } from "../describe.ts";
 import { metadataOf, pickColumns } from "../rows-table.ts";
+import { serversToRead } from "../stream/prune.ts";
 import { pointsOfShards } from "../stream/read.ts";
 import { Sharding } from "../stream/sharding.ts";
 import { type ReadRequest, type Sink, Table, type TableFeatures, type TableId } from "../table.ts";
 import { type FollowedShard, FollowRemoteStep } from "./follow.ts";
-import { chunkOf, type RemoteServers } from "./servers.ts";
+import { type GlobalTables, takeGlobalTables } from "./global-tables.ts";
+import { insertingThrottler, readingThrottler } from "./network-limits.ts";
+import { checkDepth, chunkOf, type RemoteServers } from "./servers.ts";
+import { RemoteSink } from "./sink.ts";
 
 const virtuals: readonly NameAndType[] = [
 	{ name: "_table", type: types.string },
@@ -147,9 +152,6 @@ class ReadFromRemoteStep extends PlanStep {
 	}
 }
 
-/** A block has one piece for each shard. */
-const wholeBlocks = { rows: Number.POSITIVE_INFINITY, bytes: Number.POSITIVE_INFINITY };
-
 export interface RemoteTableOptions {
 	readonly servers: RemoteServers;
 	/** The table on the other servers. */
@@ -201,16 +203,19 @@ export class RemoteTable extends Table {
 		return "complete";
 	}
 
-	/** The query for the shards. */
-	#query({ query, stage, columns, final }: ReadRequest): string {
+	/** The query for the shards, and the tables that go with it. */
+	#query({ query, stage, columns, final, sets, context }: ReadRequest): { readonly text: string; readonly tables?: GlobalTables } {
 		const { target } = this.#options;
 		const table: Identifier = { kind: "identifier", parts: [target.database, target.name] };
 		if (stage === "fetch_columns" || !query) {
 			const names = columns.map((name) => (name === "_shard_num" ? shardNumber : identifier(name)));
 			const from: SelectQuery["from"] = [{ kind: "table", table: { kind: "table_expression", table, ...(final && { final }) } }];
-			return formatNode({ kind: "select", select: names.length > 0 ? names : [shardNumber], from });
+			return { text: formatNode({ kind: "select", select: names.length > 0 ? names : [shardNumber], from }) };
 		}
 		const copy = cloneNode(query);
+		// They are among the settings of the context, which the servers get.
+		delete copy.settings;
+		const tables = takeGlobalTables(copy, sets, context);
 		const [first] = copy.from ?? [];
 		if (first?.kind === "table") {
 			const { func: _, ...rest } = first.table;
@@ -223,7 +228,7 @@ export class RemoteTable extends Table {
 					: node,
 			),
 		);
-		return formatNode(copy);
+		return { text: formatNode(copy), tables };
 	}
 
 	/** Columns of what the shards give. */
@@ -241,15 +246,16 @@ export class RemoteTable extends Table {
 	}
 
 	/** Reads without an end. The servers only pick the columns; everything else is done here. */
-	#follow(request: ReadRequest, seekTo: readonly SeekPoint[]): PlanStep {
+	#follow(request: ReadRequest, seekTo: readonly SeekPoint[], chosen: readonly number[]): PlanStep {
 		const { servers } = this.#options;
 		const { shards } = servers;
 		const points = pointsOfShards(seekTo, shards.length);
 		// Something has to come, so that the rows can be counted.
 		const columns = request.columns.length > 0 ? request.columns : [this.metadata.columns.physical[0]!.name];
 		const header = pickColumns(this, columns);
-		const query = this.#query({ ...request, columns });
-		const followed = shards.map((shard, i): FollowedShard => {
+		const { text: query } = this.#query({ ...request, columns });
+		const followed = chosen.map((i): FollowedShard => {
+			const shard = shards[i]!;
 			const { host, port } = shard.addresses[0]!;
 			const options = { shard: shard.part ?? { number: i + 1, count: shards.length } };
 			const { by, point, text } = points[i]!;
@@ -264,18 +270,29 @@ export class RemoteTable extends Table {
 
 	override async read(request: ReadRequest): Promise<PlanStep> {
 		const { servers } = this.#options;
-		if (request.streaming) return this.#follow(request, request.streaming.seekTo);
 		const { shards } = servers;
 		const { context, stage } = request;
+		checkDepth(context);
+		let chosen = await serversToRead(this.#sharding(context), shards.length, request);
+		if (request.streaming) return this.#follow(request, request.streaming.seekTo, chosen);
+		// Without groups there is a row also if no server has any, which one of them can compute as well.
+		if (chosen.length === 0 && stage !== "fetch_columns") chosen = [0];
 		const header = await this.#headerOf(request);
-		const skipsMissing = context.settings.bool("skip_unavailable_shards");
-		const query = this.#query(request);
-		const ask: AskShards = (last, signal) =>
-			shards.map(async function* (shard, i) {
+		const { settings } = context;
+		const skipsMissing = settings.bool("skip_unavailable_shards");
+		const { text, tables } = this.#query(request);
+		const ask: AskShards = (last, signal) => {
+			const throttler = readingThrottler(context);
+			const throttle = throttler && ((bytes: number) => throttler.pass(bytes, context.counters, signal));
+			const sent = Array.from(tables ?? [], ([name, { blocks }]) => ({ name, blocks }));
+			return chosen.map(async function* (i) {
+				const shard = shards[i]!;
 				const options = {
 					...(stage !== "fetch_columns" && { stage }),
-					shard: shard.part ?? { number: i + 1, count: shards.length },
+					shard: shard.part ?? { number: i + 1, count: chosen.length },
 					signal,
+					tables: sent,
+					throttle,
 					onTotals: (block: Block) => {
 						last.totals = chunkOf(block);
 					},
@@ -284,12 +301,15 @@ export class RemoteTable extends Table {
 					},
 				};
 				try {
-					yield* servers.query(shard, query, context, header, options);
+					yield* servers.query(shard, text, context, header, options);
 				} catch (error) {
-					if (!(skipsMissing && error instanceof DbError && error.codeName === "ALL_CONNECTION_TRIES_FAILED")) throw error;
+					if (skipsMissing && error instanceof DbError && error.codeName === "ALL_CONNECTION_TRIES_FAILED") return;
+					const isLate = error instanceof NetError && error.codeName === "SOCKET_TIMEOUT";
+					throw isLate && settings.bool("async_socket_for_remote") ? new NetError("SOCKET_TIMEOUT", "Receive timeout expired") : error;
 				}
 			});
-		return new ReadFromRemoteStep(header, ask, shards.length);
+		};
+		return new ReadFromRemoteStep(header, ask, chosen.length);
 	}
 
 	#sharding(context: QueryContext): Sharding | undefined {
@@ -303,6 +323,7 @@ export class RemoteTable extends Table {
 	}
 
 	override async write(context: QueryContext): Promise<Sink> {
+		checkDepth(context);
 		const { settings } = context;
 		const { servers, target, shardingKey } = this.#options;
 		const { shards } = servers;
@@ -322,48 +343,15 @@ export class RemoteTable extends Table {
 			.map(({ name, type }) => ({ name, type }));
 		const columns = header.map(({ name }) => backQuoteIfNeeded(name)).join(", ");
 		const query = `INSERT INTO ${backQuoteIfNeeded(target.database)}.${backQuoteIfNeeded(target.name)} (${columns}) FORMAT Native`;
-		const open = (shard: number): Promise<RemoteInsert> => servers.insert(shards[shard]!, query, context);
-		if (only > 0) return new RemoteSink(header, open, () => only - 1);
-		if (shardingKey) return new RemoteSink(header, open, this.#sharding(context)!);
-		return new RemoteSink(header, open, () => Math.floor(Math.random() * shards.length));
-	}
-}
-
-/** Sends rows to their shards. */
-class RemoteSink implements Sink {
-	readonly header: Header;
-	readonly #open: (shard: number) => Promise<RemoteInsert>;
-	readonly #choose: Sharding | (() => number);
-	readonly #inserts = new Map<number, RemoteInsert>();
-
-	constructor(header: Header, open: (shard: number) => Promise<RemoteInsert>, choose: Sharding | (() => number)) {
-		this.header = header;
-		this.#open = open;
-		this.#choose = choose;
-	}
-
-	async write({ columns, rows }: Chunk): Promise<void> {
-		const block = new Block(
-			this.header.map(({ name, type }, i) => ({ name, type, column: columns[i]!.full() })),
-			rows,
-		);
-		const choose = this.#choose;
-		const pieces = choose instanceof Sharding ? choose.split(block, wholeBlocks) : [{ shard: choose(), block }];
-		for (const { shard, block: piece } of pieces) {
-			let insert = this.#inserts.get(shard);
-			if (!insert) {
-				insert = await this.#open(shard);
-				this.#inserts.set(shard, insert);
-			}
-			await insert.write(piece);
-		}
-	}
-
-	async finish(): Promise<void> {
-		for (const insert of this.#inserts.values()) await insert.finish();
-	}
-
-	abort(error: unknown): void {
-		for (const insert of this.#inserts.values()) insert.abort(error);
+		const throttler = insertingThrottler(context);
+		const throttle = throttler && ((bytes: number) => throttler.pass(bytes, context.counters, context.abort.signal));
+		const options = {
+			places: shards.map(({ addresses }) => addresses[0]!),
+			open: (shard: number): Promise<RemoteInsert> => servers.insert(shards[shard]!, query, context, { throttle }),
+			mostSeconds: settings.number("insert_distributed_timeout"),
+			only: only > 0 ? only - 1 : undefined,
+		};
+		const anyOne = (): number => Math.floor(Math.random() * shards.length);
+		return new RemoteSink(header, only > 0 ? () => only - 1 : shardingKey ? this.#sharding(context)! : anyOne, options);
 	}
 }

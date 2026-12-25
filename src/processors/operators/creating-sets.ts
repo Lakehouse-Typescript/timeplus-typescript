@@ -1,3 +1,4 @@
+import type { Column } from "../../columns/index.ts";
 import type { Chunk } from "../chunk.ts";
 import { type Next, Operator, Transform } from "../operator.ts";
 import type { SetTarget } from "../sets.ts";
@@ -25,6 +26,23 @@ export class CreatingSetTransform extends Transform {
 	protected override finish(): undefined {
 		this.#target.finish();
 		return undefined;
+	}
+}
+
+/** Passes on the rows that other servers would get, as long as `count` allows more of them. */
+export class TransferTransform extends Transform {
+	override readonly isNamedInErrors = true;
+	readonly name = "CreatingSetsTransform";
+	readonly #count: (columns: readonly Column[], rows: number) => boolean;
+
+	constructor(input: Operator, count: (columns: readonly Column[], rows: number) => boolean) {
+		super(input.header, input);
+		this.#count = count;
+	}
+
+	protected transform(chunk: Chunk): Chunk {
+		if (!this.#count(chunk.columns, chunk.rows)) this.stop();
+		return chunk;
 	}
 }
 

@@ -51,7 +51,7 @@ function convert(block: Block, header: Header | undefined, context: FunctionCont
 type Encryption = () => ClientTls;
 
 /** Opens a connection to one of the copies of a database. Each gets as many tries as `connections_with_failover_max_tries` says. */
-async function open(database: RemoteDatabase, encryption: Encryption): Promise<TcpLink> {
+async function open(database: RemoteDatabase, encryption: Encryption, { throttle }: RemoteQueryOptions = {}): Promise<TcpLink> {
 	const { settings, addresses, quotaKey, isSecure } = database;
 	const tls = isSecure ? encryption() : undefined;
 	const tries = Math.max(1, settings.number("connections_with_failover_max_tries"));
@@ -68,7 +68,11 @@ async function open(database: RemoteDatabase, encryption: Encryption): Promise<T
 				quotaKey,
 				tls,
 				isCompressed: undefined,
-				connectTimeout: Math.max(1, settings.number("connect_timeout_with_failover_ms")),
+				connectTimeout: Math.max(1, settings.number(tls ? "connect_timeout_with_failover_secure_ms" : "connect_timeout_with_failover_ms")),
+				handshakeTimeout: settings.number("handshake_timeout_ms"),
+				receiveTimeout: settings.number("receive_timeout") * 1000,
+				sendTimeout: settings.number("send_timeout") * 1000,
+				throttle,
 			});
 			try {
 				await link.open();
@@ -90,7 +94,7 @@ async function open(database: RemoteDatabase, encryption: Encryption): Promise<T
 const number = (name: string, value: number): Block => new Block([{ name, type: types.uint32, column: types.uint32.columnOf([value]) }], 1);
 
 async function start(link: TcpLink, { settings }: RemoteDatabase, text: string, options: RemoteQueryOptions = {}): Promise<void> {
-	const { stage, shard, initial } = options;
+	const { stage, shard, initial, tables = [] } = options;
 	await link.sendQuery({
 		text,
 		id: randomUuid(),
@@ -103,6 +107,7 @@ async function start(link: TcpLink, { settings }: RemoteDatabase, text: string, 
 		await link.sendScalar("_shard_num", number("_shard_num", shard.number));
 		await link.sendScalar("_shard_count", number("_shard_count", shard.count));
 	}
+	for (const { name, blocks } of tables) for (const block of blocks) await link.sendBlock(block, name);
 	await link.sendBlock(undefined);
 }
 
@@ -122,7 +127,7 @@ async function* receive(
 	query: string,
 	options: RemoteQueryOptions,
 ): AsyncGenerator<DataPacket, void> {
-	const link = await open(database, encryption);
+	const link = await open(database, encryption, options);
 	options.signal?.addEventListener("abort", () => link.close());
 	try {
 		if (options.signal?.aborted) return;
@@ -171,11 +176,16 @@ async function* follow(
 	}
 }
 
-async function insert(database: RemoteDatabase, encryption: Encryption, query: string): Promise<RemoteInsert> {
-	const link = await open(database, encryption);
+async function insert(
+	database: RemoteDatabase,
+	encryption: Encryption,
+	query: string,
+	options: RemoteQueryOptions = {},
+): Promise<RemoteInsert> {
+	const link = await open(database, encryption, options);
 	const context = contextOf(database.settings);
 	try {
-		await start(link, database, query);
+		await start(link, database, query, options);
 		let packet = await next(link);
 		while (packet.kind !== "data") packet = await next(link);
 		const header = packet.block.columns.map(({ name, type }) => ({ name, type }));
@@ -228,7 +238,7 @@ export class NativeRemotes implements RemoteDatabases {
 		return follow(database, this.#encryption, query, header, options);
 	}
 
-	insert(database: RemoteDatabase, query: string): Promise<RemoteInsert> {
-		return insert(database, this.#encryption, query);
+	insert(database: RemoteDatabase, query: string, options?: RemoteQueryOptions): Promise<RemoteInsert> {
+		return insert(database, this.#encryption, query, options);
 	}
 }

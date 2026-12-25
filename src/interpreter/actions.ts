@@ -20,6 +20,7 @@ import { backQuoteIfNeeded } from "../parser/index.ts";
 import { describeAction } from "../processors/explain-actions.ts";
 import { ColumnSet } from "../processors/sets.ts";
 import { type DataType, isArray, isLowCardinality, isMap, isNullable, isTuple } from "../types/index.ts";
+import { checkNonConstantColumns, checkTemporaryColumns } from "./temporary-columns.ts";
 
 export type ActionKind = "input" | "constant" | "alias" | "array_join" | "function";
 
@@ -432,7 +433,7 @@ export class ActionsDag {
 
 	/** Names, types and constants of what comes out for a given input. */
 	resultHeader(input: Header): Header {
-		return new CompiledActions(this, input).header;
+		return new CompiledActions(this, input, false).header;
 	}
 
 	/** The value of an output if it is the same for all rows, also where that follows only from the constants of the input. */
@@ -590,7 +591,8 @@ export class CompiledActions {
 	readonly #stateful: readonly StatefulContext[];
 	#paused: PausedRun | undefined;
 
-	constructor(dag: ActionsDag, input: Header) {
+	/** What only the plan asks for is not limited by the settings for the number of columns. */
+	constructor(dag: ActionsDag, input: Header, isLimited = true) {
 		this.#dag = dag;
 		const byName = new Map<string, number[]>();
 		input.forEach(({ name }, position) => {
@@ -681,6 +683,10 @@ export class CompiledActions {
 			constants.set(node, constant);
 			return constant;
 		};
+		if (isLimited) {
+			checkTemporaryColumns(dag);
+			checkNonConstantColumns(dag, (node) => constantOf(node) !== undefined);
+		}
 		this.header = [
 			...dag.outputs.map((node): NameAndType => {
 				const constant = constantOf(node);
@@ -967,6 +973,7 @@ export function lambdaFunction(
 	type: DataType,
 ): LambdaFunction {
 	const result = body.outputs[0]!;
+	checkTemporaryColumns(body);
 	let compiled: CompiledActions | undefined;
 	return {
 		name,

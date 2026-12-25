@@ -13,6 +13,7 @@ import {
 	type JoinAlgorithm as JoinImplementation,
 	JoinStep,
 	SortingStep,
+	TransferStep,
 	sortingSettings,
 } from "../processors/steps/index.ts";
 import type { StreamFacts } from "../storage/table.ts";
@@ -30,6 +31,7 @@ import { startPlan } from "./run-query.ts";
 import { checkStreamJoin } from "./stream-join.ts";
 import { interpretSubquery, withTypesOf } from "./subquery.ts";
 import type { JoinAlgorithm, TableJoin } from "./table-join.ts";
+import { TransferredRows, transferLimits } from "./transferred-rows.ts";
 
 const supportsMerge = ({ kind, strictness, clauses }: TableJoin): boolean => {
 	if (clauses.length !== 1 || kind === "cross" || kind === "comma") return false;
@@ -164,7 +166,10 @@ export class JoinPlan {
 			const position = name === alias ? -1 : interpreter.header.findIndex((column) => column.name === name);
 			if (position >= 0) rename.outputs[position] = rename.addAlias(rename.inputs[position]!, alias);
 		}
-		const renamed = new ExpressionStep(source, rename, "Rename joined columns");
+		const limits = transferLimits(context.settings);
+		const isLimited = join.isGlobal && (limits.maxRows > 0 || limits.maxBytes > 0);
+		const taken = isLimited ? new TransferStep(source, () => new TransferredRows(source.header, limits)) : source;
+		const renamed = new ExpressionStep(taken, rename, "Rename joined columns");
 		return new ExpressionStep(withTypesOf(renamed, join.joinedColumns, context), computed.actions, "Joined actions");
 	}
 

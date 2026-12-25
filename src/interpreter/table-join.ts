@@ -98,6 +98,8 @@ export class TableJoin {
 	keyValueTable: Table | undefined;
 	/** Dictionary to look in with ranges. */
 	rightTableName = "";
+	/** The left side is on other servers, and the query says that this one reads the right side for them (`GLOBAL JOIN`). */
+	isGlobal = false;
 	/** The right side is read again for each chunk of the left one. */
 	crossTable: Table | undefined;
 

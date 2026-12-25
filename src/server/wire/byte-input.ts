@@ -30,6 +30,7 @@ export class ByteInput {
 	#hasEnded = false;
 	#isPaused = false;
 	#wanted = 0;
+	#received = 0;
 	#wake: (() => void) | undefined;
 	/** Called when bytes come or the input ends, while nobody waits for bytes. */
 	onChange: (() => void) | undefined;
@@ -51,12 +52,18 @@ export class ByteInput {
 		return this.#end - this.#start;
 	}
 
+	/** Number of bytes that were read so far. */
+	get position(): number {
+		return this.#received - this.available;
+	}
+
 	/** True if there is nothing left and nothing more will come. */
 	get isAtEnd(): boolean {
 		return this.#hasEnded && this.available === 0;
 	}
 
 	#add(chunk: Uint8Array): void {
+		this.#received += chunk.length;
 		if (this.available === 0 && this.#wanted <= chunk.length) {
 			this.#bytes = chunk;
 			this.#start = 0;

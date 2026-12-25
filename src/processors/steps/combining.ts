@@ -1,10 +1,11 @@
+import type { Column } from "../../columns/index.ts";
 import type { Header, NameAndType } from "../../common/block.ts";
 import { DbError } from "../../common/errors.ts";
 import type { QueryContext } from "../../interpreter/context.ts";
 import type { SortDescription } from "../descriptions.ts";
 import type { JsonMap } from "../json-text.ts";
 import type { Operator } from "../operator.ts";
-import { CreatingSetsOperator, CreatingSetTransform } from "../operators/creating-sets.ts";
+import { CreatingSetsOperator, CreatingSetTransform, TransferTransform } from "../operators/creating-sets.ts";
 import { IntersectOrExceptOperator, type SetOperation } from "../operators/intersect-or-except.ts";
 import { StreamingUnion } from "../operators/streaming-union.ts";
 import { UnionOperator } from "../operators/union.ts";
@@ -125,6 +126,33 @@ export class CreatingSetStep extends TransformStep {
 
 	override describeActionsJson(map: JsonMap): void {
 		map.add("Set", this.target.key);
+	}
+
+	override modelPipeline([input]: readonly PipelineModel[]): PipelineModel {
+		return input!.resize(1).transform("CreatingSetsTransform", 1, this.header);
+	}
+}
+
+interface TransferCounter {
+	/** Returns false if no more rows are wanted. */
+	count(columns: readonly Column[], rows: number): boolean;
+}
+
+/** The rows of a subquery that runs here for other servers, which are counted against the limits for them. */
+export class TransferStep extends TransformStep {
+	readonly name = "Transfer";
+	readonly #counter: () => TransferCounter;
+	readonly traits = { distinct: true, sorting: true, singleStream: true, streams: false, rows: false };
+
+	constructor(input: PlanStep, counter: () => TransferCounter) {
+		super(input);
+		this.description = "Rows for other servers";
+		this.#counter = counter;
+	}
+
+	build([input]: readonly Operator[]): Operator {
+		const counter = this.#counter();
+		return new TransferTransform(input!, (columns, rows) => counter.count(columns, rows));
 	}
 
 	override modelPipeline([input]: readonly PipelineModel[]): PipelineModel {

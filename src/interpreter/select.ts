@@ -591,6 +591,10 @@ class SelectAnalysis {
 		if (rowFilter && streaming) neededAfterPrewhere.push(...rowFilter.actions.requiredNames);
 
 		const right = this.#tables.right;
+		if (this.#join && table?.features.remote) {
+			const isAlwaysGlobal = this.#settings.bool("prefer_global_in_and_join");
+			this.#join.isGlobal = isAlwaysGlobal || select.from!.some((one) => one.kind === "table" && one.join?.locality === "global");
+		}
 		const joinPlan =
 			this.#join && right && (await JoinPlan.create(this.#join, right, context, this.#rewrite, options, streaming, this.#rightSeekTo));
 		const analysis = analyzer.analyze({

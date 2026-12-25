@@ -18,7 +18,7 @@ interface PlacedAction {
 }
 
 /** The order in which Proton computes the nodes, and the places where it puts their results. */
-function placeActions(dag: ActionsDag): { actions: PlacedAction[]; positions: number[] } {
+export function placeActions(dag: ActionsDag): { actions: PlacedAction[]; places: number; positions: number[] } {
 	interface Info {
 		readonly parents: ActionNode[];
 		position: number;
@@ -53,10 +53,10 @@ function placeActions(dag: ActionsDag): { actions: PlacedAction[]; positions: nu
 			if (++above.childrenDone === parent.children.length) (parent.kind === "array_join" ? readyJoins : ready).push(parent);
 		}
 	}
-	return { actions, positions: dag.outputs.map((node) => infos.get(node)!.position) };
+	return { actions, places, positions: dag.outputs.map((node) => infos.get(node)!.position) };
 }
 
-function actionText({ node, args, result }: PlacedAction): string {
+export function actionText({ node, args, result }: PlacedAction): string {
 	const places = args.map(({ position, neededLater }) => `${neededLater ? ":" : "::"} ${position}`);
 	let text: string;
 	if (node.kind === "constant") text = `COLUMN ${constantName(node)}`;

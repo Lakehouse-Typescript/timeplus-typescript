@@ -17,6 +17,7 @@ import { ColumnSet, type FutureSet as PlanSet, type RowSet, type SetTarget } fro
 import { type DataType, isTuple, removeLowCardinality, removeNullable, types } from "../types/index.ts";
 import { castColumn } from "./cast.ts";
 import { createKeySet, type KeySet } from "./key-set.ts";
+import { TransferredRows } from "./transferred-rows.ts";
 
 function setOptions(settings: Settings): SetOptions {
 	return {
@@ -82,7 +83,9 @@ export class PreparedSet implements SetTarget, PlanSet, RowSet {
 	readonly future: boolean;
 	readonly #limits: SizeLimits;
 	readonly #mostElements: number;
+	#isFull = false;
 	#source: PlanStep | undefined;
+	#transferred: TransferredRows | undefined;
 	#keys: KeySet | undefined;
 	#elements: Column[][] | undefined;
 
@@ -109,6 +112,12 @@ export class PreparedSet implements SetTarget, PlanSet, RowSet {
 	static ofSubquery(key: string, source: PlanStep, settings: Settings): PreparedSet {
 		const sourceTypes = source.header.map(({ type }) => type);
 		return new PreparedSet(key, sourceTypes, setOptions(settings), source);
+	}
+
+	/** Asks for all rows, for other servers. Undefined if there is no subquery that has yet to run. */
+	transfer(limits: SizeLimits): TransferredRows | undefined {
+		if (this.#source) this.#transferred ??= new TransferredRows(this.#source.header, limits);
+		return this.#transferred;
 	}
 
 	/** Asks for {@link elements}. Must be called before the first row comes. */
@@ -163,7 +172,13 @@ export class PreparedSet implements SetTarget, PlanSet, RowSet {
 		return this.ready && this.#elements ? this : undefined;
 	}
 
-	insert(input: readonly Column[], rows: number): boolean {
+	insert(columns: readonly Column[], rows: number): boolean {
+		if (!this.#isFull) this.#isFull = !this.#add(columns, rows);
+		const wantsAll = this.#transferred?.add(columns, rows) ?? false;
+		return !this.#isFull || wantsAll;
+	}
+
+	#add(input: readonly Column[], rows: number): boolean {
 		let columns = input.map((column) => {
 			const full = column.full();
 			return full instanceof ColumnLowCardinality ? full.decode() : full;

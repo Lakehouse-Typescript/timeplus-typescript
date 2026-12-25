@@ -46,7 +46,7 @@ export interface SentQuery {
 	readonly settings: Settings;
 	readonly parameters: ReadonlyMap<string, string>;
 	/** Set if the query is a part of one that another server runs. */
-	readonly initial?: { readonly user: string; readonly queryId: string };
+	readonly initial?: { readonly user: string; readonly queryId: string; readonly depth: number };
 	/** How far the query is computed: a number of the protocol, 2 for its end. */
 	readonly stage?: number;
 }
@@ -86,6 +86,13 @@ export interface TcpLinkOptions {
 	readonly isCompressed: boolean | undefined;
 	/** Milliseconds to wait for a connection. */
 	readonly connectTimeout: number;
+	/** Milliseconds that the server may be silent while it says hello, and later on. */
+	readonly handshakeTimeout?: number;
+	readonly receiveTimeout?: number;
+	/** Milliseconds that the server may take nothing of what is sent. */
+	readonly sendTimeout?: number;
+	/** Slows down blocks of rows in both directions. */
+	readonly throttle?: ((bytes: number) => Promise<void>) | undefined;
 	/** Encrypts the connection. */
 	readonly tls?: ClientTls | undefined;
 	/** Hears of addresses that do not answer while there are others. */
@@ -125,7 +132,8 @@ function openSocket({ host, port }: Address, timeout: number, tls: ClientTls | u
 		socket.once("error", fail);
 		socket.setTimeout(timeout, () => {
 			socket.destroy();
-			failed(new NetError("SOCKET_TIMEOUT", `connect timed out: (${host}:${port})`));
+			const text = `Timeout: connect timed out: ${host}:${port} (${host}:${port}, connection timeout ${timeout} ms)`;
+			failed(new NetError("SOCKET_TIMEOUT", text));
 		});
 		socket.once(tls ? "secureConnect" : "connect", async () => {
 			socket.setTimeout(0);
@@ -189,15 +197,45 @@ export class TcpLink implements ServerLink {
 		}
 	}
 
+	/** Gives up if nothing happens on the connection for a time; 0 waits for ever. */
+	async #within<Result>(timeout: number, doing: "reading from" | "writing to", work: () => Promise<Result>): Promise<Result> {
+		const socket = this.#socket;
+		if (timeout === 0 || !socket) return work();
+		let isLate = false;
+		const end = (): void => {
+			isLate = true;
+			socket.destroy();
+		};
+		socket.setTimeout(timeout, end);
+		try {
+			return await work();
+		} catch (error) {
+			throw isLate ? new NetError("SOCKET_TIMEOUT", `Timeout exceeded while ${doing} socket (${this.#description}, ${timeout} ms)`) : error;
+		} finally {
+			socket.setTimeout(0);
+			socket.off("timeout", end);
+		}
+	}
+
 	async #openTo(address: Address): Promise<void> {
-		const { user, password, quotaKey, connectTimeout, isCompressed, tls } = this.#options;
+		const { connectTimeout, handshakeTimeout = 0, isCompressed, tls } = this.#options;
 		this.#address = address;
 		const socket = await openSocket(address, connectTimeout, tls);
 		this.#socket = socket;
 		this.#compresses = isCompressed ?? !isLocal(socket.remoteAddress);
-		const input = new ByteInput(socket);
-		this.#input = input;
+		this.#input = new ByteInput(socket);
 		this.#output = new ByteOutput(socket);
+		try {
+			await this.#within(handshakeTimeout, "reading from", () => this.#greet());
+		} catch (error) {
+			if (error instanceof NetError && error.codeName === "SOCKET_TIMEOUT") error.addMessage(`(${this.#description})`);
+			throw error;
+		}
+	}
+
+	async #greet(): Promise<void> {
+		const { user, password, quotaKey } = this.#options;
+		const input = this.#input;
 		this.#send((output) => {
 			output.varUInt(ClientPacket.hello);
 			output.string(`proton ${CLIENT_NAME}`);
@@ -280,7 +318,12 @@ export class TcpLink implements ServerLink {
 			writeClientInfo(output, {
 				...emptyClientInfo(),
 				queryKind: initial ? 2 : 1,
-				...(initial && { initialUser: initial.user, initialQueryId: initial.queryId, initialAddress: "0.0.0.0:0", distributedDepth: 1 }),
+				...(initial && {
+					initialUser: initial.user,
+					initialQueryId: initial.queryId,
+					initialAddress: "0.0.0.0:0",
+					distributedDepth: initial.depth,
+				}),
 				osUser: process.env.USER ?? "",
 				// Servers tell others more if they have this name.
 				clientName: initial ? `proton ${CLIENT_NAME}` : CLIENT_NAME,
@@ -307,7 +350,17 @@ export class TcpLink implements ServerLink {
 	}
 
 	async sendBlock(block: Block | undefined, table = ""): Promise<void> {
-		await this.#output.send(this.#blocks.packet(ClientPacket.data, block ?? new Block([], 0), table));
+		const bytes = this.#blocks.packet(ClientPacket.data, block ?? new Block([], 0), table);
+		const { sendTimeout = 0, throttle } = this.#options;
+		const sent = this.#output.send(bytes);
+		if (sent) await this.#within(sendTimeout, "writing to", () => this.#drain(sent));
+		await throttle?.(bytes.length);
+	}
+
+	/** Waits until the server has taken what was sent. */
+	async #drain(sent: Promise<void>): Promise<void> {
+		await sent;
+		if (!this.#output.isOpen) throw new NetError("NETWORK_ERROR", `Broken pipe while writing to socket (${this.#description})`);
 	}
 
 	/** Sends values that the query finds under a name. */
@@ -334,6 +387,22 @@ export class TcpLink implements ServerLink {
 	}
 
 	async receive(): Promise<Packet> {
+		const { receiveTimeout = 0, throttle } = this.#options;
+		const start = this.#input.position;
+		let packet: Packet;
+		try {
+			packet = await this.#within(receiveTimeout, "reading from", () => this.#receive());
+		} catch (error) {
+			if (error instanceof NetError && error.codeName === "SOCKET_TIMEOUT") {
+				error.addMessage(`while receiving packet from ${this.#description}`);
+			}
+			throw error;
+		}
+		if (throttle && "block" in packet) await throttle(this.#input.position - start);
+		return packet;
+	}
+
+	async #receive(): Promise<Packet> {
 		const input = this.#input;
 		for (;;) {
 			if (!(await input.wait(1))) {

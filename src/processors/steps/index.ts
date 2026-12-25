@@ -16,7 +16,14 @@ export {
 	TotalsHavingStep,
 	totalsModeFrom,
 } from "./aggregating.ts";
-export { CreatingSetStep, CreatingSetsStep, DelayedCreatingSetsStep, IntersectOrExceptStep, UnionStep } from "./combining.ts";
+export {
+	CreatingSetStep,
+	CreatingSetsStep,
+	DelayedCreatingSetsStep,
+	IntersectOrExceptStep,
+	TransferStep,
+	UnionStep,
+} from "./combining.ts";
 export { ArrayJoinStep, ExpressionStep, FilterStep } from "./expression.ts";
 export { CreateSetAndFilterOnTheFlyStep, FilledJoinStep, type JoinAlgorithm, type JoinOptions, JoinStep } from "./join.ts";
 export { type DistinctOptions, DistinctStep, ExtremesStep, LimitByStep, type LimitOptions, LimitStep, OffsetStep } from "./limits.ts";

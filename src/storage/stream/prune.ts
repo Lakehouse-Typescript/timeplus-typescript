@@ -201,14 +201,14 @@ async function readSubqueries(node: Expression, sets: PreparedSets, most: number
 	return isEmpty;
 }
 
-/** Leaves out shards that cannot have rows for a query. */
-async function skipUnused(sharding: Sharding, all: readonly number[], request: ReadRequest): Promise<readonly number[]> {
+/** The shards that can have rows for a query, if its conditions tell. */
+async function usedShards(sharding: Sharding, request: ReadRequest): Promise<readonly number[] | undefined> {
 	const { query, sets, streaming, context } = request;
-	if (!query) return all;
+	if (!query) return undefined;
 	// Conditions may be about the other side of a join.
-	if (query.from?.some((element) => element.kind === "table" && element.join)) return all;
+	if (query.from?.some((element) => element.kind === "table" && element.join)) return undefined;
 	const conditions = [query.prewhere, query.where].filter((condition) => condition !== undefined);
-	if (conditions.length === 0) return all;
+	if (conditions.length === 0) return undefined;
 	const most = context.settings.number("optimize_skip_unused_shards_limit");
 	if (most <= 0 || most >= 2 ** 63) {
 		throw new DbError("ARGUMENT_OUT_OF_BOUND", "optimize_skip_unused_shards_limit out of range (0, 9223372036854775807]");
@@ -219,10 +219,10 @@ async function skipUnused(sharding: Sharding, all: readonly number[], request: R
 		if ((await readSubqueries(own, sets, most, context)) && !streaming) return [];
 	}
 	const folded = foldConstants(own, context);
-	if (folded.kind === "literal") return folded.value.type === "uint64" && folded.value.value === 0n ? [] : all;
+	if (folded.kind === "literal") return folded.value.type === "uint64" && folded.value.value === 0n ? [] : undefined;
 	const reader = new ConditionReader(sharding, most + 1);
 	const found = reader.read(folded);
-	if (found.length === 0 || reader.left < 1) return all;
+	if (found.length === 0 || reader.left < 1) return undefined;
 	const { required } = sharding;
 	const shards = new Set<number>();
 	for (const one of found) {
@@ -233,7 +233,7 @@ async function skipUnused(sharding: Sharding, all: readonly number[], request: R
 			return !known || known.compare(0, value, 0, 1) === 0;
 		});
 		if (!canBeTrue) continue;
-		if (required.some(({ name }) => !values.has(name))) return all;
+		if (required.some(({ name }) => !values.has(name))) return undefined;
 		const columns = required.map(({ name, type }): NamedColumn => ({ name, type, column: values.get(name)! }));
 		shards.add(sharding.shardsOf(sharding.evaluate(new Block(columns, 1)))[0]!);
 	}
@@ -250,6 +250,20 @@ export async function shardsToRead(sharding: Sharding, request: ReadRequest): Pr
 	const all = Array.from({ length: sharding.count }, (_, shard) => shard);
 	if (sharding.count === 1 || !settings.bool("optimize_skip_unused_shards")) return all;
 	if (!sharding.isDeterministic && !settings.bool("allow_nondeterministic_optimize_skip_unused_shards")) return all;
-	const shards = await skipUnused(sharding, all, request);
-	return shards.length === 0 && request.streaming ? all : shards;
+	const shards = await usedShards(sharding, request);
+	return !shards || (shards.length === 0 && request.streaming) ? all : shards;
+}
+
+/** The same for shards that are other servers. The settings can ask for an error if no server can be left out. */
+export async function serversToRead(sharding: Sharding | undefined, count: number, request: ReadRequest): Promise<readonly number[]> {
+	const { settings } = request.context;
+	const all = Array.from({ length: count }, (_, shard) => shard);
+	if (count === 1 || !settings.bool("optimize_skip_unused_shards")) return all;
+	const isUsable = sharding && (sharding.isDeterministic || settings.bool("allow_nondeterministic_optimize_skip_unused_shards"));
+	const shards = isUsable ? await usedShards(sharding, { ...request, sets: undefined }) : undefined;
+	if (shards) return shards.length === 0 && request.streaming ? all : shards;
+	const force = settings.number("force_optimize_skip_unused_shards");
+	if (force !== 2 && !(force === 1 && sharding)) return all;
+	const reason = !sharding ? "No sharding key" : `Sharding key ${isUsable ? `${sharding.column} is not used` : "is not deterministic"}`;
+	throw new DbError("UNABLE_TO_SKIP_UNUSED_SHARDS", reason);
 }

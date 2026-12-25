@@ -69,6 +69,8 @@ export interface QueryOrigin {
 	/** Counted from 1 in a query that a `distributed` stream sent here. */
 	readonly shardNumber?: number;
 	readonly shardCount?: number;
+	/** How many servers have passed the query on. */
+	readonly distributedDepth?: number;
 }
 
 declare module "../function.ts" {

@@ -32,8 +32,12 @@ export interface RemoteQueryOptions {
 	readonly shard?: { readonly number: number; readonly count: number };
 	/** Ends the query when nobody wants more rows. */
 	readonly signal?: AbortSignal;
-	/** The query that this one is a part of. */
-	readonly initial?: { readonly user: string; readonly queryId: string };
+	/** The query that this one is a part of, and how many servers have passed it on. */
+	readonly initial?: { readonly user: string; readonly queryId: string; readonly depth: number };
+	/** Rows that the query finds as tables with these names. */
+	readonly tables?: readonly { readonly name: string; readonly blocks: readonly Block[] }[];
+	/** Slows down the exchange of rows; called with a number of bytes. */
+	readonly throttle?: ((bytes: number) => Promise<void>) | undefined;
 	/** Gets the row of `WITH TOTALS`. */
 	onTotals?(block: Block): void;
 	/** Gets the rows with the least and the greatest values. */
@@ -57,7 +61,7 @@ export interface RemoteDatabases {
 	/** Runs a query that does not end. Chunks without rows tell how far the server is. */
 	follow?(database: RemoteDatabase, query: string, header: Header, options?: RemoteQueryOptions): AsyncIterable<Chunk>;
 	/** Starts `INSERT … FORMAT Native` there. */
-	insert?(database: RemoteDatabase, query: string): Promise<RemoteInsert>;
+	insert?(database: RemoteDatabase, query: string, options?: RemoteQueryOptions): Promise<RemoteInsert>;
 }
 
 /** Throws if queries must not ask other databases. */

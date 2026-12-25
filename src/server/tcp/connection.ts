@@ -355,7 +355,9 @@ class TcpQuery {
 			...(stage !== "complete" && { stage }),
 		});
 		this.#context.text = text;
-		if (client.queryKind === 2) this.#context.origin = { initialQueryId: client.initialQueryId };
+		if (client.queryKind === 2) {
+			this.#context.origin = { initialQueryId: client.initialQueryId, distributedDepth: client.distributedDepth };
+		}
 		this.#ignoresCancel = settings.bool("partial_result_on_first_cancel");
 		this.#events = new ProfileEventsReport(this.#context.counters, this.#core.displayName);
 		this.#blocks = new BlockOutput({
