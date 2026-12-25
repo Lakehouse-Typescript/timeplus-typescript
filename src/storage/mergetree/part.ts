@@ -1,0 +1,421 @@
+import type { Column } from "../../columns/index.ts";
+import type { Header, NameAndType } from "../../common/block.ts";
+import { bytesToString } from "../../common/bstr.ts";
+import { ByteReader } from "../../common/bytes.ts";
+import { blockSize, codecOfMethod, compressBlock, defaultCodec } from "../../common/compression/index.ts";
+import { DbError } from "../../common/errors.ts";
+import type { SubstreamPath } from "../../serialization/serialization.ts";
+import { getSerialization } from "../../serialization/index.ts";
+import type { Files } from "../files.ts";
+import { Checksums } from "./checksums.ts";
+import { decompressAll, type PartCodec, partCodec, readPartCodec } from "./codecs.ts";
+import { readColumnList } from "./column-list.ts";
+import { Granularity, findMarkType, Marks, type MarkType, markExtension } from "./marks.ts";
+import { MinMaxIndex } from "./minmax.ts";
+import { PartName } from "./part-name.ts";
+import { type PartitionValues, partitionId, partitionText, readPartition } from "./partition.ts";
+import type { PartSchema } from "./schema.ts";
+import { type BulkSerialization, PartSparsity } from "./sparse.ts";
+import { hashedName, hasDynamicStreams, streamFileName } from "./streams.ts";
+import { PartTtl } from "./ttl-info.ts";
+import { storageFormat } from "./values.ts";
+
+/** `temporary` parts are being written, `outdated` ones have been replaced but may still be read. */
+export type PartState = "temporary" | "precommitted" | "active" | "outdated" | "deleting" | "delete_on_destroy";
+
+/** Bytes of a column or an index on disk. */
+export interface StoredSize {
+	compressed: number;
+	uncompressed: number;
+	marks: number;
+}
+
+/** Turns the body of `checksums.txt` into a compressed block and back. */
+export const checksumsCompression = {
+	compress: (bytes: Uint8Array): Uint8Array => compressBlock(defaultCodec, bytes),
+	decompress: decompressAll,
+};
+
+/** Names of files that hold no values and are not in `checksums.txt`. */
+export const filesWithoutChecksum: ReadonlySet<string> = new Set([
+	"checksums.txt",
+	"columns.txt",
+	"default_compression_codec.txt",
+	"txn_version.txt",
+	"metadata_version.txt",
+]);
+
+/** What is known about a part once it was written or read. */
+export interface PartContent {
+	readonly columns: Header;
+	readonly sparsity: PartSparsity;
+	readonly rows: number;
+	readonly checksums: Checksums;
+	readonly markType: MarkType;
+	readonly granularity: Granularity;
+	readonly partition: PartitionValues;
+	readonly ranges: MinMaxIndex;
+	readonly ttl: PartTtl;
+	readonly codec: PartCodec;
+	readonly metadataVersion: number;
+	readonly uuid?: string | undefined;
+	readonly primaryIndex?: readonly Column[] | undefined;
+	readonly projections: ReadonlyMap<string, DataPart>;
+	/** `sn.txt`: numbers of the entries of a stream's log whose rows are in the part. */
+	readonly sequences?: Uint8Array | undefined;
+}
+
+/** Some rows of a table in the order of its key, in files that never change. */
+export class DataPart {
+	readonly files: Files;
+	/** Folder of the part. It changes when the part is renamed. */
+	path: string;
+	name: PartName;
+	readonly schema: PartSchema;
+	readonly content: PartContent;
+	/** The part that this projection belongs to. */
+	readonly parent: DataPart | undefined;
+	state: PartState = "temporary";
+	/** Milliseconds since 1970. */
+	modified = 0;
+	/** When the part was replaced, in milliseconds since 1970. */
+	removed = 0;
+	/** How many queries read the part now. Its files stay until they are done. */
+	readers = 0;
+	#primaryIndex: readonly Column[] | undefined;
+	readonly #columns: ReadonlyMap<string, number>;
+	readonly #marks = new Map<string, Marks>();
+	#columnSizes: Map<string, StoredSize> | undefined;
+	#samples: Map<string, Column> | undefined;
+
+	constructor(files: Files, path: string, name: PartName, schema: PartSchema, content: PartContent, parent?: DataPart) {
+		this.files = files;
+		this.path = path;
+		this.name = name;
+		this.schema = schema;
+		this.content = content;
+		this.parent = parent;
+		this.#primaryIndex = content.primaryIndex;
+		this.#columns = new Map(content.columns.map((column, i) => [column.name, i]));
+	}
+
+	get columns(): Header {
+		return this.content.columns;
+	}
+
+	get rows(): number {
+		return this.content.rows;
+	}
+
+	get granularity(): Granularity {
+		return this.content.granularity;
+	}
+
+	get isCompact(): boolean {
+		return this.content.markType.compact;
+	}
+
+	get type(): "Wide" | "Compact" {
+		return this.isCompact ? "Compact" : "Wide";
+	}
+
+	get bytes(): number {
+		return this.content.checksums.totalSize;
+	}
+
+	column(name: string): NameAndType | undefined {
+		const index = this.#columns.get(name);
+		return index === undefined ? undefined : this.columns[index];
+	}
+
+	columnIndex(name: string): number {
+		return this.#columns.get(name) ?? -1;
+	}
+
+	/** Has a file, whatever is in it. */
+	has(file: string): boolean {
+		return this.content.checksums.has(file);
+	}
+
+	get partitionText(): string {
+		return partitionText(this.content.partition, this.schema.partitionTypes);
+	}
+
+	serialization(column: NameAndType): BulkSerialization {
+		return this.content.sparsity.serialization(column);
+	}
+
+	/** The key at each mark, by columns. */
+	get primaryIndex(): readonly Column[] {
+		this.#primaryIndex ??= readPrimaryIndex(
+			this.files,
+			this.path,
+			this.schema.primaryKey,
+			this.granularity.marks,
+			this.has("primary.cidx"),
+		);
+		return this.#primaryIndex;
+	}
+
+	/** Name of the file with a stream of a wide part, without its extension. Undefined if the part does not have it. */
+	streamFile(column: string, path: SubstreamPath, extension = ".bin"): string | undefined {
+		const name = streamFileName(column, path);
+		if (this.has(name + extension)) return name;
+		const short = hashedName(name);
+		return this.has(short + extension) ? short : undefined;
+	}
+
+	/** Marks of a file, given without its extension. */
+	marks(file: string): Marks {
+		let marks = this.#marks.get(file);
+		if (!marks) {
+			const { markType, granularity } = this.content;
+			const isIndex = file.startsWith("skp_idx_");
+			const name = `${file}${markExtension(markType)}`;
+			const columns = markType.compact && !isIndex ? this.columns.length : 1;
+			marks = readMarks(this.files, `${this.path}/${name}`, markType, columns).marks;
+			if (!isIndex && marks.count !== granularity.marks) {
+				const expected = (granularity.marks * (16 + (markType.adaptive ? 8 : 0))) | 0;
+				throw new DbError(
+					"CORRUPTED_DATA",
+					`Bad size of marks file '${this.path}/${name}': ${this.files.size(`${this.path}/${name}`)}, must be: ${expected}`,
+				);
+			}
+			this.#marks.set(file, marks);
+		}
+		return marks;
+	}
+
+	/** An empty column that knows the paths and types which a column of type json or dynamic has in this part. */
+	sample(name: string, read: () => Column): Column {
+		this.#samples ??= new Map();
+		let sample = this.#samples.get(name);
+		if (!sample) this.#samples.set(name, (sample = read()));
+		return sample;
+	}
+
+	/** Forgets what can be read again. */
+	unload(): void {
+		this.#marks.clear();
+		this.#primaryIndex = undefined;
+	}
+
+	/** Files that belong to the streams of a column of a wide part, without extensions. */
+	filesOfColumn(column: NameAndType, sample?: Column): string[] {
+		const names = new Set<string>();
+		this.serialization(column).streams(
+			[],
+			(path) => {
+				const file = this.streamFile(column.name, path);
+				if (file) names.add(file);
+			},
+			sample,
+		);
+		if (hasDynamicStreams(column.type) && !sample) {
+			// Without the values the streams are not known, but all of them start with the name of the column.
+			const prefix = `${streamFileName(column.name, [])}.`;
+			for (const file of this.content.checksums.names()) {
+				if (file.startsWith(prefix) && file.endsWith(".bin")) names.add(file.slice(0, -4));
+			}
+		}
+		return [...names];
+	}
+
+	#sizeOfFile(file: string): StoredSize {
+		const { checksums, markType } = this.content;
+		const data = checksums.get(`${file}.bin`);
+		return {
+			compressed: data?.size ?? 0,
+			uncompressed: data?.uncompressed?.size ?? 0,
+			marks: checksums.get(`${file}${markExtension(markType)}`)?.size ?? 0,
+		};
+	}
+
+	/** Bytes of each column of a wide part. Compact parts have only the sum of all. */
+	get columnSizes(): ReadonlyMap<string, StoredSize> {
+		if (this.#columnSizes) return this.#columnSizes;
+		this.#columnSizes = new Map();
+		if (this.isCompact) return this.#columnSizes;
+		const seen = new Set<string>();
+		for (const column of this.columns) {
+			const total: StoredSize = { compressed: 0, uncompressed: 0, marks: 0 };
+			for (const file of this.filesOfColumn(column)) {
+				// Columns of a nested one share the sizes of their arrays; the first column counts them.
+				if (seen.has(file)) continue;
+				seen.add(file);
+				addSize(total, this.#sizeOfFile(file));
+			}
+			this.#columnSizes.set(column.name, total);
+		}
+		return this.#columnSizes;
+	}
+
+	get totalSize(): StoredSize {
+		if (this.isCompact) return this.#sizeOfFile("data");
+		const total: StoredSize = { compressed: 0, uncompressed: 0, marks: 0 };
+		for (const size of this.columnSizes.values()) addSize(total, size);
+		return total;
+	}
+}
+
+function addSize(total: StoredSize, { compressed, uncompressed, marks }: StoredSize): void {
+	total.compressed += compressed;
+	total.uncompressed += uncompressed;
+	total.marks += marks;
+}
+
+function readPrimaryIndex(files: Files, path: string, key: Header, marks: number, compressed: boolean): readonly Column[] {
+	if (key.length === 0) return [];
+	const name = `${path}/primary.${compressed ? "cidx" : "idx"}`;
+	const bytes = files.read(name);
+	const input = new ByteReader(compressed ? decompressAll(bytes) : bytes);
+	const builders = key.map(({ type }) => type.builder(marks));
+	const serializations = key.map(({ type }) => getSerialization(type));
+	for (let mark = 0; mark < marks; mark++) {
+		for (let i = 0; i < key.length; i++) serializations[i]!.readBinary(input, builders[i]!, storageFormat);
+	}
+	if (!input.atEnd) throw new DbError("EXPECTED_END_OF_FILE", `Index file ${name} is unexpectedly long`);
+	return builders.map((builder) => builder.finish());
+}
+
+function readMarks(files: Files, name: string, type: MarkType, columns: number): { marks: Marks; rows: number[] } {
+	const bytes = files.read(name);
+	return Marks.read(type.compressed ? decompressAll(bytes) : bytes, columns, type.adaptive, name);
+}
+
+/** Reads the rows of each granule out of the marks, or works them out if all granules are the same. */
+function readGranularity(
+	files: Files,
+	path: string,
+	type: MarkType,
+	anyFile: string | undefined,
+	columns: number,
+	settings: PartSchema["settings"],
+): Granularity {
+	if (!anyFile) return new Granularity();
+	const name = `${path}/${anyFile}${markExtension(type)}`;
+	if (!files.exists(name)) throw new DbError("NO_FILE_IN_DATA_PART", `Marks file '${name}' doesn't exist`);
+	const { marks, rows } = readMarks(files, name, type, columns);
+	return new Granularity(type.adaptive ? rows : Array.from({ length: marks.count }, () => settings.number("index_granularity")));
+}
+
+const missing = (what: string, path: string): DbError =>
+	new DbError("NO_FILE_IN_DATA_PART", `No ${what} in part ${path.split("/").at(-1)}`);
+
+/** The codec of the first block of a file, for old parts that do not say which one is theirs. */
+function guessCodec(files: Files, path: string, checksums: Checksums): PartCodec {
+	const file = checksums.names().find((name) => name.endsWith(".bin") && checksums.get(name)!.size > 0);
+	if (!file) return partCodec();
+	const bytes = files.read(`${path}/${file}`);
+	return blockSize(bytes, 0) === undefined ? partCodec() : partCodec(codecOfMethod(bytes[16]!));
+}
+
+/** Loads what is known about a part without reading its rows. */
+export function loadPart(files: Files, path: string, name: PartName, schema: PartSchema, parent?: DataPart): DataPart {
+	const names = files.list(path);
+	if (names.length === 0) throw missing("columns.txt", path);
+	const has = new Set(names);
+	const read = (file: string): Uint8Array => files.read(`${path}/${file}`);
+	const text = (file: string): string => bytesToString(read(file));
+	const { settings } = schema;
+
+	if (!has.has("columns.txt")) throw missing("columns.txt", path);
+	const columns = readColumnList(read("columns.txt"));
+	const markType = findMarkType(names.filter((file) => !file.startsWith("skp_idx_"))) ??
+		findMarkType(names) ?? { adaptive: settings.number("index_granularity_bytes") > 0, compressed: false, compact: has.has("data.bin") };
+	const sparsity = new PartSparsity(columns, settings.number("ratio_of_defaults_for_sparse_serialization"));
+	if (has.has("serialization.json")) sparsity.fromJson(text("serialization.json"));
+	if (!has.has("checksums.txt")) throw missing("checksums.txt", path);
+	const checksums = Checksums.read(read("checksums.txt"), checksumsCompression);
+
+	let anyFile: string | undefined;
+	if (markType.compact) anyFile = "data";
+	else {
+		const extension = markExtension(markType);
+		getSerialization(columns[0]!.type).streams([], (stream) => {
+			const file = streamFileName(columns[0]!.name, stream);
+			anyFile ??= has.has(file + extension) ? file : has.has(hashedName(file) + extension) ? hashedName(file) : undefined;
+		});
+		anyFile ??= names.find((file) => file.endsWith(extension) && !file.startsWith("skp_idx_"))?.slice(0, -extension.length);
+	}
+	const granularity = readGranularity(files, path, markType, anyFile, columns.length, settings);
+	if (granularity.marks > 0 && !has.has("count.txt")) throw missing("count.txt", path);
+	const rows = has.has("count.txt") ? Number(text("count.txt")) : 0;
+
+	const { partitionTypes, partitionColumns } = schema;
+	const partition = parent || partitionTypes.length === 0 ? [] : readPartition(read("partition.dat"), partitionTypes);
+	const ranges = parent || rows === 0 || partitionColumns.length === 0 ? new MinMaxIndex() : MinMaxIndex.read(partitionColumns, read);
+	if (!parent) {
+		const id = partitionId(partition, partitionTypes);
+		if (id !== name.partition) {
+			throw new DbError(
+				"CORRUPTED_DATA",
+				`While loading part ${path}: calculated partition ID: ${id} differs from partition ID in part name: ${name.partition}`,
+			);
+		}
+	}
+	checkSizes(files, path, schema, checksums, rows, parent === undefined);
+
+	const projections = new Map<string, DataPart>();
+	const part = new DataPart(
+		files,
+		path,
+		name,
+		schema,
+		{
+			columns,
+			sparsity,
+			rows,
+			checksums,
+			markType,
+			granularity,
+			partition,
+			ranges,
+			ttl: has.has("ttl.txt") ? PartTtl.read(read("ttl.txt")) : new PartTtl(),
+			codec: has.has("default_compression_codec.txt")
+				? readPartCodec(text("default_compression_codec.txt"))
+				: guessCodec(files, path, checksums),
+			metadataVersion: has.has("metadata_version.txt") ? Number(text("metadata_version.txt")) : schema.metadata.version,
+			uuid: has.has("uuid.txt") ? text("uuid.txt") : undefined,
+			projections,
+			sequences: has.has("sn.txt") ? read("sn.txt") : undefined,
+		},
+		parent,
+	);
+	part.modified = files.modified(`${path}/checksums.txt`);
+	for (const projection of parent ? [] : schema.projections) {
+		const folder = `${projection.name}.proj`;
+		if (!has.has(folder)) continue;
+		const inner = loadPart(files, `${path}/${folder}`, projectionPartName, schema.projection(projection), part);
+		projections.set(projection.name, inner);
+	}
+	return part;
+}
+
+/** All parts of projections have the same name, since there is just one in each part. */
+export const projectionPartName = new PartName("all", 0, 0, 0);
+
+function checkSizes(files: Files, path: string, schema: PartSchema, checksums: Checksums, rows: number, isWhole: boolean): void {
+	const need = (file: string, text = file): void => {
+		if (!checksums.has(file)) throw new DbError("NO_FILE_IN_DATA_PART", `No checksum for ${text}`);
+	};
+	if (schema.primaryKey.length > 0 && !checksums.has("primary.cidx")) need("primary.idx", "primary.idx or primary.cidx");
+	need("count.txt");
+	if (isWhole && schema.partitionTypes.length > 0) need("partition.dat");
+	if (isWhole && rows > 0) {
+		for (const { name } of schema.partitionColumns) {
+			if (!checksums.has(`minmax_${streamFileName(name, [])}.idx`)) {
+				throw new DbError("NO_FILE_IN_DATA_PART", `No minmax idx file checksum for column ${name}`);
+			}
+		}
+	}
+	for (const [file, { size }] of checksums.entries()) {
+		if (file.endsWith(".proj")) continue;
+		const full = `${path}/${file}`;
+		if (!files.exists(full)) throw new DbError("FILE_DOESNT_EXIST", `${full} doesn't exist`);
+		const found = files.size(full);
+		if (found !== size) {
+			throw new DbError("BAD_SIZE_OF_FILE_IN_DATA_PART", `${full} has unexpected size: ${found} instead of ${size}`);
+		}
+	}
+}

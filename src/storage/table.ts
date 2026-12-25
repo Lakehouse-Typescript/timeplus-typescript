@@ -2,9 +2,20 @@ import type { Header, NameAndType } from "../common/block.ts";
 import { DbError } from "../common/errors.ts";
 import type { ActionsDag } from "../interpreter/actions.ts";
 import type { QueryContext } from "../interpreter/context.ts";
-import type { Expression, SelectQuery, SelectUnion, SettingChange } from "../parser/ast.ts";
+import type { PreparedSets } from "../interpreter/set.ts";
+import type {
+	ConstraintDeclaration,
+	Expression,
+	IndexDeclaration,
+	LiteralValue,
+	ProjectionDeclaration,
+	SelectQuery,
+	SelectUnion,
+	SettingChange,
+	TtlElement,
+} from "../parser/ast.ts";
 import type { Chunk } from "../processors/chunk.ts";
-import type { SortDescription } from "../processors/descriptions.ts";
+import type { AggregateDescription, SortDescription } from "../processors/descriptions.ts";
 import type { PlanStep } from "../processors/plan.ts";
 import type { DataType } from "../types/index.ts";
 import type { ColumnsDescription } from "./columns.ts";
@@ -32,10 +43,94 @@ export interface KeyDescription {
 	readonly actions: ActionsDag;
 }
 
+/** An index that says of some granules that they cannot have what a query looks for. */
+export interface IndexDescription {
+	readonly definition: IndexDeclaration;
+	readonly name: string;
+	/** `minmax`, `set`, `bloom_filter`, … */
+	readonly type: string;
+	readonly arguments: readonly LiteralValue[];
+	readonly expressions: readonly Expression[];
+	readonly names: readonly string[];
+	readonly types: readonly DataType[];
+	readonly actions: ActionsDag;
+	/** How many granules of the table one granule of the index is about. */
+	readonly granularity: number;
+}
+
+export interface ConstraintDescription {
+	readonly definition: ConstraintDeclaration;
+	readonly name: string;
+	/** `assume` is not checked but used by optimizations. */
+	readonly mode: "check" | "assume";
+	readonly expression: Expression;
+	readonly actions: ActionsDag;
+	/** Column of {@link actions} with the condition. */
+	readonly column: string;
+}
+
+/** Part of the rows, or aggregates of them, kept in an order of their own next to the rows. */
+export interface ProjectionDescription {
+	readonly definition: ProjectionDeclaration;
+	readonly name: string;
+	readonly kind: "normal" | "aggregate";
+	/** Columns of the table that it is made of. */
+	readonly required: readonly string[];
+	/** What it keeps, with keys and settings of its own. */
+	readonly metadata: TableMetadata;
+	/** Computes keys and arguments of aggregate functions, or the columns of a normal projection, from those of the table. */
+	readonly actions: ActionsDag;
+	readonly keys: readonly string[];
+	readonly aggregates: readonly AggregateDescription[];
+	/** `_minmax_count_projection`, which every table has and which is not in its definition. */
+	readonly implicit?: boolean;
+}
+
+/** `x = sum(y)` in `TTL … GROUP BY … SET`. */
+export interface TtlAssignment {
+	readonly column: string;
+	/** Column of {@link actions} with the new value. */
+	readonly result: string;
+	readonly actions: ActionsDag;
+}
+
+export interface TtlDescription {
+	readonly mode: TtlElement["mode"];
+	readonly expression: Expression;
+	readonly actions: ActionsDag;
+	/** Column of {@link actions} with the time when a row expires. */
+	readonly column: string;
+	readonly where?: { readonly actions: ActionsDag; readonly column: string } | undefined;
+	readonly groupBy?:
+		| {
+				readonly keys: readonly string[];
+				readonly aggregates: readonly AggregateDescription[];
+				readonly assignments: readonly TtlAssignment[];
+		  }
+		| undefined;
+	readonly destination?: TtlElement["destination"] | undefined;
+	readonly codec?: Expression | undefined;
+}
+
+/** When rows of a table go away, are put together, compressed in another way or moved. */
+export interface TableTtl {
+	readonly rows?: TtlDescription | undefined;
+	readonly rowsWhere: readonly TtlDescription[];
+	readonly moves: readonly TtlDescription[];
+	readonly recompression: readonly TtlDescription[];
+	readonly groupBy: readonly TtlDescription[];
+}
+
 export interface TableMetadata {
 	readonly columns: ColumnsDescription;
 	readonly comment: string;
 	readonly settings: readonly SettingChange[];
+	readonly indexes?: readonly IndexDescription[] | undefined;
+	readonly constraints?: readonly ConstraintDescription[] | undefined;
+	readonly projections?: readonly ProjectionDescription[] | undefined;
+	readonly ttl?: TableTtl | undefined;
+	/** `TTL` of columns, by name. */
+	readonly columnTtl?: ReadonlyMap<string, TtlDescription> | undefined;
 	readonly sortingKey?: KeyDescription | undefined;
 	/** A prefix of the sorting key. */
 	readonly primaryKey?: KeyDescription | undefined;
@@ -78,6 +173,10 @@ export interface ReadRequest {
 	readonly context: QueryContext;
 	/** The query after analysis. */
 	readonly query?: SelectQuery | undefined;
+	/** The query of a view, with conditions of {@link query} pushed into it. */
+	readonly viewQuery?: SelectUnion | undefined;
+	/** Sets of `IN`, to skip data with. */
+	readonly sets?: PreparedSets | undefined;
 	/** Set if the query is a streaming one. */
 	readonly streaming?: StreamingRead | undefined;
 	readonly final: boolean;
@@ -118,10 +217,17 @@ export interface TableFeatures {
 	readonly trivialCount?: boolean;
 	/** Conditions `x IN (…)` can use an index. */
 	readonly indexForIn?: boolean;
+	/** Rows can be looked up by single keys, for joins. */
+	readonly keyValue?: boolean;
 	/** Reads from another system. */
 	readonly external?: boolean;
 	/** Made by the engine, such as `system.one`. */
 	readonly system?: boolean;
+}
+
+export interface ColumnSize {
+	readonly compressed: number;
+	readonly uncompressed: number;
 }
 
 /** A stream, table, view, dictionary or external thing that queries can name. */
@@ -150,6 +256,31 @@ export abstract class Table {
 
 	get semantic(): StorageSemantic {
 		return "append";
+	}
+
+	/** What queries see. Differs from {@link metadata} for materialized views, whose rows are in another table. */
+	get queryMetadata(): TableMetadata {
+		return this.metadata;
+	}
+
+	/** A `SELECT` from it does not end, unless it says `table(…)`. */
+	readsForever(_context: QueryContext): boolean {
+		return this.features.streaming ?? false;
+	}
+
+	/** Stands for a subquery or a view inside of a table function such as `tumble`. */
+	get proxiesQuery(): boolean {
+		return false;
+	}
+
+	/** Bytes that each column takes, to find one that is cheap to read. Empty if that is not known. */
+	columnSizes(): ReadonlyMap<string, ColumnSize> {
+		return new Map();
+	}
+
+	/** The column to read if a query only wants to know how many rows there are. */
+	get preferredColumn(): string | undefined {
+		return undefined;
 	}
 
 	/** Adds the step that reads the table. */
