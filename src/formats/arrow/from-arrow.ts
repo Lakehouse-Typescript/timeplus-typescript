@@ -372,7 +372,8 @@ export function splitName(name: string): [table: string, rest: string] {
 	return point <= 0 || point + 1 === name.length ? [name, ""] : [name.slice(0, point), name.slice(point + 1)];
 }
 
-const lower = (text: string): string => text.replace(/[A-Z]+/g, (letters) => letters.toLowerCase());
+/** Turns the letters A to Z to small ones. */
+export const lower = (text: string): string => text.replace(/[A-Z]+/g, (letters) => letters.toLowerCase());
 
 /** Finds `b.c` in a tuple or in an array of tuples. Each step gives the elements of an array as an array. */
 function findPart({ type, column }: Read, path: string, ignoresCase: boolean): Read | undefined {

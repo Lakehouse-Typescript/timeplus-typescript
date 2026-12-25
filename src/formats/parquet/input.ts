@@ -3,7 +3,7 @@ import { ByteReader } from "../../common/bytes.ts";
 import { DbError } from "../../common/errors.ts";
 import type { FormatSettings } from "../../serialization/index.ts";
 import { libraryError, withStatus } from "../arrow/errors.ts";
-import { ArrowConverter, headerFromArrow } from "../arrow/from-arrow.ts";
+import { ArrowConverter, headerFromArrow, lower } from "../arrow/from-arrow.ts";
 import { type ArrowField, describeField } from "../arrow/types.ts";
 import { type InputBlock, InputFormat, type InputParams } from "../input-format.ts";
 import type { SchemaReader } from "../schema-reader.ts";
@@ -61,8 +61,6 @@ function openFile(input: ByteReader): ParquetFile {
 	const schema = readSchema(metadata.schema ?? []);
 	return { bytes, metadata, schema, padding: paddingOf(metadata.createdBy), fields: withStatus(() => toArrowFields(schema), badArguments) };
 }
-
-const lower = (text: string): string => text.replace(/[A-Z]+/g, (letters) => letters.toLowerCase());
 
 /** Finds the columns of the file that belong to a name: those of a field, or of a part of it as in `field.part`. */
 function leavesByName(fields: readonly SchemaField[], ignoresCase: boolean): Map<string, readonly Leaf[]> {
