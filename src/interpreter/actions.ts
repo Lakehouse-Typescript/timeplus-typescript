@@ -10,6 +10,7 @@ import {
 	type FunctionDefinition,
 	type FunctionMemory,
 	findFunction,
+	isFoldable,
 	resolveReturnType,
 } from "../functions/function.ts";
 import { NotReady } from "../functions/not-ready.ts";
@@ -121,7 +122,7 @@ export class ActionsDag {
 		const type = resolveReturnType(definition, infos, this.context);
 		let constant: Column | undefined;
 		if (!definition.stateful && definition.deterministicInQuery !== false) {
-			if (definition.foldable !== false && children.every(isKnown)) {
+			if (isFoldable(definition, children) && children.every(isKnown)) {
 				const args = children.map(
 					(child): Argument => ({ type: child.type, name: child.name, column: new ColumnConst(child.constant!, 1) }),
 				);

@@ -267,6 +267,11 @@ function dynamicPosition(definition: FunctionDefinition, args: readonly { readon
 	return args.findIndex((arg) => arg.type.id === "dynamic");
 }
 
+/** Whether a call with constant arguments is a constant. Calls that run for each type in a dynamic value are not. */
+export function isFoldable(definition: FunctionDefinition, args: readonly { readonly type: DataType }[]): boolean {
+	return definition.foldable !== false && dynamicPosition(definition, args) < 0;
+}
+
 /** The type of the result of a call, with nulls and dictionaries handled. */
 export function resolveReturnType(definition: FunctionDefinition, args: readonly ArgumentInfo[], context: FunctionContext): DataType {
 	checkArity(definition, args.length);
