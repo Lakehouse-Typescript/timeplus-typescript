@@ -178,9 +178,15 @@ function requestWith(tls: TlsOptions): typeof fetch {
 					done(new Response(body, { status, statusText: incoming.statusMessage ?? "", headers }));
 				},
 			);
-			outgoing.once("error", (cause) => failed(new TypeError("fetch failed", { cause })));
+			// A request that was stopped can fail more than once.
+			outgoing.on("error", (cause) => failed(new TypeError("fetch failed", { cause })));
+			const body = init?.body;
 			if (!given.body) outgoing.end();
-			else Readable.fromWeb(given.body as Parameters<typeof Readable.fromWeb>[0]).pipe(outgoing);
+			else if (typeof body === "string" || body instanceof Uint8Array) {
+				const bytes = typeof body === "string" ? new TextEncoder().encode(body) : body;
+				outgoing.setHeader("content-length", bytes.length);
+				outgoing.end(bytes);
+			} else Readable.fromWeb(given.body as Parameters<typeof Readable.fromWeb>[0]).pipe(outgoing);
 		});
 	};
 }
