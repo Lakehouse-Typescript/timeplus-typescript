@@ -34,6 +34,8 @@ export interface PreparedSourceOptions {
 	readonly streaming?: boolean;
 	/** Name of the processor. */
 	readonly processor?: string;
+	/** What `EXPLAIN PIPELINE` says about the processor. */
+	readonly processorDescription?: string;
 	/** Streams that Proton would have here, for `EXPLAIN PIPELINE`. */
 	readonly streams?: number;
 	/** Streams that Proton spreads the rows over right after they were read. */
@@ -51,6 +53,7 @@ export class ReadFromPreparedSourceStep extends PlanStep {
 	readonly #output: PlanOutput;
 	readonly #source: readonly Chunk[] | ((context: QueryContext) => Operator);
 	readonly #processor: string;
+	readonly #processorDescription: string | undefined;
 	readonly #streams: number;
 	readonly #resizedTo: number;
 
@@ -60,6 +63,7 @@ export class ReadFromPreparedSourceStep extends PlanStep {
 		this.#output = { header, streaming: options.streaming ?? false, ...options.output };
 		this.#source = source;
 		this.#processor = options.processor ?? "SourceFromSingleChunk";
+		this.#processorDescription = options.processorDescription;
 		this.#streams = options.streams ?? 1;
 		this.#resizedTo = Math.max(this.#streams, options.resizedTo ?? 0);
 		this.description = options.description ?? "";
@@ -74,6 +78,8 @@ export class ReadFromPreparedSourceStep extends PlanStep {
 	}
 
 	override modelPipeline(): PipelineModel {
-		return new PipelineModel(this.header).source(this.#processor, this.#streams).resize(this.#resizedTo);
+		return new PipelineModel(this.header)
+			.source(this.#processor, this.#streams, this.header, this.#processorDescription)
+			.resize(this.#resizedTo);
 	}
 }

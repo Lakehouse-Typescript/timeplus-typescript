@@ -1,6 +1,7 @@
 import { type Column, ColumnMap, ColumnNullable, ColumnVector, StringBuilder } from "../../columns/index.ts";
 import type { Header, NameAndType } from "../../common/block.ts";
 import { DbError } from "../../common/errors.ts";
+import { unorderedStrings } from "../../common/unordered.ts";
 import { type DataType, type FixedStringType, isMap, isNullable, parseType, types } from "../../types/index.ts";
 import type { ColumnsDescription } from "../columns.ts";
 
@@ -120,4 +121,18 @@ export function headersFact(type: DataType, headers: readonly (readonly (readonl
 		offsets[i + 1] = names.size;
 	}
 	return ColumnMap.from(offsets, textColumn(type.key, names), textColumn(type.value, values));
+}
+
+/** The headers of each row of a map. If a name comes twice, the first one counts. */
+export function headerReader(column: Column): (row: number) => (readonly [name: string, value: string])[] {
+	const { offsets, keys, values } = column as ColumnMap;
+	return (row) => {
+		const found = new Map<string, string>();
+		for (let i = offsets[row]!; i < offsets[row + 1]!; i++) {
+			const name = keys.get(i) as string;
+			if (!found.has(name)) found.set(name, values.get(i) as string);
+		}
+		if (found.size === 0) return [];
+		return unorderedStrings([...found.keys()], offsets[row + 1]! - offsets[row]!).map((name) => [name, found.get(name)!]);
+	};
 }

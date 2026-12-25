@@ -1,18 +1,16 @@
-import { type Column, type ColumnMap, ColumnNullable, ColumnString, ColumnVector } from "../../../columns/index.ts";
+import { type Column, ColumnNullable, ColumnString, ColumnVector } from "../../../columns/index.ts";
 import { Block, type Header, type NameAndType } from "../../../common/block.ts";
 import { stringToBytes } from "../../../common/bstr.ts";
 import { DbError } from "../../../common/errors.ts";
-import { unorderedStrings } from "../../../common/unordered.ts";
 import { errorCode, errorName, errorText, KafkaError } from "../../../connectors/kafka/errors.ts";
 import type { KafkaProducer } from "../../../connectors/kafka/producer.ts";
-import type { MessageHeader } from "../../../connectors/kafka/records.ts";
 import { sleep } from "../../../connectors/timing.ts";
 import type { QueryContext } from "../../../interpreter/context.ts";
 import type { Chunk } from "../../../processors/chunk.ts";
 import type { DataType } from "../../../types/index.ts";
 import type { Sharding } from "../../stream/sharding.ts";
 import type { Sink } from "../../table.ts";
-import { messageHeaders, messageKey, messageTime } from "../facts.ts";
+import { headerReader, messageHeaders, messageKey, messageTime } from "../facts.ts";
 import { MessageOutput } from "../message-output.ts";
 import type { Traffic } from "../stream.ts";
 import { codeOf } from "./errors.ts";
@@ -54,21 +52,6 @@ function keyReader(column: Column, type: DataType): (row: number) => Uint8Array 
 		return (row) => bytes.slice(row * size, (row + 1) * size).reverse();
 	}
 	return (row) => stringToBytes(column.get(row) as string);
-}
-
-/** The headers of each row. If a name comes twice, the first one counts. */
-function headerReader(column: Column): (row: number) => MessageHeader[] {
-	const { offsets, keys, values } = column as ColumnMap;
-	return (row) => {
-		const found = new Map<string, string>();
-		for (let i = offsets[row]!; i < offsets[row + 1]!; i++) {
-			const name = keys.get(i) as string;
-			if (!found.has(name)) found.set(name, values.get(i) as string);
-		}
-		if (found.size === 0) return [];
-		const names = unorderedStrings([...found.keys()], offsets[row + 1]! - offsets[row]!);
-		return names.map((name) => ({ name: stringToBytes(name), value: stringToBytes(found.get(name)!) }));
-	};
 }
 
 /** Sends the rows of queries to a topic. */
@@ -136,13 +119,15 @@ export class KafkaSink implements Sink {
 		const { producer, traffic } = this.#options;
 		const key = this.#key && keyReader(block.find(messageKey)!.column, this.#key.type);
 		const headers = block.find(messageHeaders);
-		const headersOf = headers && headerReader(headers.column);
+		const rowHeaders = headers && headerReader(headers.column);
+		const headersOf = (place: number) =>
+			rowHeaders?.(place).map(([name, value]) => ({ name: stringToBytes(name), value: stringToBytes(value) }));
 		let row = 0;
 		await this.#output.write(block, (message) => {
 			const place = row++;
 			const own = key?.(place);
 			try {
-				const full = producer.send(partition ?? producer.partitionOf(own, this.#partitions), Date.now(), own, message, headersOf?.(place));
+				const full = producer.send(partition ?? producer.partitionOf(own, this.#partitions), Date.now(), own, message, headersOf(place));
 				traffic.writtenBytes += message.length;
 				traffic.writtenRows++;
 				return full;

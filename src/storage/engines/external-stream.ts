@@ -6,6 +6,7 @@ import { TableDescriber } from "../describe.ts";
 import "../external/python/stream.ts";
 import "../external/kafka/table.ts";
 import "../external/log.ts";
+import "../external/nats/table.ts";
 import { streamSettings } from "../external/settings.ts";
 import { type ExternalStream, externalStreamType } from "../external/stream.ts";
 import { plainMetadata } from "./plain-metadata.ts";

@@ -1,39 +1,11 @@
 import { bytesToString } from "../../src/common/bstr.ts";
-import type { Address, Connection, Host } from "../../src/connectors/host.ts";
-import { ConnectionError } from "../../src/connectors/host.ts";
+import { BigEndianReader, BigEndianWriter } from "../../src/connectors/big-endian.ts";
+import { type Address, type Connection, ConnectionError, type Host } from "../../src/connectors/host.ts";
 import { apis, Reader } from "../../src/connectors/kafka/protocol.ts";
 import { BatchBuilder, type MessageHeader, readHeaders, readRecords } from "../../src/connectors/kafka/records.ts";
-import { BigEndianReader, BigEndianWriter } from "../../src/connectors/big-endian.ts";
 import { Wire } from "../../src/connectors/wire.ts";
 import { MemoryFiles } from "../../src/storage/files.ts";
-
-/** Two ends of a connection within this process. */
-function pipe(): [Connection, Connection] {
-	const queues: (Uint8Array | undefined)[][] = [[], []];
-	const wake: (() => void)[] = [() => {}, () => {}];
-	const end = (own: 0 | 1): Connection => ({
-		async write(bytes) {
-			queues[1 - own]!.push(bytes.slice());
-			wake[1 - own]!();
-		},
-		async read() {
-			while (queues[own]!.length === 0) {
-				await new Promise<void>((done) => {
-					wake[own] = done;
-				});
-			}
-			return queues[own]![0] && queues[own]!.shift();
-		},
-		close() {
-			for (const side of [0, 1]) {
-				queues[side]!.push(undefined);
-				wake[side]!();
-			}
-		},
-		startTls: () => Promise.reject(new ConnectionError("tls", "There is no TLS")),
-	});
-	return [end(0), end(1)];
-}
+import { pipe } from "./pipe.ts";
 
 export interface Message {
 	readonly key?: string;
