@@ -144,6 +144,40 @@ test("EMIT CHANGELOG takes results back that have changed", async () => {
 	]);
 });
 
+test("a change that a filter takes away can give the last result once more", async () => {
+	const results = async (select: string, shards: number) => {
+		const query = await streams.start(`select ${select}`, { shards });
+		const texts = await query.send([[7, "b", 1]], { input: 0 });
+		texts.push(...(await query.send([[-1, "a", -1]], { input: 0, consecutive: true, avoidWatermark: true })));
+		texts.push(...(await query.send([[-3, "a", 1]], { input: 0 })));
+		texts.push(...(await query.send([[3, "a", 1]], { input: 0 })));
+		return rowsOf(texts);
+	};
+	const hybrid = "settings default_hash_table = 'hybrid'";
+	const all = "count(), sum(i) from c where i > 0 emit on update";
+	assert.deepEqual(await results(all, 1), ["1 7", "2 10"]);
+	assert.deepEqual(await results(all, 2), ["1 7", "1 7", "2 10"]);
+	assert.deepEqual(await results(`${all} ${hybrid}`, 1), ["1 7", "1 7", "2 10"]);
+	const changes = "count(), sum(i), _tp_delta from c where i > 0 emit changelog on update";
+	assert.deepEqual(await results(changes, 1), ["1 7 1", "1 7 -1", "2 10 1"]);
+	assert.deepEqual(await results(`${changes} ${hybrid}`, 1), ["1 7 1", "1 7 1", "1 7 -1", "2 10 1"]);
+	const groups = "k, sum(i), _tp_delta from c where i > 0 group by k emit changelog on update";
+	assert.deepEqual(await results(groups, 1), ["b 7 1", "a 3 1"]);
+	assert.deepEqual(await results(`${groups} ${hybrid}`, 1), ["b 7 1", "b 7 1", "a 3 1"]);
+});
+
+test("a window adds floating point numbers one after the other, as if it were any other key", async () => {
+	const chunks = [
+		[78, 50, 192],
+		[15, 420, -90, 162],
+		[-60, 420],
+	].map((values) => values.map((i): Row => [i, "a", 1]));
+	assert.deepEqual(
+		await answer("select window_start, sum(i / 30) from tumble(s, t, 5s) group by window_start", ...chunks, [[1, "a", 20]]),
+		["00:00:00 39.56666666666667"],
+	);
+});
+
 test("PER EVENT gives a result for each row", async () => {
 	const rows: Row[] = [
 		[1, "a", 0],

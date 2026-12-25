@@ -5,7 +5,7 @@ import type { ByteReader, ByteWriter } from "../common/bytes.ts";
 import type { SavingSteps } from "../processors/checkpoint.ts";
 import { streamingTable } from "../processors/hash-table/choose.ts";
 import { KeyColumns, type KeyTable, NO_GROUP } from "../processors/hash-table/key-table.ts";
-import type { DataType } from "../types/index.ts";
+import { type DataType, isFloat, removeNullable } from "../types/index.ts";
 import { ColdGroups } from "./cold/cold-groups.ts";
 import type { ColdRows, ColdRules } from "./cold/cold-store.ts";
 import type { SavedLayout } from "./saved-layout.ts";
@@ -65,6 +65,13 @@ function countUp(count: number): Uint32Array {
 	for (let i = 0; i < count; i++) numbers[i] = i;
 	return numbers;
 }
+
+/**
+ * Whether results say that the window is a key as well: functions of users are told so, and sums of floating point numbers have other
+ * last digits if all rows are added at once.
+ */
+const seesKeys = ({ isUserDefined, argumentTypes }: AggregateFunction): boolean =>
+	isUserDefined === true || argumentTypes.some((type) => isFloat(removeNullable(type)));
 
 /** Rows grouped by keys, all of them or those of a window or of a piece of one, with the states of the aggregate functions. */
 export class Groups {
@@ -351,8 +358,7 @@ export class Groups {
 			this.#note(undefined, rows, delta);
 			const isWindow = this.#window.length > 0;
 			for (const [i, states] of this.#states.entries()) {
-				// Functions of users can see that the window is a key as well.
-				if (isWindow && this.#layout.functions[i]!.isUserDefined) states.add(new Uint32Array(rows), args[i]!, 0, rows, delta);
+				if (isWindow && seesKeys(this.#layout.functions[i]!)) states.add(new Uint32Array(rows), args[i]!, 0, rows, delta);
 				else states.addToOne(0, args[i]!, 0, rows, delta);
 			}
 			return;

@@ -234,8 +234,9 @@ export class GlobalState extends AggregationState {
 	results(): Chunk[] {
 		this.hasNewRows = false;
 		const { emitChangelog, emit } = this.layout.params;
-		if (emitChangelog) return this.#changelog();
 		const isUpdate = onlyUpdates(emit);
+		if ((emitChangelog || isUpdate) && this.#saysSameAgain) return this.#sameAgain();
+		if (emitChangelog) return this.#changelog();
 		const chunks: Chunk[] = [];
 		for (const { groups, picked } of isUpdate ? this.#changed() : this.#all()) chunks.push(...chunksOf(groups, picked));
 		if (isUpdate) this.#settle();
@@ -269,6 +270,26 @@ export class GlobalState extends AggregationState {
 		} else if (hybrid && keys.length > 0) {
 			yield* allOfResult(joinOwnChanges(this.layout.groups, this.#parts), this.#leavesEmptyOut ? filledOf : allOf);
 		} else yield allOf(joinChanged(this.layout.groups, [], this.#parts, this.#isInTurn));
+	}
+
+	/**
+	 * Proton can be asked for a result though nothing has changed since the last one, if a filter took all rows. Without keys it says the
+	 * same again, unless there is a single input in memory. In a changelog of the hybrid table all groups come as if they were new.
+	 */
+	get #saysSameAgain(): boolean {
+		const { keys, hybrid, emitChangelog } = this.layout.params;
+		if (keys.length === 0 ? !hybrid && this.#parts.length === 1 : !hybrid || !emitChangelog) return false;
+		return !this.isEmpty && !this.#parts.some((part) => part.hasChanges);
+	}
+
+	#sameAgain(): Chunk[] {
+		const { keys, emitChangelog } = this.layout.params;
+		const parts = this.#parts;
+		const all = keys.length > 0 ? this.#all() : [allOf(parts.length > 1 ? joinAll(this.layout.groups, [], parts) : parts[0]!)];
+		const chunks: Chunk[] = [];
+		for (const { groups, picked } of all) chunks.push(...chunksOf(groups, picked));
+		if (!emitChangelog) return this.versioned(chunks);
+		return chunks.map(({ columns, rows }) => new Chunk([...columns, deltaColumn(1, rows)], rows));
 	}
 
 	#settle(): void {
