@@ -103,9 +103,10 @@ export class ProxyTable extends Table {
 	}
 
 	override get virtuals(): readonly NameAndType[] {
-		const { inner, semantic } = this.options;
+		const { inner, semantic, streaming } = this.options;
 		if (inner) return inner.virtuals;
-		const virtuals = this.sourceTable?.virtuals ?? [];
+		const { sourceTable } = this;
+		const virtuals = (streaming ? sourceTable?.virtuals : sourceTable?.historicalVirtuals) ?? [];
 		if (!keyedSemantics.has(semantic.storage) || virtuals.some(({ name }) => name === deltaColumn)) return virtuals;
 		return [...virtuals, { name: deltaColumn, type: types.int8 }];
 	}
