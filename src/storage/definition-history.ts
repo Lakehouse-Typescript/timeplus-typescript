@@ -49,7 +49,13 @@ export class DefinitionHistories {
 
 	find(uuid: string): DefinitionHistory | undefined {
 		const path = this.#path(uuid);
-		return this.#files.exists(path) ? (JSON.parse(bytesToString(this.#files.read(path))) as DefinitionHistory) : undefined;
+		if (!this.#files.exists(path)) return undefined;
+		try {
+			return JSON.parse(bytesToString(this.#files.read(path))) as DefinitionHistory;
+		} catch {
+			// A table is worth more than its history, which begins again.
+			return undefined;
+		}
 	}
 
 	/** Older versions are forgotten when a table gets a new name. */

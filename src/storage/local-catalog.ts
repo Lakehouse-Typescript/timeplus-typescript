@@ -14,6 +14,9 @@ const DETACHED = ".detached";
 /** Makes databases by the name of their engine. */
 type DatabaseMakers = Readonly<Record<string, (definition: CreateQuery) => Database>>;
 
+/** Gets the path of a definition that cannot be read. */
+type OnBroken = (path: string, error: unknown) => void;
+
 /** Text of a definition file: everything that is needed to make the table again. Its name is that of the file. */
 function definitionText(definition: CreateQuery): string {
 	const { asTable, ifNotExists, orReplace, output, database, select, ...rest } = definition;
@@ -29,7 +32,9 @@ function definitionText(definition: CreateQuery): string {
 }
 
 function parseDefinition(files: Files, path: string): CreateQuery {
-	const statement = parseStatement(bytesToString(files.read(path)), { maxDepth: 0 });
+	const text = bytesToString(files.read(path));
+	if (text.trim() === "") throw new DbError("SYNTAX_ERROR", `Metadata file ${path} is empty`);
+	const statement = parseStatement(text, { maxDepth: 0, description: `in file ${path}` });
 	if (statement.kind !== "create") throw new DbError("INCORRECT_QUERY", `Metadata file ${path} contains incorrect CREATE query`);
 	return statement;
 }
@@ -114,13 +119,19 @@ class LocalDatabase implements Database, DatabaseChanges {
 		return definition;
 	}
 
-	/** Names and definitions of all tables that are in files and not detached for good. */
-	*savedDefinitions(): Generator<CreateQuery, void> {
+	/** Names and definitions of all tables that are in files and not detached for good. `onBroken` gets those that cannot be read. */
+	*savedDefinitions(onBroken?: OnBroken): Generator<CreateQuery, void> {
 		if (this.#folder === undefined) return;
 		const names = this.#files.list(this.#folder);
 		for (const file of names) {
 			if (!file.endsWith(".sql") || names.includes(file + DETACHED)) continue;
-			const definition = this.savedDefinition(unescapeFileName(file.slice(0, -4)));
+			let definition: CreateQuery | undefined;
+			try {
+				definition = this.savedDefinition(unescapeFileName(file.slice(0, -4)));
+			} catch (error) {
+				if (!onBroken) throw error;
+				onBroken(`${this.#folder}/${file}`, error);
+			}
 			if (definition) yield definition;
 		}
 	}
@@ -136,6 +147,10 @@ class LocalDatabase implements Database, DatabaseChanges {
 		this.#tables.set(table.id.name, table);
 		this.#detached.delete(table.id.name);
 		this.#hidden.delete(table.id.name);
+	}
+
+	forget(name: string): void {
+		this.#tables.delete(name);
 	}
 
 	add(table: Table, user?: string): void {
@@ -285,9 +300,10 @@ export class LocalCatalog implements Catalog {
 	}
 
 	/** Definitions of all tables in the files, or of those of one database. */
-	*savedTables(name?: string): Generator<CreateQuery, void> {
+	*savedTables(name?: string, onBroken?: OnBroken): Generator<CreateQuery, void> {
 		for (const database of this.#databases.values()) {
-			if (database instanceof LocalDatabase && (name === undefined || database.name === name)) yield* database.savedDefinitions();
+			const isWanted = name === undefined || database.name === name;
+			if (database instanceof LocalDatabase && isWanted) yield* database.savedDefinitions(onBroken);
 		}
 	}
 
@@ -295,6 +311,12 @@ export class LocalCatalog implements Catalog {
 	attach(table: Table): void {
 		const database = this.getDatabase(table.id.database);
 		if (database instanceof LocalDatabase) database.attach(table);
+	}
+
+	/** Removes a table that cannot be used from memory. Its files stay. */
+	forget({ id }: Table): void {
+		const database = this.getDatabase(id.database);
+		if (database instanceof LocalDatabase) database.forget(id.name);
 	}
 
 	/** Puts tables of the engine itself into a database, which is made if it is not there. */

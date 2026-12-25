@@ -34,21 +34,46 @@ const rank = ({ object }: CreateQuery): number => {
 	return object === "materialized_view" || object === "scheduled_materialized_view" ? 3 : 0;
 };
 
-/** Loads the tables of all databases, or those of one, where a table that cannot be read is an error. */
-export async function loadTables(catalog: LocalCatalog, context: QueryContext, database?: string): Promise<void> {
-	const definitions = [...catalog.savedTables(database)].sort((a, b) => rank(a) - rank(b));
+/**
+ * Loads the tables of all databases, or those of one, where a table that cannot be read is an error. Otherwise one such table does not
+ * keep the others away. Returns the uuids of all tables that have a definition, or undefined if there are some that nobody can read.
+ */
+export async function loadTables(
+	catalog: LocalCatalog,
+	context: QueryContext,
+	database?: string,
+): Promise<ReadonlySet<string> | undefined> {
+	let isComplete = true;
+	const fail = (what: string, error: unknown): void => context.engine.log("error", "loadTables", `Cannot attach ${what}: ${error}`);
+	const onBroken = (path: string, error: unknown): void => {
+		isComplete = false;
+		fail(path, error);
+	};
+	const saved = catalog.savedTables(database, database === undefined ? onBroken : undefined);
+	const definitions = [...saved].sort((a, b) => rank(a) - rank(b));
 	const tables: Table[] = [];
 	for (const definition of definitions) {
 		try {
 			tables.push(await loadTable(definition, catalog, context));
 		} catch (error) {
 			if (database !== undefined) throw error;
-			// One table that cannot be read must not keep the others away.
-			context.engine.log("error", "loadTables", `Cannot attach ${definition.database}.${definition.table}: ${error}`);
+			fail(`${definition.database}.${definition.table}`, error);
 		}
 	}
 	for (const table of tables) {
 		catalog.dependencies.set(table.id, dependenciesOf(table.definition!, context));
-		await table.startup();
+		try {
+			await table.startup();
+		} catch (error) {
+			if (database !== undefined) throw error;
+			fail(`${table.id.database}.${table.id.name}`, error);
+			catalog.forget(table);
+			try {
+				await table.shutdown();
+			} catch (error) {
+				fail(`${table.id.database}.${table.id.name}`, error);
+			}
+		}
 	}
+	return isComplete ? new Set(definitions.map(({ uuid }) => uuid ?? "")) : undefined;
 }

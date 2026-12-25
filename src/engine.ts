@@ -249,8 +249,7 @@ export class LocalEngine implements Engine {
 	/** Loads the tables that are in the files. */
 	async start(): Promise<void> {
 		await this.disks.load();
-		await loadTables(this.catalog, new QueryContext(new Session(this), { internal: true }));
-		this.logs.start(new Set(Array.from(this.catalog.savedTables(), ({ uuid }) => uuid ?? "")));
+		this.logs.start(await loadTables(this.catalog, new QueryContext(new Session(this), { internal: true })));
 		this.checkpoints.start();
 		this.alerts.start();
 		this.tasks.start();

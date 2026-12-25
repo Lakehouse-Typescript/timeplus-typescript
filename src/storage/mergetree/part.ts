@@ -16,6 +16,7 @@ import { MinMaxIndex } from "./minmax.ts";
 import { PartName } from "./part-name.ts";
 import { type PartitionValues, partitionId, partitionText, readPartition } from "./partition.ts";
 import type { PartSchema } from "./schema.ts";
+import { parseSequenceInfo } from "./sequence-info.ts";
 import { type BulkSerialization, PartSparsity } from "./sparse.ts";
 import { hasDynamicStreams, hashedName, streamFileName } from "./streams.ts";
 import { PartTtl } from "./ttl-info.ts";
@@ -417,6 +418,9 @@ export function loadPart(files: Files, path: string, name: PartName, schema: Par
 	checkSizes(files, path, schema, checksums, rows, parent === undefined && !name.days);
 
 	const projections = new Map<string, DataPart>();
+	const sequences = has.has("sn.txt") ? read("sn.txt") : undefined;
+	// If nobody can tell which records of the log the part has, it is as good as broken. The log has its rows too.
+	if (sequences) parseSequenceInfo(bytesToString(sequences));
 	const part = new DataPart(
 		files,
 		path,
@@ -438,7 +442,7 @@ export function loadPart(files: Files, path: string, name: PartName, schema: Par
 			metadataVersion: has.has("metadata_version.txt") ? Number(text("metadata_version.txt")) : schema.metadata.version,
 			uuid: has.has("uuid.txt") ? text("uuid.txt") : undefined,
 			projections,
-			sequences: has.has("sn.txt") ? read("sn.txt") : undefined,
+			sequences,
 		},
 		parent,
 	);

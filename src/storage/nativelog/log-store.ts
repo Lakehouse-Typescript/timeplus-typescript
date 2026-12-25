@@ -91,10 +91,13 @@ export class LogStore {
 		files.remove(path + REMOVED);
 	}
 
-	/** Begins to look after old files. Logs of streams that are not in `known` are left over from a crash and go away. */
-	start(known: ReadonlySet<string>): void {
-		for (const [name, path] of this.#found) {
-			if (this.#open.has(name) || known.has(logName.exec(name)![1]!)) continue;
+	/**
+	 * Begins to look after old files. Logs of streams that are not in `known` are left over from a crash and go away. Without it nobody
+	 * knows, and all stay.
+	 */
+	start(known: ReadonlySet<string> | undefined): void {
+		for (const [name, path] of known ? this.#found : []) {
+			if (this.#open.has(name) || known!.has(logName.exec(name)![1]!)) continue;
 			this.#options.log("information", `Cleaning up left over log ${path}`);
 			this.#found.delete(name);
 			this.#removeFolder(path);
