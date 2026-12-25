@@ -194,3 +194,11 @@ test("lambdas among the columns", async () => {
 		"0\t1\n3\t1\n1\t1\n4\t1\n2\t1\n5\t1",
 	);
 });
+
+test("a key that is constant only when it runs", async () => {
+	const sorted = (key: string): Promise<string> =>
+		run(`SELECT group_array(number) FROM (SELECT number FROM numbers(4) GROUP BY number WITH ROLLUP ORDER BY ${key})`);
+	assert.equal(await sorted("if(true, [1], [number])"), "[0,3,2,1,0]");
+	assert.equal(await sorted("NULL + number"), "[0,3,2,1,0]");
+	assert.equal(await sorted("[number * 0]"), "[0,0,3,2,1]");
+});

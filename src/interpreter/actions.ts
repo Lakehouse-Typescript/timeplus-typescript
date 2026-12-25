@@ -73,13 +73,26 @@ function constantResult(node: ActionNode, values: readonly (Column | undefined)[
 	return result instanceof ColumnConst ? result.data : undefined;
 }
 
-/** The result of a function whose arguments have become constants only with the input, as the condition of a filter does. */
+/** The branch of `if` that a constant condition picks, if that is a constant too. */
+function pickedConstant(node: ActionNode, values: readonly (Column | undefined)[], context: FunctionContext): Column | undefined {
+	const [condition] = values;
+	if (!condition || !values[condition.isNullAt(0) || Number(condition.get(0)) === 0 ? 2 : 1]) return undefined;
+	const known = values.map((value, i) => value ?? node.children[i]!.type.defaults(1));
+	return constantResult(node, known, context);
+}
+
+/**
+ * The result of a function that is a constant only when it runs: because the arguments have become constants with the input, as the
+ * condition of a filter does, because an argument is `NULL`, or because `if` has no choice.
+ */
 function followingConstant(node: ActionNode, constantOf: (node: ActionNode) => Column | undefined, context: FunctionContext) {
-	if (node.function!.deterministicInQuery === false) return undefined;
+	const { deterministicInQuery, ownNulls, name } = node.function!;
+	if (deterministicInQuery === false) return undefined;
+	if (!ownNulls && node.children.some(({ type }) => isNullable(type) && type.onlyNull)) return node.type.defaults(1);
 	const values = node.children.map((child) => (child.constant && !isKnown(child) ? undefined : constantOf(child)));
-	if (!node.children.some((child, i) => values[i] && !child.constant)) return undefined;
 	try {
-		return constantResult(node, values, context);
+		if (name === "if") return pickedConstant(node, values, context);
+		return node.children.some((child, i) => values[i] && !child.constant) ? constantResult(node, values, context) : undefined;
 	} catch {
 		// Wrong values come up when the function runs.
 		return undefined;
