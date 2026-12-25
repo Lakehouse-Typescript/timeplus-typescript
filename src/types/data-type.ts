@@ -979,6 +979,10 @@ export class NothingType extends DataType {
 		return false;
 	}
 
+	override get isComparable(): boolean {
+		return false;
+	}
+
 	createColumn(): Column {
 		return new ColumnNothing(0);
 	}

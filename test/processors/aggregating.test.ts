@@ -242,3 +242,10 @@ test("a constant key that a function takes too", async () => {
 		"1\t0\t2\n2\t0\t2",
 	);
 });
+
+test("min and max of nothing but null", async () => {
+	const error = "Illegal type nothing of argument of aggregate function min because the values of that data type are not comparable";
+	assert.equal(await run("SELECT min(null) FROM numbers(2)"), "\\N");
+	assert.equal(await run("SELECT min_or_null(null) FROM numbers(2)"), `Code: 43. DB::Exception: ${error}. (ILLEGAL_TYPE_OF_ARGUMENT)`);
+	assert.equal(await run("SELECT any_or_null(null) FROM numbers(2)"), "\\N");
+});
