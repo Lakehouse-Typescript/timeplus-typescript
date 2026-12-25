@@ -6,7 +6,7 @@ import { executeQuery } from "../../interpreter/execute.ts";
 import { errorMessage } from "../error-text.ts";
 import { ResultOutput } from "../http/output.ts";
 import { ownParameters, progressText } from "../http/query-handler.ts";
-import { outputOf, writeRows } from "../run-rows.ts";
+import { formatOf, writeRows } from "../run-rows.ts";
 import { checkSchema, type JsonObject, textOf, writeJson } from "./json.ts";
 import { type Answer, errorBody, type RestRequest } from "./request.ts";
 
@@ -79,7 +79,7 @@ export async function search(request: RestRequest): Promise<Answer | undefined> 
 	);
 	try {
 		const result = await executeQuery(encodeUtf8(`SELECT * FROM (${textOf(payload.query)})${limit}`), query);
-		await writeRows(result, query, outputOf(result, query, format).output, (bytes) => output.write(bytes));
+		await writeRows(result, query, formatOf(result, query, format), (bytes) => output.write(bytes));
 	} catch (thrown) {
 		const error = toDbError(thrown);
 		if (!response.hasStarted) response.status = 500;

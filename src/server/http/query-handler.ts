@@ -20,7 +20,7 @@ import { formatSettingsFrom } from "../../serialization/index.ts";
 import type { PortMode } from "../core.ts";
 import { errorText } from "../error-text.ts";
 import { ExternalTables, headerOfStructure } from "../external-tables.ts";
-import { outputOf, writeRows } from "../run-rows.ts";
+import { formatOf, writeRows } from "../run-rows.ts";
 import type { HttpExchange } from "./exchange.ts";
 import { Form, partText, readParts } from "./form.ts";
 import { logInOverHttp } from "./log-in.ts";
@@ -316,8 +316,9 @@ export class HttpQuery {
 		const { response } = this.#exchange;
 		const { settings } = context;
 		const sent = this.#output!;
-		const { name, output } = outputOf(result, context, defaultFormat);
-		this.#announce({ name, contentType: output.contentType });
+		const format = formatOf(result, context, defaultFormat);
+		const { output } = format;
+		this.#announce({ name: format.name, contentType: output.contentType });
 		let last = 0;
 		const timer = showsProgress
 			? setInterval(
@@ -331,7 +332,7 @@ export class HttpQuery {
 				)
 			: undefined;
 		try {
-			await writeRows(result, context, output, (bytes) => sent.write(bytes));
+			await writeRows(result, context, format, (bytes) => sent.write(bytes));
 		} catch (error) {
 			if (!output.showsExceptions || !settings.bool("http_write_exception_in_output_format") || context.cancelled) throw error;
 			output.setException(errorText(toDbError(error)));

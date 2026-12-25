@@ -56,6 +56,21 @@ describe("HTTP interface", () => {
 		assert.equal(await total("select number from system.numbers limit 3"), 3);
 	});
 
+	it("names the step that writes when a value cannot be written", async () => {
+		const answer = (format: string, query = "") => text(`select cast(materialize(300), 'enum8(\\'a\\' = 1)') as x format ${format}`, query);
+		const error = (step: string) => `DB::Exception: Unexpected value 44 in enum: While executing ${step}. (UNKNOWN_ELEMENT_OF_ENUM)`;
+		for (const [format, query, step] of [
+			["TSV", "", "ParallelFormattingOutputFormat"],
+			["JSONEachRow", "", "ParallelFormattingOutputFormat"],
+			["JSONEachRow", "?output_format_json_array_of_rows=1", "JSONEachRowRowOutputFormat"],
+			["TSV", "?output_format_parallel_formatting=0", "TabSeparatedRowOutputFormat"],
+			["JSONColumns", "", "JSONColumnsBlockOutputFormat"],
+		] as const) {
+			const all = await answer(format, query);
+			assert.ok(all.includes(error(step)), all);
+		}
+	});
+
 	it("refuses what is no request as soon as that is clear", async () => {
 		const refusal = "HTTP/1.1 400 Bad Request\r\nConnection: Close\r\n\r\n";
 		assert.equal(await talk(server.http, "\0\rproton client\x03\0\xa9\xa9\x03\x07default"), refusal);

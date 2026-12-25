@@ -7,7 +7,7 @@ import { executeQuery } from "../../interpreter/execute.ts";
 import { parseStatements } from "../../parser/index.ts";
 import type { ServerCore } from "../core.ts";
 import { errorClass, errorMessage } from "../error-text.ts";
-import { outputOf, writeRows } from "../run-rows.ts";
+import { formatOf, writeRows } from "../run-rows.ts";
 import type { TlsGate } from "../tls.ts";
 import { ByteInput, endOfInput } from "../wire/byte-input.ts";
 import { ByteOutput } from "../wire/byte-output.ts";
@@ -247,7 +247,7 @@ export class PostgresConnection {
 		try {
 			const result = await executeQuery(query, context);
 			await result.insert?.finish();
-			await writeRows(result, context, outputOf(result, context, "PostgreSQLWire").output, (bytes) => this.#output.send(bytes));
+			await writeRows(result, context, formatOf(result, context, "PostgreSQLWire"), (bytes) => this.#output.send(bytes));
 			await this.#send("C", (body) => body.text(`${commandTag(query)}\0`));
 		} finally {
 			this.#socket.off("close", stop);
