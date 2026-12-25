@@ -92,13 +92,10 @@ export async function writeRows(
 		const bytes = output.take();
 		if (bytes.length > 0) await send(bytes);
 	};
-	let isSilent = true;
 	if ("sources" in rows && rows.sources.length > 0) {
-		// The client of a query that does not end hears of it before there is a row.
+		// The client of a query that does not end hears of it before there is a row. In Native it gets an empty block each time.
 		rows.follow({
 			idle: async () => {
-				if (!isSilent) return;
-				isSilent = false;
 				write(() => output.start());
 				await passOn();
 			},
@@ -107,7 +104,6 @@ export async function writeRows(
 	try {
 		for await (const chunk of rows) {
 			if (chunk.rows === 0) continue;
-			isSilent = false;
 			write(() => output.write(blockOf(chunk)));
 			await passOn();
 		}

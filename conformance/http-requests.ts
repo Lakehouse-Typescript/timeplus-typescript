@@ -72,7 +72,12 @@ try {
 			if (!`${request.name} ${request.text}`.includes(options.only)) continue;
 			const [real, ours] = await pair.both(async (server) => {
 				const answer = await ask(Number(new URL(server.url).port), request);
-				return withoutChance(withoutChunks(answer).replaceAll("\r", "\\r"), server).replace(/\b1[78]\d{11}\b/g, "‹milliseconds›");
+				return (
+					withoutChance(withoutChunks(answer).replaceAll("\r", "\\r"), server)
+						.replace(/\b1[78]\d{11}\b/g, "‹milliseconds›")
+						// How many empty blocks come while nothing happens depends on the time.
+						.replace(/(.{5,80}?)\1{4,}/gs, "$1‹again and again›")
+				);
 			});
 			if (options.show) console.log(`--- ${request.name}\n${real}`);
 			comparison.add(`${group}: ${request.name}`, real, ours);

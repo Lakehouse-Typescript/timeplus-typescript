@@ -261,6 +261,18 @@ describe("HTTP interface", () => {
 		}
 	});
 
+	it("sends empty blocks in Native while nothing happens, until the time is over", async () => {
+		assert.equal(await text("create stream quiet (i int32)"), "");
+		const answer = await (await ask("select i from quiet format Native", "?max_execution_time=1")).arrayBuffer();
+		const parts = Buffer.from(answer).toString("latin1").split("\x01\0\x01i\x05int32");
+		assert.ok(parts.length > 5 && parts.length < 13, `${parts.length} parts`);
+		assert.equal(parts.slice(0, -1).join(""), "");
+		assert.match(
+			parts.at(-1)!,
+			/^Code: 159\. DB::Exception: Timeout exceeded: elapsed 1\.\d+ seconds, maximum: 1: While executing StreamingStoreSource\. \(TIMEOUT_EXCEEDED\)/,
+		);
+	});
+
 	it("lets users use their databases only", async () => {
 		assert.equal(await text("create database d"), "");
 		const refused = await fetch(`http://127.0.0.1:${server.http}/`, { method: "POST", body: "create stream d.x (a int)" });

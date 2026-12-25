@@ -32,6 +32,9 @@ function waitFor(milliseconds: number, signal: AbortSignal): Promise<void> {
 	});
 }
 
+/** Errors that have nothing to do with the operator in which they came up. */
+const fromElsewhere = new WeakSet<DbError>();
+
 /** Gives the thread away in time and watches over the limits of one query. */
 class QueryPace implements Pace {
 	readonly #context: QueryContext;
@@ -65,9 +68,19 @@ class QueryPace implements Pace {
 		return this.#wait > 0 || restTime > 0 || unsettled.length > 0 || isTurnOver();
 	}
 
+	/** Returns false if the time of the query is over. */
+	hasTime(): boolean {
+		try {
+			return this.#speed.checkTime(this.#elapsed);
+		} catch (error) {
+			fromElsewhere.add(error as DbError);
+			throw error;
+		}
+	}
+
 	async rest(): Promise<void> {
 		// Time can also pass without reading.
-		this.#speed.checkTime(this.#elapsed);
+		this.hasTime();
 		const { root } = this.#context;
 		const wait = this.#wait * 1000 + root.restTime;
 		if (wait > 0) {
@@ -108,13 +121,7 @@ class QueryPace implements Pace {
 }
 
 /** Errors that say nothing about where they come from. */
-const plainErrors = new Set([
-	"TOO_MANY_ROWS_OR_BYTES",
-	"TIMEOUT_EXCEEDED",
-	"QUOTA_EXCEEDED",
-	"QUERY_WAS_CANCELLED",
-	"QUERY_WAS_CANCELLED_BY_CLIENT",
-]);
+const plainErrors = new Set(["TOO_MANY_ROWS_OR_BYTES", "QUOTA_EXCEEDED", "QUERY_WAS_CANCELLED", "QUERY_WAS_CANCELLED_BY_CLIENT"]);
 
 /** Adds the name of the operator to errors that come out of it, and lets sources count their rows. */
 function prepare(
@@ -131,7 +138,8 @@ function prepare(
 		if (!blamed.has(error)) {
 			blamed.add(error);
 			fail(culprit);
-			if (culprit.isNamedInErrors && !plainErrors.has(error.codeName)) error.addMessage(`While executing ${culprit.name}`);
+			const isPlain = plainErrors.has(error.codeName) || fromElsewhere.has(error);
+			if (culprit.isNamedInErrors && !isPlain) error.addMessage(`While executing ${culprit.name}`);
 		}
 		throw error;
 	};
@@ -155,6 +163,11 @@ function prepare(
 		if (stopped) return undefined;
 		askedAt = performance.now();
 		try {
+			// If the time is over now, it was not the source that took it.
+			if (isSource && !pace.hasTime()) {
+				stopped = true;
+				return undefined;
+			}
 			const chunk = next();
 			if (chunk instanceof Promise) return chunk.then(counted).catch((error) => blame(error));
 			return counted(chunk);

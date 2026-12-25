@@ -1,6 +1,7 @@
 /**
  * Results that are bigger than the memory for clients that read slowly, and uploads that come faster than they can be written.
- * What the server holds in memory must stay small in all cases, and it must be fast again as soon as the client is.
+ * What the server holds in memory must stay small in all cases, and it must be fast again as soon as the client is. The speeds over HTTP
+ * are those of the bytes that arrive; compressed ones stand for many more (`output-speed.ts` counts these).
  *
  * node conformance/slow-readers.ts --folder=/tmp/slow [--program=…] [--port=27300] [--only=HTTP]
  */
@@ -254,8 +255,11 @@ try {
 	const works: readonly (readonly [name: string, run: (name: string) => Promise<void>])[] = [
 		["HTTP, TabSeparated", (name) => read(name, () => overHttp("TabSeparated"), 2)],
 		["HTTP, Native", (name) => read(name, () => overHttp("Native"), 2)],
-		["HTTP, gzip", (name) => read(name, () => overHttp("JSONEachRow", "enable_http_compression=1", ["Accept-Encoding: gzip"]), 0.2)],
-		["HTTP, blocks of LZ4", (name) => read(name, () => overHttp("Native", "compress=1"), 0.2)],
+		[
+			"HTTP, compressed with gzip",
+			(name) => read(name, () => overHttp("JSONEachRow", "enable_http_compression=1", ["Accept-Encoding: gzip"]), 0.2),
+		],
+		["HTTP, compressed blocks of LZ4", (name) => read(name, () => overHttp("Native", "compress=1"), 0.2)],
 		["native protocol", (name) => read(name, () => overTcp(false), 2)],
 		["native protocol with LZ4", (name) => read(name, () => overTcp(true), 2)],
 		["PostgreSQL", (name) => read(name, overPostgres, 2)],
