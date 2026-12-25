@@ -69,20 +69,38 @@ const message = (text: string): string =>
 		.replace(/_cast\([^()]*, ('[^']*')\) AS _subquery/g, "_cast(…, $1) AS _subquery")
 		.trimEnd();
 
-/** Errors that only Proton has, which are mistakes of its own. */
-const mistakes: readonly (readonly [RegExp, string])[] = [
+/**
+ * Errors that only Proton has, which are mistakes of its own, with what must be in the query. Where a query is wrong too, they can come
+ * before its own error.
+ */
+const mistakes: readonly (readonly [error: RegExp, name: string, query?: RegExp])[] = [
 	[/Unknown identifier: __grouping_set/, "grouping() of a column of a table"],
 	[/Bool type can only serialize columns of type uint8/, "a key like `x IN (…)` where x has a dictionary"],
 	[/Unknown function \w+__or_(null|default)_if/, "`x_if` with aggregate_functions_null_for_empty"],
 	[/is not a contiguous block of memory: While executing IntersectOrExcept/, "EXCEPT and INTERSECT of sparse columns"],
 	[/Block structure mismatch in Pipe stream: different number of columns/, "GROUPING SETS with a key twice"],
-	[/Parameters start = 0, length = 1 are out of bound in ColumnVector/, "ANTI JOIN with a constant key"],
+	[
+		/Parameters start = 0, length = 1 are out of bound in ColumnVector/,
+		"ANTI JOIN with a constant key, or DISTINCT of constants over no rows",
+	],
 	[/Invalid number of rows in Chunk/, "ANTI JOIN with a constant or a dictionary"],
 	[/\(result column not found\): /, "a constant of WITH FILL that is in a window too"],
 	[/Unknown column: .*there are only columns/, "GROUP BY a constant that is an argument too"],
 	[/Input columns should not be constant: While executing MergeSorting/, "ORDER BY what is constant in some blocks only"],
 	[/Not found column .*: {2}in block .*OVER/, "ORDER BY a constant that is in the frame of a window too"],
+	[/columns with identical name must have identical structure/, "a filter on a union whose parts have other types", / UNION /],
+	[/Cannot convert null value to non-nullable type/, "the value of a subquery is null while types are looked for", /JOIN[\s\S]*\(SELECT /],
 ];
+
+/** A query of `WITH` that nobody reads. For a table with parts Proton computes the constants in it all the same, and fails if one is wrong. */
+const hasIdleQuery = (sql: string): boolean =>
+	Array.from(sql.matchAll(/\b(q\d+) AS \(/g), ([, name]) => name).some((name) => sql.match(new RegExp(`\\b${name}\\b`, "g"))!.length === 1);
+
+/** Settings that write states to a disk or split the table of keys, after which the groups come in another order. */
+const changesOrder = (settings: Readonly<Record<string, string>>): boolean =>
+	["group_by_two_level_threshold", "group_by_two_level_threshold_bytes", "max_bytes_before_external_group_by"].some(
+		(name) => settings[name],
+	);
 
 /** Runs a query here and there, again if the answers differ and it has more tries. */
 export async function compareQuery(query: RandomQuery) {
@@ -151,7 +169,7 @@ export async function compareAll(queries: Iterable<RandomQuery>, prepare?: () =>
 	let errors = 0;
 	let crashes = 0;
 	const known = new Map<string, number>();
-	/** Queries with the same rows, where the inputs of a union or the grouping sets came in another order. */
+	/** Queries with the same rows, where the inputs of a union, the grouping sets or the groups came in another order. */
 	let turns = 0;
 	let failsHere = 0;
 	let failsThere = 0;
@@ -174,13 +192,14 @@ export async function compareAll(queries: Iterable<RandomQuery>, prepare?: () =>
 			continue;
 		}
 		const lines = (text: string): string => text.split("\n").sort().join("\n");
-		if (code === 0 && theirs.code === 0 && / UNION | EXCEPT | INTERSECT | GROUPING SETS /.test(sql) && lines(ours) === lines(theirs.text)) {
+		const mayTurn = / UNION | EXCEPT | INTERSECT | GROUPING SETS /.test(sql) || changesOrder(settings);
+		if (code === 0 && theirs.code === 0 && mayTurn && lines(ours) === lines(theirs.text)) {
 			turns++;
 			continue;
 		}
-		const mistake = code === 0 && mistakes.find(([pattern]) => pattern.test(theirs.text));
-		if (mistake) {
-			const [, name] = mistake;
+		let name = mistakes.find(([error, , query]) => error.test(theirs.text) && (!query || query.test(sql)))?.[1];
+		if (code === 0 && theirs.code !== 0 && hasIdleQuery(sql)) name ??= "a constant in a query of WITH that nobody reads";
+		if (name) {
 			known.set(name, (known.get(name) ?? 0) + 1);
 			continue;
 		}
@@ -207,7 +226,7 @@ export async function compareAll(queries: Iterable<RandomQuery>, prepare?: () =>
 		console.log(`   here:   ${here[line]?.slice(0, 300)}\n   Proton: ${there[line]?.slice(0, 300)}`);
 	}
 	console.log(`${same} are the same (${errors} of them errors), ${different} differ, ${crashes} end the server`);
-	console.log(`${turns} have the same rows, but the inputs of a union or the grouping sets came in another order`);
+	console.log(`${turns} have the same rows, but the inputs of a union, the grouping sets or the groups came in another order`);
 	for (const [name, times] of known) console.log(`${times} fail only in Proton, a mistake of its own: ${name}`);
 	console.log(`of those that differ ${failsHere} fail only here, ${failsThere} only in Proton`);
 }

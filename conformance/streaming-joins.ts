@@ -8,16 +8,10 @@
  * `join_buffered_data_block_size` is not tried: real Proton reads keys from behind the end of a block then, and loses rows.
  * Each round takes two streams with random modes and keys. `--only` chooses queries by their text. Give a server of your own.
  */
-import { LocalEngine } from "../src/engine.ts";
+import type { LocalEngine } from "../src/engine.ts";
 import { Random } from "./random-queries.ts";
-import { type LiveQuery, OwnServer, RealServer, type StreamingServer } from "./streaming-servers.ts";
+import { compareAnswers, compareScript, flag, type Mode, modes, option, runRounds, sums } from "./streaming-rounds.ts";
 
-const option = (name: string, other: string): string =>
-	process.argv.find((arg) => arg.startsWith(`--${name}=`))?.slice(name.length + 3) ?? other;
-const sleep = (ms: number): Promise<void> => new Promise((resolve) => setTimeout(resolve, ms));
-
-const modes = ["append", "changelog", "versioned_kv", "changelog_kv"] as const;
-type Mode = (typeof modes)[number];
 const keyTypes = ["int32", "string", "nullable(int32)", "low_cardinality(string)", "uint64", "datetime('UTC')"];
 
 const valueOf = (type: string, key: number): string => {
@@ -139,64 +133,11 @@ function queriesOf(random: Random): string[] {
 	return queries;
 }
 
-interface Script {
-	readonly creates: readonly string[];
-	readonly queries: readonly string[];
-	readonly steps: readonly (readonly string[])[];
-}
-
-const isHistory = process.argv.includes("--history");
+const isHistory = flag("history");
 /** The rows are the same whatever comes first, if those are left out that have been taken back. */
 const isOrdered = (sql: string): boolean => / (latest|asof|any|anti) /.test(sql) && !sql.includes(" full ");
 const isFixed = (sql: string, takesBack: boolean): boolean =>
 	isOrdered(sql) || (takesBack ? / inner .* emit changelog/.test(sql) : sql.includes(" emit changelog") || sql.includes(" inner "));
-
-/** How often each row is there in the end. */
-function sums(lines: readonly string[], hasDelta: boolean): string {
-	const counts = new Map<string, number>();
-	for (const line of lines) {
-		const cut = hasDelta ? line.lastIndexOf("\t") : line.length;
-		const row = line.slice(0, cut);
-		counts.set(row, (counts.get(row) ?? 0) + (hasDelta ? Number(line.slice(cut + 1)) : 1));
-	}
-	return Array.from(counts, ([row, count]) => `${count} × ${row}`)
-		.filter((text) => !text.startsWith("0 "))
-		.sort()
-		.join("\n");
-}
-
-async function play(server: StreamingServer, script: Script): Promise<{ lines: string[]; error: string | undefined }[]> {
-	for (const sql of script.creates) await server.run(sql);
-	if (server.failures.length > 0) throw new Error(server.failures[0]);
-	const insert = async (): Promise<void> => {
-		for (const sql of script.steps.flat()) {
-			await server.run(sql);
-			await sleep(isHistory ? 0 : 140);
-		}
-	};
-	if (isHistory) {
-		await insert();
-		await sleep(4000);
-	}
-	const live: { query: LiveQuery; error: () => string | undefined }[] = [];
-	for (const sql of script.queries) {
-		const query = server.start(sql);
-		live.push({ query, error: () => server.failures.find((failure) => failure.endsWith(` <- ${sql}`)) });
-	}
-	await sleep(3000);
-	if (!isHistory) await insert();
-	await sleep(1500);
-	const results = live.map(({ query, error }) => ({
-		lines: query.lines,
-		error: error()
-			?.replace(" (version 3.0.33)", "")
-			.replace(/ <- .*$/s, ""),
-	}));
-	await Promise.all(live.map(({ query }) => query.stop()));
-	return results;
-}
-
-const counts = { same: 0, "same error": 0, "other order": 0, different: 0 };
 
 async function round(seed: number, engine: LocalEngine): Promise<void> {
 	const random = new Random(seed);
@@ -211,34 +152,20 @@ async function round(seed: number, engine: LocalEngine): Promise<void> {
 			.filter((sql) => isFixed(sql, takesBack))
 			.map((sql) => `${sql}${sql.includes(" settings ") ? "," : " settings"} seek_to='earliest'`);
 	}
-	queries = queries.filter((sql) => only.test(sql));
-	const steps = Array.from({ length: Number(option("steps", "25")) }, (_, i) => random.pick(feeds).next(i * 2));
-	const script = { creates: feeds.map(({ create }) => create), queries, steps };
-	const database = `sj_${process.pid}_${seed}`;
-	const admin = new RealServer("default");
-	await admin.run(`create database ${database}`);
-	const [real, own] = await Promise.all([
-		play(new RealServer(database), script),
-		OwnServer.create(database, engine).then((server) => play(server, script)),
-	]);
-	await admin.run(`drop database ${database} cascade`);
-	for (const [i, sql] of queries.entries()) {
-		const [a, b] = [real[i]!, own[i]!];
-		const [wanted, found] = [a, b].map(({ lines, error }) => [...lines, error ?? ""].join("\n"));
+	const steps = Array.from({ length: Number(option("steps", "25")) }, (_, i) => random.pick(feeds).next(i * 2)).flat();
+	const script = {
+		creates: feeds.map(({ create }) => create),
+		queries: queries.filter((sql) => only.test(sql)),
+		steps,
+		isLate: isHistory,
+		pace: isHistory ? 0 : 140,
+	};
+	await compareScript(engine, `seed ${seed} ${first} ${second} ${type}`, script, (sql, real, own) => {
 		const hasDelta = sql.includes("_tp_delta");
-		const isSame = wanted === found || (isHistory && a.error === b.error && sums(a.lines, hasDelta) === sums(b.lines, hasDelta));
-		const isOrder = !isSame && [...a.lines].sort().join("\n") === [...b.lines].sort().join("\n") && a.error === b.error;
-		counts[isSame ? (a.error ? "same error" : "same") : isOrder ? "other order" : "different"]++;
-		if (isSame) continue;
-		console.log(`${isOrder ? "OTHER ORDER" : "DIFFERENT"} seed ${seed} ${first} ${second} ${type}: ${sql}`);
-		if (!process.argv.includes("--show")) continue;
-		console.log(`${steps.flat().join("\n")}\nREAL\n${wanted}\nOWN\n${found}\n`);
-	}
+		const verdict = compareAnswers(real, own);
+		if (!isHistory || verdict.startsWith("same") || real.error !== own.error) return verdict;
+		return sums(real.lines, hasDelta) === sums(own.lines, hasDelta) ? "same" : verdict;
+	});
 }
 
-const engine = new LocalEngine();
-const start = Number(option("seed", "1"));
-const seeds = Array.from({ length: Number(option("count", "16")) }, (_, i) => start + i);
-for (const seed of seeds) await round(seed, engine);
-console.log(counts);
-process.exit(0);
+await runRounds(round, { count: 16, workers: 1 });
