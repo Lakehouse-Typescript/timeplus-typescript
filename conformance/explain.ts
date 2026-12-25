@@ -4,12 +4,6 @@
 import { readFileSync } from "node:fs";
 import { bytesToString, decodeUtf8, encodeUtf8 } from "../src/common/bstr.ts";
 import { toDbError } from "../src/common/errors.ts";
-import { registerStatement, StaticRows } from "../src/interpreter/execute.ts";
-import { interpretQuery } from "../src/interpreter/query.ts";
-import { completePlan } from "../src/interpreter/run-query.ts";
-import { Chunk } from "../src/processors/chunk.ts";
-import { explainPipeline, explainPlan, explainPlanJson } from "../src/processors/explain.ts";
-import { types } from "../src/types/index.ts";
 import { runLocally } from "./local.ts";
 import { reference } from "./reference.ts";
 
@@ -60,28 +54,6 @@ const defaults = [
 	"SELECT sum(number) FROM numbers(10)",
 	"SELECT min(number) FROM numbers(10) SETTINGS extremes = 1",
 ];
-
-const lineHeader = [{ name: "explain", type: types.string }];
-
-/** Runs what `EXPLAIN` runs, with all that comes before the planning of any statement. */
-registerStatement("explain", async ({ type, query, settings = [] }, context) => {
-	if (query?.kind !== "union") throw new Error("Not a query");
-	const isOn = (name: string, normal = false): boolean => {
-		const change = settings.find((setting) => setting.name === name);
-		return change ? Number((change.value as { value: unknown }).value) !== 0 : normal;
-	};
-	const interpreter = await interpretQuery(query, context, { isExplain: true });
-	let plan = await interpreter.plan();
-	if (isOn("optimize", true)) plan = await completePlan(plan, context);
-	const options = { header: isOn("header"), sorting: isOn("sorting"), actions: isOn("actions") };
-	const pipeline = type === "pipeline";
-	const lines = pipeline
-		? explainPipeline(plan, context, options)
-		: isOn("json")
-			? [explainPlanJson(plan, options)]
-			: explainPlan(plan, options);
-	return { header: lineHeader, rows: new StaticRows(lineHeader, [new Chunk([types.string.columnOf(lines)], lines.length)]) };
-});
 
 async function explainHere(sql: string, kind: Kind): Promise<string> {
 	return decodeUtf8(bytesToString(await runLocally(encodeUtf8(`${kinds[kind]} ${sql}`), "TSVRaw", { max_threads: "4" })));
