@@ -92,7 +92,8 @@ function shorterTexts(sql: string): string[] {
 		const undo = change();
 		try {
 			const text = decodeUtf8(formatNode(tree));
-			if (text.length < sql.length) texts.add(text);
+			// A stream without `table(…)` has no end.
+			if (text.length < sql.length && !/(?<!table\()\b\w+_stream\b/.test(text)) texts.add(text);
 		} catch {
 			// Not a query any more.
 		}

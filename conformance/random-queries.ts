@@ -74,6 +74,8 @@ const mistakes: readonly (readonly [RegExp, string])[] = [
 	[/Bool type can only serialize columns of type uint8/, "a key like `x IN (…)` where x has a dictionary"],
 	[/Unknown function \w+__or_(null|default)_if/, "`x_if` with aggregate_functions_null_for_empty"],
 	[/is not a contiguous block of memory: While executing IntersectOrExcept/, "EXCEPT and INTERSECT of sparse columns"],
+	[/Block structure mismatch in Pipe stream: different number of columns/, "GROUPING SETS with a key twice"],
+	[/Parameters start = 0, length = 1 are out of bound in ColumnVector/, "ANTI JOIN with a constant key"],
 	[/Invalid number of rows in Chunk/, "ANTI JOIN with a constant or a dictionary"],
 	[/\(result column not found\): /, "a constant of WITH FILL that is in a window too"],
 	[/Unknown column: .*there are only columns/, "GROUP BY a constant that is an argument too"],

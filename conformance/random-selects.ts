@@ -100,7 +100,11 @@ class SelectMaker {
 		const random = this.#random;
 		const name = this.#name("t");
 		if (random.once(4)) {
-			const columns = [{ sql: `${name}.n`, kind: "int" as const }, ...kinds.map((kind) => ({ sql: `${name}.${nameOf(kind)}`, kind }))];
+			const columns: Column[] = [{ sql: `${name}.n`, kind: "int" }, ...kinds.map((kind) => ({ sql: `${name}.${nameOf(kind)}`, kind }))];
+			if (random.once(3)) {
+				columns.push({ sql: `${name}.arr.size0::int32`, kind: "int" }, { sql: `(${name}.nul.null = 1)`, kind: "bool" });
+				columns.push({ sql: `array_sort(${name}.map.keys)[1]`, kind: "string" }, { sql: `${name}.pai.2`, kind: "string" });
+			}
 			return { sql: `${random.pick(stored)} AS ${name}`, columns };
 		}
 		const chosen = kinds.filter(() => random.once(2));
@@ -131,6 +135,10 @@ class SelectMaker {
 		const random = this.#random;
 		const kind = random.pick(["INNER", "INNER", "LEFT", "LEFT", "RIGHT", "FULL", "ANY LEFT", "SEMI LEFT", "ANTI LEFT", "CROSS"]);
 		const columns = [...left.columns, ...right.columns];
+		const shared = left.columns.filter(({ sql }) => sql.endsWith(".n") && right.columns.some((column) => column.sql.endsWith(".n")));
+		if (shared.length > 0 && !kind.includes("CROSS") && random.once(8)) {
+			return { sql: `${left.sql} ${kind} JOIN ${right.sql} USING (n)`, columns };
+		}
 		if (kind === "CROSS" || left.columns.length === 0 || right.columns.length === 0) {
 			return { sql: `${left.sql} CROSS JOIN ${right.sql}`, columns };
 		}
@@ -146,6 +154,14 @@ class SelectMaker {
 			return random.once(8) ? `${other} = ${sql}` : `${sql} = ${other}`;
 		};
 		const on = random.once(4) ? `${equality()} AND ${equality()}` : equality();
+		const ints = [left, right].map((side) => side.columns.filter((column) => column.kind === "int"));
+		if ((kind === "INNER" || kind === "LEFT") && ints.every((list) => list.length > 0) && random.once(6)) {
+			const [low, high] = ints.map((list) => random.pick(list).sql);
+			return {
+				sql: `${left.sql} ASOF ${kind} JOIN ${right.sql} ON ${equality()} AND ${low} ${random.pick([">=", ">", "<=", "<"])} ${high}`,
+				columns,
+			};
+		}
 		// Conditions on one side only are not for every kind.
 		const more = kind === "INNER" && random.once(4) ? ` AND ${this.#expressions.make("bool", left.columns, 1)}` : "";
 		return { sql: `${left.sql} ${kind} JOIN ${right.sql} ON ${on}${more}`, columns };
@@ -153,6 +169,10 @@ class SelectMaker {
 
 	#window(columns: readonly Column[]): string {
 		const random = this.#random;
+		if (random.once(8)) {
+			const range = random.pick(["2 PRECEDING AND CURRENT ROW", "1 PRECEDING AND 1 FOLLOWING", "CURRENT ROW AND UNBOUNDED FOLLOWING"]);
+			return `(ORDER BY ${this.#expressions.make("int", columns, 1)}${random.pick(["", " DESC"])} RANGE BETWEEN ${range})`;
+		}
 		const partition = random.once(2) ? `PARTITION BY ${this.#expressions.make(random.pick(sortable), columns, 1)} ` : "";
 		const order = random.once(5) ? "" : `ORDER BY ${this.#order(columns, 2)}`;
 		const start = random.pick(["UNBOUNDED PRECEDING", "1 PRECEDING", "2 PRECEDING", "CURRENT ROW"]);
@@ -166,6 +186,7 @@ class SelectMaker {
 		const of = (kind: Kind): string => this.#expressions.make(kind, columns, 1);
 		const call = random.pick<() => string>([
 			() => random.pick(["row_number()", "rank()", "dense_rank()"]),
+			() => `nth_value(${of("int")}, ${1 + random.below(3)})`,
 			() => `${random.pick(["sum", "avg", "min", "max", "count"])}(${of(random.pick(["int", "nullable", "float"] as const))})`,
 			() => `${random.pick(["first_value", "last_value", "any", "group_array"])}(${of(random.pick(sortable))})`,
 			() =>
@@ -225,11 +246,27 @@ class SelectMaker {
 			: random.once(2)
 				? ` STEP ${down ? "-" : ""}${1 + random.below(3)}`
 				: "";
-		return ` ORDER BY ${found.sql}${down ? " DESC" : ""} WITH FILL${from}${to}${step}`;
+		const others = columns.filter(({ kind, sql }) => kind === "int" && sql !== found.sql);
+		const other = others.length > 0 && random.once(3) ? random.pick(others).sql : undefined;
+		const interpolate = other ? ` INTERPOLATE (${other} AS ${other} + ${random.below(3)})` : "";
+		return ` ORDER BY ${found.sql}${down ? " DESC" : ""} WITH FILL${from}${to}${step}${interpolate}`;
+	}
+
+	/** A query with `*` and such for its columns. */
+	#asterisk(depth: number): Source {
+		const random = this.#random;
+		const { sql, columns } = this.query(depth - 1);
+		const [first] = columns;
+		const name = this.#name("t");
+		const lists = ["*", "COLUMNS('^[cu]')", `${name}.*`, `* EXCEPT (${first?.sql})`, `* REPLACE (${first?.sql} AS ${first?.sql})`];
+		const list = random.pick(first ? lists : ["*"]);
+		const left = list.includes("EXCEPT") ? columns.filter((column) => column.sql !== first!.sql) : columns;
+		return { sql: `SELECT ${list} FROM (${sql}) AS ${name}${random.once(3) ? this.#limit(false) : ""}`, columns: left };
 	}
 
 	#select(depth: number): Source {
 		const random = this.#random;
+		if (depth > 0 && random.once(12)) return this.#asterisk(depth);
 		const expressions = this.#expressions;
 		let source = this.#source(depth);
 		for (let tables = 1; tables < 3 && random.once(4); tables++) source = this.#join(source, this.#source(depth));
@@ -240,6 +277,7 @@ class SelectMaker {
 			from += `${random.once(2) ? " LEFT" : ""} ARRAY JOIN ${expressions.make("array", columns, 1)} AS ${element}`;
 			columns = [...columns, { sql: `${element}::int32`, kind: "int" }];
 		}
+		if (/^random_(tree|sorted) AS \w+$/.test(source.sql) && random.once(3)) from += ` PREWHERE ${expressions.make("bool", columns, 1)}`;
 		if (random.once(2)) from += ` WHERE ${expressions.make("bool", columns, 2)}`;
 
 		const items: { sql: string; kind?: Kind }[] = [];
@@ -261,6 +299,7 @@ class SelectMaker {
 				const kind = random.pick(kinds);
 				items.push({ sql: expressions.make(kind, columns, 2), kind });
 			}
+			if (random.once(15)) items.push({ sql: `array_join(${expressions.make("array", columns, 1)})::int32`, kind: "int" });
 			if (random.once(5)) {
 				named = random.once(2) ? this.#name("w") : "";
 				const window = this.#window(columns);
@@ -280,7 +319,8 @@ class SelectMaker {
 		if (random.once(2)) {
 			const fill = random.once(5) ? this.#fill(result) : undefined;
 			from += fill ?? ` ORDER BY ${this.#order(isTied && result.length > 0 ? result : [...visible, ...result], 3)}`;
-			if (!fill && random.once(6) && result.length > 0) from += ` LIMIT ${1 + random.below(3)} BY ${random.pick(result).sql}`;
+			if (!fill && random.once(6) && result.length > 0)
+				from += ` LIMIT ${1 + random.below(3)}${random.once(4) ? " OFFSET 1" : ""} BY ${random.pick(result).sql}`;
 			if (random.once(3)) from += this.#limit(!fill && !from.includes(" BY c"));
 		} else if (random.once(6)) from += this.#limit(false);
 		return { sql: `SELECT ${distinct}${list.join(", ")}${from}`, columns: result };
@@ -345,6 +385,24 @@ const settingValues: Readonly<Record<string, readonly string[]>> = {
 	enable_positional_arguments: ["0"],
 	aggregate_functions_null_for_empty: ["1"],
 	force_grouping_standard_compatibility: ["0"],
+	optimize_move_functions_out_of_any: ["1"],
+	optimize_if_chain_to_multiif: ["1"],
+	optimize_if_transform_strings_to_enum: ["1"],
+	optimize_arithmetic_operations_in_aggregate_functions: ["0"],
+	optimize_syntax_fuse_functions: ["1"],
+	optimize_functions_to_subcolumns: ["1"],
+	join_any_take_last_row: ["1"],
+	cast_keep_nullable: ["1"],
+	optimize_sorting_by_input_stream_properties: ["0"],
+	query_plan_filter_push_down: ["0"],
+	query_plan_read_in_order: ["1"],
+	query_plan_aggregation_in_order: ["0"],
+	query_plan_remove_redundant_sorting: ["1"],
+	optimize_monotonous_functions_in_order_by: ["0"],
+	optimize_respect_aliases: ["0"],
+	enable_unaligned_array_join: ["1"],
+	max_joined_block_size_rows: ["3"],
+	count_distinct_implementation: ["uniq"],
 };
 
 await makeTables();
