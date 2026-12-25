@@ -1,4 +1,5 @@
 import { type Column, ColumnVector } from "../../columns/index.ts";
+import { maskRows } from "../../columns/loops.ts";
 import { Block, type Header, type NameAndType } from "../../common/block.ts";
 import { whenReady } from "../../functions/not-ready.ts";
 import type { ActionsDag } from "../../interpreter/actions.ts";
@@ -120,9 +121,8 @@ function applyFilter(
 
 /** Leaves the rows of `rows` that a mask has a value for; without `rows` those are all. */
 function maskedRows(mask: Uint8Array, count: number, rows: Int32Array | undefined): Int32Array {
-	const result = new Int32Array(count);
-	let place = 0;
-	for (let i = 0; i < mask.length; i++) if (mask[i] !== 0) result[place++] = rows ? rows[i]! : i;
+	const result = new Int32Array(maskRows(mask, count).buffer);
+	if (rows) for (let i = 0; i < count; i++) result[i] = rows[result[i]!]!;
 	return result;
 }
 

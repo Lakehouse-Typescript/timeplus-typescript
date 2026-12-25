@@ -1,6 +1,7 @@
 import { bytesToString, writeString } from "../common/bstr.ts";
 import { type Kernels, kernels } from "../common/kernels/index.ts";
 import { Column, type ColumnBuilder, type RowIndexes, type Value } from "./column.ts";
+import { maskRows } from "./loops.ts";
 
 function compareBytes(a: Uint8Array, aStart: number, aEnd: number, b: Uint8Array, bStart: number, bEnd: number): number {
 	const length = Math.min(aEnd - aStart, bEnd - bStart);
@@ -58,10 +59,7 @@ export class ColumnString extends Column {
 
 	filter(mask: Uint8Array, count: number): ColumnString {
 		if (count === mask.length) return this;
-		const rows = new Uint32Array(count);
-		let n = 0;
-		for (let i = 0; i < mask.length; i++) if (mask[i] !== 0) rows[n++] = i;
-		return this.gather(rows);
+		return this.gather(maskRows(mask, count));
 	}
 
 	/** The first row many times. */

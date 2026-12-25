@@ -1,4 +1,5 @@
 import { Column, type ColumnBuilder, type ColumnKind, type RowIndexes, type Value } from "./column.ts";
+import { type Cells, copyCell, filterCells, gatherCells, maskRows } from "./loops.ts";
 
 export type NumberArray = Uint8Array | Uint16Array | Uint32Array | Int8Array | Int16Array | Int32Array | Float32Array | Float64Array;
 export type BigArray = BigUint64Array | BigInt64Array;
@@ -46,13 +47,10 @@ export function isVectorKind(kind: ColumnKind): kind is VectorKind {
 	return kind in constructors;
 }
 
-function filterArray<T extends VectorArray>(data: T, mask: Uint8Array, count: number): T {
-	const result = new (data.constructor as new (length: number) => T)(count);
-	const source = data as unknown as number[];
-	const target = result as unknown as number[];
-	let n = 0;
-	for (let i = 0; i < mask.length; i++) if (mask[i] !== 0) target[n++] = source[i]!;
-	return result;
+/** The memory of numbers in the way in which values are copied. */
+function cellsOf({ buffer, byteOffset, byteLength, BYTES_PER_ELEMENT: width }: VectorArray): Cells {
+	if (width === 1) return new Uint8Array(buffer, byteOffset, byteLength);
+	return width === 2 ? new Uint16Array(buffer, byteOffset, byteLength / 2) : new Int32Array(buffer, byteOffset, byteLength / 4);
 }
 
 /** Copies 64-bit values as pairs of 32-bit words, which avoids making bigints. */
@@ -64,7 +62,7 @@ function wordsOf(data: BigArray | BigUint64Array): Int32Array {
 export class ColumnVector extends Column {
 	readonly kind: VectorKind;
 	readonly data: VectorArray;
-	#words: Int32Array | undefined;
+	#cells: Cells | undefined;
 
 	constructor(kind: VectorKind, data: VectorArray) {
 		super();
@@ -85,8 +83,13 @@ export class ColumnVector extends Column {
 
 	/** For 64-bit integers: the low and high 32-bit words of each value, over the same memory. */
 	get words(): Int32Array {
-		if (!this.#words) this.#words = wordsOf(this.data as BigArray);
-		return this.#words;
+		return this.cells as Int32Array;
+	}
+
+	/** The values as they are copied, over the same memory. */
+	get cells(): Cells {
+		if (!this.#cells) this.#cells = cellsOf(this.data);
+		return this.#cells;
 	}
 
 	get(row: number): Value {
@@ -105,40 +108,15 @@ export class ColumnVector extends Column {
 
 	filter(mask: Uint8Array, count: number): ColumnVector {
 		if (count === mask.length) return this;
-		if (this.kind === "u64" || this.kind === "i64") {
-			const data = allocateVector(this.kind, count) as BigArray;
-			const target = wordsOf(data);
-			const source = this.words;
-			let n = 0;
-			for (let i = 0; i < mask.length; i++) {
-				if (mask[i] === 0) continue;
-				target[n++] = source[2 * i]!;
-				target[n++] = source[2 * i + 1]!;
-			}
-			return new ColumnVector(this.kind, data);
-		}
-		return new ColumnVector(this.kind, filterArray(this.data, mask, count));
+		if (count < mask.length / 16) return this.gather(maskRows(mask, count));
+		const result = allocateVector(this.kind, count);
+		filterCells(result.BYTES_PER_ELEMENT, this.cells, mask, cellsOf(result));
+		return new ColumnVector(this.kind, result);
 	}
 
 	gather(rows: RowIndexes): ColumnVector {
 		const result = allocateVector(this.kind, rows.length);
-		if (this.kind === "u64" || this.kind === "i64") {
-			const target = wordsOf(result as BigArray);
-			const source = this.words;
-			for (let i = 0; i < rows.length; i++) {
-				const row = rows[i]!;
-				if (row < 0) continue;
-				target[2 * i] = source[2 * row]!;
-				target[2 * i + 1] = source[2 * row + 1]!;
-			}
-		} else {
-			const target = result as NumberArray;
-			const source = this.data as NumberArray;
-			for (let i = 0; i < rows.length; i++) {
-				const row = rows[i]!;
-				if (row >= 0) target[i] = source[row]!;
-			}
-		}
+		gatherCells(result.BYTES_PER_ELEMENT, this.cells, rows, cellsOf(result));
 		return new ColumnVector(this.kind, result);
 	}
 
@@ -172,8 +150,8 @@ export class VectorBuilder implements ColumnBuilder {
 	readonly kind: VectorKind;
 	data: VectorArray;
 	size = 0;
-	/** The words of {@link data} for 64-bit integers, made when they are needed first. */
-	#words: Int32Array | undefined;
+	/** The memory of {@link data}, made when it is needed first. */
+	#cells: Cells | undefined;
 
 	constructor(kind: VectorKind, capacity = 16) {
 		this.kind = kind;
@@ -186,7 +164,7 @@ export class VectorBuilder implements ColumnBuilder {
 		const grown = allocateVector(this.kind, Math.max(needed, this.data.length * 2));
 		(grown as Uint8Array).set(this.data.subarray(0, this.size) as Uint8Array);
 		this.data = grown;
-		this.#words = undefined;
+		this.#cells = undefined;
 	}
 
 	append(value: Value): void {
@@ -197,9 +175,10 @@ export class VectorBuilder implements ColumnBuilder {
 	/** Appends a 64-bit integer given by its low and high 32 bits. */
 	appendWords(low: number, high: number): void {
 		if (this.size === this.data.length) this.reserve(1);
-		if (!this.#words) this.#words = wordsOf(this.data as BigArray);
-		this.#words[2 * this.size] = low;
-		this.#words[2 * this.size + 1] = high;
+		if (!this.#cells) this.#cells = cellsOf(this.data);
+		const words = this.#cells as Int32Array;
+		words[2 * this.size] = low;
+		words[2 * this.size + 1] = high;
 		this.size++;
 	}
 
@@ -216,7 +195,8 @@ export class VectorBuilder implements ColumnBuilder {
 
 	appendFrom(source: Column, row: number): void {
 		if (this.size === this.data.length) this.reserve(1);
-		(this.data as unknown as (number | bigint)[])[this.size++] = (source as ColumnVector).data[row]!;
+		if (!this.#cells) this.#cells = cellsOf(this.data);
+		copyCell(this.data.BYTES_PER_ELEMENT, (source as ColumnVector).cells, row, this.#cells, this.size++);
 	}
 
 	appendRange(source: Column, start: number, end: number): void {
@@ -232,7 +212,7 @@ export class VectorBuilder implements ColumnBuilder {
 	finish(): ColumnVector {
 		const column = new ColumnVector(this.kind, this.data.subarray(0, this.size));
 		this.data = allocateVector(this.kind, 4);
-		this.#words = undefined;
+		this.#cells = undefined;
 		this.size = 0;
 		return column;
 	}

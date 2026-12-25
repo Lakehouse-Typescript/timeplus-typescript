@@ -1,4 +1,5 @@
 import type { Column, ColumnConst, ColumnLowCardinality, ColumnNullable, ColumnVector } from "../columns/index.ts";
+import { isSet } from "../columns/loops.ts";
 import { DbError } from "../common/errors.ts";
 
 /** Which rows to keep. {@link mask} has a byte for each row, not 0 for those that stay. */
@@ -41,7 +42,7 @@ export function constantCondition(column: Column): boolean | undefined {
 
 export function countMask(mask: Uint8Array): number {
 	let count = 0;
-	for (let i = 0; i < mask.length; i++) if (mask[i] !== 0) count++;
+	for (let i = 0; i < mask.length; i++) count += isSet(mask[i]!);
 	return count;
 }
 
