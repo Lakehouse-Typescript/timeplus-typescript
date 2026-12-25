@@ -654,9 +654,13 @@ export class CompiledActions {
 	/** Computes no rows at all: what is wrong with the types of arguments comes up even if no rows follow. */
 	check(input: Header): void {
 		if (this.#stateful.length > 0) return;
+		const calls = this.#steps.flatMap(({ node }) => (node.kind === "function" && !node.constant ? [{ node, form: formOf(node) }] : []));
+		const isTried = ({ node, form }: (typeof calls)[number]) => form !== undefined && triedCalls.get(node.function!)?.has(form);
+		if (calls.every(isTried)) return;
 		const columns = input.map(({ type, constant }) => (constant ? new ColumnConst(constant, 0) : type.createColumn()));
 		try {
 			this.run(columns, 0);
+			for (const { node, form } of calls) if (form !== undefined) rememberCall(node.function!, form);
 		} catch (error) {
 			if (!(error instanceof NotReady)) throw error;
 		}
@@ -732,6 +736,35 @@ export class CompiledActions {
 		result.push(...rest);
 		return { columns: result, rows: count };
 	}
+}
+
+/** Calls that went well without rows, so that the same queries need not try them again and again. */
+const triedCalls = new WeakMap<FunctionDefinition, Set<string>>();
+/** Forms of one function that are kept. */
+const MOST_FORMS = 200;
+
+function rememberCall(definition: FunctionDefinition, form: string): void {
+	let forms = triedCalls.get(definition);
+	if (!forms || forms.size >= MOST_FORMS) {
+		forms = new Set();
+		triedCalls.set(definition, forms);
+	}
+	forms.add(form);
+}
+
+/** The types and constants of the arguments of a call. Undefined with lambdas, whose code is not in them, and with large constants. */
+function formOf({ children }: ActionNode): string | undefined {
+	let form = "";
+	for (const { type, constant } of children) {
+		if (type.id === "function") return undefined;
+		form += `${type.name};`;
+		if (!constant) continue;
+		if (constant instanceof ColumnSet) return undefined;
+		const value = constant.get(0);
+		if ((typeof value === "object" && value !== null) || (typeof value === "string" && value.length > 100)) return undefined;
+		form += `${typeof value}:${value};`;
+	}
+	return form;
 }
 
 /** Runs a call that was put off; its arguments may have been put off as well. */
