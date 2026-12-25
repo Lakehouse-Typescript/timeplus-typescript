@@ -376,7 +376,7 @@ async function alterDefinition(table: Table, commands: readonly AlterCommand[], 
 	await new CommandChecker(table, context).check(commands);
 	await table.checkAlter(commands, context);
 	const [first] = commands;
-	if (sharedEngines.has(table.storageName) && !forShared.has(first!.kind)) {
+	if (sharedEngines.has(table.engine) && !forShared.has(first!.kind)) {
 		const message = `Alter command='${alterTypeOf(first!)}' is not supported for storage engine='${table.engine}' yet`;
 		throw new DbError("NOT_IMPLEMENTED", message);
 	}
