@@ -132,7 +132,8 @@ export class ByteReader {
 	readonly bytes: Uint8Array;
 	readonly #view: DataView;
 	position: number;
-	readonly end: number;
+	/** Where the input ends. It can be moved, to read one piece of the bytes after the other. */
+	end: number;
 
 	constructor(bytes: Uint8Array, position = 0, end: number = bytes.length) {
 		this.bytes = bytes;

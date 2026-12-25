@@ -1,4 +1,4 @@
-import { type Column, ColumnConst, ColumnNullable, ColumnVector } from "../../columns/index.ts";
+import { type Column, ColumnConst, ColumnNullable, type ColumnVector } from "../../columns/index.ts";
 import { DbError } from "../../common/errors.ts";
 import { type DataType, getLeastSupertype, getLeastSupertypeOrVariant, isNullable, removeNullable } from "../../types/index.ts";
 import type { Argument, FunctionContext, FunctionDefinition } from "../function.ts";

@@ -1,4 +1,12 @@
-import { type Column, ColumnConst, ColumnFixedString, ColumnString, ColumnTuple, ColumnVector, ColumnWide } from "../../columns/index.ts";
+import {
+	type Column,
+	ColumnConst,
+	ColumnFixedString,
+	ColumnString,
+	type ColumnTuple,
+	ColumnVector,
+	ColumnWide,
+} from "../../columns/index.ts";
 import { DbError } from "../../common/errors.ts";
 import { convertValue } from "../../interpreter/convert-value.ts";
 import {

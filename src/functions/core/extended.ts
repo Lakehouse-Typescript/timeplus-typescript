@@ -44,7 +44,7 @@ const least64 = -(1n << 63n);
 
 /** A float as a wide integer. The caller cuts the result to the size it needs. */
 export function floatToWide(value: number, single: boolean): bigint {
-	const fits = value > -9223372036854775808 && value < 9223372036854775808;
+	const fits = value > -(2 ** 63) && value < 2 ** 63;
 	if (single) {
 		// Proton takes the low 64 bits and fills the rest with the sign, whatever the value.
 		const low = BigInt.asUintN(64, fits ? BigInt(Math.trunc(value)) : least64);
@@ -65,8 +65,8 @@ export function floatToWide(value: number, single: boolean): bigint {
 
 /** The step for numbers that are too large for the first one; it works with doubles. */
 function multiplyDouble(value: number): bigint {
-	const alpha = value / 18446744073709551616;
+	const alpha = value / 2 ** 64;
 	const whole = Math.floor(alpha);
-	const result = alpha <= 18446744073709551616 ? BigInt(whole) : multiplyDouble(alpha);
-	return result * word + BigInt.asUintN(64, BigInt(Math.trunc(value - whole * 18446744073709551616)));
+	const result = alpha <= 2 ** 64 ? BigInt(whole) : multiplyDouble(alpha);
+	return result * word + BigInt.asUintN(64, BigInt(Math.trunc(value - whole * 2 ** 64)));
 }

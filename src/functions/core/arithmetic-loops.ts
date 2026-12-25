@@ -1,3 +1,4 @@
+// biome-ignore-all lint/complexity/useMathMinMax: Math.min treats nan in another way and takes no bigint
 /** The loops of arithmetic. Each operation has its own ones, so that the engine can compile them for one kind of array. */
 
 export function plusDoubles(a: Float64Array, b: Float64Array, out: Float64Array, count: number): void {

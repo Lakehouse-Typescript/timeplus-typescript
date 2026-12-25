@@ -1,4 +1,4 @@
-import { type Column, ColumnConst, ColumnNullable, ColumnVector } from "../../columns/index.ts";
+import { type Column, ColumnConst, ColumnNullable, type ColumnVector } from "../../columns/index.ts";
 import type { DataType } from "../../types/index.ts";
 import { type Argument, ColumnFunction } from "../function.ts";
 

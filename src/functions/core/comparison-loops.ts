@@ -58,7 +58,7 @@ export type Chars = Uint8Array;
 export function compareBytes(a: Chars, aStart: number, aEnd: number, b: Chars, bStart: number, bEnd: number): number {
 	const aSize = aEnd - aStart;
 	const bSize = bEnd - bStart;
-	const common = aSize < bSize ? aSize : bSize;
+	const common = Math.min(aSize, bSize);
 	for (let i = 0; i < common; i++) {
 		const x = a[aStart + i]!;
 		const y = b[bStart + i]!;
@@ -71,7 +71,7 @@ export function compareBytes(a: Chars, aStart: number, aEnd: number, b: Chars, b
 export function comparePadded(a: Chars, aStart: number, aEnd: number, b: Chars, bStart: number, bEnd: number): number {
 	const aSize = aEnd - aStart;
 	const bSize = bEnd - bStart;
-	const common = aSize < bSize ? aSize : bSize;
+	const common = Math.min(aSize, bSize);
 	for (let i = 0; i < common; i++) {
 		const x = a[aStart + i]!;
 		const y = b[bStart + i]!;

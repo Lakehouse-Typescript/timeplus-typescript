@@ -1,3 +1,4 @@
+// biome-ignore-all lint/complexity/useMathMinMax: Math.min treats nan in another way and takes no bigint
 import { type Column, ColumnVector, type VectorKind, type WideKind } from "../../columns/index.ts";
 import { DbError } from "../../common/errors.ts";
 import { type DataType, type DecimalId, DecimalType, isDecimal, maxDecimalPrecision, types } from "../../types/index.ts";

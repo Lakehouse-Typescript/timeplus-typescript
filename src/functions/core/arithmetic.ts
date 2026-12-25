@@ -396,12 +396,14 @@ function findBadRows({ a, b, left, right, rows }: Operation): Uint8Array | undef
 	const bad = new Uint8Array(rows);
 	let found = false;
 	// For floats C++ takes the smallest positive number.
-	const minimum = left.float ? 2 ** (left.bytes === 4 ? -126 : -1022) : integerLimits(left.kind)[0];
+	const smallest = 2 ** (left.bytes === 4 ? -126 : -1022);
+	const [lowest] = integerLimits(left.kind);
+	const isMinimum = (value: number | bigint) => (left.float ? value === smallest : BigInt(value) === lowest);
 	for (let row = 0; row < rows; row++) {
 		const at = b.isConst ? 0 : row;
 		const value = divisor.get(at) as number | bigint;
 		if (value === 0 || value === 0n) bad[row] = obstacle.zero;
-		else if (checkMinimum && (value === -1 || value === -1n) && a.get(row) == minimum) bad[row] = obstacle.minimum;
+		else if (checkMinimum && (value === -1 || value === -1n) && isMinimum(a.get(row) as number | bigint)) bad[row] = obstacle.minimum;
 		else continue;
 		found = true;
 	}
@@ -614,7 +616,7 @@ function moduloOperator(name: string, onError: "fail" | "zero" | "null", aliases
 function failOnLowestDivisor(rest: Float64Array, a: Column, b: Column, right: NumberShape): void {
 	const [lowest] = integerLimits(right.kind);
 	for (let row = 0; row < rest.length; row++) {
-		if (rest[row]! > 0 && b.get(row) == lowest && Number(a.get(row)) < 0) {
+		if (rest[row]! > 0 && BigInt(b.get(row) as number | bigint) === lowest && Number(a.get(row)) < 0) {
 			throw new DbError("ILLEGAL_DIVISION", "Division by the most negative number");
 		}
 	}
