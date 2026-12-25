@@ -67,6 +67,9 @@ function choose(args: readonly Argument[], resultType: DataType, rows: number, c
 		sources.push(castColumn(value.column, value.type, resultType, context));
 	};
 
+	/** The result of a single branch. A constant is one for the query only if no condition had to be looked at. */
+	const only = () => (open ? sources[0]!.full() : sources[0]!);
+
 	for (let i = 0; i + 1 < args.length && openCount > 0; i += 2) {
 		const condition = isLazyUse ? computedWhere(args[i]!, open ?? everything(), openCount) : args[i]!;
 		if (onlyNull(condition.type)) continue;
@@ -74,7 +77,7 @@ function choose(args: readonly Argument[], resultType: DataType, rows: number, c
 			const { value } = condition.column;
 			if (value === null || value === 0) continue;
 			take(args[i + 1]!, open, openCount);
-			if (sources.length === 1) return sources[0]!;
+			if (sources.length === 1) return only();
 			const number = sources.length - 1;
 			for (let row = 0; row < rows; row++) if (choice[row] === none) choice[row] = number;
 			return selectRows(choice, sources, rows);
@@ -98,11 +101,10 @@ function choose(args: readonly Argument[], resultType: DataType, rows: number, c
 	}
 	if (openCount > 0 || sources.length === 0) {
 		take(args.at(-1)!, open, openCount);
-		if (sources.length === 1) return sources[0]!;
 		const number = sources.length - 1;
-		for (let row = 0; row < rows; row++) if (choice[row] === none) choice[row] = number;
+		if (number > 0) for (let row = 0; row < rows; row++) if (choice[row] === none) choice[row] = number;
 	}
-	return selectRows(choice, sources, rows);
+	return sources.length === 1 ? only() : selectRows(choice, sources, rows);
 }
 
 /** Unlike `cast` and `multi_if`, `if` leaves the zero bytes at the end of fixed strings where they are. */

@@ -202,4 +202,8 @@ test("a key that is constant only when it runs", async () => {
 	assert.equal(await sorted("NULL + number"), "[0,3,2,1,0]");
 	assert.equal(await sorted("[number * 0]"), "[0,0,3,2,1]");
 	assert.equal(await sorted("if(number > 1, [1], [1])"), "[0,3,2,1,0]");
+	const first = (key: string): Promise<string> => run(`SELECT number FROM numbers(12) ORDER BY ${key} DESC LIMIT 3`);
+	assert.equal(await first("multi_if(1, 5, number)"), "0\n1\n2");
+	assert.equal(await first("multi_if(number >= 0, 5, 7)"), "6\n7\n8");
+	assert.equal(await first("multi_if(number >= 0, 'a', number > 3, 'b', 'c')"), "6\n7\n8");
 });
