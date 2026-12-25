@@ -98,8 +98,14 @@ export class ProxyTable extends Table {
 	}
 
 	override get features(): TableFeatures {
-		const { subcolumns = false, final = false, indexForIn = false, streaming = false } = this.sourceTable?.features ?? {};
-		return { subcolumns, final, indexForIn, streaming };
+		const {
+			subcolumns = false,
+			final = false,
+			indexForIn = false,
+			streaming = false,
+			trivialCount = true,
+		} = this.sourceTable?.features ?? {};
+		return { subcolumns, final, indexForIn, streaming, trivialCount };
 	}
 
 	override get virtuals(): readonly NameAndType[] {

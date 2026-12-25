@@ -91,6 +91,7 @@ test("statements that change rows leave alone what comes after them", async () =
 	assert.equal(await client.run("select a, b from table(s) order by a"), lines("1\tz", "2\tz", "3\tx"));
 	await client.run("delete from s where a = 2 settings mutations_sync = 1");
 	assert.equal(await client.run("select a from table(s) order by a"), lines("1", "3"));
+	assert.equal(await client.run("select count() from table(s)"), "2");
 	await client.run("optimize stream s final");
 	assert.equal(await client.run("select a from table(s) order by a"), lines("1", "3"));
 	await client.run("truncate stream s", "insert into s (a) values (4)");
