@@ -45,7 +45,7 @@ export class SyncServer {
 	readonly #url: string;
 	readonly #auth: string;
 
-	constructor(port = 8123) {
+	constructor(url = process.env.PROTON_URL ?? "http://localhost:8123") {
 		const channel = new MessageChannel();
 		this.#port = channel.port1;
 		this.#worker = new Worker(worker, {
@@ -55,7 +55,7 @@ export class SyncServer {
 		});
 		this.#worker.unref();
 		this.#port.unref();
-		this.#url = process.env.PROTON_URL ?? `http://localhost:${port}`;
+		this.#url = url;
 		this.#auth = `Basic ${btoa(`${process.env.PROTON_USER ?? "proton"}:${process.env.PROTON_PASSWORD ?? "proton@t+"}`)}`;
 	}
 
@@ -94,6 +94,15 @@ export class ServerError extends Error {
 		this.answer = answer;
 	}
 }
+
+/** Numbers the names of subqueries from one, as they go on from query to query. */
+export const numberSubqueries = (text: string): string => {
+	const numbers = new Map<string, number>();
+	return text.replace(/_subquery(\d+)/g, (_, number: string) => {
+		if (!numbers.has(number)) numbers.set(number, numbers.size + 1);
+		return `_subquery${numbers.get(number)}`;
+	});
+};
 
 interface KnownFunction {
 	readonly name: string;
@@ -192,6 +201,7 @@ export class ServerFunctions {
 	}
 
 	findAggregateFunction(name: string): AggregateTraits | undefined {
+		if (name.endsWith("_time_weighted")) return { defaultWhenEmpty: false, dependsOnOrder: true };
 		const found = this.#find(name, true);
 		if (found) {
 			return { defaultWhenEmpty: defaultWhenEmpty.test(found.name), dependsOnOrder: dependsOnOrder.test(found.name) };
@@ -254,10 +264,27 @@ export class ServerContext implements RewriteContext {
 	}
 
 	evaluate(expression: Expression) {
-		const text = plainText(expression);
 		// `identity` keeps its argument from being taken for a constant.
-		if (/\b(identity|materialize|ignore|now|now64|today|yesterday|rand\w*|random_\w+|generate_\w+)\(/.test(text))
+		if (/\b(identity|materialize|ignore|now|now64|today|yesterday|rand\w*|random_\w+|generate_\w+)\(/.test(plainText(expression))) {
 			throw new Error("not constant");
+		}
+		return this.#compute(expression);
+	}
+
+	/** The same context, but `now()` is a constant. */
+	atThisTime(): RewriteContext {
+		return {
+			settings: this.settings,
+			counters: this.counters,
+			findFunction: (name) => this.findFunction(name),
+			findAggregateFunction: (name) => this.findAggregateFunction(name),
+			evaluate: (expression) => this.#compute(expression),
+			typeOf: (expression, columns) => this.typeOf(expression, columns),
+		};
+	}
+
+	#compute(expression: Expression) {
+		const text = plainText(expression);
 		const [[isConstant, typeName] = [], [value] = []] = [
 			...this.ask(`SELECT is_constant(${text}), to_type_name(${text})`),
 			...this.ask(`SELECT ${text}`),

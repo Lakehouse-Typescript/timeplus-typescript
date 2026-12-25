@@ -95,12 +95,14 @@ export interface StreamingFunctionOptions {
 	readonly streaming: boolean;
 	/** The rows of the input have `_tp_delta`. */
 	readonly changelog: boolean;
+	/** Set if the query reads from `tumble`, `hop` or `session`. */
+	readonly window?: "Tumble" | "Hop" | "Session" | undefined;
 }
 
 /** Streaming functions in place of others: `now` → `__streaming_now`, `count` → `__count_retract` for changelogs. */
 export function substituteStreamingFunctions(
 	select: SelectQuery,
-	{ streaming, changelog }: StreamingFunctionOptions,
+	{ streaming, changelog, window }: StreamingFunctionOptions,
 	context: RewriteContext,
 ): { emitVersion: boolean } {
 	let emitVersion = false;
@@ -134,7 +136,16 @@ export function substituteStreamingFunctions(
 		},
 		{ bottomUp: true },
 	);
+	if (window && changelog) {
+		throw new DbError("NOT_IMPLEMENTED", `The window '${window}' is not supported in changelog query processing`);
+	}
 	return { emitVersion };
+}
+
+/** Throws if a query with `emit_version()` does not aggregate a stream. */
+export function checkEmitVersion({ streaming, aggregates }: { streaming: boolean; aggregates: boolean }): void {
+	if (!streaming) throw new DbError("UNSUPPORTED", "emit_version() shall be only used in streaming query");
+	if (!aggregates) throw new DbError("UNSUPPORTED", "emit_version() shall be only used along with streaming aggregations");
 }
 
 function addDeltaArgument(node: FunctionCall, name: string | undefined): void {

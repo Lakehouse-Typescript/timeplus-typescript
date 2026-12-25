@@ -5,15 +5,21 @@ import { collectJoinKeys } from "../src/interpreter/join-keys.ts";
 import { valueToLiteral } from "../src/interpreter/literal.ts";
 import { resultName } from "../src/interpreter/rewrite/collect.ts";
 import {
+	addEventTimeCondition,
+	analyzeShape,
 	applyEmitLast,
 	applyWithAlias,
 	applyWithGlobal,
 	applyWithSubquery,
 	checkEmit,
+	checkEmitVersion,
 	collectAggregates,
 	collectArrayJoin,
 	collectRequiredColumns,
+	collectSeekPoints,
 	collectWindowFunctions,
+	emitsChangelog,
+	joinKindAndStrictness,
 	markAfterWindow,
 	markLegacyTuples,
 	moveToPrewhere,
@@ -23,6 +29,7 @@ import {
 	optimizeCounts,
 	optimizeLogicalExpressions,
 	optimizeQuery,
+	parseSeekTo,
 	pushPredicatesDown,
 	removeUnneededColumns,
 	renameDuplicatedColumns,
@@ -31,15 +38,19 @@ import {
 	resolveJoinStrictness,
 	rewriteJoins,
 	rewritePartitionBy,
+	type StreamSemantic,
+	semanticOf,
+	semanticsOfQuery,
 	separateIntersectExcept,
 	shareJsonValues,
 	substituteStreamingFunctions,
+	trackChanges,
 	translateQualifiedNames,
 	unnestSubqueries,
 } from "../src/interpreter/rewrite/index.ts";
 import { joinOf } from "../src/interpreter/rewrite/joins.ts";
 import { castTo } from "../src/interpreter/rewrite/types.ts";
-import { isInOperator, rewrite } from "../src/interpreter/rewrite/walk.ts";
+import { deltaColumn, isInOperator, rewrite } from "../src/interpreter/rewrite/walk.ts";
 import { TableJoin } from "../src/interpreter/table-join.ts";
 import { type TableAlias, type TableColumns, tablePrefix } from "../src/interpreter/tables.ts";
 import { call, identifier } from "../src/interpreter/tree.ts";
@@ -52,6 +63,7 @@ import {
 	type Expression,
 	type FunctionCall,
 	formatNode,
+	type Identifier,
 	type LiteralValue,
 	parseExpression,
 	parseStatement,
@@ -60,7 +72,7 @@ import {
 	type TableExpression,
 } from "../src/parser/index.ts";
 import { ColumnsDescription, type DefaultKind } from "../src/storage/columns.ts";
-import type { ColumnSize, ConstraintDescription, KeyDescription, TableMetadata } from "../src/storage/table.ts";
+import type { ColumnSize, ConstraintDescription, KeyDescription, StorageSemantic, TableMetadata } from "../src/storage/table.ts";
 import { type DataType, NullableType, parseType, TupleType } from "../src/types/index.ts";
 import { subcolumnsOf } from "../src/types/subcolumns.ts";
 import { plainText, type ServerContext } from "./rewrite-server.ts";
@@ -76,6 +88,18 @@ interface Source {
 	readonly proxiesQuery: boolean;
 	readonly isView: boolean;
 	readonly canUsePrewhere: boolean;
+	readonly semantic: StreamSemantic;
+	readonly window?: "Tumble" | "Hop" | "Session" | undefined;
+	/** A view whose result changes for ever. */
+	readonly aggregatesStream?: boolean | undefined;
+}
+
+/** What is known of a query after it was rewritten. */
+interface QueryInfo {
+	readonly header: QueryColumn[];
+	readonly semantic: StreamSemantic;
+	/** Its result changes for ever. */
+	readonly aggregatesStream: boolean;
 }
 
 interface Options {
@@ -110,6 +134,7 @@ const virtualColumns: Readonly<Record<string, string>> = {
 	_path: "low_cardinality(string)",
 	_file: "low_cardinality(string)",
 	_shard_num: "uint32",
+	[deltaColumn]: "int8",
 };
 
 interface QueryColumn extends NameAndType {
@@ -128,6 +153,18 @@ function lazyColumn(name: string, typeOf: () => DataType, fixed: Expression | un
 			return type;
 		},
 	};
+}
+
+const windows: Readonly<Record<string, Source["window"]>> = { tumble: "Tumble", hop: "Hop", session: "Session" };
+
+interface StreamColumns extends TableColumns {
+	readonly stream: StreamSemantic;
+}
+
+/** How the rows of a stream relate to each other by its definition. */
+function storageSemantic(definition: string): StorageSemantic {
+	const [, mode] = /\bmode = '(\w+)'/.exec(definition) ?? [];
+	return mode === "changelog" || mode === "changelog_kv" || mode === "versioned_kv" ? mode : "append";
 }
 
 const quote = (text: string): string => `'${text.replace(/[\\']/g, "\\$&")}'`;
@@ -151,9 +188,12 @@ export class QueryRewriter {
 	readonly #context: ServerContext;
 	readonly #database: string;
 	readonly #sources: Map<string, Source>;
+	/** Queries over streams do not end, as on the port for streaming. */
+	readonly #streaming: boolean;
 
 	/** `sources` keeps what is known of tables between queries, until they change. */
-	constructor(context: ServerContext, database: string, sources: Map<string, Source> = new Map()) {
+	constructor(context: ServerContext, database: string, sources: Map<string, Source> = new Map(), streaming = false) {
+		this.#streaming = streaming;
 		this.#context = context;
 		this.#database = database;
 		this.#sources = sources;
@@ -191,19 +231,19 @@ export class QueryRewriter {
 	}
 
 	/** Names of the columns that a query gives; their types are asked from the server. */
-	#describe(union: SelectUnion, context: ServerContext, options: Partial<Options> = {}): QueryColumn[] {
+	#describe(union: SelectUnion, context: ServerContext, options: Partial<Options> = {}): QueryInfo {
 		return this.#interpretUnion(union, context, { ...topLevel, isSubquery: true, inPlace: false, ...options }, []);
 	}
 
-	#interpretUnion(union: SelectUnion, context: ServerContext, options: Options, required: readonly string[]): QueryColumn[] {
-		const interpret = (query: SelectQuery | SelectUnion, asOptions: Options, names: readonly string[]): QueryColumn[] =>
+	#interpretUnion(union: SelectUnion, context: ServerContext, options: Options, required: readonly string[]): QueryInfo {
+		const interpret = (query: SelectQuery | SelectUnion, asOptions: Options, names: readonly string[]): QueryInfo =>
 			query.kind === "union"
 				? this.#interpretUnion(query, context, asOptions, names)
-				: this.#interpretSelect(query, context, asOptions, names).header;
+				: this.#interpretSelect(query, context, asOptions, names);
 		const needsAll = !!union.separated || union.modes.some((mode) => mode !== "all");
 		const namesOf: (readonly string[])[] = union.queries.map(() => required);
 		if (!needsAll && required.length && union.queries.length > 1) {
-			const headers = union.queries.map((query) => interpret(query, { ...options, inPlace: false }, []));
+			const headers = union.queries.map((query) => interpret(query, { ...options, inPlace: false }, []).header);
 			const positions = required.map((name) => headers[0]!.findIndex((column) => column.name === name));
 			headers.forEach((header, i) => {
 				if (header.length !== headers[0]!.length) {
@@ -214,7 +254,12 @@ export class QueryRewriter {
 		}
 		// `INTERSECT` and `EXCEPT` work with copies of their queries.
 		const asOptions = union.separated ? { ...options, inPlace: false } : options;
-		const headers = union.queries.map((query, i) => interpret(query, asOptions, needsAll ? [] : namesOf[i]!));
+		const queries = union.queries.map((query, i) => interpret(query, asOptions, needsAll ? [] : namesOf[i]!));
+		const headers = queries.map(({ header }) => header);
+		const [{ semantic }] = queries as [QueryInfo];
+		if (queries.some((query) => query.semantic.changelog !== semantic.changelog)) {
+			throw new DbError("NOT_IMPLEMENTED", "Mixing different storage types in a union query is currently not supported");
+		}
 		const count = headers[0]!.length;
 		if (headers.some((header) => header.length !== count)) {
 			throw new DbError(
@@ -225,7 +270,11 @@ export class QueryRewriter {
 		// Only what is the same in all queries is a constant.
 		const isSame = ({ fixed }: QueryColumn, i: number): boolean =>
 			!!fixed && headers.every((header) => header[i]!.fixed && columnName(header[i]!.fixed!) === columnName(fixed));
-		return headers[0]!.map((column, i) => lazyColumn(column.name, () => column.type, isSame(column, i) ? column.fixed : undefined));
+		return {
+			header: headers[0]!.map((column, i) => lazyColumn(column.name, () => column.type, isSame(column, i) ? column.fixed : undefined)),
+			semantic,
+			aggregatesStream: queries.some((query) => query.aggregatesStream),
+		};
 	}
 
 	/** Asks the server for the types of the columns of a query. */
@@ -274,7 +323,7 @@ export class QueryRewriter {
 		outer: ServerContext,
 		options: Options,
 		required: readonly string[],
-	): { header: QueryColumn[]; viewQuery?: SelectUnion | undefined } {
+	): QueryInfo & { viewQuery?: SelectUnion | undefined } {
 		const select = options.inPlace ? original : cloneNode(original);
 		const asked = cloneNode(original);
 		let { settings } = outer;
@@ -291,19 +340,49 @@ export class QueryRewriter {
 		checkEmit(select);
 		applyEmitLast(select, context);
 
-		let tables = this.#resolve(select, context, options);
-		if (tableExpressions(select).length > 1) {
-			rewriteJoins(select, tables, { isSubquery: options.isSubquery }, context);
-			tables = this.#resolve(select, context, options);
-		}
-		const [left, right] = tableExpressions(select);
-		const source = this.#leftSource(left, context);
-		let sourceColumns: readonly QueryColumn[] = [];
-		const { subquery } = left ?? {};
+		const hasAggregates = analyzeShape(select, context).aggregates;
+		const isAggregated = !!select.groupBy || collectAggregates(cloneNode(select), context).length > 0;
+		const joinKind = joinKindAndStrictness(select, context);
 		const child = { ...options, isSubquery: true, removeDuplicates: false, depth: options.depth + 1 };
-		if (subquery) sourceColumns = this.#interpretUnion(subquery.query, context, child, []);
+		const resolve = () => {
+			let tables = this.#resolve(select, context, options);
+			if (tableExpressions(select).length > 1) {
+				rewriteJoins(select, tables, { changelog: emitsChangelog(select), isSubquery: options.isSubquery }, context);
+				tables = this.#resolve(select, context, options);
+			}
+			const [left, right] = tableExpressions(select);
+			const source = this.#leftSource(left, context);
+			const input = left?.subquery && this.#interpretUnion(left.subquery.query, context, child, []);
+			const semantics = semanticsOfQuery(tables[0]!.stream, {
+				join: right && { right: tables[1]!.stream, type: joinKind!.type, strictness: joinKind!.strictness },
+				hasAggregates,
+				emitsChangelog: emitsChangelog(select),
+				readsAggregation: isAggregated && !source?.window && (input?.aggregatesStream ?? source?.aggregatesStream),
+				appendOnly: settings.bool("enforce_append_only"),
+			});
+			return { tables, left, right, source, sourceColumns: input?.header ?? [], semantics };
+		};
+		let { tables, left, right, source, sourceColumns, semantics } = resolve();
+		const streaming = tables[0]!.stream.streaming;
+		if (streaming && (semantics.trackLeft || semantics.trackRight || semantics.output.changelog)) {
+			const { inputRewritten, deltaRequired } = trackChanges(select, {
+				trackLeft: semantics.trackLeft,
+				trackRight: semantics.trackRight,
+				changelogOutput: semantics.output.changelog,
+				changelogInput: tables[0]!.stream.changelog,
+				isSubquery: options.isSubquery,
+			});
+			if (inputRewritten) ({ tables, left, right, source, sourceColumns, semantics } = resolve());
+			if (deltaRequired && required.length && !required.includes(deltaColumn)) required = [...required, deltaColumn];
+		}
+		const { subquery } = left ?? {};
 		const join = right && this.#makeJoin(select, right, tables, context);
-		substituteStreamingFunctions(select, { streaming: false, changelog: false }, context);
+		const seekTo = streaming ? settings.string("seek_to") : "";
+		const [seekPoint] = parseSeekTo(seekTo, Date.now());
+		if (source && seekPoint?.by === "time") addEventTimeCondition(select, seekPoint.point);
+		const { changelog } = semantics.input;
+		const { emitVersion } = substituteStreamingFunctions(select, { streaming, changelog, window: source?.window }, context);
+		if (emitVersion) checkEmitVersion({ streaming, aggregates: hasAggregates });
 
 		const analyze = (tryPrewhere: boolean): SelectUnion | undefined => {
 			let viewQuery: SelectUnion | undefined;
@@ -312,7 +391,11 @@ export class QueryRewriter {
 				viewQuery = cloneNode(source.metadata.select!);
 				replaced = this.#replaceView(select, viewQuery);
 			}
-			const { names, pushedDown } = this.#analyzeSelect(select, context, options, { tables, source, sourceColumns, join, required });
+			const { names, pushedDown } = this.#analyzeSelect(select, context, options, {
+				...{ tables, source, sourceColumns, join, required },
+				changelogInput: semantics.input.changelog,
+				changelogOutput: semantics.output.changelog,
+			});
 			if (replaced) {
 				const [first] = tableExpressions(select);
 				viewQuery = first!.subquery!.query;
@@ -325,6 +408,7 @@ export class QueryRewriter {
 			}
 			repeatPrewhere(select);
 			if (join && right!.subquery) this.#interpretRight(right!, join, context, child);
+			if (streaming && !seekTo) collectSeekPoints(select, tables, context.atThisTime());
 			// The subquery is only looked at again if it has new conditions.
 			if (subquery && pushedDown) this.#interpretUnion(subquery.query, context, child, []);
 			return viewQuery;
@@ -335,7 +419,9 @@ export class QueryRewriter {
 		let again = false;
 		for (const clause of ["prewhere", "where"] as const) {
 			const value =
-				select[clause] && (isNeverNull(select[clause], source) ?? conditionValue(select[clause], context, join ? [] : sourceColumns));
+				select[clause] &&
+				((settings.bool("join_use_nulls") && right ? undefined : isNeverNull(select[clause], source)) ??
+					conditionValue(select[clause], context, join ? [] : sourceColumns));
 			if (value === undefined) continue;
 			if (value) delete select[clause];
 			else select[clause] = { kind: "literal", value: { type: "bool", value: false } };
@@ -344,7 +430,12 @@ export class QueryRewriter {
 		if (again) viewQuery = analyze(false) ?? viewQuery;
 		const header = select.select.map(resultName);
 		const wanted = required.length ? header.filter((name) => required.includes(name)) : header;
-		return { header: this.#header(select, wanted, outer, required.length ? select : asked, tables), viewQuery };
+		return {
+			header: this.#header(select, wanted, outer, required.length || streaming ? select : asked, tables),
+			viewQuery,
+			semantic: { ...semantics.output, streaming },
+			aggregatesStream: streaming && isAggregated && !source?.window,
+		};
 	}
 
 	/** `TreeRewriter::analyzeSelect`. Gives back the columns that the query reads. */
@@ -358,17 +449,25 @@ export class QueryRewriter {
 			sourceColumns,
 			join,
 			required,
+			changelogInput,
+			changelogOutput,
 		}: {
 			tables: readonly TableColumns[];
 			source: Source | undefined;
 			sourceColumns: readonly NameAndType[];
 			join: TableJoin | undefined;
 			required: readonly string[];
+			changelogInput: boolean;
+			changelogOutput: boolean;
 		},
 	): { names: string[]; pushedDown: boolean } {
 		const { settings } = context;
-		const columns = source ? [...source.metadata.columns] : [...sourceColumns];
+		const columns: NameAndType[] = source ? [...source.metadata.columns] : [...sourceColumns];
 		const subcolumns = source ? tables[0]!.hidden : [];
+		const isDeltaMade = changelogOutput && analyzeShape(select, context).aggregates;
+		if ((isDeltaMade || (source && changelogInput)) && !columns.some(({ name }) => name === deltaColumn)) {
+			columns.push({ name: deltaColumn, type: parseType("int8") });
+		}
 		const names = new Set(columns.map(({ name }) => name));
 		if (source) for (const { name } of subcolumns) if (!source.virtuals.some((column) => column.name === name)) names.add(name);
 		join?.reset();
@@ -378,7 +477,7 @@ export class QueryRewriter {
 		const right = tables[1];
 		if (join && right) join.setJoinedColumns([...right.columns, ...right.hidden], names, tablePrefix(right.table));
 		shareJsonValues(select);
-		translateQualifiedNames(select, names, tables);
+		translateQualifiedNames(select, names, tables, right !== undefined && changelogInput);
 		optimizeLogicalExpressions(select, context);
 		const allNames = new Set(names);
 		for (const { name } of join?.joinedColumns ?? []) allNames.add(name);
@@ -553,7 +652,8 @@ export class QueryRewriter {
 		);
 		const base: TableMetadata = { columns, comment: "", settings: [], version: 0 };
 		const none = { virtuals: [], sizes: new Map(), proxiesQuery: false, isView: false, canUsePrewhere: false };
-		if (!parts) return { engine: "function", metadata: base, ...none, proxiesQuery: /^\w+\(\s*\(/.test(text) };
+		if (!parts)
+			return { engine: "function", metadata: base, ...none, proxiesQuery: /^\w+\(\s*\(/.test(text), ...this.#streamOf(text, context) };
 		const database = parts.length > 1 ? parts.at(-2)! : this.#database;
 		const where = `database = ${quote(database)} AND`;
 		const [found] = context.ask(
@@ -593,19 +693,46 @@ export class QueryRewriter {
 			constraints: constraintsOf(created),
 			select: engine === "View" ? created.select : undefined,
 		};
+		const semantic = semanticOf(storageSemantic(definition), this.#streaming && (engine === "Stream" || engine === "MaterializedView"));
 		const virtuals = Object.entries(virtualColumns).map(([name, type]) => ({ name, type: parseType(type) }));
 		return {
 			engine,
 			metadata,
-			virtuals: isMergeTree ? virtuals : [],
+			virtuals: isMergeTree
+				? virtuals.filter(({ name }) => name !== deltaColumn || (this.#streaming && semantic.storage !== "append"))
+				: [],
 			sizes,
 			proxiesQuery: false,
 			isView: engine === "View",
 			canUsePrewhere: isMergeTree,
+			semantic,
+			...(engine === "View" && this.#streaming && this.#viewSemantic(cloneNode(created.select!), context)),
 		};
 	}
 
-	#resolve(select: SelectQuery, context: ServerContext, options: Options): TableColumns[] {
+	#viewSemantic(query: SelectUnion, context: ServerContext): Pick<Source, "semantic" | "aggregatesStream"> {
+		const { semantic, aggregatesStream } = this.#describe(query, context);
+		return { semantic, aggregatesStream };
+	}
+
+	/** What a table function makes of its table: `tumble(…)`, `changelog(…)`, `table(…)`. */
+	#streamOf(text: string, context: ServerContext): Pick<Source, "semantic" | "window"> {
+		const [, name = "", inner = ""] = /^(\w+)\(\s*(\w+\(.*?\)|[\w.`]+)/s.exec(text) ?? [];
+		if (!["tumble", "hop", "session", "changelog", "dedup", "table"].includes(name) || !this.#streaming) {
+			return { semantic: semanticOf("append", false) };
+		}
+		const node = parseExpression(inner);
+		const { semantic, window } = this.#source(
+			node.kind === "function" ? { kind: "table_expression", func: node } : { kind: "table_expression", table: node as Identifier },
+			context,
+		);
+		return {
+			semantic: semanticOf(name === "changelog" ? "changelog" : semantic.storage, semantic.streaming && name !== "table"),
+			window: windows[name] ?? window,
+		};
+	}
+
+	#resolve(select: SelectQuery, context: ServerContext, options: Options): StreamColumns[] {
 		const { settings } = context;
 		const expressions = tableExpressions(select);
 		if (!expressions.length) {
@@ -627,15 +754,17 @@ export class QueryRewriter {
 		return tables;
 	}
 
-	#describeTable(expression: TableExpression, context: ServerContext, options: Options): TableColumns {
+	#describeTable(expression: TableExpression, context: ServerContext, options: Options): StreamColumns {
 		const { settings } = context;
 		const { table, subquery, alias = "" } = expression;
 		const name: TableAlias = { database: "", table: "", alias };
 		const parts = (columns: readonly NameAndType[]): NameAndType[] =>
 			columns.flatMap((column) => subcolumnsOf(column.type).map((part) => ({ name: `${column.name}.${part.name}`, type: part.type })));
 		if (subquery) {
-			const columns = uniqueColumns(this.#describe(subquery.query, context));
+			const { header, semantic } = this.#describe(subquery.query, context);
+			const columns = uniqueColumns(header);
 			return {
+				stream: semantic,
 				table: subquery.cteName ? { ...name, database: this.#database, table: subquery.cteName } : name,
 				columns,
 				get hidden() {
@@ -645,7 +774,7 @@ export class QueryRewriter {
 				materialized: [],
 			};
 		}
-		const { metadata, virtuals, proxiesQuery } = this.#source(expression, context);
+		const { metadata, virtuals, proxiesQuery, semantic } = this.#source(expression, context);
 		const plain = (list: Iterable<NameAndType>): NameAndType[] => Array.from(list, (column) => ({ name: column.name, type: column.type }));
 		const materialized = plain(metadata.columns.materialized);
 		const aliases = plain(metadata.columns.aliases);
@@ -657,6 +786,7 @@ export class QueryRewriter {
 		const columns = all.filter((column) => !isHidden(column));
 		const id = table && { database: table.parts.length > 1 ? table.parts.at(-2)! : this.#database, table: table.parts.at(-1)! };
 		return {
+			stream: { ...semantic, streaming: semantic.streaming && settings.string("query_mode") !== "table" },
 			table: { ...name, ...id },
 			columns,
 			hidden: [...materialized, ...aliases, ...virtuals, ...all.filter(isHidden), ...parts(columns)],
@@ -675,7 +805,7 @@ export class QueryRewriter {
 			(node) => {
 				if (node.kind === "function" && isInOperator(node.name) && node.args[1]?.kind === "subquery") passed.add(node.args[1]);
 				if (node.kind !== "subquery" || passed.has(node)) return node;
-				const header = this.#describe(node.query, context);
+				const { header } = this.#describe(node.query, context);
 				const [query] = node.query.queries;
 				const values = header.map(({ type }, i): LiteralValue => {
 					const expression = query?.kind === "select" ? query.select[i] : undefined;
@@ -688,7 +818,7 @@ export class QueryRewriter {
 							// Its value depends on rows.
 						}
 					}
-					return valueToLiteral(type.defaultValue(), type) ?? { type: "string", value: /^decimal/.test(type.name) ? "0" : "" };
+					return valueToLiteral(type.defaultValue(), type) ?? { type: "string", value: emptyValue(type.name) };
 				});
 				const [first] = header;
 				let type = header.length === 1 ? first!.type : new TupleType(header.map((column) => column.type));
@@ -704,6 +834,9 @@ export class QueryRewriter {
 		);
 	}
 }
+
+const emptyValue = (type: string): string =>
+	/^decimal/.test(type) ? "0" : /uuid/.test(type) ? "00000000-0000-0000-0000-000000000000" : "";
 
 /** Columns that are not nullable have no nulls. */
 function isNeverNull(node: Expression, source: Source | undefined): boolean | undefined {

@@ -8,7 +8,7 @@ import { formatNode, parseStatement, type SelectUnion, type Statement } from "..
 import { formatSettingsFrom, getSerialization } from "../src/serialization/index.ts";
 import { parseType } from "../src/types/index.ts";
 import { applySettings, QueryRewriter } from "./rewrite-driver.ts";
-import { type Answer, rows, ServerContext, ServerError, ServerFunctions, SyncServer } from "./rewrite-server.ts";
+import { type Answer, numberSubqueries, rows, ServerContext, ServerError, ServerFunctions, SyncServer } from "./rewrite-server.ts";
 
 /**
  * Compares rewritten queries with `EXPLAIN SYNTAX` of a real Proton, for all `SELECT`s of SQL tests:
@@ -53,14 +53,6 @@ function note(outcome: Outcome, test: string, sql: string, ours: string, theirs:
 	if (outcome === "same" || outcome === "same error") return;
 	appendFileSync(report, `=== ${outcome}: ${test}\n${sql.trim()}\n--- here\n${ours}\n--- there\n${theirs}\n`, "latin1");
 }
-
-const numberSubqueries = (text: string): string => {
-	const numbers = new Map<string, number>();
-	return text.replace(/_subquery(\d+)/g, (_, number: string) => {
-		if (!numbers.has(number)) numbers.set(number, numbers.size + 1);
-		return `_subquery${numbers.get(number)}`;
-	});
-};
 
 /** Values of query parameters are written as in the TSV format. */
 const parseValue: ParseValue = (text, typeName) => {

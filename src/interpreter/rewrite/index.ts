@@ -4,12 +4,12 @@
  * 1. on the statement as it was parsed: `replaceQueryParameters`, `applyWithGlobal`, `separateIntersectExcept`, `normalizeUnions`;
  * 2. on each query, before its tables are known: `applyWithAlias` and `applyWithSubquery` (only for a query that is not a subquery),
  *    `unnestSubqueries`, `checkEmit`, `applyEmitLast`;
- * 3. with the tables: `rewriteJoins`, `trackChanges`, `substituteStreamingFunctions`;
+ * 3. with the tables: `rewriteJoins`, for streams `semanticsOfQuery`, `trackChanges`, `addEventTimeCondition`, for all `substituteStreamingFunctions`;
  * 4. on each query with the columns of its tables, as in `TreeRewriter::analyzeSelect`: `rewritePartitionBy`, `renameDuplicatedColumns`,
  *    `optimizeCounts`, `shareJsonValues`, `translateQualifiedNames`, `optimizeLogicalExpressions`, `normalizeQuery`, `removeUnneededColumns`,
  *    (scalar subqueries), `markLegacyTuples`, `pushPredicatesDown`, `optimizeConditions`, `optimizeQuery`, `collectArrayJoin`,
  *    `resolveJoinStrictness`, `collectAggregates`, `collectWindowFunctions`, `markAfterWindow`, `collectRequiredColumns`, `replaceAliasColumns`;
- * 5. `moveToPrewhere` if the table can use it, and `repeatPrewhere`.
+ * 5. `moveToPrewhere` if the table can use it, and `repeatPrewhere`; for streams `checkEmitVersion` and `collectSeekPoints`.
  *
  * Trees are changed in place. A function that may have to replace the whole tree gives the new one back.
  */
@@ -45,10 +45,19 @@ export { optimizeQuery, type QueryTables } from "./optimize.ts";
 export { type ParseValue, queryParameters, replaceQueryParameters } from "./parameters.ts";
 export { type PushDownOptions, type PushedDown, pushPredicatesDown } from "./predicates.ts";
 export { moveToPrewhere, type PrewhereOptions, repeatPrewhere } from "./prewhere.ts";
-export { collectSeekPoints, parseTimePoint, type SeekPoint } from "./seek.ts";
+export { addEventTimeCondition, collectSeekPoints, parseSeekTo, parseTimePoint, type SeekPoint } from "./seek.ts";
+export {
+	canTrackChanges,
+	type QuerySemantics,
+	type SemanticOptions,
+	type StreamSemantic,
+	semanticOf,
+	semanticsOfQuery,
+} from "./semantic.ts";
 export { applyWithGlobal, normalizeUnions, separateIntersectExcept } from "./statement.ts";
 export {
 	analyzeShape,
+	checkEmitVersion,
 	checkEventTimeColumn,
 	emitsChangelog,
 	isChangelogSubquery,
