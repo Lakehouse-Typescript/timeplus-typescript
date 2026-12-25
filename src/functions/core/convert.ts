@@ -210,6 +210,8 @@ export class Converter {
 				throw new DbError("TYPE_MISMATCH", `Cast to JSON can be performed only from String/Map/Object/Tuple/JSON. Got: ${from.name}`);
 			case "interval":
 				return this.#simple(from, to);
+			case "nothing":
+				return this.notSupported(from, to);
 		}
 		if (isDecimal(to) || isDateTime64(to)) return this.#toScaled(from, to, isNullableTarget);
 		if (isNullableTarget && from.id === "string") return this.#simple(from, to, true);
