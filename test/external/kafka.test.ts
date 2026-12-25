@@ -78,15 +78,18 @@ test("rows are written as messages", async () => {
 	const broker = new FakeKafka();
 	for (const topic of ["one", "each", "keys", "split"]) broker.createTopic(topic, topic === "split" ? 3 : 1);
 	const client = await start(broker);
-	const create = (name: string, columns: string, more = ""): Promise<string> =>
-		client.run(`CREATE EXTERNAL STREAM ${name} (${columns}) SETTINGS ${kafka}, topic = '${name}', data_format = 'CSV'${more}`);
+	const create = async (name: string, columns: string, more = ""): Promise<void> => {
+		const settings = `${kafka}, topic = '${name}', data_format = 'CSV'${more}`;
+		assert.equal(await client.run(`CREATE EXTERNAL STREAM ${name} (${columns}) SETTINGS ${settings}`), "");
+	};
 	await create("one", "a int32, b string");
 	await create("each", "a int32, b string", ", one_message_per_row = true");
 	await create("keys", "a int32, _tp_message_key nullable(string), _tp_message_headers map(string, string)");
-	await create("split", "a int32", ", sharding_expr = 'a'");
+	await create("split", "a int32", ", sharding_expr = 'to_int(a)'");
 	const rows = "VALUES (1, 'x'), (2, 'y')";
 	assert.equal(await client.run(`INSERT INTO one ${rows}`, `INSERT INTO each ${rows}`), "");
-	await client.run("INSERT INTO keys VALUES (1, 'k', {'h': 'v'}), (2, NULL, {})", "INSERT INTO split SELECT number FROM numbers(6)");
+	assert.equal(await client.run("INSERT INTO keys VALUES (1, 'k', {'h': 'v'}), (2, NULL, {})"), "");
+	assert.equal(await client.run("INSERT INTO split SELECT number FROM numbers(6)"), "");
 	assert.deepEqual(broker.messages("one"), [{ value: '1,"x"\n2,"y"\n' }]);
 	assert.deepEqual(broker.messages("each"), [{ value: '1,"x"\n' }, { value: '2,"y"\n' }]);
 	assert.deepEqual(broker.messages("keys"), [
