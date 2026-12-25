@@ -1,17 +1,17 @@
+import type { Value } from "../../columns/index.ts";
 import { DbError } from "../../common/errors.ts";
 import { SipHash } from "../../common/hash/index.ts";
 import { nodeModule } from "../../common/node.ts";
+import { settingInfo } from "../../common/settings.ts";
 import { NO_UUID } from "../../common/uuid.ts";
 import { EDITION, REVISION, VERSION } from "../../common/version.ts";
-import type { Value } from "../../columns/index.ts";
 import { parseValue } from "../../interpreter/convert-value.ts";
 import { literalType } from "../../interpreter/literal.ts";
 import type { Catalog } from "../../storage/catalog.ts";
 import { ArrayType, type DataType, isStringOrFixedString, parseType, types } from "../../types/index.ts";
-import type { DomainList } from "./domain-lists.ts";
 import { register } from "../core/define.ts";
 import type { ArgumentInfo, FunctionContext, FunctionDefinition } from "../function.ts";
-import { settingInfo } from "../../common/settings.ts";
+import type { DomainList } from "./domain-lists.ts";
 
 /** Functions that tell about the server, the connection and the user. */
 
@@ -84,7 +84,7 @@ const strings = new ArrayType(types.string);
 
 export const factsOf = ({ services }: FunctionContext): ServerFacts => services?.server ?? {};
 const hostName = (facts: ServerFacts) => facts.hostName ?? nodeModule("node:os")?.hostname() ?? "localhost";
-const fullHostName = (facts: ServerFacts) => facts.fullHostName ?? hostName(facts);
+export const fullHostName = (facts: ServerFacts) => facts.fullHostName ?? hostName(facts);
 
 function osVersion(facts: ServerFacts): string {
 	const os = nodeModule("node:os");

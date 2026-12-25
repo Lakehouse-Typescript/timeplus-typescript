@@ -66,7 +66,9 @@ class LocalDatabase implements Database, DatabaseChanges {
 		const make = this.#builtIn.get(name);
 		if (make) {
 			this.#builtIn.delete(name);
-			this.attach(make());
+			const table = make();
+			if (table.dataPath === undefined) this.attach(table);
+			else this.add(table);
 		}
 		return this.#tables.get(name);
 	}
@@ -109,8 +111,9 @@ class LocalDatabase implements Database, DatabaseChanges {
 		}
 	}
 
-	/** Adds a table of the engine itself, which is made when it is needed. */
+	/** Adds a table of the engine itself, which is made when it is needed. One that keeps data may be there from the last time. */
 	addBuiltIn(name: string, make: () => Table): void {
+		if (this.#folder !== undefined && this.#files.exists(this.definitionPath(name))) return;
 		this.#builtIn.set(name, make);
 	}
 

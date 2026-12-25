@@ -115,8 +115,9 @@ export class PartStore {
 	}
 
 	/** Records parts with new rows. `started` is a time of `performance.now()`. */
-	recordNew(parts: readonly DataPart[], started: number): void {
-		for (const part of parts) this.record({ type: "new", name: part.name, part, milliseconds: Math.floor(performance.now() - started) });
+	recordNew(parts: readonly DataPart[], started: number, queryId?: string): void {
+		const milliseconds = Math.floor(performance.now() - started);
+		for (const part of parts) this.record({ type: "new", name: part.name, part, milliseconds, queryId });
 	}
 
 	log(level: Parameters<Engine["log"]>[0], message: string): void {

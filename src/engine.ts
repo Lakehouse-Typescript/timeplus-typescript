@@ -22,6 +22,7 @@ import "./storage/table-functions/simple.ts";
 import "./storage/table-functions/streaming.ts";
 import "./storage/view.ts";
 import { ErrorCounts, EventCounters } from "./common/counters.ts";
+import { Loggers } from "./common/loggers.ts";
 import { Settings } from "./common/settings.ts";
 import type { FunctionServices } from "./functions/function.ts";
 import { type AccessControl, type Background, type Engine, QueryContext, Session } from "./interpreter/context.ts";
@@ -30,7 +31,10 @@ import { databaseDefinition } from "./storage/catalog.ts";
 import type { Files } from "./storage/files.ts";
 import { MemoryFiles } from "./storage/files.ts";
 import { LocalCatalog } from "./storage/local-catalog.ts";
+import type { PartEvent } from "./storage/mergetree/part-log.ts";
 import { systemTables } from "./storage/system/index.ts";
+import { PartLog } from "./storage/system/part-log.ts";
+import { schemaViews, storedTables } from "./storage/system/stored.ts";
 
 class TimerBackground implements Background {
 	readonly #timers = new Set<ReturnType<typeof setTimeout>>();
@@ -89,7 +93,9 @@ export class LocalEngine implements Engine {
 	readonly errors = new ErrorCounts();
 	readonly startTime = Date.now();
 	readonly macros: ReadonlyMap<string, string> = new Map();
+	readonly loggers = new Loggers();
 	readonly log: Engine["log"];
+	readonly #partLog = new PartLog(this);
 
 	constructor(options: EngineOptions = {}) {
 		this.files = options.files ?? new MemoryFiles();
@@ -100,11 +106,17 @@ export class LocalEngine implements Engine {
 		this.services = { server: { startTime: this.startTime, macros: this.macros } };
 		this.access = options.access;
 		this.timeZone = options.timeZone ?? "UTC";
-		this.log = options.log ?? (() => {});
+		const { log } = options;
+		this.log = (level, source, message) => {
+			if (this.loggers.isOn(level, source)) log?.(level, source, message);
+		};
 		this.background = new TimerBackground((name, error) => this.log("error", name, String(error)));
 		this.catalog = new LocalCatalog(this.files);
 		this.catalog.load();
-		this.catalog.addBuiltIn(databaseDefinition("system"), systemTables);
+		this.catalog.addBuiltIn(databaseDefinition("system"), [...systemTables, ...storedTables(this)]);
+		for (const name of ["INFORMATION_SCHEMA", "information_schema"] as const) {
+			this.catalog.addBuiltIn(databaseDefinition(name, "Memory"), schemaViews(this, name));
+		}
 		if (!this.catalog.database("default")) this.catalog.createDatabase(databaseDefinition("default"));
 	}
 
@@ -113,8 +125,17 @@ export class LocalEngine implements Engine {
 		await loadTables(this.catalog, new QueryContext(new Session(this), { internal: true }));
 	}
 
+	partLog(event: PartEvent): void {
+		this.#partLog.add(event);
+	}
+
+	flushLogs(): Promise<void> {
+		return this.#partLog.flush();
+	}
+
 	/** Ends all work and writes down what is only in memory. */
 	async stop(): Promise<void> {
+		if (this.files.root !== undefined && this.#partLog.hasRows) await this.flushLogs();
 		await this.catalog.shutdown();
 		await this.background.stop();
 	}

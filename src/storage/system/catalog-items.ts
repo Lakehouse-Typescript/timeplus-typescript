@@ -13,11 +13,14 @@ export function* allTables({ catalog }: QueryContext): Generator<Table, void> {
 	}
 }
 
-export const isMergeTree = (table: Table): table is MergeTreeTable => table instanceof MergeTreeTable;
+export const isMergeTree = (table: Table | undefined): table is MergeTreeTable => table instanceof MergeTreeTable;
+
+/** The tables with the parts of a table: only itself, or none. */
+export const mergeTreesOf = (table: Table | undefined): readonly MergeTreeTable[] => (isMergeTree(table) ? [table] : []);
 
 /** Tables that keep parts. */
 export function* mergeTrees(context: QueryContext): Generator<MergeTreeTable, void> {
-	for (const table of allTables(context)) if (isMergeTree(table)) yield table;
+	for (const table of allTables(context)) yield* mergeTreesOf(table);
 }
 
 /** The place of a file or a folder as the file system has it. */

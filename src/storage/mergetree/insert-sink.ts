@@ -95,7 +95,7 @@ export class InsertSink implements Sink {
 				continue;
 			}
 			store.commit(part);
-			store.recordNew([part], started);
+			store.recordNew([part], started, this.#context.queryId);
 			added.push(part);
 		}
 		this.#waiting = [];

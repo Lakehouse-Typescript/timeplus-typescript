@@ -214,11 +214,15 @@ export interface ReadRequest {
 	readonly limit: number;
 	/** The same, but only for rows that meet the condition of the query; for tables that can tell exactly which rows do. */
 	readonly limitAfterFilter: number;
+	/** The query is `SELECT count()` without conditions, so that only the number of rows matters. */
+	readonly onlyCount?: boolean | undefined;
 	readonly maxBlockSize: number;
 	/** How far the table has to compute the query; the same that {@link Table.stage} gave. */
 	readonly stage: Stage;
 	/** Reads with one thread, as far as `EXPLAIN PIPELINE` is concerned. */
 	readonly singleStream: boolean;
+	/** The same for a number of threads other than `max_threads`. */
+	readonly streams?: number | undefined;
 }
 
 /** Takes the rows of an `INSERT`. */
@@ -332,6 +336,9 @@ export interface TableChange {
 	readonly save: () => void | Promise<void>;
 }
 
+/** What `SYSTEM PAUSE …`, `RESUME …` and so on want from a stream, a materialized view or a dictionary. */
+export type ControlAction = "pause" | "resume" | "recover" | "abort" | "reload";
+
 export interface OptimizeRequest {
 	readonly partition?: Partition | undefined;
 	readonly final: boolean;
@@ -390,6 +397,13 @@ export abstract class Table {
 	get dataPath(): string | undefined {
 		return undefined;
 	}
+
+	/** Steers a table that works by itself. `shard` is the one that a statement about a stream names. */
+	control?(
+		action: ControlAction,
+		options: { readonly shard?: number; readonly permanent?: boolean },
+		context: QueryContext,
+	): void | Promise<void>;
 
 	/** What queries see. Differs from {@link metadata} for materialized views, whose rows are in another table. */
 	get queryMetadata(): TableMetadata {
@@ -468,8 +482,8 @@ export abstract class Table {
 		throw this.#cannot("Method read");
 	}
 
-	/** Rows of an `INSERT` into the given columns; all physical ones if none are given. */
-	write(_context: QueryContext, _columns?: readonly string[]): Sink | Promise<Sink> {
+	/** Rows of an `INSERT` into the given columns; all physical ones if none are given. `PARTITION BY` is that of the statement. */
+	write(_context: QueryContext, _columns?: readonly string[], _options?: { partitionBy?: Expression | undefined }): Sink | Promise<Sink> {
 		throw this.#cannot("Method write");
 	}
 

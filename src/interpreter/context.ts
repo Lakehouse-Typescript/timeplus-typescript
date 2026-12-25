@@ -1,6 +1,7 @@
 import type { Block } from "../common/block.ts";
 import { type ErrorCounts, EventCounters } from "../common/counters.ts";
 import { DbError } from "../common/errors.ts";
+import type { Loggers } from "../common/loggers.ts";
 import type { Settings } from "../common/settings.ts";
 import type { FunctionContext, FunctionServices } from "../functions/function.ts";
 import type { QueryOrigin } from "../functions/misc/server.ts";
@@ -60,6 +61,10 @@ export interface Engine {
 	readonly macros: ReadonlyMap<string, string>;
 	/** Hears of everything that happens to the parts of tables. */
 	partLog?: ((event: PartEvent) => void) | undefined;
+	/** Writes what the logs have collected into their tables. */
+	flushLogs?(): Promise<void>;
+	/** Which messages {@link log} passes on. */
+	readonly loggers?: Loggers;
 	log(level: "error" | "warning" | "information" | "debug" | "trace", source: string, message: string): void;
 }
 

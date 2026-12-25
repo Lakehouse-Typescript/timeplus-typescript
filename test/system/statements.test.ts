@@ -1,0 +1,57 @@
+import assert from "node:assert/strict";
+import { test } from "node:test";
+import { TestClient } from "./support.ts";
+
+const endless = "SELECT count() FROM system.numbers WHERE NOT ignore(number) FORMAT Null";
+
+test("KILL QUERY ends other queries, and SYNC waits for that", async () => {
+	const client = new TestClient();
+	const running = client.runAs("long", endless);
+	await new Promise((resolve) => setTimeout(resolve, 5));
+	assert.equal(await client.run("SELECT query_id, user, interface FROM system.processes WHERE query_id = 'long'"), "long\tproton\t6");
+	const condition = "WHERE query_id != ''";
+	assert.equal(await client.run(`KILL QUERY ${condition} TEST`), `unknown_status\tlong\tproton\t${endless}`);
+	assert.equal(await client.run(`KILL QUERY ${condition} SYNC`), `finished\tlong\tproton\t${endless}`);
+	assert.equal(await running, "Code: 394. DB::Exception: Query was cancelled. (QUERY_WAS_CANCELLED)");
+	assert.equal(await client.run(`KILL QUERY ${condition} SYNC`), "");
+	assert.equal(await client.run("SELECT value FROM system.metrics WHERE metric = 'Query'"), "1");
+});
+
+test("KILL MUTATION lets the parts be as they are", async () => {
+	const client = new TestClient();
+	await client.run(
+		"CREATE STREAM t (a int32, b string) ENGINE = MergeTree ORDER BY a",
+		"INSERT INTO t VALUES (1, 'x')",
+		"SYSTEM STOP MERGES t",
+		"ALTER STREAM t UPDATE b = 'y' WHERE a = 1",
+	);
+	const mutations = "SELECT table, mutation_id, command, parts_to_do_names, is_done FROM system.mutations";
+	assert.equal(await client.run(mutations), "t\tmutation_2.txt\tUPDATE b = \\'y\\' WHERE a = 1\t['all_1_1_0']\t0");
+	const killed = "default\tt\tmutation_2.txt\tUPDATE b = \\'y\\' WHERE a = 1";
+	assert.equal(await client.run("KILL MUTATION WHERE table = 't' TEST"), `unknown_status\t${killed}`);
+	assert.equal(await client.run("KILL MUTATION WHERE table = 't'"), `waiting\t${killed}`);
+	assert.equal(await client.run(mutations), "");
+});
+
+test("SYSTEM STOP MERGES holds until SYSTEM START MERGES", async () => {
+	const client = new TestClient();
+	const optimize = "OPTIMIZE STREAM t FINAL SETTINGS optimize_throw_if_noop = 1";
+	await client.run("CREATE STREAM t (a int32) ENGINE = MergeTree ORDER BY a", "INSERT INTO t VALUES (1)", "INSERT INTO t VALUES (2)");
+	await client.run("SYSTEM STOP MERGES t", "SYSTEM STOP MERGES");
+	assert.match(await client.run(optimize), /ABORTED/);
+	assert.equal(await client.run("SYSTEM START MERGES", optimize, "SELECT name FROM system.parts WHERE active"), "all_1_2_1");
+});
+
+test("Log levels by the names of the sources", async () => {
+	const lines: string[] = [];
+	const client = new TestClient({ log: (_level, source) => lines.push(source) });
+	const { engine } = client;
+	engine.log("debug", "one", "");
+	engine.log("debug", "two", "");
+	assert.equal(await client.run("SYSTEM SET LOG LEVEL error FOR 'on.'", "SYSTEM SHOW LOGGERS"), "root\tTrace\none\tError\ntwo\tTrace");
+	engine.log("debug", "one", "");
+	engine.log("debug", "two", "");
+	assert.deepEqual(lines, ["one", "two", "two"]);
+	assert.match(await client.run("SYSTEM SET LOG LEVEL error FOR 'x'"), /No loggers found matching pattern 'x'/);
+	assert.equal(await client.run("SYSTEM SET LOG LEVEL none", "SYSTEM SHOW LOGGERS"), "root\tUnknown\none\tUnknown\ntwo\tUnknown");
+});

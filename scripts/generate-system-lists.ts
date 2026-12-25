@@ -1,12 +1,13 @@
 /**
- * Writes `src/storage/system/function-docs.ts` and `src/storage/system/lists.ts` from the system tables of a running Proton:
+ * Writes `function-docs.ts`, `lists.ts` and `definitions.ts` in `src/storage/system` from the system tables of a running Proton:
  * node scripts/generate-system-lists.ts
  */
 import { execFileSync } from "node:child_process";
 import { writeFileSync } from "node:fs";
 
 function rowsOf<Row>(query: string): Row[] {
-	const output = execFileSync("proton", ["client", "-q", `${query} FORMAT JSONCompactEachRow`], { encoding: "utf8", maxBuffer: 1 << 26 });
+	const args = ["client", "--user", "proton", "--password", "proton@t+", "-q", `${query} FORMAT JSONCompactEachRow`];
+	const output = execFileSync("proton", args, { encoding: "utf8", maxBuffer: 1 << 26 });
 	const lines = output.split("\n").filter((line) => line !== "");
 	return lines.map((line) => JSON.parse(line) as Row);
 }
@@ -69,5 +70,22 @@ ${list(licenses)}
 export const buildOptions: readonly string[] = [
 ${list(options)}
 ];
+`,
+);
+
+/** Tables of `system` that are more than a view of the server, and those of the standard schema. */
+const definitions = rowsOf<[string, string]>(
+	`SELECT name, create_table_query FROM system.tables
+	WHERE (database = 'system' AND engine IN ('MergeTree', 'Stream', 'ExternalStream', 'View')) OR database = 'INFORMATION_SCHEMA'
+	ORDER BY database = 'INFORMATION_SCHEMA', name`,
+);
+const template = (text: string): string =>
+	text.replace(/log_dir = '[^']*'/, "log_dir = '{log_dir}'").replace(/\\|`|\$\{/g, (special) => `\\${special}`);
+write(
+	"definitions.ts",
+	`/** Statements that make the tables of \`system\` that are not made on the fly, and the views of \`INFORMATION_SCHEMA\`. ${note} */
+export const definitions: Readonly<Record<string, string>> = {
+${definitions.map(([name, text]) => `\t${name}: \`${template(text)}\`,`).join("\n")}
+};
 `,
 );

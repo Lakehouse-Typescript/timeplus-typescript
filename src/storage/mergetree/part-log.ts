@@ -30,4 +30,6 @@ export interface PartEvent {
 	readonly reason: MergeReason;
 	readonly progress?: PartProgress | undefined;
 	readonly error?: DbError | undefined;
+	/** The query that made the part. */
+	readonly queryId?: string | undefined;
 }
