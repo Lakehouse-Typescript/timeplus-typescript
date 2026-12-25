@@ -1,14 +1,16 @@
+import { rightsText } from "../../access/rights.ts";
+import { elementOf, type Need, needsOf } from "../../access/statement-rights.ts";
 import { Block } from "../../common/block.ts";
 import { DbError } from "../../common/errors.ts";
 import type { KillQuery } from "../../parser/ast.ts";
-import { formatNode } from "../../parser/index.ts";
+import { formatNode, parseStatement } from "../../parser/index.ts";
 import { mergeTreesOf } from "../../storage/system/catalog-items.ts";
+import { nameOf, type TableId } from "../../storage/table.ts";
 import { types } from "../../types/index.ts";
 import type { QueryContext } from "../context.ts";
 import { registerStatement } from "../execute.ts";
 import { waitForEnd } from "../query-life.ts";
-import { nothing, rowsOf } from "./common.ts";
-import { runInstead } from "./show.ts";
+import { nothing, rowsOf, runInstead } from "./common.ts";
 
 /** `KILL QUERY` and `KILL MUTATION`. */
 
@@ -50,11 +52,23 @@ function withStatus(targets: Block, statuses: readonly (Status | undefined)[]): 
 }
 
 async function killQueries({ sync, test }: KillQuery, targets: Block, context: QueryContext): Promise<Block> {
-	const { queries } = context.engine;
+	const { queries, access } = context.engine;
 	const ids = targets.find("query_id")!.column;
+	const users = targets.find("user")!.column;
+	const isMine = (row: number) => ids.get(row) === context.queryId && users.get(row) === context.currentUser;
+	let refused: number | undefined;
+	const mayKill = Array.from({ length: targets.rows }, (_, row): boolean => {
+		if (isMine(row)) return false;
+		if (!access || users.get(row) === context.currentUser || access.may(context, { rights: "KILL QUERY" })) return true;
+		refused = row;
+		return false;
+	});
+	if (refused !== undefined && !mayKill.includes(true)) {
+		throw new DbError("ACCESS_DENIED", `User ${context.currentUser} attempts to kill query created by ${users.get(refused)}`);
+	}
 	const statuses = Array.from({ length: targets.rows }, async (_, row): Promise<Status | undefined> => {
 		const id = ids.get(row) as string;
-		if (id === context.queryId) return undefined;
+		if (!mayKill[row]) return undefined;
 		if (test) return "unknown_status";
 		const query = queries.get(id);
 		if (!query) return "finished";
@@ -66,11 +80,26 @@ async function killQueries({ sync, test }: KillQuery, targets: Block, context: Q
 	return withStatus(targets, await Promise.all(statuses));
 }
 
-function killMutations({ test }: KillQuery, targets: Block, { catalog }: QueryContext): Block {
+/** What it takes to give a table a command that is running there. */
+function* needsOfMutation(id: TableId, command: string, context: QueryContext): Generator<Need> {
+	yield* needsOf(parseStatement(`ALTER STREAM ${nameOf(id)} ${command}`, { maxDepth: 0 }), context);
+}
+
+function killMutations({ test }: KillQuery, targets: Block, context: QueryContext): Block {
+	const { catalog, engine } = context;
 	const text = (name: string, row: number): string => targets.find(name)!.column.get(row) as string;
-	const statuses = Array.from({ length: targets.rows }, (_, row): Status => {
+	let missing: readonly Need[] | undefined;
+	const statuses = Array.from({ length: targets.rows }, (_, row): Status | undefined => {
 		if (test) return "unknown_status";
-		const table = catalog.find({ database: text("database", row), name: text("table", row) });
+		const id = { database: text("database", row), name: text("table", row) };
+		const table = catalog.find(id);
+		if (table && engine.access) {
+			const needs = [...needsOfMutation(id, text("command", row), context)];
+			if (!needs.every((need) => engine.access!.may(context, need))) {
+				missing = needs;
+				return undefined;
+			}
+		}
 		let status: Status = "finished";
 		for (const { mutations, maintenance } of mergeTreesOf(table)) {
 			if (!mutations.kill(text("mutation_id", row))) continue;
@@ -79,12 +108,18 @@ function killMutations({ test }: KillQuery, targets: Block, { catalog }: QueryCo
 		}
 		return status;
 	});
+	if (missing && statuses.every((status) => status === undefined)) {
+		const wanted = missing.map((need) => rightsText(elementOf(need))).join(", ");
+		const text = "Not allowed to kill mutation. To execute this query it's necessary to have the grant";
+		throw new DbError("ACCESS_DENIED", `${text} ${wanted}`);
+	}
 	return withStatus(targets, statuses);
 }
 
 registerStatement("kill", async (query, context) => {
 	const { object, sync } = query;
 	if (object === "part_move_to_shard" && sync) throw new DbError("NOT_IMPLEMENTED", "SYNC modifier is not supported for this statement.");
+	if (object === "transaction") context.engine.access?.check(context, { rights: "KILL TRANSACTION" });
 	const targets = await findTargets(query, context);
 	if (!targets) return nothing;
 	return rowsOf(object === "query" ? await killQueries(query, targets, context) : killMutations(query, targets, context));

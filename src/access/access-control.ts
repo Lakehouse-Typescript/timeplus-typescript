@@ -15,10 +15,10 @@ import { isIn } from "./entities.ts";
 import { isAllowed, isFromHere, type Network, noNetwork } from "./hosts.ts";
 import { type Credentials, isRightPassword } from "./passwords.ts";
 import { type QuotaResource, type QuotaUsage, QuotaUsages } from "./quotas.ts";
-import { type RightsElement, rightFlags } from "./rights.ts";
+import type { RightsElement } from "./rights.ts";
 import { grantedOf, SessionAccess } from "./session-access.ts";
 import { ProfileRules, type SettingOptions, sumOf } from "./setting-limits.ts";
-import { type Need, needsOf, tableFunctionRights } from "./statement-rights.ts";
+import { elementOf, type Need, needsOf, tableFunctionRights } from "./statement-rights.ts";
 import { AccessStorages } from "./storage.ts";
 import { localUser, onlyUser, usersFromConfig } from "./users-config.ts";
 
@@ -80,6 +80,8 @@ export class AccessControl {
 	readonly storages: AccessStorages;
 	readonly settingOptions: SettingOptions;
 	readonly quotas: QuotaUsages;
+	readonly allowsNoPassword: boolean;
+	readonly allowsPlainPassword: boolean;
 	readonly #othersReadRows: boolean;
 	readonly #defaultProfile: string;
 	readonly #network: Network;
@@ -95,13 +97,11 @@ export class AccessControl {
 			customPrefixes: prefixes.map((prefix) => prefix.trim()).filter((prefix) => prefix !== ""),
 			replacesLimits: improvement("settings_constraints_replace_previous"),
 		};
+		this.allowsNoPassword = config?.bool("allow_no_password", true) ?? true;
+		this.allowsPlainPassword = config?.bool("allow_plaintext_password", true) ?? true;
 		if (config) {
-			const options = {
-				...this.settingOptions,
-				allowsNoPassword: config.bool("allow_no_password", true),
-				allowsPlainPassword: config.bool("allow_plaintext_password", true),
-				othersReadRows: this.#othersReadRows,
-			};
+			const { allowsNoPassword, allowsPlainPassword } = this;
+			const options = { ...this.settingOptions, allowsNoPassword, allowsPlainPassword, othersReadRows: this.#othersReadRows };
 			const local = localUser(config);
 			this.storages = new AccessStorages(files, [usersFromConfig(users ?? config, options, usersPath), ...(local ? [local] : [])]);
 		} else this.storages = new AccessStorages(files, [onlyUser()]);
@@ -181,8 +181,8 @@ export class AccessControl {
 	}
 
 	/** Throws unless the user has rights such as `SELECT, INSERT` in a place. */
-	check(context: QueryContext, { rights, ...place }: Need): void {
-		this.checkElement(context, { flags: rightFlags(...rights.split(", ")), ...place });
+	check(context: QueryContext, need: Need): void {
+		this.checkElement(context, elementOf(need));
 	}
 
 	checkElement(context: QueryContext, element: RightsElement): void {
@@ -190,8 +190,12 @@ export class AccessControl {
 		if (refusal) throw refusal;
 	}
 
-	may(context: QueryContext, { rights, ...place }: Need): boolean {
-		return this.#isFree(context) || !this.#refusal(context, { flags: rightFlags(...rights.split(", ")), ...place });
+	has(context: QueryContext, element: RightsElement): boolean {
+		return this.#isFree(context) || !this.#refusal(context, element);
+	}
+
+	may(context: QueryContext, need: Need): boolean {
+		return this.has(context, elementOf(need));
 	}
 
 	/** Throws unless the user may pass on all of these roles. */
@@ -240,9 +244,11 @@ export class AccessControl {
 		this.check(context, { rights: "NAMED COLLECTION", database: name });
 	}
 
-	checkTableFunction(name: string, allowsReadonly: boolean, context: QueryContext): void {
+	/** The check for a table function. It comes first for those that go to other places; others tell first if their arguments are wrong. */
+	tableFunctionCheck(name: string, allowsReadonly: boolean, context: QueryContext): { comesFirst: boolean; run(): void } | undefined {
 		const rights = tableFunctionRights(name, allowsReadonly);
-		if (rights !== "") this.check(context, { rights });
+		if (rights === "") return undefined;
+		return { comesFirst: rights !== "CREATE TEMPORARY TABLE", run: () => this.check(context, { rights }) };
 	}
 
 	/** The condition of the row policies for the user. */

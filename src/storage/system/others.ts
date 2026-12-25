@@ -6,7 +6,7 @@ import type { SettingChange } from "../../parser/ast.ts";
 import type { DefinitionHistory } from "../definition-history.ts";
 import type { NamedCollection } from "../named-collections.ts";
 import type { Table } from "../table.ts";
-import { allTables } from "./catalog-items.ts";
+import { allTables, maySee } from "./catalog-items.ts";
 import { defineTable } from "./system-table.ts";
 
 /** Facts about the server, and things that are configured, loaded or cached. */
@@ -16,6 +16,8 @@ const none = (): never[] => [];
 /** Whether something is there that is loaded when it is needed. */
 const loadStatus =
 	"enum8('NOT_LOADED' = 0, 'LOADED' = 1, 'FAILED' = 2, 'LOADING' = 3, 'FAILED_AND_RELOADING' = 4, 'LOADED_AND_RELOADING' = 5, 'NOT_EXIST' = 6)";
+
+const seesSecrets = "SHOW NAMED COLLECTIONS SECRETS";
 
 interface InputItem {
 	readonly table: Table;
@@ -134,7 +136,12 @@ export const otherTables = [
 			comment: ["string", ({ table }) => table.metadata.comment],
 		},
 		virtuals: { key: ["string", ({ config }) => config.structure.keyDescription] },
-		items: ({ engine }) => engine.dictionaries.entries,
+		items(context) {
+			if (!maySee(context, "SHOW DICTIONARIES")) return [];
+			return [...context.engine.dictionaries.entries].filter(({ id: { database, name } }) =>
+				maySee(context, "SHOW DICTIONARIES", database || "<no_database>", name),
+			);
+		},
 	}),
 	defineTable<never>({
 		name: "models",
@@ -153,8 +160,11 @@ export const otherTables = [
 		name: "named_collections",
 		columns: {
 			name: ["string", ({ name }) => name],
-			collection: ["map(string, string)", ({ entries }) => new Map([...entries].map(([key, { value }]) => [key, value]))],
-			create_query: ["string", (collection) => collection.definition()],
+			collection: [
+				"map(string, string)",
+				({ entries }, context) => new Map([...entries].map(([key, { value }]) => [key, maySee(context, seesSecrets) ? value : "[HIDDEN]"])),
+			],
+			create_query: ["string", (collection, context) => collection.definition(maySee(context, seesSecrets))],
 		},
 		items: ({ engine }) => engine.namedCollections,
 	}),

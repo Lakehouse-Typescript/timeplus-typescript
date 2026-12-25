@@ -172,8 +172,7 @@ class SelectPlanner {
 	get #count(): AggregateDescription | undefined {
 		const { resolved, streaming, table, reading, additionalFilter } = this.#query;
 		const [aggregate, ...others] = this.#analyzer.aggregates;
-		if (!resolved.onlyCounts || streaming || !table || reading.rowFilter || reading.prewhere?.rowFilter || additionalFilter)
-			return undefined;
+		if (!resolved.onlyCounts || streaming || !table || reading.hasRowPolicy || additionalFilter) return undefined;
 		// The number of rows of the parts can contain deleted ones.
 		if (table.features.trivialCount === false) return undefined;
 		if (this.#to === "fetch_columns" || this.#from !== "fetch_columns") return undefined;
@@ -186,9 +185,7 @@ class SelectPlanner {
 		const aggregate = this.#count;
 		if (!aggregate || !table) return undefined;
 		const hasCondition = select.prewhere || select.where;
-		const rows = hasCondition
-			? table.totalRowsByPartition(select, sets, this.#context)
-			: await table.countRows(this.#settings);
+		const rows = hasCondition ? table.totalRowsByPartition(select, sets, this.#context) : await table.countRows(this.#settings);
 		if (rows === undefined) return undefined;
 		const type = stateType(aggregate);
 		const state: CountState = { count: rows };

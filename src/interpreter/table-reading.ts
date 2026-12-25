@@ -52,6 +52,8 @@ export interface ReadingPlan {
 	prewhere: PrewhereDescription | undefined;
 	/** A row policy for a table that cannot apply it while it reads. */
 	rowFilter: FilterAnalysis | undefined;
+	/** Whether some rows are hidden by a policy, no matter where it is applied. */
+	hasRowPolicy: boolean;
 	/** Computes `ALIAS` columns. */
 	aliases: ActionsDag | undefined;
 }
@@ -74,7 +76,7 @@ export async function planReading(
 	context: QueryContext,
 	rewriteContext: RewriteContext,
 ): Promise<ReadingPlan> {
-	const plan: ReadingPlan = { columns, prewhere: undefined, rowFilter, aliases: undefined };
+	const plan: ReadingPlan = { columns, prewhere: undefined, rowFilter, hasRowPolicy: rowFilter !== undefined, aliases: undefined };
 	let prewhere = condition && { actions: condition.actions, column: condition.column, removeColumn: condition.remove };
 	if (rowFilter && (prewhere || (table.features.prewhere && movesToPrewhere))) {
 		rowFilter.actions.projectsInput = false;

@@ -3,7 +3,7 @@ import { DbError } from "../../common/errors.ts";
 import type { LogLevel } from "../../common/loggers.ts";
 import type { AlterCommand, LiteralValue, SystemQuery } from "../../parser/ast.ts";
 import { backQuote } from "../../parser/index.ts";
-import { mergeTreesOf } from "../../storage/system/catalog-items.ts";
+import { allTables, maySee, mergeTreesOf } from "../../storage/system/catalog-items.ts";
 import type { ControlAction, Table } from "../../storage/table.ts";
 import { types } from "../../types/index.ts";
 import type { QueryContext } from "../context.ts";
@@ -24,7 +24,7 @@ function findTable({ database, table }: SystemQuery, { catalog, currentDatabase 
 
 const targetName = ({ database, table }: SystemQuery, { currentDatabase }: QueryContext) => `${database ?? currentDatabase}.${table}`;
 
-function* mergingTables(query: SystemQuery, context: QueryContext) {
+function* mergingTables(kind: MergeKind, query: SystemQuery, context: QueryContext) {
 	const { storagePolicy, volume } = query;
 	if (storagePolicy !== undefined) {
 		if (storagePolicy !== "default") throw new DbError("UNKNOWN_POLICY", `Unknown storage policy ${backQuote(storagePolicy)}`);
@@ -35,14 +35,15 @@ function* mergingTables(query: SystemQuery, context: QueryContext) {
 		if (table) yield* mergeTreesOf(table);
 		return;
 	}
-	for (const database of context.catalog.databases()) {
-		for (const name of database.tableNames()) yield* mergeTreesOf(database.table(name));
+	// Without a table it is about all for which the user has the right.
+	for (const table of allTables(context)) {
+		if (maySee(context, `SYSTEM ${kind}`, table.id.database, table.id.name)) yield* mergeTreesOf(table);
 	}
 }
 
 function switchMerges(kind: MergeKind, start: boolean, query: SystemQuery, context: QueryContext): void {
 	const releases = stopped[kind];
-	for (const table of mergingTables(query, context)) {
+	for (const table of mergingTables(kind, query, context)) {
 		if (start) {
 			releases.get(table)?.();
 			releases.delete(table);

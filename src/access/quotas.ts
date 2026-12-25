@@ -31,20 +31,31 @@ export class QuotaInterval {
 		this.seconds = seconds;
 		this.max = max ?? {};
 		this.#end = randomized ? Math.random() * seconds * 1000 : 0;
-		if (!before) return;
-		this.used = before.used;
-		this.#end = before.#end;
+		if (before) {
+			this.used = before.used;
+			this.#end = before.#end;
+		} else this.#goOn();
 	}
 
-	/** The end of the interval that runs now. Starts a new one, with nothing done, if the last is over. */
+	/** The end of the interval that runs now. */
 	get end(): number {
+		this.#goOn();
+		return this.#end;
+	}
+
+	/** Starts a new interval, with nothing done, if the last is over. */
+	#goOn(): void {
 		const now = Date.now();
 		if (now >= this.#end) {
 			const length = this.seconds * 1000;
 			this.#end += Math.floor((now - this.#end + length) / length) * length;
 			this.used = {};
 		}
-		return this.#end;
+	}
+
+	/** How much has been done in the interval that runs now. */
+	amountOf(resource: QuotaResource): number {
+		return this.end > 0 ? (this.used[resource] ?? 0) : 0;
 	}
 }
 
@@ -52,13 +63,15 @@ const numberText = (value: number): string => (Number.isInteger(value) ? String(
 
 /** What everybody with the same key of a quota has done together. */
 export class QuotaUsage {
+	readonly id: string;
 	readonly name: string;
 	readonly key: string;
 	/** The longest first. */
 	readonly intervals: readonly QuotaInterval[];
 	readonly #timeText: (milliseconds: number) => string;
 
-	constructor(name: string, key: string, intervals: readonly QuotaInterval[], timeText: (milliseconds: number) => string) {
+	constructor(id: string, { name }: Quota, key: string, intervals: readonly QuotaInterval[], timeText: (milliseconds: number) => string) {
+		this.id = id;
 		this.name = name;
 		this.key = key;
 		this.intervals = intervals;
@@ -144,10 +157,10 @@ export class QuotaUsages {
 			entry = { quota, byKey: new Map() };
 			this.#byQuota.set(id, entry);
 		}
-		this.#renew(entry, quota);
+		this.#renew(id, entry, quota);
 		let usage = entry.byKey.get(key);
 		if (!usage) {
-			usage = this.#build(quota, key);
+			usage = this.#build(id, quota, key);
 			entry.byKey.set(key, usage);
 		}
 		return usage;
@@ -159,23 +172,24 @@ export class QuotaUsages {
 			const quota = this.#storages.read("quota", id);
 			if (!quota) this.#byQuota.delete(id);
 			else {
-				this.#renew(entry, quota);
+				this.#renew(id, entry, quota);
 				yield* entry.byKey.values();
 			}
 		}
 	}
 
-	#renew(entry: { quota: Quota; byKey: Map<string, QuotaUsage> }, quota: Quota): void {
+	#renew(id: string, entry: { quota: Quota; byKey: Map<string, QuotaUsage> }, quota: Quota): void {
 		if (entry.quota === quota) return;
 		entry.quota = quota;
-		for (const [key, usage] of entry.byKey) entry.byKey.set(key, this.#build(quota, key, usage));
+		for (const [key, usage] of entry.byKey) entry.byKey.set(key, this.#build(id, quota, key, usage));
 	}
 
-	#build({ name, limits }: Quota, key: string, before?: QuotaUsage): QuotaUsage {
+	#build(id: string, quota: Quota, key: string, before?: QuotaUsage): QuotaUsage {
 		const old = new Map(before?.intervals.map((interval) => [interval.seconds, interval]));
-		const intervals = limits.map((limit) => new QuotaInterval(limit, old.get(limit.seconds)));
+		const intervals = quota.limits.map((limit) => new QuotaInterval(limit, old.get(limit.seconds)));
 		return new QuotaUsage(
-			name,
+			id,
+			quota,
 			key,
 			intervals.sort((a, b) => b.seconds - a.seconds),
 			this.#timeText,

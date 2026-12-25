@@ -4,7 +4,7 @@ import { formatNode } from "../../parser/index.ts";
 import type { Database } from "../catalog.ts";
 import { definitionText } from "../definition-text.ts";
 import type { KeyDescription, Table, TableId } from "../table.ts";
-import { fullPath } from "./catalog-items.ts";
+import { fullPath, maySee } from "./catalog-items.ts";
 import { type Cell, defineTable } from "./system-table.ts";
 
 /** `system.tables` and `system.databases`. */
@@ -75,10 +75,11 @@ function dataPaths(item: TableItem, { engine: { files } }: QueryContext): Cell {
 }
 
 function* tables(context: QueryContext): Generator<TableItem, void> {
+	const seesAll = maySee(context, "SHOW TABLES");
 	for (const database of context.catalog.databases()) {
 		for (const name of database.tableNames()) {
 			const table = database.table(name);
-			if (table) yield { table, database };
+			if (table && (seesAll || maySee(context, "SHOW TABLES", database.name, name))) yield { table, database };
 		}
 	}
 	for (const table of context.session.temporaryTables.values()) yield { table };
@@ -159,6 +160,6 @@ export const tableTables = [
 			comment: ["string", (database) => database.comment],
 		},
 		aliases: { database: ["string", "name"] },
-		items: ({ catalog }) => catalog.databases(),
+		items: (context) => [...context.catalog.databases()].filter(({ name }) => maySee(context, "SHOW DATABASES", name)),
 	}),
 ];

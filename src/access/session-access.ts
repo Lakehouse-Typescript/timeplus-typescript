@@ -122,6 +122,16 @@ export class SessionAccess {
 		return this.#now.rights;
 	}
 
+	/** The roles of a set, for `SET ROLE`. Throws if one that is named has not been granted. */
+	grantedAmong(set: EntitySet): string[] {
+		const { user } = this;
+		if (set.all) return grantedOf(user, set);
+		if ([...set.ids].some((id) => !user.roles.all.has(id))) {
+			throw new DbError("SET_NON_GRANTED_ROLE", "Role should be granted to set current");
+		}
+		return [...set.ids];
+	}
+
 	/** `SET ROLE`; without roles the default ones count. */
 	setRoles(ids: readonly string[] | undefined): void {
 		this.#chosen = ids;

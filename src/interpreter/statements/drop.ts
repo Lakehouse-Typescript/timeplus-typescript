@@ -22,8 +22,15 @@ function checkKind(table: Table, object: DropQuery["object"]): void {
 }
 
 /** A dictionary has to be called one. */
-function checkDrop({ id, definition }: Table, object: DropQuery["object"]): void {
-	if (object === "dictionary" || definition?.object !== "dictionary") return;
+function checkDrop({ id, definition }: Table, object: DropQuery["object"], { catalog }: QueryContext): void {
+	if (object === "dictionary") return;
+	if (catalog.getDatabase(id.database).engine === "Dictionary") {
+		throw new DbError(
+			"CANNOT_DETACH_DICTIONARY_AS_STREAM",
+			`Cannot drop/detach stream '${id.name}' from a database with DICTIONARY engine, use DROP DICTIONARY or DETACH DICTIONARY query instead`,
+		);
+	}
+	if (definition?.object !== "dictionary") return;
 	const name = `${id.database}.${id.name}`;
 	throw new DbError(
 		"CANNOT_DETACH_DICTIONARY_AS_STREAM",
@@ -31,10 +38,17 @@ function checkDrop({ id, definition }: Table, object: DropQuery["object"]): void
 	);
 }
 
+function checkRight(table: Table, context: QueryContext, rights = rightToDrop(table)): void {
+	const { database, name } = table.id;
+	context.engine.access?.check(context, { rights, database, table: name });
+}
+const rightToDrop = (table: Table): string => `DROP ${isAnyView(table) ? "VIEW" : isDictionary(table) ? "DICTIONARY" : "TABLE"}`;
+
 async function detach(table: Table, permanently: boolean, context: QueryContext): Promise<void> {
 	if (table.features.streaming) throw new DbError("NOT_IMPLEMENTED", "DETACH STREAM is not supported");
 	if (isExternalTable(table)) throw new DbError("NOT_IMPLEMENTED", "Cannot DETACH external table");
 	if (isDictionary(table)) throw new DbError("NOT_IMPLEMENTED", "DETACH DICTIONARY");
+	checkRight(table, context);
 	const { database, name } = table.id;
 	const changes = databaseOf(context.catalog.getDatabase(database));
 	await table.shutdown();
@@ -49,6 +63,7 @@ async function truncate(table: Table, context: QueryContext): Promise<void> {
 	if (table.features.streaming && table.engine !== "Stream") fail("TRUNCATE STREAM is not supported");
 	if (isExternalTable(table)) fail("Cannot TRUNCATE external table");
 	if (isDictionary(table)) fail("Cannot TRUNCATE dictionary");
+	checkRight(table, context, "TRUNCATE");
 	checkRemoval(table, context);
 	await table.truncate(context);
 }
@@ -81,7 +96,8 @@ async function changeTable(query: DropQuery, context: QueryContext): Promise<voi
 	if (action === "detach") await detach(table, query.permanently ?? false, context);
 	else if (action === "truncate") await truncate(table, context);
 	else {
-		checkDrop(table, object);
+		checkRight(table, context);
+		checkDrop(table, object, context);
 		await dropTable(table, context);
 	}
 }
@@ -91,6 +107,7 @@ async function changeDatabase({ action, database: name, ifExists, cascade, perma
 	const database = ifExists ? catalog.database(name!) : catalog.getDatabase(name!);
 	if (!database) return;
 	if (action === "truncate") throw new DbError("SYNTAX_ERROR", "Unable to truncate database");
+	context.engine.access?.check(context, { rights: "DROP DATABASE", database: name });
 	const names = [...database.tableNames()];
 	if (action === "drop" && !cascade && database.engine === "Atomic" && names.length > 0) {
 		const message = "Cannot DROP non-empty database. Add CASCADE parameter to also drop all associated streams";
@@ -99,12 +116,15 @@ async function changeDatabase({ action, database: name, ifExists, cascade, perma
 	if (action === "detach" && permanently) {
 		throw new DbError("NOT_IMPLEMENTED", "DETACH PERMANENTLY is not implemented for databases");
 	}
-	for (const tableName of names) {
+	for (const tableName of database.changes ? names : []) {
 		const table = database.table(tableName);
 		// A materialized view takes its inner stream along.
 		if (!table) continue;
 		if (action === "detach") await detach(table, false, context);
-		else await dropTable(table, context, true);
+		else {
+			checkRight(table, context);
+			await dropTable(table, context, true);
+		}
 	}
 	catalog.removeDatabase(name!);
 }

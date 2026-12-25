@@ -1,107 +1,251 @@
-import { accessRights } from "../../parser/access-types.ts";
-import { defineTable } from "./system-table.ts";
+import { type NameOf, writeSet } from "../../access/definitions.ts";
+import {
+	type Entity,
+	type EntityOf,
+	type EntitySet,
+	type EntityType,
+	isIn,
+	type Role,
+	type SettingsElement,
+	type User,
+} from "../../access/entities.ts";
+import { type QuotaInterval, type QuotaUsage, resources } from "../../access/quotas.ts";
+import type { EnabledRoles, SessionAccess } from "../../access/session-access.ts";
+import type { QueryContext } from "../../interpreter/context.ts";
+import { accessNames, accessRights } from "../../parser/access-types.ts";
+import type { AllowedHosts, QuotaLimits } from "../../parser/ast.ts";
+import { type Cell, defineTable, type SystemColumns, type SystemTableDefinition } from "./system-table.ts";
 
-/** Users, roles, rights, quotas and profiles as the default configuration of Proton has them. */
+/** Users, roles, rights, quotas, row policies and settings profiles. The tables are empty in an engine that has no users. */
 
 const accessType = `enum16(${accessRights.map(([name], i) => `'${name}' = ${i}`).join(", ")})`;
 
-interface User {
-	readonly name: string;
-	readonly id: string;
-	readonly storage: string;
-	readonly address?: string;
-	readonly hostName?: string;
-	readonly database: string;
-}
-
-const anywhere = { storage: "users.xml", address: "::/0" };
-const users: readonly User[] = [
-	{ name: "default", id: "94309d50-4f52-5250-31bd-74fecac179db", ...anywhere, database: "default" },
-	{ name: "proton", id: "fb380272-2087-1788-1d55-894773ed6adc", storage: "users.xml", hostName: "localhost", database: "default" },
-	{ name: "pgadmin", id: "f0c9f36f-f3a3-99c2-509c-98fec9da42a0", ...anywhere, database: "default" },
-	{ name: "system", id: "3efd4387-2eaa-8871-e6da-b6ae1ed790a3", ...anywhere, database: "system" },
-	{ name: "neutron", id: "9cbe26af-6dc7-19b1-31a5-93cef044d1fb", ...anywhere, database: "neutron" },
-];
-
-interface Grant {
-	readonly user: string;
-	readonly access: string;
-	/** Everywhere if it is left out. */
-	readonly database?: string;
-	readonly withGrantOption?: boolean;
-}
-
 const list = (names: string): string[] => names.split(",").map((name) => name.trim());
 
-/** Rights that do not belong to a database, those in the own database of a user, and those for dictionaries without a database. */
-const globalRights =
-	list(`SHOW FORMAT SCHEMAS, SHOW FUNCTIONS, SHOW ALERTS, SHOW TASKS, SHOW DISKS, CREATE TEMPORARY TABLE, CREATE FUNCTION,
-	CREATE FORMAT SCHEMA, CREATE DISK, CREATE STORAGE POLICY, CREATE ALERT, CREATE TASK, CREATE NAMED COLLECTION, DROP FUNCTION,
-	DROP FORMAT SCHEMA, DROP DISK, DROP STORAGE POLICY, DROP ALERT, DROP TASK, DROP NAMED COLLECTION, KILL QUERY, KILL TRANSACTION,
-	MOVE PARTITION BETWEEN SHARDS, NAMED COLLECTION, SYSTEM SHUTDOWN, SYSTEM DROP CACHE, SYSTEM RELOAD, SYSTEM RESTART DISK,
-	SYSTEM REPLICA READINESS, SYSTEM SYNC TRANSACTION LOG, SYSTEM FLUSH LOGS, SYSTEM THREAD FUZZER, SYSTEM UNFREEZE, SYSTEM TASK,
-	SYSTEM JEMALLOC, INTROSPECTION, SOURCES, CLUSTER`);
-const dictionaryRights = list("SHOW DICTIONARIES, CREATE DICTIONARY, DROP DICTIONARY, dictGet");
-const databaseRights =
-	list(`SHOW DATABASES, SHOW TABLES, SHOW COLUMNS, SHOW DICTIONARIES, SELECT, INSERT, ALTER, CREATE DATABASE, CREATE TABLE,
-	CREATE VIEW, CREATE DICTIONARY, DROP DATABASE, DROP TABLE, DROP VIEW, DROP DICTIONARY, TRUNCATE, OPTIMIZE, BACKUP, SYSTEM MERGES,
-	SYSTEM TTL MERGES, SYSTEM FETCHES, SYSTEM MOVES, SYSTEM SENDS, SYSTEM REPLICATION QUEUES, SYSTEM DROP REPLICA, SYSTEM SYNC REPLICA,
-	SYSTEM RESTART REPLICA, SYSTEM RESTORE REPLICA, SYSTEM WAIT LOADING PARTS, SYSTEM SYNC DATABASE REPLICA, SYSTEM FLUSH DISTRIBUTED,
-	dictGet`);
+/** A table that can only be read with some rights. */
+const guardedTable = <Item>(rights: string, definition: SystemTableDefinition<Item>) =>
+	defineTable<Item>({
+		...definition,
+		items(context) {
+			context.engine.access?.check(context, { rights });
+			return definition.items(context);
+		},
+	});
 
-function* grants(): Generator<Grant, void> {
-	for (const { name: user, database } of users) {
-		if (user === "proton") {
-			yield { user, access: "ALL", withGrantOption: true };
-			continue;
+/** An entity with its id and the name of the storage that has it. */
+interface Stored<T extends Entity> {
+	readonly id: string;
+	readonly entity: T;
+	readonly storage: string;
+}
+
+const storedEntities = <Type extends EntityType>({ engine }: QueryContext, type: Type): Stored<EntityOf<Type>>[] =>
+	Array.from(engine.access?.storages.entities(type) ?? [], ([id, entity, { name }]) => ({ id, entity, storage: name }));
+
+const entityColumns: SystemColumns<Stored<Entity>> = {
+	name: ["string", ({ entity }) => entity.name],
+	id: ["uuid", ({ id }) => id],
+	storage: ["string", ({ storage }) => storage],
+};
+
+const nameOf =
+	({ engine }: QueryContext): NameOf =>
+	(id) =>
+		engine.access?.storages.nameOf(id);
+
+/** Three columns that tell who is in a set. */
+const setColumns = <T extends Entity>(prefix: string, all: string, setOf: (entity: T) => EntitySet): SystemColumns<Stored<T>> => ({
+	[`${prefix}_${all}`]: ["uint8", ({ entity }) => setOf(entity).all],
+	[`${prefix}_list`]: ["array(string)", ({ entity }, context) => writeSet(setOf(entity), nameOf(context)).names],
+	[`${prefix}_except`]: ["array(string)", ({ entity }, context) => writeSet(setOf(entity), nameOf(context)).exceptNames],
+});
+
+// Users and roles
+
+function authParameters({ auth }: User): string {
+	const { type, server = "", realm = "" } = auth;
+	if (type === "ldap") return JSON.stringify({ server });
+	return type === "kerberos" ? JSON.stringify({ realm }) : "{}";
+}
+
+/** Whoever may come from anywhere has only the network `::/0`. */
+const hostCell =
+	(give: (hosts: AllowedHosts) => Cell, anywhere: Cell = []) =>
+	({ entity: { hosts } }: Stored<User>): Cell =>
+		hosts.any ? anywhere : give(hosts);
+
+/** A right of a user or a role, or a column for which it is granted. */
+interface Grant {
+	readonly owner: User | Role;
+	readonly access: string;
+	readonly database?: string | undefined;
+	readonly table?: string | undefined;
+	readonly column?: string | undefined;
+	readonly isRevoke?: boolean | undefined;
+	readonly grantOption?: boolean | undefined;
+}
+
+const usersAndRoles = (context: QueryContext): (User | Role)[] =>
+	[...storedEntities(context, "user"), ...storedEntities(context, "role")].map(({ entity }) => entity);
+
+const ownerColumns: SystemColumns<{ readonly owner: Entity }> = {
+	user_name: ["nullable(string)", ({ owner }) => (owner.type === "user" ? owner.name : null)],
+	role_name: ["nullable(string)", ({ owner }) => (owner.type === "role" ? owner.name : null)],
+};
+
+function* grantsOf(context: QueryContext): Generator<Grant, void> {
+	for (const owner of usersAndRoles(context)) {
+		for (const { flags, columns, ...place } of owner.rights.elements()) {
+			for (const access of accessNames(flags)) {
+				if (!columns) yield { owner, access, ...place };
+				for (const column of columns ?? []) yield { owner, access, ...place, column };
+			}
 		}
-		for (const access of globalRights) yield { user, access };
-		for (const access of dictionaryRights) yield { user, access, database: "<no_database>" };
-		for (const access of databaseRights) yield { user, access, database };
 	}
 }
 
-const none = (): never[] => [];
+interface RoleGrant {
+	readonly owner: User | Role;
+	readonly role: string;
+	readonly isDefault: boolean;
+	readonly withAdminOption: boolean;
+}
+
+function* roleGrants(context: QueryContext): Generator<RoleGrant, void> {
+	const name = nameOf(context);
+	for (const owner of usersAndRoles(context)) {
+		const { all, withAdminOption } = owner.roles;
+		for (const id of all) {
+			const role = name(id);
+			if (role === undefined) continue;
+			const isDefault = owner.type === "role" || isIn(owner.defaultRoles, id);
+			yield { owner, role, isDefault, withAdminOption: withAdminOption.has(id) };
+		}
+	}
+}
+
+/** A role that counts for the user who asks. */
+interface OwnRole {
+	readonly id: string;
+	readonly access: SessionAccess;
+}
+
+const ownRoles =
+	(which: (roles: EnabledRoles) => Iterable<string>) =>
+	({ engine, session }: QueryContext): OwnRole[] => {
+		const access = engine.access?.of(session);
+		return access ? Array.from(which(access.roles), (id) => ({ id, access })) : [];
+	};
+
+const roleColumns: SystemColumns<OwnRole> = {
+	role_name: ["string", ({ id }, context) => nameOf(context)(id)],
+	with_admin_option: ["uint8", ({ id, access }) => access.roles.withAdminOption.has(id)],
+};
+const isDefaultRole = ({ id, access }: OwnRole): boolean => isIn(access.user.defaultRoles, id);
+
+// Quotas
+
+const amountType = (resource: string) => `nullable(${resource === "execution_time" ? "float64" : "uint64"})`;
+
+interface QuotaLimit {
+	readonly quota: string;
+	readonly limits: QuotaLimits;
+}
+
+/** An interval of a quota that is in use; a quota without intervals has one row all the same. */
+interface QuotaUse {
+	readonly usage: QuotaUsage;
+	readonly interval?: QuotaInterval;
+}
+
+const usesOf = (usages: Iterable<QuotaUsage>): QuotaUse[] =>
+	[...usages].flatMap((usage): QuotaUse[] =>
+		usage.intervals.length === 0 ? [{ usage }] : usage.intervals.map((interval) => ({ usage, interval })),
+	);
+
+const ownUsage = ({ engine, session }: QueryContext): QuotaUsage | undefined => engine.access?.usageOf(session);
+
+const intervalColumn = (type: string, cell: (interval: QuotaInterval) => Cell): SystemColumns<QuotaUse>[string] => [
+	`nullable(${type})`,
+	({ interval }) => (interval ? cell(interval) : null),
+];
+
+const usageColumns: SystemColumns<QuotaUse> = {
+	start_time: intervalColumn("datetime", ({ end, seconds }) => end - seconds * 1000),
+	end_time: intervalColumn("datetime", ({ end }) => end),
+	duration: intervalColumn("uint32", ({ seconds }) => seconds),
+	...Object.fromEntries(
+		resources.flatMap((resource) => [
+			[resource, [amountType(resource), ({ interval }: QuotaUse) => interval?.amountOf(resource) ?? null]],
+			[`max_${resource}`, [amountType(resource), ({ interval }: QuotaUse) => interval?.max[resource] ?? null]],
+		]),
+	),
+};
+
+const quotaColumns: SystemColumns<QuotaUse> = {
+	quota_name: ["string", ({ usage }) => usage.name],
+	quota_key: ["string", ({ usage }) => usage.key],
+};
+
+// Settings profiles
+
+interface ProfileElement {
+	readonly owner: Entity;
+	readonly index: number;
+	readonly element: SettingsElement;
+	/** The profile whose settings count too. */
+	readonly parent: string | undefined;
+}
+
+function* profileElements(context: QueryContext): Generator<ProfileElement, void> {
+	const name = nameOf(context);
+	const profiles = storedEntities(context, "settings_profile").map(({ entity }) => entity);
+	for (const owner of [...usersAndRoles(context), ...profiles]) {
+		for (const [index, element] of owner.settings.entries()) {
+			const { value, min, max, writability, parent: id } = element;
+			const parent = id === undefined ? undefined : name(id);
+			if ((value ?? min ?? max ?? writability ?? parent) !== undefined) yield { owner, index, element, parent };
+		}
+	}
+}
+
+const elementColumn = (cell: (element: SettingsElement) => string | undefined): SystemColumns<ProfileElement>[string] => [
+	"nullable(string)",
+	({ element }) => cell(element) ?? null,
+];
 
 export const accessTables = [
-	defineTable<User>({
+	guardedTable<Stored<User>>("SHOW USERS", {
 		name: "users",
 		columns: {
-			name: ["string", (user) => user.name],
-			id: ["uuid", (user) => user.id],
-			storage: ["string", (user) => user.storage],
+			...entityColumns,
 			auth_type: [
 				"enum8('no_password' = 0, 'plaintext_password' = 1, 'sha256_password' = 2, 'double_sha1_password' = 3, 'ldap' = 4, 'kerberos' = 5)",
-				() => "plaintext_password",
+				({ entity }) => entity.auth.type,
 			],
-			auth_params: ["string", () => "{}"],
-			host_ip: ["array(string)", (user) => (user.address === undefined ? [] : [user.address])],
-			host_names: ["array(string)", (user) => (user.hostName === undefined ? [] : [user.hostName])],
-			host_names_regexp: ["array(string)"],
-			host_names_like: ["array(string)"],
-			default_roles_all: ["uint8", () => true],
-			default_roles_list: ["array(string)"],
-			default_roles_except: ["array(string)"],
-			grantees_any: ["uint8", () => true],
-			grantees_list: ["array(string)"],
-			grantees_except: ["array(string)"],
-			default_database: ["string", (user) => user.database],
+			auth_params: ["string", ({ entity }) => authParameters(entity)],
+			host_ip: ["array(string)", hostCell(({ addresses, subnets }) => [...addresses, ...subnets], ["::/0"])],
+			host_names: ["array(string)", hostCell(({ local, names }) => [...(local ? ["localhost"] : []), ...names])],
+			host_names_regexp: ["array(string)", hostCell(({ regexps }) => regexps)],
+			host_names_like: ["array(string)", hostCell(({ likePatterns }) => likePatterns)],
+			...setColumns<User>("default_roles", "all", ({ defaultRoles }) => defaultRoles),
+			...setColumns<User>("grantees", "any", ({ grantees }) => grantees),
+			default_database: ["string", ({ entity }) => entity.defaultDatabase],
 		},
-		items: () => users,
+		items: (context) => storedEntities(context, "user"),
 	}),
-	defineTable<Grant>({
+	guardedTable<Grant>("SHOW USERS, SHOW ROLES", {
 		name: "grants",
 		columns: {
-			user_name: ["nullable(string)", (grant) => grant.user],
-			role_name: ["nullable(string)", () => null],
-			access_type: [accessType, (grant) => grant.access],
-			database: ["nullable(string)", (grant) => grant.database ?? null],
-			table: ["nullable(string)", () => null],
-			column: ["nullable(string)", () => null],
-			is_partial_revoke: ["uint8"],
-			grant_option: ["uint8", (grant) => grant.withGrantOption],
+			...ownerColumns,
+			access_type: [accessType, ({ access }) => access],
+			database: ["nullable(string)", ({ database }) => database ?? null],
+			table: ["nullable(string)", ({ table }) => table ?? null],
+			column: ["nullable(string)", ({ column }) => column ?? null],
+			is_partial_revoke: ["uint8", ({ isRevoke }) => isRevoke],
+			grant_option: ["uint8", ({ grantOption }) => grantOption],
 		},
-		items: grants,
+		items: grantsOf,
 	}),
 	defineTable<(typeof accessRights)[number]>({
 		name: "privileges",
@@ -116,195 +260,131 @@ export const accessTables = [
 		},
 		items: () => accessRights,
 	}),
-	defineTable<never>({
+	guardedTable<Stored<Role>>("SHOW ROLES", {
 		name: "roles",
-		columns: {
-			name: ["string"],
-			id: ["uuid"],
-			storage: ["string"],
-		},
-		items: none,
+		columns: entityColumns,
+		items: (context) => storedEntities(context, "role"),
 	}),
-	defineTable<never>({
+	guardedTable<RoleGrant>("SHOW USERS, SHOW ROLES", {
 		name: "role_grants",
 		columns: {
-			user_name: ["nullable(string)"],
-			role_name: ["nullable(string)"],
-			granted_role_name: ["string"],
-			granted_role_is_default: ["uint8"],
-			with_admin_option: ["uint8"],
+			...ownerColumns,
+			granted_role_name: ["string", ({ role }) => role],
+			granted_role_is_default: ["uint8", ({ isDefault }) => isDefault],
+			with_admin_option: ["uint8", ({ withAdminOption }) => withAdminOption],
 		},
-		items: none,
+		items: roleGrants,
 	}),
-	defineTable<string>({
+	defineTable<OwnRole>({
 		name: "current_roles",
-		columns: {
-			role_name: ["string", (role) => role],
-			with_admin_option: ["uint8"],
-			is_default: ["uint8"],
-		},
-		items: ({ origin }) => origin?.currentRoles ?? [],
+		columns: { ...roleColumns, is_default: ["uint8", isDefaultRole] },
+		items: ownRoles(({ current }) => current),
 	}),
-	defineTable<string>({
+	defineTable<OwnRole>({
 		name: "enabled_roles",
 		columns: {
-			role_name: ["string", (role) => role],
-			with_admin_option: ["uint8"],
-			is_current: ["uint8", (role, context) => context.origin?.currentRoles?.includes(role)],
-			is_default: ["uint8", (role, context) => context.origin?.defaultRoles?.includes(role)],
+			...roleColumns,
+			is_current: ["uint8", ({ id, access }) => access.roles.current.has(id)],
+			is_default: ["uint8", isDefaultRole],
 		},
-		items: ({ origin }) => origin?.enabledRoles ?? [],
+		items: ownRoles(({ enabled }) => enabled),
 	}),
-	defineTable<string>({
+	guardedTable<Stored<EntityOf<"quota">>>("SHOW QUOTAS", {
 		name: "quotas",
 		columns: {
-			name: ["string", (name) => name],
-			id: ["uuid", () => "e66c72d8-fbd2-c174-0df3-7cbfd0c3d635"],
-			storage: ["string", () => "users.xml"],
-			keys: ["array(enum8('user_name' = 1, 'ip_address' = 2, 'forwarded_ip_address' = 3, 'client_key' = 4))", () => ["user_name"]],
-			durations: ["array(uint32)"],
-			apply_to_all: ["uint8"],
-			apply_to_list: ["array(string)", () => ["default"]],
-			apply_to_except: ["array(string)"],
+			...entityColumns,
+			keys: [
+				"array(enum8('user_name' = 1, 'ip_address' = 2, 'forwarded_ip_address' = 3, 'client_key' = 4))",
+				({ entity: { keyType } }) => (keyType === "none" ? [] : keyType.split("_or_")),
+			],
+			durations: ["array(uint32)", ({ entity }) => entity.limits.map(({ seconds }) => seconds)],
+			...setColumns<EntityOf<"quota">>("apply_to", "all", ({ to }) => to),
 		},
-		items: () => ["default"],
+		items: (context) => storedEntities(context, "quota"),
 	}),
-	defineTable<never>({
+	guardedTable<QuotaLimit>("SHOW QUOTAS", {
 		name: "quota_limits",
 		columns: {
-			quota_name: ["string"],
-			duration: ["uint32"],
-			is_randomized_interval: ["uint8"],
-			max_queries: ["nullable(uint64)"],
-			max_query_selects: ["nullable(uint64)"],
-			max_query_inserts: ["nullable(uint64)"],
-			max_errors: ["nullable(uint64)"],
-			max_result_rows: ["nullable(uint64)"],
-			max_result_bytes: ["nullable(uint64)"],
-			max_read_rows: ["nullable(uint64)"],
-			max_read_bytes: ["nullable(uint64)"],
-			max_execution_time: ["nullable(float64)"],
-			max_written_bytes: ["nullable(uint64)"],
+			quota_name: ["string", ({ quota }) => quota],
+			duration: ["uint32", ({ limits }) => limits.seconds],
+			is_randomized_interval: ["uint8", ({ limits }) => limits.randomized],
+			...Object.fromEntries(
+				resources.map((resource) => [
+					`max_${resource}`,
+					[amountType(resource), ({ limits }: QuotaLimit) => limits.max?.[resource] ?? null] as const,
+				]),
+			),
 		},
-		items: none,
+		items: (context) =>
+			storedEntities(context, "quota").flatMap(({ entity }) => entity.limits.map((limits) => ({ quota: entity.name, limits }))),
 	}),
-	defineTable<never>({
+	guardedTable<QuotaUse>("SHOW QUOTAS", {
 		name: "quota_usage",
-		columns: {
-			quota_name: ["string"],
-			quota_key: ["string"],
-			start_time: ["nullable(datetime)"],
-			end_time: ["nullable(datetime)"],
-			duration: ["nullable(uint32)"],
-			queries: ["nullable(uint64)"],
-			max_queries: ["nullable(uint64)"],
-			query_selects: ["nullable(uint64)"],
-			max_query_selects: ["nullable(uint64)"],
-			query_inserts: ["nullable(uint64)"],
-			max_query_inserts: ["nullable(uint64)"],
-			errors: ["nullable(uint64)"],
-			max_errors: ["nullable(uint64)"],
-			result_rows: ["nullable(uint64)"],
-			max_result_rows: ["nullable(uint64)"],
-			result_bytes: ["nullable(uint64)"],
-			max_result_bytes: ["nullable(uint64)"],
-			read_rows: ["nullable(uint64)"],
-			max_read_rows: ["nullable(uint64)"],
-			read_bytes: ["nullable(uint64)"],
-			max_read_bytes: ["nullable(uint64)"],
-			execution_time: ["nullable(float64)"],
-			max_execution_time: ["nullable(float64)"],
-			written_bytes: ["nullable(uint64)"],
-			max_written_bytes: ["nullable(uint64)"],
+		columns: { ...quotaColumns, ...usageColumns },
+		items(context) {
+			const usage = ownUsage(context);
+			return usage ? usesOf([usage]) : [];
 		},
-		items: none,
 	}),
-	defineTable<never>({
+	guardedTable<QuotaUse>("SHOW QUOTAS", {
 		name: "quotas_usage",
 		columns: {
-			quota_name: ["string"],
-			quota_key: ["string"],
-			is_current: ["uint8"],
-			start_time: ["nullable(datetime)"],
-			end_time: ["nullable(datetime)"],
-			duration: ["nullable(uint32)"],
-			queries: ["nullable(uint64)"],
-			max_queries: ["nullable(uint64)"],
-			query_selects: ["nullable(uint64)"],
-			max_query_selects: ["nullable(uint64)"],
-			query_inserts: ["nullable(uint64)"],
-			max_query_inserts: ["nullable(uint64)"],
-			errors: ["nullable(uint64)"],
-			max_errors: ["nullable(uint64)"],
-			result_rows: ["nullable(uint64)"],
-			max_result_rows: ["nullable(uint64)"],
-			result_bytes: ["nullable(uint64)"],
-			max_result_bytes: ["nullable(uint64)"],
-			read_rows: ["nullable(uint64)"],
-			max_read_rows: ["nullable(uint64)"],
-			read_bytes: ["nullable(uint64)"],
-			max_read_bytes: ["nullable(uint64)"],
-			execution_time: ["nullable(float64)"],
-			max_execution_time: ["nullable(float64)"],
-			written_bytes: ["nullable(uint64)"],
-			max_written_bytes: ["nullable(uint64)"],
+			...quotaColumns,
+			is_current: ["uint8", ({ usage }, context) => usage.id === ownUsage(context)?.id],
+			...usageColumns,
 		},
-		items: none,
+		items: ({ engine }) => usesOf(engine.access?.quotas.all() ?? []),
 	}),
-	defineTable<never>({
+	guardedTable<Stored<EntityOf<"row_policy">>>("SHOW ROW POLICIES", {
 		name: "row_policies",
 		columns: {
-			name: ["string"],
-			short_name: ["string"],
-			database: ["string"],
-			table: ["string"],
-			id: ["uuid"],
-			storage: ["string"],
-			select_filter: ["nullable(string)"],
-			is_restrictive: ["uint8"],
-			apply_to_all: ["uint8"],
-			apply_to_list: ["array(string)"],
-			apply_to_except: ["array(string)"],
+			name: entityColumns.name!,
+			short_name: ["string", ({ entity }) => entity.place.name],
+			database: ["string", ({ entity }) => entity.place.database],
+			table: ["string", ({ entity }) => entity.place.table],
+			id: entityColumns.id!,
+			storage: entityColumns.storage!,
+			select_filter: ["nullable(string)", ({ entity }) => entity.filter || null],
+			is_restrictive: ["uint8", ({ entity }) => entity.restrictive],
+			...setColumns<EntityOf<"row_policy">>("apply_to", "all", ({ to }) => to),
 		},
-		items: none,
+		items: (context) => storedEntities(context, "row_policy"),
 	}),
-	defineTable<string>({
+	guardedTable<Stored<EntityOf<"settings_profile">>>("SHOW SETTINGS PROFILES", {
 		name: "settings_profiles",
 		columns: {
-			name: ["string", (name) => name],
-			id: ["uuid", () => "4bfbe653-9137-0ea6-b97d-dc391ec9a919"],
-			storage: ["string", () => "users.xml"],
-			num_elements: ["uint64"],
-			apply_to_all: ["uint8"],
-			apply_to_list: ["array(string)"],
-			apply_to_except: ["array(string)"],
+			...entityColumns,
+			num_elements: ["uint64", ({ entity }) => entity.settings.length],
+			...setColumns<EntityOf<"settings_profile">>("apply_to", "all", ({ to }) => to),
 		},
-		items: () => ["default"],
+		items: (context) => storedEntities(context, "settings_profile"),
 	}),
-	defineTable<string>({
+	guardedTable<ProfileElement>("SHOW SETTINGS PROFILES", {
 		name: "settings_profile_elements",
 		columns: {
-			profile_name: ["nullable(string)", () => null],
-			user_name: ["nullable(string)", (user) => user],
-			role_name: ["nullable(string)", () => null],
-			index: ["uint64"],
-			setting_name: ["nullable(string)", () => null],
-			value: ["nullable(string)", () => null],
-			min: ["nullable(string)", () => null],
-			max: ["nullable(string)", () => null],
-			writability: ["nullable(enum8('WRITABLE' = 0, 'CONST' = 1, 'CHANGEABLE_IN_READONLY' = 2))", () => null],
-			inherit_profile: ["nullable(string)", () => "default"],
+			profile_name: ["nullable(string)", ({ owner }) => (owner.type === "settings_profile" ? owner.name : null)],
+			...ownerColumns,
+			index: ["uint64", ({ index }) => index],
+			setting_name: elementColumn(({ setting }) => setting),
+			value: elementColumn(({ value }) => value),
+			min: elementColumn(({ min }) => min),
+			max: elementColumn(({ max }) => max),
+			writability: [
+				"nullable(enum8('WRITABLE' = 0, 'CONST' = 1, 'CHANGEABLE_IN_READONLY' = 2))",
+				({ element }) => element.writability?.toUpperCase() ?? null,
+			],
+			inherit_profile: ["nullable(string)", ({ parent }) => parent ?? null],
 		},
-		items: () => ["default"],
+		items: profileElements,
 	}),
-	defineTable<string>({
+	defineTable<readonly [index: number, storage: { name: string; kind: string; parameters: Readonly<Record<string, string>> }]>({
 		name: "user_directories",
 		columns: {
-			name: ["string", (name) => name],
-			type: ["string", (name) => name],
-			params: ["string", () => "{}"],
-			precedence: ["uint64", (name) => (name === "metastore" ? 1 : 2)],
+			name: ["string", ([, { name }]) => name],
+			type: ["string", ([, { kind }]) => kind],
+			params: ["string", ([, { parameters }]) => JSON.stringify(parameters).replaceAll("/", "\\/")],
+			precedence: ["uint64", ([index]) => index + 1],
 		},
-		items: () => ["metastore", "users.xml"],
+		items: ({ engine }) => engine.access?.storages.storages.entries() ?? [],
 	}),
 ];

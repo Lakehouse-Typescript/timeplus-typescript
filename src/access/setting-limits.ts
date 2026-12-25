@@ -1,6 +1,6 @@
 import { DbError } from "../common/errors.ts";
 import { findHints, formatNames } from "../common/hints.ts";
-import { allSettings, type SettingRules, Settings, settingInfo, threadCount } from "../common/settings.ts";
+import { allSettings, type SettingLimits, type SettingRules, Settings, settingInfo, threadCount } from "../common/settings.ts";
 import { changeSetting } from "../interpreter/setting-changes.ts";
 import type { LiteralValue, SettingsProfileElement } from "../parser/ast.ts";
 import { formatLiteral } from "../parser/index.ts";
@@ -175,17 +175,29 @@ export class ProfileRules implements SettingRules {
 		this.#checkValue(settings, name, value);
 	}
 
-	#checkValue(settings: Settings, given: string, value: string): void {
+	limitsOf(settings: Settings, given: string): SettingLimits {
 		const name = settingInfo(given)?.name ?? given;
+		if (this.#refusal(settings, name)) return { isConst: true };
+		const { min, max, writability } = this.#limits.get(name) ?? {};
+		return { min, max, isConst: writability === "const" };
+	}
+
+	/** Why the setting cannot be changed at all in this mode. */
+	#refusal(settings: Settings, name: string): DbError | undefined {
 		if (name === "allow_ddl" && !settings.bool("allow_ddl")) {
-			throw new DbError("QUERY_IS_PROHIBITED", "Cannot modify 'allow_ddl' setting when DDL queries are prohibited for the user");
+			return new DbError("QUERY_IS_PROHIBITED", "Cannot modify 'allow_ddl' setting when DDL queries are prohibited for the user");
 		}
 		const level = settings.number("readonly");
-		if (level > 1 && name === "readonly") throw new DbError("READONLY", "Cannot modify 'readonly' setting in readonly mode");
+		if (level > 1 && name === "readonly") return new DbError("READONLY", "Cannot modify 'readonly' setting in readonly mode");
+		if (level !== 1 || this.#limits.get(name)?.writability === "changeable_in_readonly") return undefined;
+		return new DbError("READONLY", `Cannot modify '${name}' setting in readonly mode`);
+	}
+
+	#checkValue(settings: Settings, given: string, value: string): void {
+		const name = settingInfo(given)?.name ?? given;
+		const refusal = this.#refusal(settings, name);
+		if (refusal) throw refusal;
 		const limit = this.#limits.get(name);
-		if (level === 1 && limit?.writability !== "changeable_in_readonly") {
-			throw new DbError("READONLY", `Cannot modify '${name}' setting in readonly mode`);
-		}
 		if (!limit) return;
 		const refuse = (text: string) => new DbError("SETTING_CONSTRAINT_VIOLATION", `Setting ${name} ${text}`);
 		const { min, max, writability } = limit;

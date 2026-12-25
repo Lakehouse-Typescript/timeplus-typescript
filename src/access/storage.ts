@@ -241,8 +241,10 @@ export class AccessStorages {
 		});
 	}
 
-	update(ids: readonly string[], change: (entity: Entity) => Entity): void {
+	/** With `skips` those that statements cannot change are left alone. */
+	update(ids: readonly string[], change: (entity: Entity) => Entity, skips = false): void {
 		this.#each("updating", ids, this.#title, (id) => {
+			if (skips && !this.#meta.get(id)) return undefined;
 			const old = this.#own(id);
 			const changed = change(old);
 			if (changed.name !== old.name && this.#meta.find(old.type, changed.name) !== undefined) {
@@ -257,8 +259,9 @@ export class AccessStorages {
 		});
 	}
 
-	remove(ids: readonly string[]): void {
+	remove(ids: readonly string[], skips = false): void {
 		this.#each("removing", ids, this.#title, (id) => {
+			if (skips && !this.#meta.get(id)) return undefined;
 			this.#own(id);
 			this.#meta.delete(id);
 			return id;
@@ -273,7 +276,7 @@ export class AccessStorages {
 
 	readonly #title = (id: string): string => {
 		const entity = this.get(id);
-		return entity ? nameWithType(entity) : `ID(${id})`;
+		return entity ? backQuote(entity.name) : `ID(${id})`;
 	};
 
 	/** Does something with one after the other. If one of several fails, the error tells how far it got. */

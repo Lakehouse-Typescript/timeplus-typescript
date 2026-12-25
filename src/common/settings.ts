@@ -37,10 +37,19 @@ export function threadCount(): number {
 	return navigator?.hardwareConcurrency ?? 1;
 }
 
+/** The smallest and the largest value that a setting may have, as texts, and whether it may be changed at all. */
+export interface SettingLimits {
+	readonly min?: string | undefined;
+	readonly max?: string | undefined;
+	readonly isConst?: boolean;
+}
+
 /** What a user may set. */
 export interface SettingRules {
 	/** Throws unless the setting may get a value on top of the others. `set` gives it that value in some settings. */
 	check(settings: Settings, name: string, set: (settings: Settings) => void): void;
+	/** Which values the setting may have, as `system.settings` tells it. */
+	limitsOf(settings: Settings, name: string): SettingLimits;
 	/** Carries out `profile = '…'`, which brings settings and rules of its own. */
 	useProfile(settings: Settings, name: string): void;
 }

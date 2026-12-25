@@ -1,10 +1,12 @@
 import type { Block } from "../../common/block.ts";
 import { DbError } from "../../common/errors.ts";
+import type { Statement } from "../../parser/ast.ts";
+import { parseStatement } from "../../parser/index.ts";
 import type { Database, DatabaseChanges } from "../../storage/catalog.ts";
 import { checkDropSize } from "../../storage/drop-limit.ts";
 import { nameOf, nameWithUuid, type Table, type TableId } from "../../storage/table.ts";
 import type { QueryContext } from "../context.ts";
-import { type QueryResult, StaticRows } from "../execute.ts";
+import { executeStatement, type QueryResult, StaticRows } from "../execute.ts";
 
 /** The result of a statement that gives no rows. */
 export const nothing: Omit<QueryResult, "statement"> = { header: [] };
@@ -16,10 +18,22 @@ export function rowsOf(block: Block): Omit<QueryResult, "statement"> {
 
 export { nameOf, nameWithUuid };
 
+/** Runs a query on behalf of another statement. */
+export async function runInstead(sql: string, context: QueryContext): Promise<Omit<QueryResult, "statement" | "format">> {
+	const statement: Statement = parseStatement(sql, { maxDepth: 0 });
+	const { header, rows } = await executeStatement(statement, context.child());
+	return { header, ...(rows && { rows }) };
+}
+
 /** The part of a database that takes changes. */
-export function databaseOf(database: Database): DatabaseChanges {
+export function databaseOf(database: Database, query = "CREATE STREAM"): DatabaseChanges {
 	if (database.changes) return database.changes;
-	throw new DbError("NOT_IMPLEMENTED", `There is no CREATE STREAM query for Database${database.engine}`);
+	const { engine } = database;
+	const isRename = query === "RENAME";
+	throw new DbError(
+		"NOT_IMPLEMENTED",
+		isRename ? `${engine}: renameTable() is not supported` : `There is no ${query} query for Database${engine}`,
+	);
 }
 
 /** Finds the table that a statement names. Temporary ones come first if there is no database. */
@@ -61,7 +75,7 @@ export async function dropTable(table: Table, context: QueryContext, wholeDataba
 	if (wholeDatabase) checkDependents(table, context, { wholeDatabase });
 	else checkRemoval(table, context);
 	const { catalog } = context;
-	const changes = databaseOf(catalog.getDatabase(table.id.database));
+	const changes = databaseOf(catalog.getDatabase(table.id.database), "DROP TABLE");
 	await table.shutdown(true);
 	catalog.dependencies.remove(table.id);
 	changes.remove(table.id.name);

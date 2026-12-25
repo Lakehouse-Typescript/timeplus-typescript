@@ -100,10 +100,11 @@ export function addHostRegexp(hosts: AllowedHosts, regexp: string): void {
 	else addUnique(hosts.regexps, regexp);
 }
 
+/** Proton takes only one pattern, and none next to a regular expression. */
 export function addHostPattern(hosts: AllowedHosts, pattern: string): void {
 	if (isLocalName(pattern) || pattern === "127.0.0.1" || pattern === "::1") hosts.local = true;
 	else if (pattern === "%" || pattern === "0.0.0.0/0" || pattern === "::/0") hosts.any = true;
-	else addUnique(hosts.likePatterns, pattern);
+	else if (hosts.likePatterns.length === 0 && hosts.regexps.length === 0) hosts.likePatterns.push(pattern);
 }
 
 export function noHosts(): AllowedHosts {
@@ -114,7 +115,8 @@ export function noHosts(): AllowedHosts {
 export function addHosts(hosts: AllowedHosts, more: AllowedHosts): void {
 	if (more.any) hosts.any = true;
 	if (more.local) hosts.local = true;
-	for (const list of ["addresses", "subnets", "names", "regexps", "likePatterns"] as const) {
+	for (const list of ["addresses", "subnets", "names", "regexps"] as const) {
 		for (const host of more[list]) addUnique(hosts[list], host);
 	}
+	for (const pattern of more.likePatterns) addHostPattern(hosts, pattern);
 }

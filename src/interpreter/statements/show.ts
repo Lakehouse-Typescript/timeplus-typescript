@@ -1,13 +1,14 @@
 import { Block } from "../../common/block.ts";
 import { DbError } from "../../common/errors.ts";
-import type { CreateQuery, ShowCreateQuery, ShowQuery, Statement } from "../../parser/ast.ts";
-import { backQuote, formatNode, parseStatement, quoteString } from "../../parser/index.ts";
+import type { CreateQuery, ShowCreateQuery, ShowQuery } from "../../parser/ast.ts";
+import { backQuote, formatNode, quoteString } from "../../parser/index.ts";
 import { definitionText } from "../../storage/definition-text.ts";
 import { definitionOfSystemTable } from "../../storage/system/system-table.ts";
 import { type DataType, types } from "../../types/index.ts";
 import type { QueryContext } from "../context.ts";
-import { executeStatement, type QueryResult, registerStatement } from "../execute.ts";
-import { rowsOf } from "./common.ts";
+import { registerStatement } from "../execute.ts";
+import { rowsOf, runInstead } from "./common.ts";
+import { showAccess } from "./show-access.ts";
 import { showObjects, showVersions } from "./show-objects.ts";
 
 const views: ReadonlySet<CreateQuery["object"]> = new Set(["view", "materialized_view", "scheduled_materialized_view"]);
@@ -149,15 +150,10 @@ function rewrite(query: ShowQuery, context: QueryContext): string {
 	}
 }
 
-/** Runs a query on behalf of another statement. */
-export async function runInstead(sql: string, context: QueryContext): Promise<Omit<QueryResult, "statement" | "format">> {
-	const statement: Statement = parseStatement(sql, { maxDepth: 0 });
-	const { header, rows } = await executeStatement(statement, context.child());
-	return { header, ...(rows && { rows }) };
-}
-
 registerStatement("show", async (query, context) => {
 	switch (query.what) {
+		case "access":
+			return showAccess(context);
 		case "filesystem_caches":
 			return rowsOf(Block.empty([{ name: "Caches", type: types.string }]));
 		case "functions":

@@ -144,17 +144,28 @@ export function prepareStatement(statement: Statement, context: QueryContext): v
 	checkTreeLimits(statement, settings.number("max_ast_depth"), settings.number("max_ast_elements"));
 }
 
+/** Statements that do not count for quotas themselves. If they run a query to answer, that counts. */
+const freeStatements: ReadonlySet<Statement["kind"]> = new Set([
+	"show",
+	"show_grants",
+	"show_access_entities",
+	"show_create_access_entity",
+	"create_quota",
+]);
+
 async function run(statement: Statement, context: QueryContext, life: QueryLife | undefined): Promise<QueryResult> {
 	const { counters } = context;
+	const isRead = statement.kind === "union";
 	prepareStatement(statement, context);
 	await life?.start(statement);
 	const { access } = context.engine;
-	if (access && life) {
-		context.origin = access.originOf(context);
-		context.quota = access.quotaOf(context);
+	if (access && life) context.origin = access.originOf(context);
+	if (access && (life || (isRead && !context.internal)) && !freeStatements.has(statement.kind)) {
+		const quota = access.quotaOf(context);
+		context.root.quota = quota;
+		if (statement.kind === "insert") quota?.check("written_bytes");
 		// Those that read count once it is known what they read.
-		if (statement.kind === "insert") context.quota?.check("written_bytes");
-		if (statement.kind !== "union") context.quota?.start(statement.kind);
+		if (!isRead) quota?.start(statement.kind);
 	}
 	access?.checkStatement(statement, context);
 	const runner = runners.get(statement.kind);
@@ -219,8 +230,9 @@ export async function executeQuery(sql: string, context: QueryContext): Promise<
 
 registerStatement("union", async (query, context) => {
 	const interpreter = await interpretQuery(query, context, context.stage && { stage: context.stage });
-	if (interpreter.ignoresQuota) context.quota = undefined;
-	context.quota?.start("union");
+	const { root } = context;
+	if (interpreter.ignoresQuota) root.quota = undefined;
+	root.quota?.start("union");
 	const { streaming } = interpreter.facts;
 	context.counters.add(streaming ? "StreamingSelectQuery" : "HistoricalSelectQuery");
 	checkExecMode(streaming, context);

@@ -4,7 +4,7 @@ import { type DataType, type DateTime64Type, type DecimalType, type FixedStringT
 import type { ColumnDescription } from "../columns.ts";
 import type { StoredSize } from "../mergetree/part.ts";
 import type { IndexDescription, KeyDescription, Table } from "../table.ts";
-import { allTables, isMergeTree, mergeTreesOf } from "./catalog-items.ts";
+import { allTables, isMergeTree, maySee, mergeTreesOf, visibleTables } from "./catalog-items.ts";
 import { defineTable } from "./system-table.ts";
 
 /** `system.columns` and `system.data_skipping_indices`. */
@@ -46,7 +46,18 @@ function* columnsOf(table: Table, database: string): Generator<ColumnItem, void>
 }
 
 function* columns(context: QueryContext): Generator<ColumnItem, void> {
-	for (const table of allTables(context)) yield* columnsOf(table, table.id.database);
+	const rights = "SHOW COLUMNS";
+	const { access } = context.engine;
+	const seesAll = maySee(context, rights);
+	for (const table of allTables(context)) {
+		const { database, name } = table.id;
+		if (seesAll || maySee(context, rights, database, name)) yield* columnsOf(table, database);
+		else {
+			for (const item of columnsOf(table, database)) {
+				if (access!.may(context, { rights, database, table: name, columns: [item.column.name] })) yield item;
+			}
+		}
+	}
 	for (const table of context.session.temporaryTables.values()) yield* columnsOf(table, "");
 }
 
@@ -125,7 +136,7 @@ export const columnTables = [
 		},
 		filterBy: ["database", "table", "name"],
 		*items(context) {
-			for (const table of allTables(context)) {
+			for (const table of visibleTables(context)) {
 				if (mergeTreesOf(table).length === 0) continue;
 				for (const index of table.metadata.indexes ?? []) yield { table, index };
 			}

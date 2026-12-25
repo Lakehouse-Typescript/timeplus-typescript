@@ -294,7 +294,7 @@ class SelectAnalysis {
 					this.#context,
 					this.#rewrite,
 				)
-			: { columns: analysis.source, prewhere: undefined, rowFilter: undefined, aliases: undefined };
+			: { columns: analysis.source, prewhere: undefined, rowFilter: undefined, hasRowPolicy: false, aliases: undefined };
 		this.prepared = {
 			select: this.#select,
 			context: this.#context,

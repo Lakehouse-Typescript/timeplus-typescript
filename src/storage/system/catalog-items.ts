@@ -15,6 +15,18 @@ export function* allTables({ catalog }: QueryContext): Generator<Table, void> {
 	}
 }
 
+/** Whether the user may see something. */
+export const maySee = (context: QueryContext, rights: string, database?: string, table?: string): boolean =>
+	context.engine.access?.may(context, { rights, database, table }) ?? true;
+
+/** Tables that the user may see. */
+export function* visibleTables(context: QueryContext): Generator<Table, void> {
+	const seesAll = maySee(context, "SHOW TABLES");
+	for (const table of allTables(context)) {
+		if (seesAll || maySee(context, "SHOW TABLES", table.id.database, table.id.name)) yield table;
+	}
+}
+
 export const isMergeTree = (table: Table | undefined): table is MergeTreeTable => table instanceof MergeTreeTable;
 
 /** The tables with the parts of a table: only itself, those of the shards of a stream, or none. */
@@ -24,9 +36,9 @@ export function mergeTreesOf(table: Table | undefined): readonly MergeTreeTable[
 	return isMergeTree(table) ? [table] : [];
 }
 
-/** Tables that keep parts. */
-export function* mergeTrees(context: QueryContext): Generator<MergeTreeTable, void> {
-	for (const table of allTables(context)) yield* mergeTreesOf(table);
+/** The tables that keep parts, out of all that the user may see. */
+export function* mergeTrees(context: QueryContext, tables = visibleTables(context)): Generator<MergeTreeTable, void> {
+	for (const table of tables) yield* mergeTreesOf(table);
 }
 
 /** The place of a file or a folder as the file system has it. */

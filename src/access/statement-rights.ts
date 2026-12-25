@@ -1,8 +1,8 @@
 import type { QueryContext } from "../interpreter/context.ts";
 import { targetId } from "../interpreter/statements/common.ts";
 import { accessFlags } from "../parser/access-types.ts";
-import type { AlterCommand, CreateQuery, DropQuery, Identifier, SettingChange, Statement, SystemQuery } from "../parser/ast.ts";
-import type { Table } from "../storage/table.ts";
+import type { AlterCommand, CreateQuery, Identifier, SettingChange, Statement, SystemQuery } from "../parser/ast.ts";
+import { type RightsElement, rightFlags } from "./rights.ts";
 
 /** What the user of a statement must have. Reading, inserting and calling functions is checked where it is done. */
 
@@ -13,6 +13,8 @@ export interface Need {
 	readonly table?: string | undefined;
 	readonly columns?: readonly string[] | undefined;
 }
+
+export const elementOf = ({ rights, ...place }: Need): RightsElement => ({ flags: rightFlags(...rights.split(", ")), ...place });
 
 type Target = { database?: string; table?: string };
 
@@ -143,32 +145,6 @@ function* createNeeds(query: CreateQuery, { currentDatabase }: QueryContext): Ge
 	}
 }
 
-const isView = ({ engine }: Table): boolean => engine.endsWith("View");
-
-function* dropNeeds(query: DropQuery, context: QueryContext): Generator<Need> {
-	const { action, database, table: name } = query;
-	const { catalog } = context;
-	if (name === undefined) {
-		// What is not there is told before anything else.
-		const found = catalog.database(database!);
-		if (!found || action === "truncate") return;
-		yield { rights: "DROP DATABASE", database };
-		for (const table of found.tableNames()) {
-			const one = found.table(table);
-			if (one) yield { rights: rightToDrop(one), database, table };
-		}
-		return;
-	}
-	const id = targetId({ database, table: name }, context);
-	const table = id.database === "" || query.temporary ? undefined : catalog.find(id);
-	if (!table) return;
-	const rights = action === "truncate" ? "TRUNCATE" : rightToDrop(table);
-	yield { rights, database: id.database, table: id.name };
-}
-
-const rightToDrop = (table: Table): string =>
-	isView(table) ? "DROP VIEW" : table.engine === "Dictionary" ? "DROP DICTIONARY" : "DROP TABLE";
-
 const systemRights: Readonly<Record<string, string>> = {
 	SUSPEND: "SYSTEM SHUTDOWN",
 	"DROP INDEX MARK CACHE": "SYSTEM DROP MARK CACHE",
@@ -224,9 +200,6 @@ export function* needsOf(statement: Statement, context: QueryContext): Generator
 		case "create":
 			yield* createNeeds(statement, context);
 			break;
-		case "drop":
-			yield* dropNeeds(statement, context);
-			break;
 		case "alter":
 			for (const command of statement.commands) yield* alterNeeds(command, on(statement), context);
 			break;
@@ -267,6 +240,7 @@ export function* needsOf(statement: Statement, context: QueryContext): Generator
 		case "show": {
 			const rights = showRights[statement.what];
 			if (rights) yield { rights };
+			else if (statement.what === "inputs" && context.settings.bool("verbose")) yield { rights: "SHOW TABLES" };
 			break;
 		}
 		case "show_create_object":

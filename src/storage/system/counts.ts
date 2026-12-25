@@ -5,7 +5,7 @@ import { nodeModule } from "../../common/node.ts";
 import { REVISION, VERSION } from "../../common/version.ts";
 import type { QueryContext } from "../../interpreter/context.ts";
 import type { DataPart } from "../mergetree/part.ts";
-import { mergeTrees } from "./catalog-items.ts";
+import { allTables, mergeTrees } from "./catalog-items.ts";
 import { defineTable } from "./system-table.ts";
 
 /** Tables with numbers: what has happened, what is there now, and what went wrong. */
@@ -29,7 +29,7 @@ function metricValues(context: QueryContext): Partial<Record<Metric, number>> {
 	const { engine } = context;
 	const parts: DataPart[] = [];
 	const works = { merges: 0, mutations: 0 };
-	for (const { store, maintenance } of mergeTrees(context)) {
+	for (const { store, maintenance } of mergeTrees(context, allTables(context))) {
 		parts.push(...store.parts.active, ...store.parts.outdated);
 		for (const { isMutation } of maintenance.works) works[isMutation ? "mutations" : "merges"]++;
 	}
@@ -66,7 +66,7 @@ function measures(context: QueryContext): NumberItem[] {
 	const { engine, catalog } = context;
 	const databases = [...catalog.databases()];
 	let [parts, rows, bytes, most] = [0, 0, 0, 0];
-	for (const { store } of mergeTrees(context)) {
+	for (const { store } of mergeTrees(context, allTables(context))) {
 		parts += store.parts.active.length;
 		rows += store.parts.rows;
 		bytes += store.parts.bytes;

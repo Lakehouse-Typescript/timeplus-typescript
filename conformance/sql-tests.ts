@@ -6,6 +6,7 @@
 import { existsSync, readdirSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { isMainThread, parentPort, Worker } from "node:worker_threads";
+import { AccessControl } from "../src/access/access-control.ts";
 import { bytesToString, decodeUtf8 } from "../src/common/bstr.ts";
 import { toDbError } from "../src/common/errors.ts";
 import { LocalEngine } from "../src/engine.ts";
@@ -28,10 +29,11 @@ interface Result extends Outcome {
 
 /** One test in an engine of its own. */
 async function runTest(path: string): Promise<Outcome> {
-	const engine = new LocalEngine({ web: { fetch, streamsBodies: true } });
+	const engine = new LocalEngine({ web: { fetch, streamsBodies: true }, access: new AccessControl() });
 	const database = "test_conformance";
 	engine.catalog.createDatabase(databaseDefinition(database));
 	const session = new Session(engine, "default");
+	engine.access!.enter(session);
 	session.currentDatabase = database;
 	const parts: string[] = [];
 	let failure: ScriptFailure | undefined;

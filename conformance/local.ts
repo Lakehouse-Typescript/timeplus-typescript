@@ -1,12 +1,23 @@
 /** Runs queries in the engine of this project, and gives the bytes that a client would get. */
-import { encodeUtf8 } from "../src/common/bstr.ts";
+
+import { AccessControl } from "../src/access/access-control.ts";
 import { Block, type Header } from "../src/common/block.ts";
+import { encodeUtf8 } from "../src/common/bstr.ts";
 import { Settings } from "../src/common/settings.ts";
 import { LocalEngine } from "../src/engine.ts";
 import { createOutput, formatSettingsFrom } from "../src/formats/index.ts";
 import { QueryContext, Session } from "../src/interpreter/context.ts";
 import { executeQuery } from "../src/interpreter/execute.ts";
 import type { Chunk } from "../src/processors/chunk.ts";
+import { embeddedConfig } from "../src/server/config/embedded.ts";
+import { loadConfig } from "../src/server/config/load.ts";
+import { Configuration } from "../src/server/config/node.ts";
+
+/** An engine with the users, rights and profiles of Proton's own configuration. */
+export function engineWithUsers(): LocalEngine {
+	const config = new Configuration(loadConfig("config.xml", embeddedConfig));
+	return new LocalEngine({ access: new AccessControl({ config }) });
+}
 
 let session: Session | undefined;
 
@@ -18,9 +29,22 @@ const blockOf = (header: Header, { columns, rows }: Chunk): Block =>
 
 /** `sql` is a byte string. */
 export async function runLocally(sql: string, format: string, settings: Readonly<Record<string, string>> = {}): Promise<Uint8Array> {
-	session ??= new Session(new LocalEngine(), "proton");
+	if (!session) {
+		const engine = engineWithUsers();
+		session = new Session(engine, "proton");
+		engine.access!.enter(session);
+	}
+	return runInSession(session, sql, format, settings);
+}
+
+export async function runInSession(
+	session: Session,
+	sql: string,
+	format: string,
+	settings: Readonly<Record<string, string>> = {},
+): Promise<Uint8Array> {
 	const context = new QueryContext(session, { settings: session.settings.clone() });
-	for (const [name, value] of Object.entries(settings)) context.settings.set(name, encodeUtf8(value));
+	context.settings.change(Object.entries(settings).map(([name, value]) => [name, encodeUtf8(value)] as const));
 	const { header, rows, format: own } = await executeQuery(sql, context);
 	if (!rows) return new Uint8Array();
 	const output = createOutput(own ?? format, header, formatSettingsFrom(context.settings ?? new Settings()));
