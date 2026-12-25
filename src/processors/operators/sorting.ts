@@ -1,16 +1,205 @@
-import { DbError } from "../../common/errors.ts";
-import { type Next, Operator } from "../operator.ts";
+import { type Column, ColumnConst } from "../../columns/index.ts";
+import type { Header } from "../../common/block.ts";
+import { Chunk } from "../chunk.ts";
 import type { SortDescription } from "../descriptions.ts";
+import { checkSize } from "../limits.ts";
+import { GeneratorOperator, type Operator } from "../operator.ts";
+import { compareAcross } from "../sort/compare.ts";
+import { concatRows, mergeRuns, mergeRunsUnordered, SortKeys } from "../sort/merge-runs.ts";
+import { sortPermutation } from "../sort/permutation.ts";
 import type { SortingSettings } from "../steps/sorting.ts";
 
-export class SortingTransform extends Operator {
-	readonly name = "MergeSortingTransform";
+/** From this limit on, rows that come after the limit of an earlier chunk are left out before a chunk is sorted. */
+const FILTER_FROM = 1500;
+/** Up to this number of rows the order of equal rows is that of Proton for all types; beyond it that takes too long. */
+const EXACT_UP_TO = 1 << 20;
 
-	constructor(input: Operator, _order: SortDescription, _known: SortDescription, _limit: number, _settings: SortingSettings) {
+/** Rows in a chunk while they are sorted: only columns that are not the same in all rows. */
+interface Rows {
+	readonly columns: readonly Column[];
+	readonly rows: number;
+}
+
+/** `ORDER BY`. Without a known order it sorts chunks as they come and merges them at the end. */
+export class SortingTransform extends GeneratorOperator {
+	readonly name: string;
+	readonly #input: Operator;
+	/** Columns that are not constant. */
+	readonly #varying: readonly number[];
+	readonly #constants: (Column | undefined)[] = [];
+	readonly #keys: SortKeys;
+	readonly #known: SortKeys;
+	readonly #limit: number;
+	readonly #settings: SortingSettings;
+	#rowsRead = 0;
+
+	/** `known` is a prefix of `order` that rows are sorted by already. */
+	constructor(input: Operator, order: SortDescription, known: SortDescription, limit: number, settings: SortingSettings) {
 		super(input.header, [input]);
+		this.name = known.length > 0 ? "FinishSortingTransform" : "MergeSortingTransform";
+		this.#input = input;
+		const { header } = input;
+		this.#varying = header.flatMap(({ constant }, i) => (constant ? [] : [i]));
+		const varies = ({ name }: { readonly name: string }): boolean => header.find((column) => column.name === name)?.constant === undefined;
+		const rest: Header = this.#varying.map((i) => header[i]!);
+		this.#keys = new SortKeys(order.filter(varies), rest);
+		this.#known = new SortKeys(known.filter(varies), rest);
+		this.#limit = limit;
+		this.#settings = settings;
 	}
 
-	next(): Next {
-		throw new DbError("NOT_IMPLEMENTED", `${this.name} is not implemented yet`);
+	/** Rows that came in, for `rows_before_limit_at_least`. */
+	get rowsRead(): number {
+		return this.#rowsRead;
 	}
+
+	#take(chunk: Chunk): Rows {
+		this.#rowsRead += chunk.rows;
+		if (this.#constants.length === 0) {
+			for (const [i, { constant }] of this.header.entries())
+				this.#constants.push(constant ? chunk.columns[i]!.slice(0, 1).full() : undefined);
+		}
+		return { columns: this.#varying.map((i) => chunk.columns[i]!.full()), rows: chunk.rows };
+	}
+
+	#give(columns: readonly Column[], rows: number): Chunk {
+		const all = this.#constants.map((constant): Column | undefined => constant && new ColumnConst(constant, rows));
+		for (const [i, position] of this.#varying.entries()) all[position] = columns[i];
+		return new Chunk(all as Column[], rows);
+	}
+
+	/** Sorts the rows of one chunk. Only the first ones are kept if there is a limit. */
+	#sort({ columns, rows }: Rows): Rows {
+		const order = sortPermutation(this.#keys.of(columns), rows, this.#limit);
+		return order ? { columns: columns.map((column) => column.gather(order)), rows: order.length } : { columns, rows };
+	}
+
+	/** Tells which rows come before the last row of `best`. */
+	#before(best: Rows, { columns, rows }: Rows): { mask: Uint8Array; count: number } {
+		const last = this.#limit - 1;
+		const keys = this.#keys.of(columns);
+		const bound = this.#keys.of(best.columns).map(({ column }) => column);
+		const values = keys.map(({ column }) => column);
+		const mask = new Uint8Array(rows);
+		let count = 0;
+		for (let row = 0; row < rows; row++) {
+			if (compareAcross(values, row, bound, last, keys) >= 0) continue;
+			mask[row] = 1;
+			count++;
+		}
+		return { mask, count };
+	}
+
+	async *#merge(chunks: readonly Rows[]): AsyncGenerator<Chunk, void> {
+		if (chunks.length === 0) return;
+		if (chunks.length === 1) {
+			yield this.#give(chunks[0]!.columns, chunks[0]!.rows);
+			return;
+		}
+		const { columns, order } = await this.#mergeOrder(chunks);
+		const step = this.#settings.maxBlockSize;
+		for (let at = 0; at < order.length; at += step) {
+			const rows = order.subarray(at, at + step);
+			yield this.#give(
+				columns.map((column) => column.gather(rows)),
+				rows.length,
+			);
+		}
+	}
+
+	async #mergeOrder(chunks: readonly Rows[]): Promise<{ columns: readonly Column[]; order: Uint32Array }> {
+		const columns = concatRows(chunks);
+		let end = 0;
+		const ends = chunks.map(({ rows }) => (end += rows));
+		const merge = this.#keys.unordered && end <= EXACT_UP_TO ? mergeRunsUnordered : mergeRuns;
+		const merging = merge(this.#keys.of(columns), ends, this.#limit);
+		for (;;) {
+			const { value, done } = merging.next();
+			if (done) return { columns, order: value };
+			await this.breathe();
+		}
+	}
+
+	protected async *run(): AsyncGenerator<Chunk, void> {
+		if (this.#keys.length === 0) yield* this.chunks(this.#input);
+		else if (this.#known.length > 0) yield* this.#finish();
+		else yield* this.#full();
+	}
+
+	async *#full(): AsyncGenerator<Chunk, void> {
+		const limit = this.#limit;
+		let sorted: Rows[] = [];
+		let pending = 0;
+		/** Rows that later ones have to come before: as many as the limit says. */
+		let best: Rows | undefined;
+		let filter: Rows | undefined;
+		let count = 0;
+		let bytes = 0;
+		for await (const chunk of this.chunks(this.#input)) {
+			if (chunk.rows === 0) continue;
+			let rows = this.#take(chunk);
+			if (limit > 0 && (filter ?? best)) {
+				const { mask, count: kept } = this.#before((filter ?? best)!, rows);
+				if (kept === 0) continue;
+				if (filter && kept < rows.rows) rows = { columns: rows.columns.map((column) => column.filter(mask, kept)), rows: kept };
+			}
+			rows = this.#sort(rows);
+			if (limit >= FILTER_FROM && rows.rows >= limit && (!filter || this.#before(filter, last(rows, limit)).count > 0)) filter = rows;
+			sorted.push(rows);
+			pending += rows.rows;
+			count += rows.rows;
+			for (const column of rows.columns) bytes += column.byteSize();
+			if (!checkSize(this.#settings.limits, count, bytes, "result", "TOO_MANY_ROWS_OR_BYTES")) break;
+			if (limit > 0 && sorted.length > 1 && pending > Math.max(2 * limit, this.#keys.unordered ? EXACT_UP_TO : 4096)) {
+				const { columns, order } = await this.#mergeOrder(sorted);
+				const merged = { columns: columns.map((column) => column.gather(order)), rows: order.length };
+				sorted = [merged];
+				pending = merged.rows;
+				if (merged.rows === limit) best = merged;
+			}
+		}
+		yield* this.#merge(sorted);
+	}
+
+	/** Rows come in groups with equal known keys. Each time a group is complete, all rows so far are sorted and given. */
+	async *#finish(): AsyncGenerator<Chunk, void> {
+		let waiting: Rows[] = [];
+		for await (const chunk of this.chunks(this.#input)) {
+			if (chunk.rows === 0) continue;
+			const rows = this.#sort(this.#take(chunk));
+			const previous = waiting[waiting.length - 1];
+			const end = previous ? this.#endOfGroup(previous, rows) : rows.rows;
+			if (end === rows.rows) {
+				waiting.push(rows);
+				continue;
+			}
+			const cut = (start: number, stop: number): Rows => ({
+				columns: rows.columns.map((column) => column.slice(start, stop)),
+				rows: stop - start,
+			});
+			if (end > 0) waiting.push(cut(0, end));
+			yield* this.#merge(waiting);
+			waiting = [cut(end, rows.rows)];
+		}
+		yield* this.#merge(waiting);
+	}
+
+	/** Where the rows end that have the known keys of the last row of `previous`. */
+	#endOfGroup(previous: Rows, { columns, rows }: Rows): number {
+		const keys = this.#known.of(columns);
+		const values = keys.map(({ column }) => column);
+		const bound = this.#known.of(previous.columns).map(({ column }) => column);
+		let low = -1;
+		let high = rows;
+		while (high - low > 1) {
+			const middle = (low + high) >> 1;
+			if (compareAcross(bound, previous.rows - 1, values, middle, keys) >= 0) low = middle;
+			else high = middle;
+		}
+		return high;
+	}
+}
+
+function last({ columns }: Rows, limit: number): Rows {
+	return { columns: columns.map((column) => column.slice(limit - 1, limit)), rows: 1 };
 }

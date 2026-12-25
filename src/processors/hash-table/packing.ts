@@ -302,10 +302,10 @@ function writeColumn(column: Column, rows: number, bytes: Uint8Array, ends: Uint
 export function serializeKeys(columns: readonly Column[], rows: number, types?: readonly DataType[]): ColumnString {
 	const offsets = new Uint32Array(rows + 1);
 	const sizes = offsets.subarray(1);
-	columns.forEach((column, i) => addSizes(column, rows, sizes, types?.[i]));
+	for (const [i, column] of columns.entries()) addSizes(column, rows, sizes, types?.[i]);
 	for (let row = 0; row < rows; row++) offsets[row + 1]! += offsets[row]!;
 	const bytes = new Uint8Array(offsets[rows]!);
 	const ends = offsets.slice(0, rows);
-	columns.forEach((column, i) => writeColumn(column, rows, bytes, ends, types?.[i]));
+	for (const [i, column] of columns.entries()) writeColumn(column, rows, bytes, ends, types?.[i]);
 	return new ColumnString(offsets, bytes);
 }

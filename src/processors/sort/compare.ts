@@ -7,6 +7,7 @@ import {
 	type ColumnTuple,
 	ColumnVector,
 } from "../../columns/index.ts";
+import type { DataType } from "../../types/index.ts";
 import type { Collator } from "../descriptions.ts";
 
 /** A column to sort by. */
@@ -16,6 +17,8 @@ export interface SortKey {
 	/** 1 if null and nan count as greater than all else, -1 if less. */
 	readonly nullsDirection: 1 | -1;
 	readonly collator?: Collator | undefined;
+	/** Some types with the same kind of column are sorted in different ways. */
+	readonly type?: DataType | undefined;
 }
 
 /** Less than 0 if row `a` comes before row `b`, more than 0 if after. */

@@ -5,6 +5,14 @@ import type { Chunk } from "./chunk.ts";
 /** A chunk, or a promise of one if it has to be waited for. `undefined` is the end. */
 export type Next = Chunk | undefined | Promise<Chunk | undefined>;
 
+/** Shares the thread between a query and all else that runs in it. */
+export interface Pace {
+	/** True when the query has worked long enough without a {@link rest}. Throws if the query has to end now. */
+	due(): boolean;
+	/** Lets other work go on. */
+	rest(): Promise<void>;
+}
+
 /**
  * A running step of a query. Each operator pulls chunks from its inputs when it is asked for one itself.
  * Chunks without rows are allowed everywhere: streaming queries send them to carry a watermark or a checkpoint, or just to let time pass.
@@ -16,6 +24,10 @@ export abstract class Operator {
 	readonly inputs: readonly Operator[];
 	/** Number within the query, given when the query starts; names the state in checkpoints. */
 	node = -1;
+	/** Given when the query starts. */
+	pace: Pace | undefined;
+	/** For sources that add what they read to the progress of the query themselves. */
+	readonly countsItself: boolean = false;
 
 	constructor(header: Header, inputs: readonly Operator[] = []) {
 		this.header = header;
@@ -74,6 +86,7 @@ export abstract class Transform extends Operator {
 
 	next(): Next {
 		while (!this.#done) {
+			if (this.pace?.due()) return this.#later(this.#rested());
 			const chunk = this.input.next();
 			if (chunk instanceof Promise) return this.#later(chunk);
 			if (!chunk) {
@@ -86,13 +99,18 @@ export abstract class Transform extends Operator {
 		return undefined;
 	}
 
+	async #rested(): Promise<Chunk | undefined> {
+		await this.pace!.rest();
+		return this.input.next();
+	}
+
 	async #later(first: Promise<Chunk | undefined>): Promise<Chunk | undefined> {
 		let chunk = await first;
 		while (chunk) {
 			const result = this.transform(chunk);
 			if (result) return result;
 			if (this.#done) return undefined;
-			chunk = await this.input.next();
+			chunk = await (this.pace?.due() ? this.#rested() : this.input.next());
 		}
 		this.#done = true;
 		return this.finish();
@@ -104,6 +122,22 @@ export abstract class GeneratorOperator extends Operator {
 	#running: AsyncGenerator<Chunk, void> | undefined;
 
 	protected abstract run(): AsyncGenerator<Chunk, void>;
+
+	/** All chunks of an input. */
+	protected async *chunks(input: Operator): AsyncGenerator<Chunk, void> {
+		for (;;) {
+			if (this.pace?.due()) await this.pace.rest();
+			const next = input.next();
+			const chunk = next instanceof Promise ? await next : next;
+			if (!chunk) return;
+			yield chunk;
+		}
+	}
+
+	/** To be called now and then in the middle of long work. */
+	protected async breathe(): Promise<void> {
+		if (this.pace?.due()) await this.pace.rest();
+	}
 
 	async next(): Promise<Chunk | undefined> {
 		this.#running ??= this.run();

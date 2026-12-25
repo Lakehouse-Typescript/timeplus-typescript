@@ -1,0 +1,166 @@
+import { type Column, type ColumnLowCardinality, ColumnNullable, concatColumns } from "../../columns/index.ts";
+import type { Header } from "../../common/block.ts";
+import type { DataType } from "../../types/index.ts";
+import type { SortDescription } from "../descriptions.ts";
+import { type Compare, dictionaryRanks, rowsCompare, type SortKey } from "./compare.ts";
+import { MergeQueue } from "./merge-queue.ts";
+import { type RadixKeys, radixKeys, radixSort } from "./radix.ts";
+
+/** Columns of an order, taken out of the columns of a chunk. */
+export class SortKeys {
+	readonly #order: SortDescription;
+	readonly #positions: readonly number[];
+	readonly #types: readonly (DataType | undefined)[];
+	/**
+	 * With these keys Proton does not care from which chunk equal rows come, so they are in the order in which a heap has the chunks. That
+	 * is so for one key whose type is not one of the most common ones.
+	 */
+	readonly unordered: boolean;
+
+	constructor(order: SortDescription, header: Header) {
+		this.#order = order;
+		this.#positions = order.map(({ name }) => header.findIndex((column) => column.name === name));
+		this.#types = this.#positions.map((position) => header[position]?.type);
+		const type = this.#types[0]?.id ?? "";
+		this.unordered = order.length === 1 && !order[0]!.collator && !/^u?int|^(float|decimal|date|enum|ip|uuid|string|fixed_)/.test(type);
+	}
+
+	get length(): number {
+		return this.#order.length;
+	}
+
+	of(columns: readonly Column[]): SortKey[] {
+		return this.#order.map(({ direction, nullsDirection, collator }, i) => ({
+			column: columns[this.#positions[i]!]!,
+			direction,
+			nullsDirection,
+			collator,
+			type: this.#types[i],
+		}));
+	}
+}
+
+/** Numbers that sort like the values of one key downwards or upwards, whichever the key asks for. */
+function numbersOf(key: SortKey): RadixKeys | undefined {
+	if (key.column.kind === "low_cardinality") {
+		const { dictionary, indexes } = key.column as ColumnLowCardinality;
+		const ranks = dictionaryRanks(dictionary, key);
+		const low = new Uint32Array(indexes.length);
+		for (let row = 0; row < low.length; row++) low[row] = ranks[indexes[row]!]!;
+		return { low, high: undefined };
+	}
+	const keys = radixKeys(key.column, key.nullsDirection);
+	if (!keys || key.direction > 0) return keys;
+	for (let row = 0; row < keys.low.length; row++) keys.low[row]! ^= -1;
+	if (keys.high) for (let row = 0; row < keys.high.length; row++) keys.high[row]! ^= -1;
+	return keys;
+}
+
+/** Sorts all rows by one key if its values can be sorted digit by digit. Rows with equal keys stay in their order. */
+function sortByNumbers(key: SortKey, rows: number): Uint32Array | undefined {
+	const { column } = key;
+	const nulls = column instanceof ColumnNullable ? column.nulls : undefined;
+	const numbers = numbersOf(nulls ? { ...key, column: (column as ColumnNullable).nested } : key);
+	if (!numbers) return undefined;
+	const order = new Uint32Array(rows);
+	let start = 0;
+	let end = rows;
+	if (nulls) {
+		let count = 0;
+		for (const isNull of nulls) count += isNull;
+		const last = key.nullsDirection > 0 === key.direction > 0;
+		let empty = last ? rows - count : 0;
+		if (last) end = empty;
+		else start = count;
+		let filled = start;
+		for (let row = 0; row < rows; row++) order[nulls[row] === 0 ? filled++ : empty++] = row;
+	} else for (let row = 0; row < rows; row++) order[row] = row;
+	radixSort(order, start, end, numbers);
+	return order;
+}
+
+/** Merges two sorted ranges that lie next to each other. The first `limit` rows are enough. */
+function mergeTwo(from: Uint32Array, start: number, middle: number, end: number, to: Uint32Array, limit: number, compare: Compare): number {
+	let left = start;
+	let right = middle;
+	let at = start;
+	const last = Math.min(end, start + limit);
+	if (middle < end && middle > start && compare(from[middle - 1]!, from[middle]!) <= 0) {
+		to.set(from.subarray(start, last), start);
+		return last;
+	}
+	while (at < last) {
+		if (right >= end || (left < middle && compare(from[left]!, from[right]!) <= 0)) to[at++] = from[left++]!;
+		else to[at++] = from[right++]!;
+	}
+	return last;
+}
+
+/**
+ * Merges runs of rows that are sorted already and lie one after the other. `ends` has the end of each run. Rows with equal keys come in
+ * the order of their runs. Yields now and then so that the caller can let other work go on; the result is the numbers of the rows.
+ */
+export function* mergeRuns(keys: readonly SortKey[], ends: readonly number[], limit: number): Generator<void, Uint32Array> {
+	const rows = ends[ends.length - 1] ?? 0;
+	const most = limit > 0 ? limit : rows;
+	const varying = keys.filter(({ column }) => !column.isConst);
+	if (varying.length === 1 && rows > 1024) {
+		const order = sortByNumbers(varying[0]!, rows);
+		if (order) return order.subarray(0, Math.min(rows, most));
+	}
+	const compare = rowsCompare(varying);
+	let from = new Uint32Array(rows);
+	for (let row = 0; row < rows; row++) from[row] = row;
+	let to = new Uint32Array(rows);
+	let runs = ends.map((end, i) => ({ start: i === 0 ? 0 : ends[i - 1]!, end }));
+	while (runs.length > 1) {
+		const merged: typeof runs = [];
+		for (let i = 0; i < runs.length; i += 2) {
+			const { start, end } = runs[i]!;
+			const next = runs[i + 1];
+			if (!next) {
+				to.set(from.subarray(start, end), start);
+				merged.push({ start, end });
+				continue;
+			}
+			// a run that was cut leaves a gap behind it
+			const middle = end;
+			if (next.start !== end) from.copyWithin(end, next.start, next.end);
+			merged.push({ start, end: mergeTwo(from, start, middle, middle + next.end - next.start, to, most, compare) });
+			yield;
+		}
+		runs = merged;
+		[from, to] = [to, from];
+	}
+	const [run] = runs;
+	return run ? from.subarray(run.start, Math.min(run.end, run.start + most)) : from;
+}
+
+/** Merges runs as {@link mergeRuns} does, but rows with equal keys come in the order that a heap of all runs gives. */
+export function* mergeRunsUnordered(keys: readonly SortKey[], ends: readonly number[], limit: number): Generator<void, Uint32Array> {
+	const rows = ends[ends.length - 1] ?? 0;
+	const order = new Uint32Array(limit > 0 ? Math.min(limit, rows) : rows);
+	const compare = rowsCompare(keys);
+	const runs = ends.map((end, i) => ({ at: i === 0 ? 0 : ends[i - 1]!, end }));
+	const queue = new MergeQueue(runs, (a, b) => compare(a.at, b.at) > 0);
+	let count = 0;
+	let pause = 1 << 16;
+	while (queue.size > 0 && count < order.length) {
+		const { top } = queue;
+		const bound = queue.size > 1 ? queue.second.at : -1;
+		do order[count++] = top.at++;
+		while (count < order.length && top.at < top.end && (bound < 0 || compare(bound, top.at) > 0));
+		if (top.at === top.end) queue.remove();
+		else queue.update();
+		if (count > pause) {
+			pause += 1 << 16;
+			yield;
+		}
+	}
+	return order;
+}
+
+/** Puts columns of several chunks together, one chunk after the other. */
+export function concatRows(chunks: readonly { readonly columns: readonly Column[] }[]): Column[] {
+	return chunks[0]!.columns.map((_, i) => concatColumns(chunks.map(({ columns }) => columns[i]!)));
+}

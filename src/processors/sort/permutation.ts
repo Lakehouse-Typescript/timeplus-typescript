@@ -1,4 +1,5 @@
 import { type Column, type ColumnLowCardinality, ColumnNullable, type ColumnTuple } from "../../columns/index.ts";
+import type { NullableType, TupleType } from "../../types/index.ts";
 import { type Compare, dictionaryRanks, keyCompare, type SortKey } from "./compare.ts";
 import { radixKeys, radixSort } from "./radix.ts";
 import { partialSort, trySort, unstableSort } from "./unstable.ts";
@@ -15,15 +16,19 @@ function identity(rows: number): Uint32Array {
 	return order;
 }
 
-/** Sorts places `[from, to)` by one column in the way in which Proton does it for its type. */
-function sortRange(key: SortKey, compare: Compare, order: Uint32Array, from: number, to: number): void {
+/**
+ * Sorts places `[from, to)` by one column in the way in which Proton does it for its type. `whole` says that these are all rows, which are
+ * in their first order.
+ */
+function sortRange(key: SortKey, compare: Compare, order: Uint32Array, from: number, to: number, whole = false): void {
 	const less = (a: number, b: number): boolean => compare(a, b) < 0;
-	const keys = to - from >= RADIX_FROM ? radixKeys(key.column, key.nullsDirection) : undefined;
+	const keys = to - from >= RADIX_FROM && key.type?.id !== "ipv4" ? radixKeys(key.column, key.nullsDirection) : undefined;
 	if (!keys) {
 		unstableSort(order, from, to, less);
 		return;
 	}
 	if (trySort(order, from, to, less)) return;
+	if (whole) for (let row = 0; row < to; row++) order[row] = row;
 	radixSort(order, from, to, keys);
 	if (key.direction < 0) order.subarray(from, to).reverse();
 }
@@ -54,6 +59,10 @@ function moveNulls(nulls: Uint8Array, order: Uint32Array, from: number, to: numb
 	return write + 1;
 }
 
+function nestedKey(key: SortKey, column: ColumnNullable): SortKey {
+	return { ...key, column: column.nested, type: (key.type as NullableType | undefined)?.nested };
+}
+
 const nullsLast = ({ direction, nullsDirection }: SortKey): boolean => nullsDirection > 0 === direction > 0;
 
 /** Ranges of rows that are equal in all columns so far are sorted by one more column. Gives the ranges that are left. */
@@ -76,14 +85,14 @@ function sortRanges(key: SortKey, order: Uint32Array, ranges: readonly Range[], 
 				if (from !== edge - 1) empty.push([from, edge]);
 			}
 		}
-		const rest = sortRanges({ ...key, column: column.nested }, order, filled, limit);
+		const rest = sortRanges(nestedKey(key, column), order, filled, limit);
 		return last || empty.length === 0 ? [...rest, ...empty] : [...empty, ...rest];
 	}
 	if (column.kind === "tuple") {
 		let rest: Range[] = [...ranges];
-		for (const element of (column as ColumnTuple).elements) {
+		for (const [i, element] of (column as ColumnTuple).elements.entries()) {
 			while (rest.length > 0 && limit > 0 && limit <= rest[rest.length - 1]![0]) rest.pop();
-			rest = sortRanges({ ...key, column: element }, order, rest, limit);
+			rest = sortRanges({ ...key, column: element, type: (key.type as TupleType | undefined)?.elements[i] }, order, rest, limit);
 			if (rest.length === 0) break;
 		}
 		return rest;
@@ -139,7 +148,7 @@ function sortOne(key: SortKey, rows: number, limit: number): Uint32Array {
 	if (limit >= rows) limit = 0;
 	if (column.kind === "low_cardinality") return sortDictionary(column as ColumnLowCardinality, key);
 	if (column instanceof ColumnNullable) {
-		const order = sortOne({ ...key, column: column.nested }, rows, 0);
+		const order = sortOne(nestedKey(key, column), rows, 0);
 		moveNulls(column.nulls, order, 0, rows, nullsLast(key), limit || rows);
 		return order;
 	}
@@ -150,7 +159,7 @@ function sortOne(key: SortKey, rows: number, limit: number): Uint32Array {
 	}
 	const compare = keyCompare(key);
 	if (limit > 0) partialSort(order, 0, limit, rows, (a, b) => compare(a, b) < 0);
-	else sortRange(key, compare, order, 0, rows);
+	else sortRange(key, compare, order, 0, rows, true);
 	return order;
 }
 
