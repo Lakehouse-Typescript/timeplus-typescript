@@ -5,7 +5,7 @@
  *     benchmark.ts run --here=… --there=… --here-pid=12 --there-pid=34 --only=join --out=times.json
  *     benchmark.ts table --out=times.json
  *
- * The ports must be those where queries read what is there and end. Times are medians of three; with the ids of the processes the
+ * The ports must be those where queries read what is there and end. Times are medians of three, or of `--rounds`; with the ids of the processes the
  * time of the processor is shown too, which says more on a busy machine. Only with `--out` the times are kept in a file, to which later
  * runs add theirs.
  */
@@ -94,6 +94,7 @@ const { positionals, values } = parseArgs({
 		"here-pid": { type: "string", default: "" },
 		"there-pid": { type: "string", default: "" },
 		only: { type: "string", default: "" },
+		rounds: { type: "string", default: "3" },
 		out: { type: "string", default: "" },
 	},
 });
@@ -170,7 +171,7 @@ async function run(): Promise<void> {
 			times.push({ wall: performance.now() - start, busy: busyTime(server) - busy });
 		};
 		// one after the other in each round, so that other work on the machine slows down all of them
-		for (let round = 0; round < 3; round++) {
+		for (let round = 0; round < Number(values.rounds); round++) {
 			await measure(rounds.ours, here, {});
 			await measure(rounds.one, there, { max_threads: "1" });
 			await measure(rounds.all, there, {});
@@ -181,21 +182,37 @@ async function run(): Promise<void> {
 	}
 }
 
-/** Milliseconds, and how many times as long it takes here. Processor time is behind the slash. */
+/** How many times as long a query takes here: on the clock against one thread and the default, and the same for processor time. */
+function ratiosOf({ ours, one, all }: Times[string]): number[] {
+	const busy = Math.max(TICK, ours.busy);
+	return [ours.wall / one.wall, ours.wall / all.wall, busy / Math.max(TICK, one.busy), busy / Math.max(TICK, all.busy)];
+}
+
+const showRatios = (ratios: readonly number[]): string => ratios.map((ratio) => ratio.toFixed(1).padStart(6)).join(" ");
+
+/** Milliseconds and ratios. Processor time is behind the slash. */
 function show(times: Times): void {
 	const pair = ({ wall, busy }: Time): string => `${wall.toFixed(0)}/${busy.toFixed(0)}`;
-	for (const [name, { ours, one, all, same }] of Object.entries(times)) {
-		const ratios = [ours.wall / one.wall, ours.wall / all.wall, ours.busy / Math.max(TICK, one.busy)].map((ratio) =>
-			ratio.toFixed(1).padStart(6),
-		);
-		console.log(name.padEnd(36), ...[ours, one, all].map((time) => pair(time).padStart(12)), ...ratios, same ? "" : "  other rows");
+	for (const [name, time] of Object.entries(times)) {
+		const { ours, one, all, same } = time;
+		const numbers = [ours, one, all].map((each) => pair(each).padStart(12));
+		console.log(name.padEnd(36), ...numbers, showRatios(ratiosOf(time)), same ? "" : "  other rows");
 	}
+}
+
+/** The geometric mean of each ratio. */
+function showMeans(times: Times): void {
+	const all = Object.values(times).map(ratiosOf);
+	const means = [0, 1, 2, 3].map((i) => Math.exp(all.reduce((sum, ratios) => sum + Math.log(ratios[i]!), 0) / all.length));
+	console.log("geometric mean".padEnd(75), showRatios(means));
 }
 
 if (positionals[0] === "prepare") await prepare();
 else if (positionals[0] === "run") await run();
 else {
-	console.log(`${"".padEnd(36)}         here     1 thread      default   wall   wall   busy`);
-	const times = readTimes();
-	show(Object.fromEntries(Object.keys(queries).flatMap((name) => (times[name] ? [[name, times[name]]] : []))));
+	console.log(`${"".padEnd(36)}         here     1 thread      default   wall   wall   busy   busy`);
+	const read = readTimes();
+	const times = Object.fromEntries(Object.keys(queries).flatMap((name) => (read[name] ? [[name, read[name]]] : [])));
+	show(times);
+	showMeans(times);
 }

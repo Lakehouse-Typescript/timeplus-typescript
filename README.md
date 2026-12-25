@@ -144,6 +144,8 @@ the [server guide](docs/server.md).
 - [Server and command line](docs/server.md): ports, clients, configuration
 - [Compatibility](docs/compatibility.md): what is compared with Proton, and the
   results
+- [Performance](docs/performance.md): times of usual queries next to those of
+  Proton
 - [How the code is laid out](docs/architecture.md)
 
 ## License
