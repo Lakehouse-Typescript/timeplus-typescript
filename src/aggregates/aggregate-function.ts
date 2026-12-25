@@ -97,8 +97,11 @@ export class ObjectStates<S> implements GroupedStates<S> {
 	}
 }
 
+/** The states always have a first group, because a query without any rows needs a result as well. */
 export function createGroups<S>(aggregate: AggregateFunction<S>): GroupedStates<S> {
-	return aggregate.createGroups?.() ?? new ObjectStates(aggregate);
+	const states = aggregate.createGroups?.() ?? new ObjectStates(aggregate);
+	states.ensure(1);
+	return states;
 }
 
 /** The type of states, as made by `sum_state(x)`. */

@@ -215,7 +215,7 @@ export class DigestFunction extends QuantileFunction<Digest> {
 		const singles = singlesOf(args[0]!);
 		return (state, row) => {
 			const value = singles[row]!;
-			if (value === value) state.add(value, 1);
+			if (!Number.isNaN(value)) state.add(value, 1);
 		};
 	}
 
@@ -284,7 +284,7 @@ export class WeightedDigestFunction extends DigestFunction {
 		} as unknown as Column);
 		return (state, row) => {
 			const value = singles[row]!;
-			if (value === value && weights[row]! !== 0) state.add(value, weights[row]!);
+			if (!Number.isNaN(value) && weights[row]! !== 0) state.add(value, weights[row]!);
 		};
 	}
 }

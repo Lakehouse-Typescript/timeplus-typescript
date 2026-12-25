@@ -404,6 +404,37 @@ function* quantiles(): Generator<Case> {
 	}
 }
 
+function* moments(): Generator<Case> {
+	const ones = ["var_pop", "var_samp", "stddev_pop", "stddev_samp", "skew_pop", "skew_samp", "kurt_pop", "kurt_samp"];
+	const values = [...numbers, "real32", "real64", "small", ...decimals, "bool", "enum8", "enum16", "date", "string", "array"];
+	const stable = ["var_pop_stable", "var_samp_stable", "stddev_pop_stable", "stddev_samp_stable"];
+	for (const name of [...ones, ...stable]) {
+		yield* unary(name, values);
+		for (const type of ["real32", "real64", "decimal32", "decimal128"]) {
+			for (const rows of [0, 1, 2, 3, 1000, 60000]) yield { name, args: [v(type)], rows };
+			yield { name: `${name}_if`, args: [v(type), condition] };
+		}
+		yield { name, args: [] };
+		yield { name, args: [v("int8"), v("int8")] };
+		yield { name, parameters: "1", args: [v("int8")] };
+	}
+	const pairs = ["covar_pop", "covar_samp", "corr"];
+	for (const name of [...pairs, ...pairs.map((pair) => `${pair}_stable`)]) {
+		for (const [i, type] of values.entries()) {
+			yield { name, args: [v(type), v("real64", 2)] };
+			yield { name, args: [v("int16"), v(type, 2)] };
+			yield { name, args: [v(type), v(values[(i * 7) % 14]!, 2)] };
+			yield { name, args: [v(type), v(type, 2)] };
+		}
+		for (const type of ["real32", "real64", "small"]) {
+			for (const rows of [0, 1, 2, 3, 1000, 60000]) yield { name, args: [v(type), v(type, 2)], rows };
+			yield { name, args: [nullable(v(type)), nullable(v(type, 2), 8)] };
+			yield { name: `${name}_if`, args: [v(type), v(type, 2), condition] };
+		}
+		yield { name, args: [v("int8")] };
+	}
+}
+
 /** The order of values in tables of uuids shows whether their two halves are hashed in the order of Proton. */
 function* uuids(): Generator<Case> {
 	const key = "reinterpret_as_uuid(sip_hash128(number % 300, 9))";
@@ -457,6 +488,7 @@ function* unique(): Generator<Case> {
 }
 
 export function* cases(): Generator<Case> {
+	yield* moments();
 	yield* quantiles();
 	yield* uuids();
 	yield* unique();
