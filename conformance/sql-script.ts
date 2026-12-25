@@ -131,7 +131,7 @@ export async function runScript(text: string, session: Session, { write, onStart
 			if (newline < 0) newline = text.length;
 			// The parser stops somewhere in a statement of many lines; the hint is at the end of it.
 			const semicolon = text.indexOf(";", failedAt);
-			if (semicolon > newline) {
+			if (semicolon > newline && !readHints(text.slice(begin, newline)).clientError) {
 				const lineEnd = text.indexOf("\n", semicolon);
 				if (readHints(text.slice(begin, lineEnd < 0 ? text.length : lineEnd)).clientError) newline = lineEnd < 0 ? text.length : lineEnd;
 			}

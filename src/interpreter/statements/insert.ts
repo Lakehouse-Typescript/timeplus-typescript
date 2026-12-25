@@ -3,8 +3,8 @@ import { stringToBytes } from "../../common/bstr.ts";
 import { DbError } from "../../common/errors.ts";
 import { readBlocks } from "../../formats/read-blocks.ts";
 import { whenReady } from "../../functions/not-ready.ts";
-import type { Expression, InsertQuery, SelectUnion } from "../../parser/ast.ts";
-import { formatNode } from "../../parser/index.ts";
+import type { Expression, FunctionCall, InsertQuery, SelectUnion } from "../../parser/ast.ts";
+import { formatNode, walk } from "../../parser/index.ts";
 import { Chunk } from "../../processors/chunk.ts";
 import { PipelineGraph } from "../../processors/pipeline-graph.ts";
 import type { PlanStep } from "../../processors/plan.ts";
@@ -12,6 +12,7 @@ import { formatSettingsFrom } from "../../serialization/index.ts";
 import { ColumnsDescription } from "../../storage/columns.ts";
 import { CellDefaults } from "../../storage/defaults.ts";
 import type { Table } from "../../storage/table.ts";
+import { ChunkQueue, type InputTable } from "../../storage/table-functions/input.ts";
 import { withNull } from "../../types/subcolumns.ts";
 import { castColumn } from "../cast.ts";
 import type { QueryContext } from "../context.ts";
@@ -35,16 +36,37 @@ async function findTarget(query: InsertQuery, context: QueryContext): Promise<Ta
 }
 
 /** An `INSERT` that waits for its rows. */
-export class RunningInsert {
+export interface RunningInsert {
 	/** Columns that blocks must have. */
 	readonly header: Header;
+	/** What the rows are for: the table, or what stands for `input(…)`. */
 	readonly table: Table;
 	/** `FORMAT` of the statement. */
+	readonly format: string;
+	/** Called when all rows are written, or with the error that ends it. */
+	onEnd: ((error?: unknown) => void) | undefined;
+	/** Adds rows with the columns of {@link header}. */
+	write(block: Block): Promise<void>;
+	/** Adds the rows that are written in a format. Pieces may end anywhere. */
+	read(format: string, input: Iterable<Uint8Array> | AsyncIterable<Uint8Array>): Promise<void>;
+	finish(): Promise<void>;
+	abort(error: unknown): void;
+}
+
+const chunkOf = ({ columns, rows }: Block): Chunk =>
+	new Chunk(
+		columns.map(({ column }) => column),
+		rows,
+	);
+
+/** Writes the rows as they are. */
+class TableInsert implements RunningInsert {
+	readonly header: Header;
+	readonly table: Table;
 	readonly format: string;
 	readonly #writer: TableWriter;
 	readonly #cells: CellDefaults;
 	readonly #context: QueryContext;
-	/** Called when all rows are written, or with the error that ends it. */
 	onEnd: ((error?: unknown) => void) | undefined;
 
 	constructor(table: Table, writer: TableWriter, format: string, context: QueryContext) {
@@ -56,17 +78,10 @@ export class RunningInsert {
 		this.#cells = new CellDefaults(writer.header, table.metadata.columns, context);
 	}
 
-	/** Adds rows with the columns of {@link header}. */
 	async write(block: Block): Promise<void> {
-		await this.#writer.write(
-			new Chunk(
-				block.columns.map(({ column }) => column),
-				block.rows,
-			),
-		);
+		await this.#writer.write(chunkOf(block));
 	}
 
-	/** Adds the rows that are written in a format. Pieces may end anywhere. */
 	async read(format: string, input: Iterable<Uint8Array> | AsyncIterable<Uint8Array>): Promise<void> {
 		const settings = formatSettingsFrom(this.#context.settings);
 		const fillsCells = this.#context.settings.bool("input_format_defaults_for_omitted_fields");
@@ -84,6 +99,73 @@ export class RunningInsert {
 		this.onEnd?.(error);
 		this.#writer.abort(error);
 	}
+}
+
+/** Gives the rows to the query of `INSERT … SELECT … FROM input(…)`, which runs meanwhile. */
+class InputInsert implements RunningInsert {
+	readonly header: Header;
+	readonly table: InputTable;
+	readonly format: string;
+	readonly #rows: ChunkQueue;
+	readonly #context: QueryContext;
+	readonly #running: Promise<void>;
+	#failure: { readonly error: unknown } | undefined;
+	onEnd: ((error?: unknown) => void) | undefined;
+
+	constructor(table: InputTable, rows: ChunkQueue, running: Promise<void>, format: string, context: QueryContext) {
+		this.table = table;
+		this.format = format;
+		this.header = table.metadata.columns.physical.map(({ name, type }) => ({ name, type }));
+		this.#rows = rows;
+		this.#context = context;
+		this.#running = running.then(
+			() => rows.close(),
+			(error) => {
+				this.#failure = { error };
+				rows.close();
+			},
+		);
+	}
+
+	#check(): void {
+		if (this.#failure) throw this.#failure.error;
+	}
+
+	async write(block: Block): Promise<void> {
+		this.#check();
+		if (block.rows > 0) await this.#rows.put(chunkOf(block));
+		this.#check();
+	}
+
+	async read(format: string, input: Iterable<Uint8Array> | AsyncIterable<Uint8Array>): Promise<void> {
+		const settings = formatSettingsFrom(this.#context.settings);
+		for await (const { block } of readBlocks(format, this.header, input, settings, inputParams(this.#context))) await this.write(block);
+	}
+
+	async finish(): Promise<void> {
+		await this.#rows.put(undefined);
+		await this.#running;
+		this.#check();
+		this.onEnd?.();
+	}
+
+	abort(error: unknown): void {
+		this.onEnd?.(error);
+		this.#context.abort.abort(error);
+		this.#rows.close();
+	}
+}
+
+/** The call of `input(…)` in a query. */
+function findInput(select: SelectUnion): FunctionCall | undefined {
+	let found: FunctionCall | undefined;
+	walk(select, (node) => {
+		if (node.kind !== "function" || (node as FunctionCall).name !== "input") return undefined;
+		if (found) throw new DbError("INVALID_USAGE_OF_INPUT", "You can use 'input()' function only once per request.");
+		found = node as FunctionCall;
+		return undefined;
+	});
+	return found;
 }
 
 const isTrivial = ({ queries, modes }: SelectUnion): boolean =>
@@ -213,21 +295,28 @@ export async function explainInsert(query: InsertQuery, context: QueryContext): 
 }
 
 registerStatement("insert", async (query, context) => {
-	const { table, given } = await openTarget(query, context);
-	if (query.select) {
-		await insertFrom(await openSelect(query.select, table, given, context, query.partitionBy));
-		return nothing;
+	const { dataStart, format = "", select, partitionBy } = query;
+	const hasRows = dataStart !== undefined || context.input !== undefined;
+	const call = select && findInput(select);
+	const input = call && ((await runTableFunction(call, context)) as InputTable);
+	if (input && !format && (hasRows || context.session.client.interface === "http")) {
+		throw new DbError("INVALID_USAGE_OF_INPUT", "FORMAT must be specified for function input()");
 	}
-	const { dataStart, format = "" } = query;
-	const insert = new RunningInsert(
-		table,
-		await TableWriter.open(table, given, context, { partitionBy: query.partitionBy }),
-		format,
-		context,
-	);
-	if (dataStart === undefined && !context.input) return { ...nothing, insert };
-	if (!format) throw new DbError("LOGICAL_ERROR", "INSERT query requires format to be set");
+	const { table, given } = await openTarget(query, context);
+	let insert: RunningInsert;
+	if (!select) insert = new TableInsert(table, await TableWriter.open(table, given, context, { partitionBy }), format, context);
+	else {
+		if (input) input.rows = new ChunkQueue();
+		const running = insertFrom(await openSelect(select, table, given, context, partitionBy));
+		if (!input) {
+			await running;
+			return nothing;
+		}
+		insert = new InputInsert(input, input.rows!, running, format, context);
+	}
+	if (!hasRows) return { ...nothing, insert };
 	try {
+		if (!format) throw new DbError("LOGICAL_ERROR", "INSERT query requires format to be set");
 		await insert.read(format, withTail(dataStart === undefined ? "" : context.text.slice(dataStart), context.input));
 	} catch (error) {
 		insert.abort(error);
