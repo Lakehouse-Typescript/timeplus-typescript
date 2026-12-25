@@ -81,6 +81,13 @@ export abstract class BoundAggregate<S> implements AggregateFunction<S> {
 	/** The same function with states in another version. */
 	withVersion?(version: number): AggregateFunction;
 
+	/** Takes the version of the function that this one is made around. `make` makes this one again around the other one. */
+	adoptVersion(nested: AggregateFunction, make: (nested: AggregateFunction) => AggregateFunction): void {
+		if (!(nested instanceof BoundAggregate) || nested.version === undefined || this.version !== undefined) return;
+		(this as { version?: number }).version = nested.version;
+		this.withVersion = (version) => make(nested.withVersion!(version));
+	}
+
 	/** Makes the function that takes nullable arguments in place of the usual one. */
 	withNulls?(options: NullOptions): AggregateFunction | undefined;
 

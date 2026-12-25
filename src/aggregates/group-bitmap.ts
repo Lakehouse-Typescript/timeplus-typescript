@@ -2,8 +2,9 @@
 import type { Column, ColumnAggregateState, ColumnBuilder, ColumnVector } from "../columns/index.ts";
 import type { ByteReader, ByteWriter } from "../common/bytes.ts";
 import { type DataType, isInteger, types } from "../types/index.ts";
-import { AggregateFunctionType } from "./aggregate-function.ts";
+import { type AggregateFunction, AggregateFunctionType } from "./aggregate-function.ts";
 import { BitmapSet, type SetNumbers } from "./bitmap-set.ts";
+import { numericWidth } from "./numbers.ts";
 import { BoundAggregate, type Call, defineAggregate, illegalType, noParameters, oneArgument, type RowStep } from "./support.ts";
 
 /** How numbers of a type are kept in sets; nothing for other types. */
@@ -68,15 +69,36 @@ class GroupBitmap extends SetFunction {
 
 type Combine = (state: BitmapSet, other: BitmapSet) => void;
 
-/** Takes sets in place of numbers. Its states are sets of the same type. */
+const YES = "1".charCodeAt(0);
+const NO = "0".charCodeAt(0);
+
+/** Takes sets in place of numbers. Its states are sets of the same type, except where it stands inside of another function. */
 class CombinedBitmaps extends SetFunction {
-	override readonly stateType: DataType;
+	override readonly stateType: AggregateFunctionType;
+	override readonly version: number;
 	readonly #combine: Combine;
 
-	constructor(name: string, type: AggregateFunctionType, combine: Combine) {
+	constructor(name: string, type: AggregateFunctionType, combine: Combine, version = 1) {
 		super(name, type, type.function.argumentTypes[0]!);
 		this.stateType = type;
+		this.version = version;
 		this.#combine = combine;
+	}
+
+	override withVersion(version: number): AggregateFunction {
+		return new CombinedBitmaps(this.name, this.stateType, this.#combine, version) as AggregateFunction;
+	}
+
+	override serialize(state: BitmapSet, output: ByteWriter): void {
+		if (this.version > 0) output.u8(state.isStarted ? YES : NO);
+		super.serialize(state, output);
+	}
+
+	override deserialize(input: ByteReader): BitmapSet {
+		const isStarted = this.version > 0 && input.u8() === YES;
+		const state = super.deserialize(input);
+		state.isStarted = isStarted;
+		return state;
 	}
 
 	#take(state: BitmapSet, other: BitmapSet): void {
@@ -98,6 +120,12 @@ class CombinedBitmaps extends SetFunction {
 function makeGroupBitmap(call: Call): GroupBitmap {
 	noParameters(call);
 	const type = oneArgument(call);
+	// as Proton asks for types that bit operations take
+	if ((numericWidth(type) === 0 || type.id.startsWith("enum")) && !/^(uuid|ipv4|ipv6)$/.test(type.id)) {
+		illegalType(
+			`The type ${type.name} of argument for aggregate function ${call.name} is illegal, because it cannot be used in Bitmap operations`,
+		);
+	}
 	if (!setNumbersOf(type)) illegalType(`Illegal type ${type.name} of argument for aggregate function ${call.name}`);
 	return new GroupBitmap(type);
 }

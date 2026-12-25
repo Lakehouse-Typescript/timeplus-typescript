@@ -1141,7 +1141,8 @@ function* bitmaps(): Generator<Case> {
 				`bitmaps of ${size}`,
 			);
 			for (const rows of [0, 1, 3, 40, 200]) {
-				yield { name, args: [bitmap], rows };
+				// a state looks like one of `group_bitmap`, so `_merge` does not find the function again
+				yield { name, args: [bitmap], rows, noMerge: true };
 				yield { name: `${name}_if`, args: [bitmap, condition], rows };
 			}
 		}

@@ -283,13 +283,14 @@ function withNulls(nested: AggregateFunction | undefined, options: NullOptions, 
 	if (!nested || argumentTypes.some((type) => type instanceof NullableType && type.nested.id === "nothing")) {
 		return new NothingFunction([defaultWhenEmpty ? types.uint64 : new NullableType(types.nothing)], parameters) as AggregateFunction;
 	}
-	const own = nested instanceof BoundAggregate ? nested.withNulls?.(options) : undefined;
-	if (own) return own;
 	if (nested instanceof StateFunction) {
 		const inner = withNulls(nested.nested as AggregateFunction, options, forChangelog);
 		return new StateFunction(inner, inner.argumentTypes, inner.parameters) as AggregateFunction;
 	}
-	return skipNulls(nested, options, forChangelog);
+	return around(
+		nested,
+		(inner) => (inner instanceof BoundAggregate ? inner.withNulls?.(options) : undefined) ?? skipNulls(inner, options, forChangelog),
+	);
 }
 
 function findPlain(
@@ -321,7 +322,14 @@ function findPlain(
 	const nestedTypes = combinator.argumentTypes?.(argumentTypes).slice() ?? argumentTypes;
 	if (nestedName === "avg_weighted" && suffix === "_time_weighted") (nestedTypes as DataType[])[1] = types.float64;
 	const nested = find(nestedName, nestedTypes, combinator.parameters?.(parameters) ?? parameters, context);
-	return combinator.make(nested, argumentTypes, parameters, context);
+	return around(nested, (inner) => combinator.make(inner, argumentTypes, parameters, context));
+}
+
+/** Makes a function around another one, whose version it takes if that has one. */
+function around(nested: AggregateFunction, make: (nested: AggregateFunction) => AggregateFunction): AggregateFunction {
+	const made = make(nested);
+	if (made !== nested && made instanceof BoundAggregate) made.adoptVersion(nested, (inner) => around(inner, make));
+	return made;
 }
 
 let isOrdinaryFunction: (name: string) => boolean = () => false;

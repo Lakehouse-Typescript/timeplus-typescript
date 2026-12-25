@@ -4,7 +4,13 @@
  *
  *     node --experimental-strip-types conformance/aggregates.ts [part of a name …]
  */
-import { type AggregateFunction, type AggregateFunctionType, createGroups, getAggregateFunction } from "../src/aggregates/index.ts";
+import {
+	type AggregateFunction,
+	type AggregateFunctionType,
+	createGroups,
+	getAggregateFunction,
+	stateTypeOf,
+} from "../src/aggregates/index.ts";
 import { type Column, type Value, VariantValue } from "../src/columns/index.ts";
 import { ByteReader, ByteWriter } from "../src/common/bytes.ts";
 import { DbError } from "../src/common/errors.ts";
@@ -78,9 +84,12 @@ function valueBytes(type: DataType, column: Column, row: number): Uint8Array {
 	return output.copy();
 }
 
+/** The function whose bytes the states of a function have; that can be another one. */
+const stateFunction = (aggregate: AggregateFunction): AggregateFunction => (stateTypeOf(aggregate) as AggregateFunctionType).function;
+
 function bytesOfState(aggregate: AggregateFunction, state: unknown): Uint8Array {
 	const output = new ByteWriter();
-	aggregate.serialize(state, output);
+	stateFunction(aggregate).serialize(state, output);
 	return output.copy();
 }
 
@@ -229,7 +238,7 @@ async function run(one: Case): Promise<void> {
 	let read: unknown;
 	let refusal = "";
 	try {
-		read = aggregate.deserialize(input);
+		read = stateFunction(aggregate).deserialize(input);
 	} catch (error) {
 		if (!(error instanceof DbError)) throw error;
 		refusal = `${error.code} ${error.message}`;
