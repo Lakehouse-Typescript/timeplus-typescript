@@ -112,7 +112,9 @@ function define({ name, typeArgument, type, insert }: Extraction): FunctionDefin
 		ownLowCardinality: true,
 		category: "JSON",
 		returnType(args) {
-			const result = typeWithNulls(args, type(name, args));
+			// Nulls inside of low_cardinality are refused by the check.
+			const direct = args.filter((arg) => arg.type.id !== "low_cardinality");
+			const result = typeWithNulls(direct, type(name, args));
 			if (!hasNoValue(result)) checkArguments(name, args, stepsOf(args));
 			return result;
 		},

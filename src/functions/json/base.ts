@@ -40,11 +40,8 @@ export function typeWithNulls(args: readonly ArgumentInfo[], type: DataType): Da
 
 export const hasNoValue = (type: DataType): boolean => type.id === "nothing" || isNullOnly(type);
 
-/** The type that remains without `low_cardinality` and `nullable`. */
-export function valueType(type: DataType): DataType {
-	const plain = plainType(type);
-	return isNullable(plain) ? plain.nested : plain;
-}
+/** The type that remains without `nullable` or, if it has none, without `low_cardinality`. */
+export const valueType = (type: DataType): DataType => (isNullable(type) ? type.nested : plainType(type));
 
 /** The arguments without `low_cardinality` and `nullable`, and the places of the nulls if there may be any. */
 export function valuesOf(args: readonly Argument[], rows: number): { values: Argument[]; nulls: Uint8Array | undefined } {
