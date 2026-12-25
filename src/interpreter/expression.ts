@@ -1,11 +1,11 @@
-import { isAggregateFunctionName } from "../aggregates/index.ts";
 import { aggregateFunctionNames } from "../aggregates/aggregate-function.ts";
+import { isAggregateFunctionName } from "../aggregates/index.ts";
 import { type Column, ColumnConst, type Value } from "../columns/index.ts";
 import type { Header, NameAndType } from "../common/block.ts";
+import { stringToBytes } from "../common/bstr.ts";
 import { DbError } from "../common/errors.ts";
 import { sipHash128 } from "../common/hash/index.ts";
 import { findHints, formatNames, hintsSuffix } from "../common/hints.ts";
-import { stringToBytes } from "../common/bstr.ts";
 import { type FunctionContext, type FunctionDefinition, findFunction, functionNames } from "../functions/function.ts";
 import type { Expression, FunctionCall, Identifier, Literal, LiteralValue, SelectQuery, SelectUnion } from "../parser/ast.ts";
 import { backQuote, columnName, formatNode } from "../parser/index.ts";
@@ -668,9 +668,14 @@ export class ExpressionBuilder {
 					throw new DbError("INCORRECT_ELEMENT_OF_SET", `Incorrect size of tuple in set: ${parts.length} instead of ${targets.length}`);
 				}
 			}
-			const values = parts.map((part, i) => part.convert(targets[i]!));
-			// A value that the type cannot hold is not equal to anything.
-			if (values.some((value, i) => value === null && !nullable[i])) continue;
+			const values: Value[] = [];
+			for (const [i, part] of parts.entries()) {
+				const value = part.convert(targets[i]!);
+				// A value that the type cannot hold is not equal to anything, and the ones after it do not matter.
+				if (value === null && !nullable[i]) break;
+				values.push(value);
+			}
+			if (values.length < parts.length) continue;
 			values.forEach((value, i) => {
 				builders[i]!.append(value);
 			});
