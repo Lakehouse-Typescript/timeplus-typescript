@@ -126,7 +126,8 @@ const templates: readonly string[] = [
 	],
 	...["tuple_hamming_distance((a[1], b[1]), (b[1], e))", "tuple_to_name_value_pairs((a, b))", "l2_normalize((c[1], 3))"],
 	...[
-		"array_auc(array_filter(x -> x > -inf, c), array_map(x -> x > 0, array_filter(x -> x > -inf, c)))",
+		"array_auc(c, array_map(x -> x > 0, c))",
+		"array_auc(array_map(x -> x % 5, range(m * 20)), array_map(x -> x % 3, range(m * 20)))",
 		"range(n, m)",
 		"range(m, n, 2)",
 		"range(n)",

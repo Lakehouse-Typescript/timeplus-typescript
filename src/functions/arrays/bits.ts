@@ -1,6 +1,6 @@
 import { allocateVector, ColumnArray, ColumnString, ColumnVector } from "../../columns/index.ts";
-import { DbError } from "../../common/errors.ts";
 import { countBits } from "../../common/bits.ts";
+import { DbError } from "../../common/errors.ts";
 import { ArrayType, type DataType, types } from "../../types/index.ts";
 import { register } from "../core/define.ts";
 import { type NumberShape, numberShape } from "../core/numbers.ts";

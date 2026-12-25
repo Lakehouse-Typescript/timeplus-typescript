@@ -1,6 +1,6 @@
-import { AggregateFunctionType, getAggregateFunction, makeStateType, wrapState } from "../../aggregates/index.ts";
 import type { BitmapSet, Halves } from "../../aggregates/bitmap-set.ts";
 import { setNumbersOf } from "../../aggregates/group-bitmap.ts";
+import { AggregateFunctionType, getAggregateFunction, makeStateType, wrapState } from "../../aggregates/index.ts";
 import { type Column, ColumnAggregateState, ColumnArray, type ColumnVector } from "../../columns/index.ts";
 import { DbError } from "../../common/errors.ts";
 import { ArrayType, type DataType, isArray, isInteger, types } from "../../types/index.ts";

@@ -11,13 +11,13 @@ import { DbError } from "../../common/errors.ts";
 import { castColumn } from "../../interpreter/cast.ts";
 import {
 	ArrayType,
-	DateTimeType,
 	type DataType,
+	DateTimeType,
 	isArray,
+	isFloat,
 	isInteger,
 	isLowCardinality,
 	isMap,
-	isFloat,
 	LowCardinalityType,
 	MapType,
 	removeNullable,

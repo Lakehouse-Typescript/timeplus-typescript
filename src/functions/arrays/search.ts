@@ -30,7 +30,7 @@ import {
 	sameText,
 	sameValues,
 } from "./equality.ts";
-import { type ArraySource, arraySource, u64Column, u8Column } from "./support.ts";
+import { type ArraySource, arraySource, u8Column, u64Column } from "./support.ts";
 
 /** `has`, `index_of` and `count_equal`: all look for a value in an array. */
 

@@ -2,8 +2,8 @@ import { type Column, type ColumnArray, ColumnVector } from "../../columns/index
 import { DbError } from "../../common/errors.ts";
 import { pow } from "../../common/pow.ts";
 import { type ArrayType, type DataType, getLeastSupertype, isArray, isFloat, isInteger, types } from "../../types/index.ts";
-import { dataOf } from "../core/define.ts";
 import { convertNumbers } from "../core/convert-numbers.ts";
+import { dataOf } from "../core/define.ts";
 import type { Argument, ArgumentInfo, FunctionDefinition } from "../function.ts";
 import { arraysOf, numberReader } from "./support.ts";
 

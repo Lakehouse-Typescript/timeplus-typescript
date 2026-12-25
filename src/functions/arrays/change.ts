@@ -13,8 +13,8 @@ import {
 } from "../../types/index.ts";
 import { register } from "../core/define.ts";
 import type { Argument, FunctionDefinition } from "../function.ts";
-import { arraySource, arraysOf, fixedRows, integerReader, needArray, sameOffsets, takeRanges } from "./support.ts";
 import { type MappedFunction, mappedFunction } from "./mapped.ts";
+import { arraySource, arraysOf, fixedRows, integerReader, needArray, sameOffsets, takeRanges } from "./support.ts";
 
 /** Functions that put arrays together, cut them, or change the order of elements. */
 

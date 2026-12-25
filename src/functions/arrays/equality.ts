@@ -13,8 +13,8 @@ import {
 	type NullableType,
 	type TupleType,
 } from "../../types/index.ts";
-import { columnTypeName } from "../core/structure.ts";
 import { convertNumbers } from "../core/convert-numbers.ts";
+import { columnTypeName } from "../core/structure.ts";
 import { fixedRows, textsOf } from "./support.ts";
 
 /** The different ideas of equality that searches in arrays have. */

@@ -2,8 +2,8 @@ import {
 	type AggregateFunction,
 	type AggregateFunctionType,
 	createGroups,
-	getAggregateFunction,
 	type GroupedStates,
+	getAggregateFunction,
 } from "../../aggregates/index.ts";
 import { type AggregateStateValue, type Column, ColumnArray, type ColumnTuple } from "../../columns/index.ts";
 import { DbError } from "../../common/errors.ts";

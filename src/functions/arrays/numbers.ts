@@ -150,17 +150,30 @@ const arrayDifference: MappedFunction = {
 	},
 };
 
-/** The area under the ROC curve of scores and labels. */
-function areaUnderCurve(scores: ArrayLike<number>, labels: ArrayLike<number>, start: number, end: number): number {
-	const size = end - start;
-	const order = Array.from({ length: size }, (_, i) => start + i).sort((a, b) => scores[b]! - scores[a]!);
+/** Puts the rows of a part of `order` in the order of falling scores. Equal ones stay as they are. */
+function sortByScore(order: Uint32Array, scores: Float64Array, start: number, end: number): void {
+	if (end - start > 32) {
+		order.subarray(start, end).sort((a, b) => scores[b]! - scores[a]!);
+		return;
+	}
+	for (let i = start + 1; i < end; i++) {
+		const row = order[i]!;
+		const score = scores[row]!;
+		let place = i;
+		for (; place > start && score > scores[order[place - 1]!]!; place--) order[place] = order[place - 1]!;
+		order[place] = row;
+	}
+}
+
+/** The area under the ROC curve of the labels, given in the order of falling scores. */
+function areaUnderCurve(labels: Float64Array, order: Uint32Array, start: number, end: number): number {
 	let area = 0;
 	let positive = 0;
-	for (const i of order) {
-		if (labels[i]! > 0) positive++;
+	for (let i = start; i < end; i++) {
+		if (labels[order[i]!]! > 0) positive++;
 		else area += positive;
 	}
-	return positive === 0 || positive === size ? Number.NaN : area / positive / (size - positive);
+	return positive === 0 || positive === end - start ? Number.NaN : area / positive / (end - start - positive);
 }
 
 const isNumeric = (type: DataType): boolean => isSmallInteger(type) || isFloat(type) || type.id === "enum8" || type.id === "enum16";
@@ -183,16 +196,24 @@ const arrayAuc: FunctionDefinition = {
 		if (!sameOffsets(offsets, labels!.offsets)) {
 			throw new DbError("BAD_ARGUMENTS", "the array arguments for function array_auc must have equal sizes");
 		}
-		const [scoreValues, labelValues] = [scores!, labels!].map(({ data }) => doublesOf(data));
+		const [score, label] = [scores!, labels!].map(({ data }) => doublesOf(data)) as [Float64Array, Float64Array];
+		const order = new Uint32Array(score.length);
+		for (let i = 0; i < order.length; i++) order[i] = i;
 		const result = new Float64Array(rows);
-		for (let row = 0; row < rows; row++) result[row] = areaUnderCurve(scoreValues!, labelValues!, offsets[row]!, offsets[row + 1]!);
+		for (let row = 0; row < rows; row++) {
+			sortByScore(order, score, offsets[row]!, offsets[row + 1]!);
+			result[row] = areaUnderCurve(label, order, offsets[row]!, offsets[row + 1]!);
+		}
 		return new ColumnVector("f64", result);
 	},
 };
 
 function doublesOf(column: Column): Float64Array {
+	if (column instanceof ColumnVector && column.kind === "f64") return column.data as Float64Array;
 	const read = numberReader(column);
-	return Float64Array.from({ length: column.size }, (_, i) => read(i));
+	const result = new Float64Array(column.size);
+	for (let i = 0; i < result.length; i++) result[i] = read(i);
+	return result;
 }
 
 register(

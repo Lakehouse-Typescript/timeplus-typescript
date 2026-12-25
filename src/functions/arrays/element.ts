@@ -4,7 +4,7 @@ import { ArrayType, type DataType, isInteger, type MapType, types } from "../../
 import { callFunction, dataOf, register } from "../core/define.ts";
 import { convertIntegers } from "../core/numbers.ts";
 import type { Argument, FunctionContext } from "../function.ts";
-import { arraySource, type ArraySource, fixedRows, integerReader, textsOf } from "./support.ts";
+import { type ArraySource, arraySource, fixedRows, integerReader, textsOf } from "./support.ts";
 
 /** `list[2]`, `map['key']` and `text[1]` for JSON arrays. */
 
