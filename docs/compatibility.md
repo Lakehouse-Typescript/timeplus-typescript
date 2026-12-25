@@ -9,7 +9,7 @@ types, the same column names and the same errors.
 | | |
 |---|---|
 | Proton's SQL tests | 1,749 of 1,755 give the same output |
-| Proton's tests with shell scripts | 250 of 257, run with the real `proton client` |
+| Proton's tests with shell scripts | 254 of 257, run with the real `proton client` |
 | Proton's streaming tests | 820 of 828: the same rows, rows in another order where the order is free, or the rows that the test expects |
 | Files | 40 streams, tables and logs, written by one and read by the other, in both directions |
 | Drivers | Python, Go, Java over TCP and HTTP, JavaScript: the same programs give the same output |
