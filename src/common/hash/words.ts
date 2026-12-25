@@ -70,6 +70,25 @@ export function mulHigh(a: number, b: number): number {
 	return (Math.imul(a1, b1) + (middle >>> 16) + (rest >>> 16)) | 0;
 }
 
+/** The four words of the last {@link mulWide}. */
+export const product = new Int32Array(4);
+
+/** All 128 bits of the product of two 64-bit numbers, to {@link product}. */
+export function mulWide(al: number, ah: number, bl: number, bh: number): void {
+	const second = (mulHigh(al, bl) >>> 0) + (Math.imul(al, bh) >>> 0) + (Math.imul(ah, bl) >>> 0);
+	const third = (mulHigh(al, bh) >>> 0) + (mulHigh(ah, bl) >>> 0) + (Math.imul(ah, bh) >>> 0) + ((second / 0x1_0000_0000) | 0);
+	product[0] = Math.imul(al, bl);
+	product[1] = second;
+	product[2] = third;
+	product[3] = mulHigh(ah, bh) + ((third / 0x1_0000_0000) | 0);
+}
+
+/** The halves of the 128-bit product, mixed with xor. */
+export function mulFold(al: number, ah: number, bl: number, bh: number): number {
+	mulWide(al, ah, bl, bh);
+	return give(product[0]! ^ product[2]!, product[1]! ^ product[3]!);
+}
+
 let lastBytes: Uint8Array | undefined;
 let lastView: DataView = new DataView(new ArrayBuffer(0));
 

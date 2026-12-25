@@ -1,6 +1,11 @@
 export * from "./city.ts";
 export * from "./columns.ts";
 export * from "./crc.ts";
+export * from "./farm.ts";
 export * from "./int.ts";
+export * from "./metro.ts";
+export * from "./murmur.ts";
 export * from "./sip.ts";
-export { type HashInto, high, joinWords } from "./words.ts";
+export { type HashInto, high, joinWords, toBigInt64, toBigInt128, viewOf } from "./words.ts";
+export * from "./wy.ts";
+export * from "./xx.ts";

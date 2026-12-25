@@ -526,6 +526,12 @@ export const cityHash128Into: HashInto = (bytes, start, end, out, at) => {
 	} else cityMurmur(view, start, length, K0L, K0H, K1L, K1H, out, at);
 };
 
+/** `CityHash128WithSeed`. The seed is four words, lowest first, and may be the place where the result goes. */
+export function cityHash128SeededInto(bytes: Uint8Array, start: number, end: number, seed: Int32Array, out: Int32Array, at = 0): void {
+	const hash = end - start >= 128 ? hash128Long : cityMurmur;
+	hash(viewOf(bytes), start, end - start, seed[0]!, seed[1]!, seed[2]!, seed[3]!, out, at);
+}
+
 export const cityHash64 = toBigInt64(cityHash64Into);
 /** The first 8 bytes of the hash are the low half. */
 export const cityHash128 = toBigInt128(cityHash128Into);
