@@ -102,6 +102,15 @@ export class QueryFolder {
 		if (this.query !== query) this.#files.write(`${this.#path}/query.ckpt`, stringToBytes(query), { sync: true });
 	}
 
+	/** Whether a run of the query has given all its rows. */
+	get isComplete(): boolean {
+		return this.#text("complete") !== undefined;
+	}
+
+	markComplete(): void {
+		this.#files.write(`${this.#path}/complete.ckpt`, nothing, { sync: true });
+	}
+
 	#rounds(): { round: Round; isCommitted: boolean }[] {
 		return this.#files.list(this.#path).flatMap((name) => {
 			if (!/^\d+$/.test(name)) return [];

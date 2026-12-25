@@ -178,7 +178,7 @@ export class ViewPipeline {
 			}
 			// A query that has worked for a while has got over the errors before.
 			if (attempt.startTime !== undefined && Date.now() - attempt.startTime > LONGEST_WAIT) this.#retries = 0;
-			if (this.#isActive && failure) await this.#recover(failure, attempt.isConsistentWithoutCheckpoint ?? false);
+			if (this.#isActive && failure) await this.#recover(failure, attempt);
 		}
 	}
 
@@ -258,6 +258,8 @@ export class ViewPipeline {
 			await writer.write(chunk.with(columns));
 		}
 		context.checkCancelled();
+		if (run.isComplete)
+			throw new DbError("PIPELINE_FINISHED_EARLY", "The LIMIT of the query is reached, so there are no more rows to come");
 		throw new DbError(
 			"PIPELINE_FINISHED_EARLY",
 			"Streaming Pipeline finished early. This usually happens when joined tables are empty and the streaming pipeline exists",
@@ -377,7 +379,7 @@ export class ViewPipeline {
 		}
 	}
 
-	async #recover(error: DbError, isConsistentWithoutCheckpoint: boolean): Promise<void> {
+	async #recover(error: DbError, { run, isConsistentWithoutCheckpoint }: Attempt): Promise<void> {
 		const { codeName } = error;
 		const retries = this.#retries++;
 		if (codeName === "QUERY_WAS_CANCELLED") {
@@ -396,6 +398,10 @@ export class ViewPipeline {
 			return;
 		}
 		this.#log("error", `Background runtime error: ${error.display()}`);
+		if (run?.isComplete) {
+			this.#status = "Error";
+			return;
+		}
 		const { checkpoints } = this.#engine;
 		if (codeName === "CHECKPOINT_DOESNT_EXIST") {
 			this.#log("warning", "Re-subscribe pipeline since the checkpoint doesn't exist");

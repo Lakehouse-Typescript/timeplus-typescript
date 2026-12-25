@@ -39,6 +39,11 @@ export class LimitTransform extends StatefulTransform {
 		return this.#rows;
 	}
 
+	/** Whether there is nothing more to come. */
+	get isFull(): boolean {
+		return this.#rows >= this.#offset + this.#limit && !this.#last;
+	}
+
 	#equalToLast(chunk: Chunk, row: number): boolean {
 		return this.#ties!.every((position, i) => chunk.columns[position]!.compare(row, this.#last![i]!, 0, 1) === 0);
 	}
@@ -67,7 +72,7 @@ export class LimitTransform extends StatefulTransform {
 				end = this.#withTies(chunk, end);
 			}
 		}
-		if (this.#rows >= last && !this.#last && !this.#readAll) this.stop();
+		if (this.isFull && !this.#readAll) this.stop();
 		return end > start || chunk.context ? chunk.slice(start, end) : undefined;
 	}
 

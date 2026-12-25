@@ -83,6 +83,11 @@ export class QueryCheckpoints {
 		const { run, mode, settings, settingsText, text } = query;
 		const names = run.statefulNames;
 		this.#isLight = settings.offsetsOnly || names.length === run.sources.length;
+		if (mode === "recover" && folder.isComplete && folder.query === text) {
+			run.leaveOutAll();
+			run.follow({ end: () => this.#end() });
+			return;
+		}
 		const last = mode === "recover" ? folder.last : undefined;
 		if (last) {
 			this.#checkOperators(names);
@@ -92,7 +97,7 @@ export class QueryCheckpoints {
 			this.#epoch = last.epoch;
 			this.#facts = { ...this.#facts, epoch: last.epoch, time: folder.used };
 		} else folder.create({ query: text, settings: settingsText, operators: names });
-		run.follow({ checkpoint: (request) => this.#finish(request), end: () => this.#end() });
+		run.follow({ checkpoint: (request) => this.#finish(request), complete: () => this.#complete(), end: () => this.#end() });
 		this.#schedule(last ? undefined : 0);
 	}
 
@@ -226,6 +231,12 @@ export class QueryCheckpoints {
 		}
 	}
 
+	/** The query has given all its rows. Another run must not give them again. */
+	async #complete(): Promise<void> {
+		await this.#query.flush?.();
+		this.#folder.markComplete();
+	}
+
 	/** The same because the engine stops. Without a last checkpoint the query goes on from the one before. */
 	async stop(error: DbError): Promise<void> {
 		try {
@@ -301,7 +312,8 @@ export class CheckpointCoordinator {
 	}
 
 	hasStates(id: string): boolean {
-		return this.#store.folder(id).last !== undefined;
+		const folder = this.#store.folder(id);
+		return folder.isComplete || folder.last !== undefined;
 	}
 
 	/** The text of a query that can go on. */

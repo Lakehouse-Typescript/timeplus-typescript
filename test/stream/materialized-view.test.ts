@@ -108,3 +108,19 @@ test("dropping a view leaves nothing behind", async () => {
 	assert.deepEqual(client.files.list("checkpoint"), []);
 	await client.engine.stop();
 });
+
+test("a view with a LIMIT keeps that many rows", async () => {
+	const client = await StreamClient.start();
+	await client.run("CREATE STREAM s (id int32, value int32)");
+	const query = "SELECT id, sum(value) AS total FROM s GROUP BY id LIMIT 2 EMIT PERIODIC 100ms";
+	assert.equal(await client.run(`CREATE MATERIALIZED VIEW v AS ${query}`), "");
+	await client.run("INSERT INTO s (id, value) VALUES (1, 1), (2, 2), (3, 3)");
+	await until(client, "SELECT count() FROM table(v)", "2");
+	const { pipeline } = viewOf(client, "v");
+	while (pipeline.status !== "Error") await new Promise((resolve) => setTimeout(resolve, 10));
+	await client.run("SYSTEM RECOVER MATERIALIZED VIEW v", "INSERT INTO s (id, value) VALUES (4, 4), (5, 5), (6, 6)");
+	await client.restart();
+	while (viewOf(client, "v").pipeline.status !== "Error") await new Promise((resolve) => setTimeout(resolve, 10));
+	assert.equal(await client.run("SELECT count() FROM table(v)"), "2");
+	await client.engine.stop();
+});

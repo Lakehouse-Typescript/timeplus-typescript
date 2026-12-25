@@ -171,6 +171,8 @@ export interface RunFollower {
 	checkpoint?(request: CheckpointRequest): void | Promise<void>;
 	/** There was nothing new for a moment. */
 	idle?(): void | Promise<void>;
+	/** The query has reached its LIMIT, and all rows have been taken from it. */
+	complete?(): void | Promise<void>;
 	/** The query has ended. */
 	end?(): void;
 }
@@ -189,6 +191,7 @@ export class PlanRun implements AsyncIterable<Chunk> {
 	#rows = 0;
 	#bytes = 0;
 	#isFull = false;
+	#isComplete = false;
 	#open = true;
 	readonly #followers: RunFollower[] = [];
 	/** The operator that the error came from. */
@@ -264,6 +267,22 @@ export class PlanRun implements AsyncIterable<Chunk> {
 		for (const [i, source] of this.sources.entries()) source.restartAt(points[i]!);
 	}
 
+	/** Gives no rows at all, since an earlier run has given all of them. */
+	leaveOutAll(): void {
+		this.#isFull = true;
+		this.#isComplete = true;
+	}
+
+	/** Whether the query has ended because a LIMIT is reached, so that it would give nothing more in another run. */
+	get isComplete(): boolean {
+		return this.#isComplete;
+	}
+
+	async #complete(): Promise<void> {
+		this.#isComplete = this.#operators.some((one) => one instanceof LimitTransform && one.isFull && streamingSourcesOf(one).length > 0);
+		if (this.#isComplete) for (const follower of this.#followers) await follower.complete?.();
+	}
+
 	follow(follower: RunFollower): void {
 		this.#followers.push(follower);
 	}
@@ -293,6 +312,7 @@ export class PlanRun implements AsyncIterable<Chunk> {
 				if (chunk && this.#limits) this.#count(chunk, this.#limits);
 				if (!chunk) {
 					this.#last = await whenReady(() => this.#finish());
+					if (this.#followers.length > 0) await this.#complete();
 					this.#end();
 				}
 				if (chunk?.rows === 0 && this.#followers.length > 0) await this.#tell(chunk);
