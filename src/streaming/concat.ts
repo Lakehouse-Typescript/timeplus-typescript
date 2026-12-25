@@ -14,9 +14,34 @@ import { streamingSourcesOf } from "../processors/streaming-source.ts";
 export const markStep = (header: Header, context: ChunkContext, description: string): PlanStep =>
 	new ReadFromPreparedSourceStep(header, [emptyChunk(header, context)], { processor: "MarkSource", description });
 
+class DelayOperator extends Operator {
+	readonly name = "Delayed";
+	#current = 0;
+
+	next(): Next {
+		for (let input = this.inputs[this.#current]; input; input = this.inputs[++this.#current]) {
+			const chunk = input.next();
+			if (chunk instanceof Promise) return this.#later(chunk);
+			if (chunk) return withoutConstants(chunk, this.header);
+		}
+		return undefined;
+	}
+
+	async #later(pending: Promise<Chunk | undefined>): Promise<Chunk | undefined> {
+		const chunk = await pending;
+		if (chunk) return withoutConstants(chunk, this.header);
+		this.#current++;
+		return this.next();
+	}
+}
+
 /** Reads its inputs one after the other. */
 export class DelayStep extends UnionStep {
 	override readonly name: string = "Delay";
+
+	override build(inputs: readonly Operator[]): Operator {
+		return new DelayOperator(this.header, inputs);
+	}
 
 	override modelPipeline([first, ...others]: readonly PipelineModel[]): PipelineModel {
 		let model = first!;
