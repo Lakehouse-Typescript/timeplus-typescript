@@ -15,8 +15,8 @@ abstract class Slicer {
 	abstract count(chars: Uint8Array, start: number, end: number): number;
 	/** The part that begins `offset` characters after the start. */
 	abstract fromLeft(chars: Uint8Array, start: number, end: number, offset: number, length: number): void;
-	/** The part that begins `offset` characters before the end. */
-	abstract fromRight(chars: Uint8Array, start: number, end: number, offset: number, length: number): void;
+	/** The part that begins `offset` characters before the end; `rest` characters come after it. */
+	abstract fromRight(chars: Uint8Array, start: number, end: number, offset: number, length: number, rest: number): void;
 }
 
 class ByteSlicer extends Slicer {
@@ -29,10 +29,10 @@ class ByteSlicer extends Slicer {
 		this.to = Math.min(this.from + length, end);
 	}
 
-	fromRight(_chars: Uint8Array, start: number, end: number, offset: number, length: number): void {
-		// What lies before the start counts for the length. The difference comes first, because the numbers can be very large.
+	fromRight(_chars: Uint8Array, start: number, end: number, offset: number, _length: number, rest: number): void {
+		// What lies before the start counts for the length.
 		this.from = Math.max(end - offset, start);
-		this.to = Math.max(Math.min(end - (offset - length), end), this.from);
+		this.to = Math.max(Math.min(end - rest, end), this.from);
 	}
 }
 
@@ -94,11 +94,13 @@ function executeSubstring(slicer: Slicer, args: readonly Argument[], rows: numbe
 	}
 	return slice(texts, rows, slicer, (start, end, row) => {
 		const offset = starts.data[row * starts.step]!;
-		let length = lengths ? lengths.data[row * lengths.step]! : Infinity;
+		const given = lengths ? lengths.data[row * lengths.step]! : Infinity;
+		let length = given;
 		if (length < 0) length += offset > 0 ? slicer.count(chars, start, end) - (offset - 1) : -offset;
 		if (offset === 0 || length <= 0) return;
 		if (offset > 0) slicer.fromLeft(chars, start, end, offset - 1, length);
-		else slicer.fromRight(chars, start, end, -offset, length);
+		// The sum of a very large offset and a small length is not exact, so the length itself says what is left out.
+		else slicer.fromRight(chars, start, end, -offset, length, given < 0 ? -given : -offset - length);
 	});
 }
 
@@ -140,7 +142,7 @@ function endFunction(name: string, slicer: Slicer, isLeft: boolean): FunctionDef
 				if (length < 0) length = keepsAll ? end - start : length + slicer.count(chars, start, end);
 				if (length <= 0) return;
 				if (isLeft) slicer.fromLeft(chars, start, end, 0, length);
-				else slicer.fromRight(chars, start, end, length, length);
+				else slicer.fromRight(chars, start, end, length, length, 0);
 			});
 		},
 	};
