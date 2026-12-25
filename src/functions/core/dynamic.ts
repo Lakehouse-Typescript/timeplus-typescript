@@ -11,7 +11,7 @@ import {
 import { castColumn } from "./cast.ts";
 import { selectRows } from "./select.ts";
 
-/** Functions of dynamic arguments: they run once for each type that is in the column. */
+/** Functions of dynamic arguments: they run once for each type that is in the column. The result is never a constant. */
 
 function runOnce(definition: FunctionDefinition, args: readonly Argument[], to: DataType, rows: number, context: FunctionContext): Column {
 	const infos = args.map(({ name, type, column }) => ({ name, type, constant: column.isConst ? column.slice(0, 1) : undefined }));
@@ -41,9 +41,9 @@ setDynamicRunner((definition, args, position, resultType, rows, context) => {
 		const values = variants[place]!.gather(Int32Array.from(wanted, (row) => offsets[row]!));
 		const others = isAll ? args : args.map((arg) => ({ ...arg, column: arg.column.gather(Int32Array.from(wanted)) }));
 		const result = runOnType(type, values, others, wanted.length);
-		if (isAll) return result;
+		if (isAll) return result.full();
 		for (const row of wanted) choice[row] = sources.length;
 		sources.push(result.full().gather(own));
 	}
-	return selectRows(choice, sources, rows);
+	return selectRows(choice, sources, rows).full();
 });
