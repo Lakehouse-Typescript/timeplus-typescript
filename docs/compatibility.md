@@ -54,7 +54,7 @@ depends on when parts are merged, as it does in Proton.
 Live queries, materialized views, `AbortSignal`, functions in JavaScript and all
 file formats are tried in a page, in a worker, and in a page whose policy
 forbids `eval`. Functions in JavaScript need `eval`; all else works without it.
-A page has 40 to 50 MiB in use after a hundred of these tests, and stays there.
+The memory of a page stays level: 38 MiB after 120 tests, 41 MiB after 1,440.
 
 ## Numbers
 
