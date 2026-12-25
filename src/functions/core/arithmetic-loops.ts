@@ -86,21 +86,42 @@ export function remainderBigs(a: BigInt64Array, b: BigInt64Array, out: BigInt64A
 	for (let i = 0; i < count; i++) out[i] = BigInt.asIntN(64, a[i]! % b[i]!);
 }
 
+/** Bits of numbers that are too large for {@link unsignedDivision}. */
+const TOO_LARGE = 0xc0000000 | 0;
+
+/**
+ * Division of unsigned numbers of 64 bits by means of the one for signed numbers, as there is no quick way for the others: half of the number is
+ * divided, and twice the result is right or too small by one.
+ */
+function unsignedDivision(a: BigInt64Array, b: BigInt64Array, out: BigInt64Array, count: number, wantsRest: boolean): void {
+	for (let i = 0; i < count; i++) {
+		const divisor = b[i]!;
+		const half = BigInt.asIntN(64, BigInt.asUintN(64, a[i]!) >> 1n);
+		const quotient = BigInt.asIntN(64, BigInt.asIntN(64, half / divisor) << 1n);
+		const rest = BigInt.asIntN(64, a[i]! - BigInt.asIntN(64, quotient * divisor));
+		if (wantsRest) out[i] = rest >= divisor ? BigInt.asIntN(64, rest - divisor) : rest;
+		else out[i] = rest >= divisor ? BigInt.asIntN(64, quotient + 1n) : quotient;
+	}
+}
+
 export function quotientUnsigned(a: BigInt64Array, b: BigInt64Array, out: BigInt64Array, count: number): void {
-	if (!hasNegative(a, count) && !hasNegative(b, count)) quotientBigs(a, b, out, count);
+	if ((topBits(a, count) | topBits(b, count)) >= 0) quotientBigs(a, b, out, count);
+	else if ((topBits(b, count) & TOO_LARGE) === 0) unsignedDivision(a, b, out, count, false);
 	else for (let i = 0; i < count; i++) out[i] = BigInt.asUintN(64, a[i]!) / BigInt.asUintN(64, b[i]!);
 }
 
 export function remainderUnsigned(a: BigInt64Array, b: BigInt64Array, out: BigInt64Array, count: number): void {
-	if (!hasNegative(a, count) && !hasNegative(b, count)) remainderBigs(a, b, out, count);
+	if ((topBits(a, count) | topBits(b, count)) >= 0) remainderBigs(a, b, out, count);
+	else if ((topBits(b, count) & TOO_LARGE) === 0) unsignedDivision(a, b, out, count, true);
 	else for (let i = 0; i < count; i++) out[i] = BigInt.asUintN(64, a[i]!) % BigInt.asUintN(64, b[i]!);
 }
 
-function hasNegative(values: BigInt64Array, count: number): boolean {
+/** The upper halves of all numbers, joined by "or". */
+function topBits(values: BigInt64Array, count: number): number {
 	const words = new Int32Array(values.buffer, values.byteOffset, count * 2);
-	let signs = 0;
-	for (let i = 1; i < words.length; i += 2) signs |= words[i]!;
-	return signs < 0;
+	let bits = 0;
+	for (let i = 1; i < words.length; i += 2) bits |= words[i]!;
+	return bits;
 }
 
 export function leastBigs(a: BigInt64Array, b: BigInt64Array, out: BigInt64Array, count: number): void {
