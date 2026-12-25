@@ -1,0 +1,27 @@
+to_json_string([number, null])	string	[0,null]	[1,null]	[2,null]	[3,null]
+to_json_string(tuple_cast(1 as x, 'a/b' as y))	string	[1,"a\\/b"]
+to_json_string(18446744073709551615)	string	18446744073709551615
+to_json_string(map_cast('a', to_date(number)))	string	{"a":"1970-01-01"}	{"a":"1970-01-02"}	{"a":"1970-01-03"}	{"a":"1970-01-04"}
+json_cast(number as a, [1.5, null] as b)	json(`[1.5, NULL]` array(nullable(float64)), number uint64)	{"[1":{"5, NULL]":[1.5,null]},"number":0}	{"[1":{"5, NULL]":[1.5,null]},"number":1}	{"[1":{"5, NULL]":[1.5,null]},"number":2}	{"[1":{"5, NULL]":[1.5,null]},"number":3}
+json_cast(1, 1)	117	Cannot construct json type: Duplicate path found: 1
+json_merge_patch(concat('{"a":', to_string(number), ',"b":[1,"x",null,2.5],"c":{"d":"y/z","e":true}}'), '{"b":{"x":1},"c":{"d":null,"f":[1.0,1e30,1e-7,-0.0]}}')	string	{"a":0,"b":{"x":1},"c":{"d":null,"e":true,"f":[1.0,1e30,1e-7,-0.0]}}	{"a":1,"b":{"x":1},"c":{"d":null,"e":true,"f":[1.0,1e30,1e-7,-0.0]}}	{"a":2,"b":{"x":1},"c":{"d":null,"e":true,"f":[1.0,1e30,1e-7,-0.0]}}	{"a":3,"b":{"x":1},"c":{"d":null,"e":true,"f":[1.0,1e30,1e-7,-0.0]}}
+json_merge_patch('{"a":1}', '[1]')	36	Wrong JSON string to merge. Expected JSON object
+json_merge_patch('{"a":1}', '{"a"')	36	Wrong JSON string to merge: Missing a colon after a name of object member
+json_merge_patch(1)	43	Function json_merge_patch requires string arguments
+json_merge_patch()	42	Function json_merge_patch requires at least one argument
+format_row('CSV', number, 'a"b', null)	string	0,"a""b",\\N\n	1,"a""b",\\N\n	2,"a""b",\\N\n	3,"a""b",\\N\n
+format_row_no_newline('JSONEachRow', number, [1.5] as x)	string	{"number":0,"[1.5]":[1.5]}	{"number":1,"[1.5]":[1.5]}	{"number":2,"[1.5]":[1.5]}	{"number":3,"[1.5]":[1.5]}
+format_row('Vertical', number)	string	Row 1:\n──────\nnumber: 0\n	Row 1:\n──────\nnumber: 1\n	Row 1:\n──────\nnumber: 2\n	Row 1:\n──────\nnumber: 3\n
+format_row('JSONObjectEachRow', number)	string	{\n\t"row_1": {"number":0}\n}\n	{\n\t"row_2": {"number":1}\n}\n	{\n\t"row_3": {"number":2}\n}\n	{\n\t"row_4": {"number":3}\n}\n
+format_row('TSVWithNamesAndTypes', number)	string	number\nuint64\n0\n	number\nuint64\n1\n	number\nuint64\n2\n	number\nuint64\n3\n
+format_row('Native', number)	36	Cannot turn rows into a Native format strings. format_row function supports only row output formats
+format_row('Nonsense', number)	73	Unknown format Nonsense
+format_row('CSV')	42	Function format_row requires at least two arguments: the format name and its output expression(s)
+get_type_serialization_streams('array(tuple(a nullable(int8), b map(string, low_cardinality(string))))')	array(string)	['{ArraySizes}','{ArrayElements, TupleElement(a), NullMap}','{ArrayElements, TupleElement(a), NullableElements, Regular}','{ArrayElements, TupleElement(b), ArraySizes}','{ArrayElements, TupleElement(b), ArrayElements, TupleElement(keys), Regular}','{ArrayElements, TupleElement(b), ArrayElements, TupleElement(values), DictionaryKeys}','{ArrayElements, TupleElement(b), ArrayElements, TupleElement(values), DictionaryIndexes}']
+get_type_serialization_streams('variant(array(string), json(a int8))')	array(string)	['{VariantDiscriminators}','{VariantElements, VariantElement(array(string)), ArraySizes}','{VariantElements, VariantElement(array(string)), ArrayElements, Regular}','{VariantElements, VariantElement(json(a int8)), ObjectStructure}','{VariantElements, VariantElement(json(a int8)), ObjectData, ObjectTypedPath, Regular}','{VariantElements, VariantElement(json(a int8)), ObjectData, ObjectSharedData, ArraySizes}','{VariantElements, VariantElement(json(a int8)), ObjectData, ObjectSharedData, ArrayElements, TupleElement(paths), Regular}','{VariantElements, VariantElement(json(a int8)), ObjectData, ObjectSharedData, ArrayElements, TupleElement(values), Regular}','{VariantElements, VariantElementNullMap(array(string).null)}','{VariantElements, VariantElementNullMap(json(a int8).null)}']
+get_type_serialization_streams(number)	array(string)	['{Regular}']
+structure_to_protobuf_schema('a_b int8, a_c enum8(\'x\' = 1, \'y\' = 2), d array(array(int8)), e map(string, array(string))', 'text')	string	syntax = "proto3";\n\nmessage Text\n{\n    message D\n    {\n        repeated int32 d = 1;\n    }\n    repeated D d = 1;\n    message EValue\n    {\n        repeated bytes eValue = 1;\n    }\n    map<string, EValue> e = 2;\n    message A\n    {\n        int32 b = 1;\n        enum C\n        {\n            x = 0;\n            y = 1;\n        }\n        C c = 2;\n    }\n    A a = 3;\n}
+structure_to_protobuf_schema('a int8, a string')	44	Cannot add column a: column with this name already exists
+structure_to_protobuf_schema('a dynamic')	36	Type dynamic is not supported for conversion into Protobuf schema
+substring(structure_to_capn_proto_schema('a_b int8, a_c nullable(date), d array(array(int8)), e map(string, uuid)'), 21)	string	\n\nstruct Message\n{\n    d @0 : List(List(Int8));\n    struct E\n    {\n        struct Entry\n        {\n            key @0 : Data;\n            value @1 : Data;\n        }\n        entries @0 : List(Entry);\n    }\n    e @1 : E;\n    struct A\n    {\n        b @0 : Int8;\n        struct C\n        {\n            union\n            {\n                value @0 : UInt16;\n                null @1 : Void;\n            }\n        }\n        c @1 : C;\n    }\n    a @2 : A;\n}
+structure_to_capn_proto_schema(1)	43	Illegal type uint8 of the first argument of function structure_to_capn_proto_schema, expected constant string

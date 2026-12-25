@@ -1,0 +1,13 @@
+simple_json_has(concat('{"a":', to_string(number), ',"b":[1,"x",null,2.5],"c":{"d":"y/z","e":true}}'), 'a')	bool	true
+simple_json_extract_int('{"a":-12,"b":"13","c":99999999999999999999,"d":1.5}', 'a')	int64	-12
+simple_json_extract_uint('{"b":"13"}', 'b')	uint64	13
+simple_json_extract_uint('{"c":99999999999999999999}', 'c')	uint64	0
+simple_json_extract_float('{"d":1.5e3}', 'd')	float64	1500
+simple_json_extract_bool(concat('{"a":', to_string(number), ',"b":[1,"x",null,2.5],"c":{"d":"y/z","e":true}}'), 'e')	bool	true
+simple_json_extract_raw(concat('{"a":', to_string(number), ',"b":[1,"x",null,2.5],"c":{"d":"y/z","e":true}}'), 'c')	string	{"d":"y/z","e":true}
+simple_json_extract_raw(concat('{"a":', to_string(number), ',"b":[1,"x",null,2.5],"c":{"d":"y/z","e":true}}'), 'b')	string	[1,"x",null,2.5]
+visit_param_extract_string('{"a":"x\\ny\\u00e9"}', 'a')	string	x\nyé
+visit_param_extract_int(to_nullable('{"a":5}'), 'a')	nullable(int64)	5
+simple_json_has(1, 'a')	43	Illegal type uint8 of argument of function simple_json_has
+simple_json_extract_raw(1, 'a')	43	Illegal type uint8 of argument of function simple_json_extract_raw
+simple_json_extract_raw('a', to_string(number))	44	Argument at index 1 for function simple_json_extract_raw must be constant

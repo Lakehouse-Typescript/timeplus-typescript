@@ -1,0 +1,14 @@
+json_exists(concat('{"a":', to_string(number), ',"b":[1,"x",null,2.5],"c":{"d":"y/z","e":true}}'), '$.b[1 to 3]')	bool	true
+json_value(concat('{"a":', to_string(number), ',"b":[1,"x",null,2.5],"c":{"d":"y/z","e":true}}'), '$.c.d')	string	y/z
+json_value(concat('{"a":', to_string(number), ',"b":[1,"x",null,2.5],"c":{"d":"y/z","e":true}}'), '$.b[last]')	36	Unable to parse JSONPath
+json_query(concat('{"a":', to_string(number), ',"b":[1,"x",null,2.5],"c":{"d":"y/z","e":true}}'), '$.b[*]')	string	[1, "x", null, 2.5]
+json_query('{"a":[1.0,1e100,1e15,"\\u001f/"]}', '$.a')	string	[[1.0,1e+100,1e+15,"\\u001f/"]]
+json_values(concat('{"a":', to_string(number), ',"b":[1,"x",null,2.5],"c":{"d":"y/z","e":true}}'), '$.a', '$.c.e', '$.x')	array(string)	['0','true','']	['1','true','']	['2','true','']	['3','true','']
+json_value('{}', 'a')	36	Unable to parse JSONPath
+json_value('{}', '$.a[')	36	Unable to parse JSONPath
+json_value('{}', to_string(number))	44	Argument at index 1 for function json_value must be constant
+json_value('{}', 1)	43	Function json_value require argument 1 to be JSONPath of type string, illegal type: uint8
+json_value(1, '$')	43	JSONPath functions require first argument to be JSON of string, illegal type: uint8
+json_value('{}')	42	'The json_value' function require 2 arguments: (json_str, elem_path)
+json_array_length(['[1,[2,3]]', '[]', '{}', ''][number + 1])	nullable(uint64)	2	0	\N	\N
+json_array_length(1)	43	Illegal type of argument #1 'json' of function json_array_length, expected String, got uint8
