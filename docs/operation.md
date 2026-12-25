@@ -250,6 +250,13 @@ This counts what queries hold, not the whole process as Proton does. The process
 took up to twice as much in our tests, so half of what the server may take is a
 good value.
 
+A `GROUP BY` over 500,000 rows or more gets help from the threads that merge
+parts, from as many as `node.query_threads` in the configuration allows (all that
+are free if it is left out, none with 0; not for queries with `max_memory_usage`
+or another limit for memory). Each such thread takes about 55 MB until it has had
+nothing to do for a minute, and merges and new rows that come while it works for
+a long query wait a little: a merge of 0.6 seconds took 0.8 in our tests.
+
 Node.js itself has a limit for its objects, which large states of views can
 reach. Shortly before, the server ends the query that takes most. This gives it
 8 GB:

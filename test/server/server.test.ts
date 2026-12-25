@@ -12,6 +12,7 @@ import { QueryContext, Session } from "../../src/interpreter/context.ts";
 import { executeQuery } from "../../src/interpreter/execute.ts";
 import { Server } from "../../src/server/server.ts";
 import { MemoryFiles } from "../../src/storage/files.ts";
+import type { MergeThreads } from "../../src/storage/threads/merge-threads.ts";
 import { startServer, talk } from "./support.ts";
 
 it("gives Prometheus all numbers with their kinds and descriptions", async () => {
@@ -166,4 +167,13 @@ it("keeps the states of queries and the schemas of formats where the configurati
 	assert.equal(rounds().length, 1);
 	await server.stop();
 	rmSync(folder, { recursive: true, force: true });
+});
+
+it("lets as many threads help with a query as the configuration says", async () => {
+	for (const most of [0, 3]) {
+		const { server, stop } = await startServer({ "node.query_threads": String(most) });
+		const { queries } = server.engine.merges as MergeThreads;
+		await stop();
+		assert.equal(queries.most, most);
+	}
 });

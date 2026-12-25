@@ -11,8 +11,10 @@ numbers of a quiet machine.
 | most | 5.4 | 14.2 | 5.8 | 5.8 |
 
 Proton uses as many threads as the machine has processors (4) for one query.
-Here one query runs in one thread. So the clock shows a larger distance to the
-default of Proton than the time of the processor does.
+Here one query ran in one thread when this was measured. So the clock shows a
+larger distance to the default of Proton than the time of the processor does.
+Since then, two threads help with a `GROUP BY` over many rows, which takes about
+half as long with them.
 
 | | Clock: here | 1 thread | default | Processor: here | 1 thread | default |
 |---|---:|---:|---:|---:|---:|---:|

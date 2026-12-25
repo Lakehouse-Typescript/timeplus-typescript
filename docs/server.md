@@ -119,7 +119,8 @@ npx timeplus-ts server -- --path=./data --node.tcp.port=9000 --logger.level=warn
 | `max_server_memory_usage` | Bytes that all queries together may take. |
 | `shutdown_wait_unfinished` | Seconds that running queries have to end when the server stops. It is 5 if you leave it out. |
 | `max_temporary_data_on_disk_size` | The most bytes that all queries together put there. 0 is no limit. |
-| `background_pool_size` | The most threads that merge parts. There are never more than half as many as the machine has cores. |
+| `background_pool_size` | The most threads that merge parts and help with a `GROUP BY` over many rows. There are never more than half as many as the machine has cores. With the setting `max_threads = 1` a query does without them. |
+| `node.query_threads` | The most of these threads that help with one `GROUP BY`. If you leave it out, all may that are free. 0 is none, and so it is on machines with less than three cores. |
 | `python_requirements` | `url` names a `requirements.txt` in S3 whose packages the server installs for functions in Python. It looks every `poll_interval_sec` seconds (300, 0 for only once) whether the file has changed. `index_url` and `extra_index_url` say where `pip` looks. |
 | `logger.level` | How much the server tells: from `trace` to `fatal`. |
 
