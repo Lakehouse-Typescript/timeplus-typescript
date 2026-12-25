@@ -1,5 +1,5 @@
 import { DbError } from "./errors.ts";
-import { settingsList } from "./settings-list.ts";
+import { settingAliases, settingsList } from "./settings-list.ts";
 
 export interface SettingInfo {
 	name: string;
@@ -13,12 +13,14 @@ const known = new Map<string, SettingInfo>(
 	settingsList.map(([name, type, value, description]) => [name, { name, type, value, description }]),
 );
 
+for (const [alias, name] of Object.entries(settingAliases)) known.set(alias, known.get(name)!);
+
 export function settingInfo(name: string): SettingInfo | undefined {
 	return known.get(name);
 }
 
 export function allSettings(): Iterable<SettingInfo> {
-	return known.values();
+	return new Set(known.values());
 }
 
 const unsignedTypes = new Set(["UInt64", "MaxThreads", "Seconds", "Milliseconds"]);
@@ -74,18 +76,22 @@ export class Settings {
 			}
 			throw new DbError("UNKNOWN_SETTING", `Unknown setting ${name}`);
 		}
-		this.#changed.set(name, normalize(info, value));
+		this.#changed.set(info.name, normalize(info, value));
 	}
 
 	/** Goes back to the default. */
 	reset(name: string): void {
 		if (!known.has(name) && !this.#changed.has(name)) throw new DbError("UNKNOWN_SETTING", `Unknown setting ${name}`);
-		this.#changed.delete(name);
+		this.#changed.delete(known.get(name)?.name ?? name);
 	}
 
 	/** The value as text. */
 	string(name: string): string {
-		return this.#changed.get(name) ?? known.get(name)?.value ?? "";
+		const changed = this.#changed.get(name);
+		if (changed !== undefined) return changed;
+		const info = known.get(name);
+		if (!info) return "";
+		return (info.name === name ? undefined : this.#changed.get(info.name)) ?? info.value;
 	}
 
 	number(name: string): number {
@@ -103,7 +109,7 @@ export class Settings {
 	}
 
 	isChanged(name: string): boolean {
-		return this.#changed.has(name);
+		return this.#changed.has(known.get(name)?.name ?? name);
 	}
 
 	/** Names and values that were set. */

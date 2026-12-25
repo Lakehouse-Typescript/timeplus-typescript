@@ -2,8 +2,10 @@ import { Block } from "../../common/block.ts";
 import { types } from "../../types/index.ts";
 import { RowsTable } from "../rows-table.ts";
 import { columnTables } from "./columns.ts";
+import { nameTables } from "./names.ts";
 import { NumbersTable } from "./numbers.ts";
 import { partTables } from "./parts.ts";
+import { settingTables } from "./settings.ts";
 import type { TableMaker } from "./system-table.ts";
 import { tableTables } from "./tables.ts";
 import { ZerosTable } from "./zeros.ts";
@@ -25,4 +27,6 @@ export const systemTables: readonly TableMaker[] = [
 	...tableTables,
 	...columnTables,
 	...partTables,
+	...settingTables,
+	...nameTables,
 ];

@@ -195,5 +195,7 @@ class ReadSystemTableStep<Item> extends FilterableSource {
 export function definitionOfSystemTable({ id, engine, metadata }: Table): CreateQuery {
 	const columns = Array.from(metadata.columns, ({ name, type }) => `${backQuote(name)} ${type.name}`);
 	const text = `CREATE STREAM system.${id.name} (${columns.join(", ")}) ENGINE = ${engine}() COMMENT 'SYSTEM TABLE is built on the fly.'`;
-	return parseStatement(text, { maxDepth: 0, maxSize: 0 }) as CreateQuery;
+	const definition = parseStatement(text, { maxDepth: 0, maxSize: 0 }) as CreateQuery;
+	delete definition.storage!.engine!.noBrackets;
+	return definition;
 }

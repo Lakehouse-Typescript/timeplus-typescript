@@ -3,6 +3,7 @@ import { DbError } from "../../common/errors.ts";
 import type { CreateQuery, ShowCreateQuery, ShowQuery, Statement } from "../../parser/ast.ts";
 import { backQuote, formatNode, parseStatement, quoteString } from "../../parser/index.ts";
 import { definitionText } from "../../storage/definition-text.ts";
+import { definitionOfSystemTable } from "../../storage/system/system-table.ts";
 import { type DataType, types } from "../../types/index.ts";
 import type { QueryContext } from "../context.ts";
 import { executeStatement, type QueryResult, registerStatement } from "../execute.ts";
@@ -28,7 +29,7 @@ function definitionOf({ object, database, table, temporary }: ShowCreateQuery, c
 		if (isTemporary) throw new DbError("UNKNOWN_STREAM", `Temporary stream ${backQuote(table!)} doesn't exist`);
 		throw new DbError("CANNOT_GET_CREATE_STREAM_QUERY", `Stream ${backQuote(table!)} doesn't exist`);
 	}
-	const { definition } = found;
+	const definition = found.definition ?? (found.id.database === "system" ? definitionOfSystemTable(found) : undefined);
 	if (!definition) {
 		throw new DbError("THERE_IS_NO_QUERY", `Unable to show the create query of ${table}. Maybe it was created by the system.`);
 	}
