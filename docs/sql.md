@@ -49,7 +49,7 @@ a time, or at a time from now such as `'-1h'`.
 | `… PRIMARY KEY id SETTINGS mode = 'versioned_kv'` | [The newest row of each key counts](#streams-with-keys). |
 | `… PRIMARY KEY id SETTINGS mode = 'changelog_kv'` | Rows come with `_tp_delta`: 1 adds a row and -1 takes it back. |
 | `CREATE RANDOM STREAM s (…)` | Makes up rows, for trying things out. |
-| `CREATE EXTERNAL STREAM s (…) SETTINGS type = 'kafka', …` | Reads and writes a topic of Kafka. |
+| `CREATE EXTERNAL STREAM s (…) SETTINGS type = 'kafka', …` | Reads and writes a topic of Kafka or [another system](connectors.md). |
 
 `TTL to_datetime(_tp_time) + INTERVAL 7 DAY` in `CREATE STREAM` lets rows go
 after a week.

@@ -155,6 +155,8 @@ program can also open these ports for the database that it uses itself. See the
 - [In the browser](docs/browser.md): a first page, workers, bundlers, policies
 - [Streaming SQL](docs/sql.md): streams, windows, joins, views, changelogs,
   functions of your own
+- [Other systems](docs/connectors.md): Kafka, Pulsar, NATS, databases, S3, Iceberg,
+  services with HTTP
 - [Server and command line](docs/server.md): ports, clients, configuration
 - [Operation](docs/operation.md): backup, full disks, logs, metrics, limits,
   users of a server
