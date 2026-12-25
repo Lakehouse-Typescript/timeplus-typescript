@@ -1,6 +1,6 @@
 import type { Block } from "../common/block.ts";
 import { findFunction } from "../functions/function.ts";
-import { type ActionNode, ActionsDag } from "../interpreter/actions.ts";
+import { type ActionNode, ActionsDag, isLambda } from "../interpreter/actions.ts";
 import type { QueryContext } from "../interpreter/context.ts";
 import { isIndexHint } from "../interpreter/expression.ts";
 import { setOf } from "../interpreter/set.ts";
@@ -13,7 +13,9 @@ import { fillSet } from "./mergetree/filter-tree.ts";
 const callOf = (node: ActionNode): string | undefined => (node.kind === "function" ? node.function!.name : undefined);
 
 /** Calls such as `rand()` give each row its own value, so one for a whole part says nothing about its rows. */
-const isOfRow = ({ function: call }: ActionNode): boolean => call?.deterministicInQuery === false || call?.stateful === true;
+function isOfRow({ function: call }: ActionNode): boolean {
+	return call?.deterministicInQuery === false || call?.stateful === true || (isLambda(call) && call.body.nodes.some(isOfRow));
+}
 
 /** The conditions that all have to be met: those of `and`, and what `index_hint` says. */
 function conjuncts(node: ActionNode): readonly ActionNode[] {

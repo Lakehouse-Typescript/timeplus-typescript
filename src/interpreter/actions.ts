@@ -865,6 +865,15 @@ function isCheap({ function: definition, children }: ActionNode): boolean {
 	return typeof cheap === "boolean" ? cheap : cheap(children.map(({ type, constant }) => ({ type, isConst: constant !== undefined })));
 }
 
+/** A lambda, as {@link lambdaFunction} makes it. */
+export interface LambdaFunction extends FunctionDefinition {
+	readonly body: ActionsDag;
+}
+
+export function isLambda(definition: FunctionDefinition | undefined): definition is LambdaFunction {
+	return definition !== undefined && "body" in definition;
+}
+
 /** A lambda as a function of the columns that it captures. Its value is a {@link ColumnFunction}. */
 export function lambdaFunction(
 	body: ActionsDag,
@@ -872,11 +881,12 @@ export function lambdaFunction(
 	captured: readonly NameAndType[],
 	name: string,
 	type: DataType,
-): FunctionDefinition {
+): LambdaFunction {
 	const result = body.outputs[0]!;
 	let compiled: CompiledActions | undefined;
 	return {
 		name,
+		body,
 		ownNulls: true,
 		ownLowCardinality: true,
 		ownConstants: true,

@@ -10,6 +10,7 @@ const conditions = [
 	"rand64() % 2 = 0 AND _part != ''",
 	"_part != '' OR rand() % 2 = 0",
 	"array_exists(x -> rand() % 2 = x, [0])",
+	"array_exists(x -> rand(x) % 2 = 0, [0])",
 	"not (rand() % 2 = 0)",
 	"running_difference(1) = 0",
 	"row_number_in_block() % 2 = 0",
