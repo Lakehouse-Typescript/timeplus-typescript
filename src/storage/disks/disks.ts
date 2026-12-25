@@ -39,6 +39,8 @@ export interface DisksOptions extends DiskAccess {
 	readonly collections: NamedCollections;
 	readonly web?: WebAccess | undefined;
 	readonly host?: Host | undefined;
+	/** Name of this machine. */
+	readonly hostName: string;
 	readonly macros: ReadonlyMap<string, string>;
 	/** Names of the tables that use a policy. */
 	usersOf(policy: string): readonly string[];
@@ -171,7 +173,7 @@ export class Disks {
 	}
 
 	get #place(): DiskPlace {
-		const { files, web, host, log, macros } = this.#options;
+		const { files, web, host, hostName, log, macros } = this.#options;
 		const openAny = this.#options.open;
 		const open = openAny
 			? (path: string) => openAny(decodeUtf8(path))
@@ -181,7 +183,7 @@ export class Disks {
 			if (path.split("/").includes("..")) throw new DbError("BAD_ARGUMENTS", `The cache path ${path} is outside of the data folder`);
 			return new FolderFiles(files, `caches/${path.replace(/\/$/, "")}`);
 		};
-		return { files, disks: this.#disks, web, host, log, open, openCache, expand: (text) => expandMacros(text, macros) };
+		return { files, disks: this.#disks, web, host, hostName, log, open, openCache, expand: (text) => expandMacros(text, macros) };
 	}
 
 	/** The policy of new streams that name none. */

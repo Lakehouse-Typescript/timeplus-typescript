@@ -19,20 +19,44 @@ export interface ObjectWriter {
 	abort(): void | Promise<void>;
 }
 
+/** Texts that an object has besides its bytes. */
+export type Attributes = Readonly<Record<string, string>>;
+
+export interface ObjectFacts {
+	readonly size: number;
+	/** Absent if the storage keeps none. */
+	readonly attributes?: Attributes | undefined;
+}
+
+export interface CopyOptions {
+	/** What the new object has instead of the attributes of the old one. */
+	readonly attributes?: Attributes | undefined;
+	/** Where the old object is, if not in the same place. It must be of the same kind. */
+	readonly source?: ObjectStorage | undefined;
+}
+
 export interface ObjectStorage {
 	readonly kind: NonNullable<DiskKind["storage"]>;
+	/** Name of the bucket, or nothing if there is no such thing. */
+	readonly bucket: string;
 	/** What all keys of a disk start with; empty or with a slash at the end. */
 	readonly prefix: string;
 	/** Bytes `[start, end)` of an object. */
 	read(object: StoredObject, start: number, end: number): Uint8Array | Promise<Uint8Array>;
 	/** Writes a whole object. The bytes belong to the storage from then on. */
-	write(key: string, bytes: Uint8Array): void | Promise<void>;
-	create(key: string): ObjectWriter;
-	copy(from: string, to: string): void | Promise<void>;
+	write(key: string, bytes: Uint8Array, attributes?: Attributes): void | Promise<void>;
+	create(key: string, attributes?: Attributes): ObjectWriter;
+	copy(from: string, to: string, options?: CopyOptions): void | Promise<void>;
 	/** Nothing happens for keys that are not there. */
 	remove(keys: readonly string[]): void | Promise<void>;
 	/** All objects whose keys start with a prefix. */
 	list(prefix: string): Promise<ListedObject[]>;
+	/** Whether there is an object whose key starts with a prefix. */
+	has(prefix: string): Promise<boolean>;
+	/** Gives nothing if there is no such object. */
+	about(key: string): Promise<ObjectFacts | undefined>;
+	/** The same storage with another bucket. */
+	ofBucket(bucket: string): ObjectStorage;
 	/** A key for a new object, for storages where the name of the file does not matter. */
 	newKey(): string;
 }

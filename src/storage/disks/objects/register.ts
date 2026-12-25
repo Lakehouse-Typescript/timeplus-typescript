@@ -7,9 +7,11 @@ import { checkDisk, readLocalPath } from "../local.ts";
 import { type DiskPlace, registerDiskType } from "../types.ts";
 import { CachedStorage, FileCache, readCacheSettings } from "./cache.ts";
 import { Objects } from "./contents.ts";
+import { Journal } from "./journal.ts";
 import { LocalStorage } from "./local-storage.ts";
 import { NamedFiles } from "./named-files.ts";
 import { PlainFiles } from "./plain-files.ts";
+import { startJournal } from "./restore.ts";
 import { readS3 } from "./s3-config.ts";
 import type { ObjectStorage } from "./storage.ts";
 import { WebStorage } from "./web-storage.ts";
@@ -32,6 +34,10 @@ export class ObjectDisk extends Disk {
 	constructor({ cache, ...options }: ObjectDiskOptions) {
 		super(options);
 		this.fileCache = cache;
+	}
+
+	override onFreeze(backup: string): void {
+		if (this.files instanceof NamedFiles) this.files.onFreeze(backup);
 	}
 
 	/** The same files, read through a cache. */
@@ -111,7 +117,8 @@ async function openFiles(
 		case "local": {
 			const path = config.string("metadata_path");
 			const names = path === "" ? new FolderFiles(place.files, `disks/${name}`) : place.open(path);
-			const files = new NamedFiles(names, objects, config.string("key_compatibility_prefix", storage.prefix));
+			const journal = config.bool("send_metadata") ? new Journal(storage.prefix, place.hostName) : undefined;
+			const files = new NamedFiles(names, objects, config.string("key_compatibility_prefix", storage.prefix), journal);
 			return { name, path: path === "" ? fullPath(files, "") : path, kind: { ...kind, metadata: "Local" }, files };
 		}
 		case "plain": {
@@ -143,6 +150,8 @@ async function makeObjectDisk(name: string, config: PlaceConfig, place: DiskPlac
 	const metadata = config.string("metadata_type", storageType.metadata);
 	const disk = new ObjectDisk(await openFiles(name, metadata, config, objects, place));
 	if (!skipsCheck && !disk.kind.readOnly) await checkDisk(disk);
+	const { files } = disk;
+	if (files instanceof NamedFiles && files.journal) await startJournal({ name, files, journal: files.journal, log: place.log });
 	return disk;
 }
 

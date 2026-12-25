@@ -99,6 +99,9 @@ export class Disk {
 		return this.inner ? this.inner.unreserved : Math.max(0, this.free - this.#reserved);
 	}
 
+	/** Called before parts are linked in the folder of a backup. */
+	onFreeze(_backup: string): void {}
+
 	/** Called when nobody uses the disk any more. */
 	close(): void {
 		this.files.close?.();

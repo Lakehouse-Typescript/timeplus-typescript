@@ -10,6 +10,8 @@ import { MemoryFiles } from "../../src/storage/files.ts";
 /** The bucket `data` of a server of S3, in place of `fetch`. */
 class Bucket {
 	readonly objects = new Map<string, Uint8Array>();
+	/** Headers with attributes of the objects. */
+	readonly attributes = new Map<string, readonly (readonly [string, string])[]>();
 	readonly read: string[] = [];
 	/** The keys that requests came with. */
 	readonly users = new Set<string | undefined>();
@@ -34,6 +36,8 @@ class Bucket {
 			if (this.isFull) return failed(403, "QuotaExceeded");
 			const from = given.get("x-amz-copy-source")?.slice("/data/".length);
 			this.objects.set(key, from ? this.objects.get(from)! : new Uint8Array(body as Uint8Array));
+			const keepsOld = from !== undefined && given.get("x-amz-metadata-directive") !== "REPLACE";
+			this.attributes.set(key, keepsOld ? this.attributes.get(from)! : [...given].filter(([name]) => name.startsWith("x-amz-meta-")));
 			return new Response("<CopyObjectResult/>", { headers: { etag: '"1"' } });
 		}
 		if (query.has("list-type")) {
@@ -46,7 +50,7 @@ class Bucket {
 		const [, start = "0", end = ""] = /bytes=(\d+)-(\d*)/.exec(given.get("range") ?? "") ?? [];
 		const part = new Uint8Array(bytes.subarray(Number(start), end === "" ? undefined : Number(end) + 1));
 		if (method === "GET") this.read.push(key);
-		const length = { "content-length": String(part.length) };
+		const length = { "content-length": String(part.length), ...Object.fromEntries(this.attributes.get(key) ?? []) };
 		return new Response(method === "HEAD" ? null : part, { status: given.has("range") ? 206 : 200, headers: length });
 	};
 }
@@ -98,6 +102,48 @@ describe("disks of objects", () => {
 		await run(engine, "DROP STREAM t SYNC");
 		await engine.stop();
 		assert.equal(bucket.size, 0);
+	});
+
+	test("the names of files are lost and come back from what the objects say", async () => {
+		const [files, bucket] = [new MemoryFiles(), new Bucket()];
+		const [sums, order] = ["SELECT count(), sum(a), max(c) FROM t", "SELECT _part, count() FROM t GROUP BY _part ORDER BY _part"];
+		let engine = await open(files, bucket);
+		await run(engine, s3("far").replace(")", ", send_metadata = 1)"));
+		await run(engine, `CREATE STREAM t ${table("far")}, max_bytes_to_merge_at_max_space_in_pool = 1`);
+		for (const count of [1000, 10, 20]) await run(engine, `INSERT INTO t (a, b, c) ${rows(count)}`);
+		await run(engine, "OPTIMIZE STREAM t FINAL");
+		await run(engine, "ALTER STREAM t UPDATE c = 'x' WHERE a = 7 SETTINGS mutations_sync = 2");
+		await run(engine, `INSERT INTO t (a, b, c) ${rows(5)}`);
+		// Empty files hide the rows of a dropped part.
+		await run(engine, `INSERT INTO t (a, b, c) ${rows(3)}`);
+		await run(engine, "ALTER STREAM t DROP PART 'all_6_6_0'");
+		const before = [await run(engine, sums), await run(engine, order)];
+		assert.deepEqual(before[0], [[1035n, 499745n, "x"]]);
+		await engine.stop();
+		assert.match([...bucket.objects.keys()].join(), /far\/r[01]{64}-file-[a-z]{3}\/[a-z]{29},.*far\/operations\/r[01]{64}-[\w.-]+-rename/);
+
+		files.remove("disks/far");
+		files.write("disks/far/restore", new Uint8Array());
+		engine = await open(files, bucket);
+		assert.deepEqual([await run(engine, sums), await run(engine, order)], before);
+		assert.equal(files.exists("disks/far/restore"), false);
+		await run(engine, `INSERT INTO t (a, b, c) ${rows(5)}`);
+		const active = (await run(engine, "SELECT name FROM system.parts WHERE table = 't' AND active")).flat();
+		await engine.stop();
+
+		// The same in another folder of the bucket, but the parts are not to be used at once.
+		const definition = [...files.list("storage/disks")].map((name) => `storage/disks/${name}`)[0]!;
+		files.write(definition, stringToBytes(bytesToString(files.read(definition)).replace("/data/far/", "/data/near/")));
+		files.remove("disks/far");
+		files.write("disks/far/restore", stringToBytes("source_path=far\ndetached=true\n"));
+		engine = await open(files, bucket);
+		assert.deepEqual(await run(engine, "SELECT count() FROM t"), [[0n]]);
+		// Those that were replaced have not been gone for long enough.
+		const parts = (await run(engine, "SELECT name FROM system.detached_parts WHERE table = 't'")).flat();
+		assert.ok(parts.includes("all_1_1_0"));
+		for (const name of active) await run(engine, `ALTER STREAM t ATTACH PART '${name}'`);
+		assert.deepEqual((await run(engine, sums))[0]!.slice(0, 1), [1040n]);
+		await engine.stop();
 	});
 
 	test("keys that the environment or a file of the user has", async () => {

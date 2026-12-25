@@ -47,6 +47,17 @@ export interface NewObject extends Stoppable {
 	readonly headers?: S3Headers | undefined;
 }
 
+export interface S3CopyOptions extends NewObject {
+	readonly size?: number | undefined;
+	/** The bucket with the old object, if it is another one. */
+	readonly source?: S3Client | undefined;
+}
+
+export interface S3ObjectWithAttributes extends S3Object {
+	/** Texts that whoever wrote the object has given it. */
+	readonly attributes: Readonly<Record<string, string>>;
+}
+
 export interface ListOptions extends Stoppable {
 	/** Names that go on after it are not listed one by one: they give a folder. */
 	readonly delimiter?: string | undefined;
@@ -65,6 +76,9 @@ interface S3Request extends Stoppable {
 
 /** An error that says itself what is wrong. Trying again does not help. */
 const isKnown = (error: unknown): error is S3Error | DbError => error instanceof S3Error || error instanceof DbError;
+
+/** Headers with attributes start like this. */
+const attribute = /^x-(amz|goog)-meta-/;
 
 const passing: ReadonlySet<string> = new Set(["RequestTimeout", "SlowDown", "Throttling", "ThrottlingException", "InternalError"]);
 const mostMoves = 3;
@@ -87,6 +101,11 @@ export class S3Client {
 		return this.#options.location.bucket;
 	}
 
+	/** The same service with another bucket. */
+	ofBucket(bucket: string): S3Client {
+		return new S3Client({ ...this.#options, location: { ...this.#options.location, bucket } });
+	}
+
 	/** The objects whose keys start with `prefix`, in the order of their keys, a page at a time. */
 	async *list(prefix = "", { delimiter, startAfter, most, signal }: ListOptions = {}): AsyncGenerator<S3Page> {
 		const query: [string, string][] = [
@@ -107,7 +126,7 @@ export class S3Client {
 	}
 
 	/** What is known of an object; nothing if it does not exist. */
-	async head(key: string, { signal }: Stoppable = {}): Promise<S3Object | undefined> {
+	async head(key: string, { signal }: Stoppable = {}): Promise<S3ObjectWithAttributes | undefined> {
 		try {
 			const { headers } = await this.#send({ method: "HEAD", key, signal });
 			return {
@@ -115,6 +134,9 @@ export class S3Client {
 				size: Number(headers.get("content-length") ?? 0),
 				modified: Date.parse(headers.get("last-modified") ?? "") || 0,
 				etag: headers.get("etag") ?? "",
+				attributes: Object.fromEntries(
+					[...headers].flatMap(([name, value]) => (attribute.test(name) ? [[name.replace(attribute, ""), value]] : [])),
+				),
 			};
 		} catch (error) {
 			if (error instanceof S3Error && error.status === 404 && error.code !== "NoSuchBucket") return undefined;
@@ -225,12 +247,12 @@ export class S3Client {
 		return new S3Upload(this, key, options);
 	}
 
-	/** Copies an object within the bucket. */
-	async copy(from: string, to: string, options: NewObject & { readonly size?: number } = {}): Promise<void> {
-		const { signal } = options;
-		const size = options.size ?? (await this.head(from, { signal }))?.size;
+	/** Copies an object within the bucket, or from another one of the same service. */
+	async copy(from: string, to: string, options: S3CopyOptions = {}): Promise<void> {
+		const { signal, source: other = this } = options;
+		const size = options.size ?? (await other.head(from, { signal }))?.size;
 		if (size === undefined) throw new S3Error(404, "NoSuchKey", "The specified key does not exist.");
-		const source: S3Headers = [["x-amz-copy-source", encodePath(`/${this.bucket}/${from}`)]];
+		const source: S3Headers = [["x-amz-copy-source", encodePath(`/${other.bucket}/${from}`)]];
 		if (size <= largestCopy) {
 			await this.#body({ method: "PUT", key: to, headers: [...source, ...this.#headersOf(options)], signal });
 			return;

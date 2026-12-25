@@ -3,7 +3,7 @@ import { DbError } from "../../../common/errors.ts";
 import { sipHash128 } from "../../../common/hash/sip.ts";
 import type { Files } from "../../files.ts";
 import type { PlaceConfig } from "../config.ts";
-import type { ListedObject, ObjectStorage, ObjectWriter, StoredObject } from "./storage.ts";
+import type { Attributes, CopyOptions, ListedObject, ObjectFacts, ObjectStorage, ObjectWriter, StoredObject } from "./storage.ts";
 
 /** Keeps copies of what was read from far away on this machine, in the same files as Proton does. */
 
@@ -229,6 +229,10 @@ export class CachedStorage implements ObjectStorage {
 		return this.inner.prefix;
 	}
 
+	get bucket(): string {
+		return this.inner.bucket;
+	}
+
 	/** Gives what is kept, or a promise if some of it has to be fetched. */
 	read(object: StoredObject, start: number, end: number): Uint8Array | Promise<Uint8Array> {
 		const { bypassThreshold } = this.cache.settings;
@@ -282,18 +286,18 @@ export class CachedStorage implements ObjectStorage {
 		return bytes instanceof Promise ? bytes.then(keep) : keep(bytes);
 	}
 
-	write(key: string, bytes: Uint8Array): void | Promise<void> {
+	write(key: string, bytes: Uint8Array, attributes?: Attributes): void | Promise<void> {
 		this.cache.remove(key);
 		const { keepsWritten, maxSegmentSize } = this.cache.settings;
 		if (keepsWritten) {
 			const hash = FileCache.keyOf(key);
 			for (let at = 0; at < bytes.length; at += maxSegmentSize) this.cache.put(hash, at, bytes.subarray(at, at + maxSegmentSize));
 		}
-		return this.inner.write(key, bytes);
+		return this.inner.write(key, bytes, attributes);
 	}
 
-	create(key: string): ObjectWriter {
-		const writer = this.inner.create(key);
+	create(key: string, attributes?: Attributes): ObjectWriter {
+		const writer = this.inner.create(key, attributes);
 		if (!this.cache.settings.keepsWritten) return writer;
 		const hash = FileCache.keyOf(key);
 		let written = 0;
@@ -311,9 +315,9 @@ export class CachedStorage implements ObjectStorage {
 		};
 	}
 
-	copy(from: string, to: string): void | Promise<void> {
+	copy(from: string, to: string, options?: CopyOptions): void | Promise<void> {
 		this.cache.remove(to);
-		return this.inner.copy(from, to);
+		return this.inner.copy(from, to, options);
 	}
 
 	remove(keys: readonly string[]): void | Promise<void> {
@@ -323,6 +327,18 @@ export class CachedStorage implements ObjectStorage {
 
 	list(prefix: string): Promise<ListedObject[]> {
 		return this.inner.list(prefix);
+	}
+
+	has(prefix: string): Promise<boolean> {
+		return this.inner.has(prefix);
+	}
+
+	about(key: string): Promise<ObjectFacts | undefined> {
+		return this.inner.about(key);
+	}
+
+	ofBucket(bucket: string): ObjectStorage {
+		return this.inner.ofBucket(bucket);
 	}
 
 	newKey(): string {

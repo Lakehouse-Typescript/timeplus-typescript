@@ -6,6 +6,7 @@ import { writeEscaped } from "../../../serialization/write-text.ts";
 import type { Files, OpenFile } from "../../files.ts";
 import { fullPath } from "../../full-path.ts";
 import { Objects } from "./contents.ts";
+import type { Journal, JournalObject } from "./journal.ts";
 import type { ObjectStorage, StoredObject } from "./storage.ts";
 
 /** What a small file on this machine says about a file that consists of objects somewhere else. */
@@ -20,6 +21,8 @@ export interface ObjectNames {
 	readonly hasWholeKeys: boolean;
 }
 
+/** Name of the file with the last number of the journal. */
+const REVISION = "revision.txt";
 const usualVersion = 4;
 const wholeKeys = 5;
 
@@ -82,15 +85,17 @@ interface NewObject {
 class ObjectsWriter implements OpenFile {
 	readonly path: string;
 	readonly #start: () => NewObject;
+	readonly #onClose: () => void;
 	readonly #stored: () => number;
 	#object: NewObject | undefined;
 	#size = 0;
 
 	/** `stored` tells how many bytes the file has without those that this one is just writing. */
-	constructor(path: string, stored: () => number, start: () => NewObject) {
+	constructor(path: string, stored: () => number, start: () => NewObject, onClose: () => void) {
 		this.path = path;
 		this.#stored = stored;
 		this.#start = start;
+		this.#onClose = onClose;
 	}
 
 	size(): number {
@@ -125,6 +130,7 @@ class ObjectsWriter implements OpenFile {
 
 	close(): void {
 		this.sync();
+		this.#onClose();
 	}
 }
 
@@ -138,12 +144,14 @@ export class NamedFiles implements Files {
 	readonly #objects: Objects;
 	/** What is left out of keys in the small files. */
 	readonly #prefix: string;
+	readonly journal: Journal | undefined;
 
-	constructor(names: Files, objects: Objects, prefix: string) {
+	constructor(names: Files, objects: Objects, prefix: string, journal?: Journal) {
 		this.root = names.root;
 		this.#names = names;
 		this.#objects = objects;
 		this.#prefix = prefix;
+		this.journal = journal;
 	}
 
 	get storage(): ObjectStorage {
@@ -152,7 +160,17 @@ export class NamedFiles implements Files {
 
 	/** The same files, but read and written with other objects. */
 	with(objects: Objects): NamedFiles {
-		return new NamedFiles(this.#names, objects, this.#prefix);
+		return new NamedFiles(this.#names, objects, this.#prefix, this.journal);
+	}
+
+	#newObject(path: string): Pick<JournalObject, "key"> & Partial<JournalObject> {
+		const key = this.#objects.storage.newKey();
+		return this.journal?.file(path, key) ?? { key };
+	}
+
+	/** Writes down in the storage what became of a file. */
+	#note(path: string, entry: JournalObject | undefined): void {
+		if (entry) this.#objects.note(path, entry.key, entry.attributes);
 	}
 
 	/** What the small file of a path says. */
@@ -201,12 +219,13 @@ export class NamedFiles implements Files {
 
 	write(path: string, bytes: Uint8Array): void {
 		if (this.#names.exists(path)) this.#unlink(path);
-		if (bytes.length === 0) {
+		// Without an object, nobody would know of an empty file when the names are lost.
+		if (bytes.length === 0 && !this.journal) {
 			this.#putNames(path, noObjects);
 			return;
 		}
-		const key = this.#objects.storage.newKey();
-		this.#objects.write(path, key, bytes);
+		const { key, attributes } = this.#newObject(path);
+		this.#objects.write(path, key, bytes, attributes);
 		this.#putNames(path, { ...noObjects, objects: [{ key, size: bytes.length }] });
 	}
 
@@ -217,14 +236,12 @@ export class NamedFiles implements Files {
 			path,
 			() => this.size(path),
 			() => {
-				const key = this.#objects.storage.newKey();
-				const object = this.#objects.create(path, key);
-				const finish = (): void => {
-					const size = object.finish();
-					const names = this.namesOf(path);
-					this.#changeNames(path, { ...names, objects: [...names.objects, { key, size }] });
-				};
-				return { append: object.append, finish };
+				const { key, attributes } = this.#newObject(path);
+				const object = this.#objects.create(path, key, attributes);
+				return { append: object.append, finish: () => this.addObject(path, { key, size: object.finish() }) };
+			},
+			() => {
+				if (this.journal && this.objectsOf(path).length === 0) this.write(path, new Uint8Array());
 			},
 		);
 	}
@@ -237,12 +254,37 @@ export class NamedFiles implements Files {
 		this.#names.makeFolder(path);
 	}
 
-	rename(from: string, to: string): void {
+	/** Puts an object at the end of a file. */
+	addObject(path: string, object: StoredObject): void {
+		const names = this.namesOf(path);
+		this.#changeNames(path, { ...names, objects: [...names.objects, object] });
+	}
+
+	/** The same for an object that is there already, while its file may not be. */
+	restoreObject(path: string, object: StoredObject): void {
+		if (!this.#names.exists(path)) this.#putNames(path, noObjects);
+		this.addObject(path, object);
+	}
+
+	rename(from: string, to: string, isNoted = true): void {
+		if (isNoted) this.#note(to, this.journal?.rename(from, to));
 		if (this.#names.exists(to) && !this.#names.isFolder(to)) this.#unlink(to);
 		this.#names.rename(from, to);
 	}
 
-	link(from: string, to: string): void {
+	/** Renames a file or a folder. What is there already under the new name stays, and what would replace it goes. */
+	moveAgain(from: string, to: string, isNoted: boolean): void {
+		if (!this.#names.exists(to)) {
+			this.rename(from, to, isNoted);
+			return;
+		}
+		if (isNoted) this.#note(to, this.journal?.rename(from, to));
+		if (!this.#names.isFolder(from)) this.remove(from);
+		else for (const name of this.#names.list(from)) this.moveAgain(`${from}/${name}`, `${to}/${name}`, false);
+	}
+
+	link(from: string, to: string, isNoted = true): void {
+		if (isNoted) this.#note(to, this.journal?.link(from, to));
 		const names = this.namesOf(from);
 		this.#changeNames(from, { ...names, links: names.links + 1 });
 		this.#names.link(from, to);
@@ -269,8 +311,24 @@ export class NamedFiles implements Files {
 		this.#objects.remove(unused);
 	}
 
+	/** Removes names, but not the objects. */
+	forget(path: string): void {
+		this.#names.remove(path);
+	}
+
+	/** What is in a small file that is nothing but itself. */
+	readName(path: string): Uint8Array {
+		return this.#names.read(path);
+	}
+
+	/** Leaves a note in a new backup how many changes there were, so that it is possible to restore the state of now. */
+	onFreeze(backup: string): void {
+		this.#names.write(`${backup}/${REVISION}`, stringToBytes(String(this.journal?.revision ?? 0)));
+	}
+
 	/** A file itself, or all files in a folder and in those inside. */
 	filesIn(path: string): string[] {
+		if (path.startsWith("shadow/") && path.endsWith(`/${REVISION}`)) return [];
 		if (!this.#names.isFolder(path)) return this.#names.exists(path) ? [path] : [];
 		return this.#names.list(path).flatMap((name) => this.filesIn(path === "" ? name : `${path}/${name}`));
 	}

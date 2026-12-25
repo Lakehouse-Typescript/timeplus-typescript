@@ -1,7 +1,7 @@
 import { DbError } from "../../../common/errors.ts";
 import { NotReady } from "../../../functions/not-ready.ts";
 import type { OpenFile } from "../../files.ts";
-import type { ObjectStorage, ObjectWriter, StoredObject } from "./storage.ts";
+import type { Attributes, ObjectStorage, ObjectWriter, StoredObject } from "./storage.ts";
 
 const KiB = 1024;
 const MiB = 1024 * KiB;
@@ -364,16 +364,21 @@ export class Objects {
 		this.#works.add(work);
 	}
 
-	write(path: string, key: string, bytes: Uint8Array): void {
+	write(path: string, key: string, bytes: Uint8Array, attributes?: Attributes): void {
 		const own = bytes.slice();
 		if (Objects.isSmall(path)) this.#kept.set(key, own);
-		this.#start(path, key, () => this.storage.write(key, own));
+		this.#start(path, key, () => this.storage.write(key, own, attributes));
+	}
+
+	/** Writes an object that only matters for its key and its attributes. */
+	note(path: string, key: string, attributes: Attributes): void {
+		this.#start(path, key, () => this.storage.write(key, new Uint8Array([48]), attributes));
 	}
 
 	/** Starts an object that is written piece by piece. `finish` gives its size. */
-	create(path: string, key: string): { append(bytes: Uint8Array): void; finish(): number; abort(): void } {
+	create(path: string, key: string, attributes?: Attributes): { append(bytes: Uint8Array): void; finish(): number; abort(): void } {
 		const pieces: Uint8Array[] | undefined = Objects.isSmall(path) ? [] : undefined;
-		const writer = new QueuedWriter(this.storage.create(key), (bytes) => {
+		const writer = new QueuedWriter(this.storage.create(key, attributes), (bytes) => {
 			this.#waiting += bytes;
 		});
 		return {

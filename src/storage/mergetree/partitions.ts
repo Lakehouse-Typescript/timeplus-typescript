@@ -508,6 +508,7 @@ export class PartitionWork {
 		const backupName = name ? escapeFileName(name) : next;
 		const backup = `shadow/${backupName}/${folder}`;
 		const matches = this.#matcher(partition);
+		for (const disk of places.disks) disk.onFreeze(`shadow/${backupName}`);
 		return parts.active
 			.filter((part) => matches(part.name.partition))
 			.map((part) => {

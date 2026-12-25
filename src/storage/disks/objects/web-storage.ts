@@ -12,6 +12,7 @@ const never = (): never => {
 export class WebStorage implements ObjectStorage {
 	readonly kind = "Web";
 	readonly prefix = "";
+	readonly bucket = "";
 	readonly #web: WebAccess;
 	readonly #url: string;
 
@@ -77,4 +78,7 @@ export class WebStorage implements ObjectStorage {
 	copy = never;
 	remove = never;
 	newKey = never;
+	has = never;
+	about = never;
+	ofBucket = never;
 }

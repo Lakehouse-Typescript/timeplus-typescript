@@ -2,7 +2,19 @@ import { DbError } from "../../../common/errors.ts";
 import { type S3Client, S3Error } from "../../../connectors/s3/client.ts";
 import type { UploadOptions } from "../../../connectors/s3/upload.ts";
 import { networkError } from "../../http.ts";
-import { type ListedObject, type ObjectStorage, type ObjectWriter, randomLetters, type StoredObject } from "./storage.ts";
+import {
+	type Attributes,
+	type CopyOptions,
+	type ListedObject,
+	type ObjectFacts,
+	type ObjectStorage,
+	type ObjectWriter,
+	randomLetters,
+	type StoredObject,
+} from "./storage.ts";
+
+/** Headers with attributes start like this. */
+const ATTRIBUTE = "x-amz-meta-";
 
 export interface S3StorageOptions {
 	readonly client: S3Client;
@@ -50,16 +62,27 @@ export class S3Storage implements ObjectStorage {
 		return this.#run(work, (reason) => `Message: ${reason}, bucket ${this.#client.bucket}, key ${key}, object size ${size()}`);
 	}
 
-	write(key: string, bytes: Uint8Array): Promise<void> {
+	get bucket(): string {
+		return this.#client.bucket;
+	}
+
+	/** How new objects are sent, with their attributes as headers. */
+	#uploadWith(attributes: Attributes | undefined): UploadOptions | undefined {
+		if (!attributes) return this.#upload;
+		const own = Object.entries(attributes).map(([name, value]) => [ATTRIBUTE + name, value] as const);
+		return { ...this.#upload, headers: [...(this.#upload?.headers ?? []), ...own] };
+	}
+
+	write(key: string, bytes: Uint8Array, attributes?: Attributes): Promise<void> {
 		return this.#writing(
 			key,
 			() => bytes.length,
-			() => this.#client.put(key, bytes, this.#upload),
+			() => this.#client.put(key, bytes, this.#uploadWith(attributes)),
 		);
 	}
 
-	create(key: string): ObjectWriter {
-		const upload = this.#client.upload(key, this.#upload);
+	create(key: string, attributes?: Attributes): ObjectWriter {
+		const upload = this.#client.upload(key, this.#uploadWith(attributes));
 		let written = 0;
 		const size = (): number => written;
 		return {
@@ -72,9 +95,11 @@ export class S3Storage implements ObjectStorage {
 		};
 	}
 
-	copy(from: string, to: string): Promise<void> {
+	copy(from: string, to: string, { attributes, source }: CopyOptions = {}): Promise<void> {
+		const { headers = [] } = this.#uploadWith(attributes) ?? {};
+		const all = attributes ? [["x-amz-metadata-directive", "REPLACE"] as const, ...headers] : headers;
 		return this.#run(
-			() => this.#client.copy(from, to, { headers: this.#upload?.headers }),
+			() => this.#client.copy(from, to, { headers: all, source: source instanceof S3Storage ? source.#client : undefined }),
 			(reason) => `Message: ${reason}, Key: ${to}, Bucket: ${this.#client.bucket}`,
 		);
 	}
@@ -96,6 +121,27 @@ export class S3Storage implements ObjectStorage {
 			(reason, code) =>
 				`Could not list objects in bucket '${this.#client.bucket}' with prefix '${prefix}', S3 exception: \`${code}\`, message: '${reason}'`,
 		);
+	}
+
+	has(prefix: string): Promise<boolean> {
+		return this.#run(
+			async () => {
+				for await (const { objects } of this.#client.list(prefix, { most: 1 })) if (objects.length > 0) return true;
+				return false;
+			},
+			(reason) => `Could not list objects in bucket '${this.bucket}' with prefix '${prefix}': ${reason}`,
+		);
+	}
+
+	about(key: string): Promise<ObjectFacts | undefined> {
+		return this.#run(
+			() => this.#client.head(key),
+			(reason) => `Failed to get object info: ${reason}: while reading ${key}`,
+		);
+	}
+
+	ofBucket(bucket: string): S3Storage {
+		return new S3Storage({ client: this.#client.ofBucket(bucket), prefix: this.prefix, endpoint: this.#endpoint, upload: this.#upload });
 	}
 
 	/** Different first letters spread the objects over the machines of the service. */

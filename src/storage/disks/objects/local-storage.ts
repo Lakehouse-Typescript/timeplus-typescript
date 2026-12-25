@@ -1,9 +1,11 @@
+import { DbError } from "../../../common/errors.ts";
 import type { Files } from "../../files.ts";
-import { type ListedObject, type ObjectStorage, type ObjectWriter, randomLetters, type StoredObject } from "./storage.ts";
+import { type ListedObject, type ObjectFacts, type ObjectStorage, type ObjectWriter, randomLetters, type StoredObject } from "./storage.ts";
 
 /** Keeps objects as files in a folder of this machine, whose names are the keys. */
 export class LocalStorage implements ObjectStorage {
 	readonly kind = "Local";
+	readonly bucket = "";
 	readonly prefix: string;
 	readonly #files: Files;
 
@@ -61,6 +63,20 @@ export class LocalStorage implements ObjectStorage {
 		};
 		look(this.#path(prefix).replace(/\/$/, ""));
 		return found;
+	}
+
+	async has(prefix: string): Promise<boolean> {
+		const path = this.#path(prefix);
+		const at = path.lastIndexOf("/");
+		return this.#files.list(path.slice(0, Math.max(at, 0))).some((name) => name.startsWith(path.slice(at + 1)));
+	}
+
+	async about(key: string): Promise<ObjectFacts | undefined> {
+		return this.#files.exists(this.#path(key)) ? { size: this.#files.size(this.#path(key)) } : undefined;
+	}
+
+	ofBucket(): never {
+		throw new DbError("NOT_IMPLEMENTED", "cloneObjectStorage() is not implemented for LocalObjectStorage");
 	}
 
 	newKey(): string {

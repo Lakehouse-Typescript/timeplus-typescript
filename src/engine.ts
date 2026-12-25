@@ -53,7 +53,7 @@ import { DictionaryDatabase } from "./dictionaries/database.ts";
 import { DictionaryLoader, type DictionaryOptions } from "./dictionaries/loader.ts";
 import type { RemoteDatabases } from "./dictionaries/sources/remote.ts";
 import type { FunctionServices } from "./functions/function.ts";
-import type { ServerFacts } from "./functions/misc/server.ts";
+import { fullHostName, type ServerFacts } from "./functions/misc/server.ts";
 import { type Background, type Engine, QueryContext, Session, type SystemLogName } from "./interpreter/context.ts";
 import { loadTables, removeLeftovers } from "./interpreter/statements/load.ts";
 import type { SettingChange } from "./parser/ast.ts";
@@ -223,6 +223,7 @@ export class LocalEngine implements Engine {
 			collections: this.namedCollections,
 			web: this.web,
 			host: this.host,
+			hostName: fullHostName(options.facts ?? {}),
 			macros: options.facts?.macros ?? new Map(),
 			usersOf: (policy) => tablesOfPolicy(this.catalog, policy),
 			log: (level, message) => this.log(level, "Disks", message),

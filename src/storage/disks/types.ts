@@ -21,6 +21,8 @@ export interface DiskPlace {
 	readonly web?: WebAccess | undefined;
 	/** Where keys for services can be, if nobody has written them down for a disk. */
 	readonly host?: Host | undefined;
+	/** Name of this machine. */
+	readonly hostName: string;
 	log(level: "warning" | "information", message: string): void;
 }
 
