@@ -128,6 +128,8 @@ export class JoinPlan {
 			const historical = context.child();
 			historical.settings.set("query_mode", "table");
 			historical.settings.set("seek_to", "");
+			// Such a snapshot is read with one thread, the oldest part first.
+			historical.settings.set("max_threads", "1");
 			let step = (await plan.#readRight(right, historical, rewriteContext, options, undefined))!;
 			const { right: converting } = join.convertingActions(plan.#left, step.header, historical);
 			if (converting) step = new ExpressionStep(step, converting, "Convert joined columns");
