@@ -7,6 +7,8 @@ import { REVISION, VERSION } from "../../common/version.ts";
 import type { QueryContext } from "../../interpreter/context.ts";
 import type { DataPart } from "../mergetree/part.ts";
 import { allTables, mergeTrees } from "./catalog-items.ts";
+import { type Measure, type MeasureName, Measures, machine } from "./machine.ts";
+import { measureTexts } from "./measure-texts.ts";
 import { defineTable } from "./system-table.ts";
 
 /** Tables with numbers: what has happened, what is there now, and what went wrong. */
@@ -64,8 +66,32 @@ function metrics(context: QueryContext): NumberItem[] {
 	return Object.entries(currentMetrics).map(([name, description]) => ({ name, value: values[name as Metric] ?? 0, description }));
 }
 
+/** Caches and queues of Proton that we do not have. */
+const notThere: readonly MeasureName[] = [
+	"CompiledExpressionCacheBytes",
+	"CompiledExpressionCacheCount",
+	"FilesystemCacheBytes",
+	"FilesystemCacheFiles",
+	"HashTableStatsCacheEntries",
+	"HashTableStatsCacheHits",
+	"HashTableStatsCacheMisses",
+	"MMapCacheCells",
+	"MarkCacheBytes",
+	"MarkCacheFiles",
+	"ReplicasMaxAbsoluteDelay",
+	"ReplicasMaxInsertsInQueue",
+	"ReplicasMaxMergesInQueue",
+	"ReplicasMaxQueueSize",
+	"ReplicasMaxRelativeDelay",
+	"ReplicasSumInsertsInQueue",
+	"ReplicasSumMergesInQueue",
+	"ReplicasSumQueueSize",
+	"UncompressedCacheBytes",
+	"UncompressedCacheCells",
+];
+
 /** Numbers about tables and, where the platform tells them, about the process and its machine. */
-function measures(context: QueryContext): NumberItem[] {
+function measures(context: QueryContext): Measure[] {
 	const { engine, catalog } = context;
 	const databases = [...catalog.databases()];
 	let [parts, rows, bytes, most] = [0, 0, 0, 0];
@@ -75,37 +101,55 @@ function measures(context: QueryContext): NumberItem[] {
 		bytes += store.parts.bytes;
 		for (const partition of store.parts.byPartition().values()) most = Math.max(most, partition.length);
 	}
-	const list: NumberItem[] = [];
-	const add = (name: string, value: number, description: string): void => {
-		list.push({ name, value, description });
-	};
+	const found = new Measures();
 	const tables = databases.reduce((total, database) => total + [...database.tableNames()].length, 0);
-	add("NumberOfDatabases", databases.length, "Total number of databases on the server.");
-	add("NumberOfTables", tables, "Total number of tables summed across the databases on the server.");
-	add("TotalPartsOfMergeTreeTables", parts, "Total amount of data parts in all tables of MergeTree family.");
-	add("TotalRowsOfMergeTreeTables", rows, "Total amount of rows (records) stored in all tables of MergeTree family.");
-	add(
-		"TotalBytesOfMergeTreeTables",
-		bytes,
-		"Total amount of bytes (compressed, including data and indices) stored in all tables of MergeTree family.",
-	);
-	add("MaxPartCountForPartition", most, "Maximum number of parts per partition across all partitions of all tables of MergeTree family.");
-	add("Uptime", (Date.now() - engine.startTime) / 1000, "The server uptime in seconds.");
-	add("DiskAvailable_default", engine.files.free(), "Available bytes on the disk (virtual filesystem).");
-	add("DiskTotal_default", engine.files.capacity(), "The total size in bytes of the disk (virtual filesystem).");
-	add("DiskUsed_default", engine.files.capacity() - engine.files.free(), "Used bytes on the disk (virtual filesystem).");
-	const os = nodeModule("node:os");
-	if (!os) return list;
-	const { memoryUsage } = (globalThis as unknown as { process: NodeJS.Process }).process;
-	const load = os.loadavg();
-	add("MemoryResident", memoryUsage().rss, "The amount of physical memory used by the server process, in bytes.");
-	add("OSMemoryTotal", os.totalmem(), "The total amount of memory on the host system, in bytes.");
-	add("OSMemoryAvailable", os.freemem(), "The amount of memory available to be used by programs, in bytes.");
-	add("OSUptime", os.uptime(), "The uptime of the host server, in seconds.");
-	for (const [i, minutes] of [1, 5, 15].entries()) {
-		add(`LoadAverage${minutes}`, load[i]!, `The whole system load, averaged with exponential smoothing over ${minutes} minutes.`);
+	found.add("NumberOfDatabases", databases.length);
+	found.add("NumberOfTables", tables);
+	found.add("TotalPartsOfMergeTreeTables", parts);
+	found.add("TotalRowsOfMergeTreeTables", rows);
+	found.add("TotalBytesOfMergeTreeTables", bytes);
+	found.add("MaxPartCountForPartition", most);
+	found.add("Uptime", (Date.now() - engine.startTime) / 1000);
+	const [free, capacity] = [engine.files.free(), engine.files.capacity()];
+	found.add("DiskAvailable_", free, "default");
+	found.add("DiskUnreserved_", free, "default");
+	found.add("DiskTotal_", capacity, "default");
+	found.add("DiskUsed_", capacity - free, "default");
+	for (const name of notThere) found.add(name, 0);
+	addVolume(found, engine.files.root);
+	const { process } = globalThis as { process?: NodeJS.Process };
+	if (process) {
+		const { heapUsed, external } = process.memoryUsage();
+		found.add("MemoryTracker.Amount", heapUsed + external);
 	}
-	return list;
+	return [...found.list, ...machine.measures()];
+}
+
+/** Where the folders of a server are; ours are all below the folder of the data. */
+const folders = ["Main", "Metastore", "Datastore", "Checkpoint", "Logs"];
+
+/** How full the volume with the data is. */
+function addVolume(found: Measures, root: string | undefined): void {
+	const volume = root === undefined ? undefined : nodeModule("node:fs")?.statfsSync(root);
+	if (!volume) return;
+	const { bsize, blocks, bavail, files, ffree } = volume;
+	const values = {
+		TotalBytes: blocks * bsize,
+		AvailableBytes: bavail * bsize,
+		UsedBytes: (blocks - bavail) * bsize,
+		TotalINodes: files,
+		AvailableINodes: ffree,
+		UsedINodes: files - ffree,
+	};
+	for (const folder of folders) {
+		for (const [what, value] of Object.entries(values)) {
+			found.list.push({
+				name: `Filesystem${folder}Path${what}`,
+				value,
+				description: measureTexts[`FilesystemPath${what as keyof typeof values}`],
+			});
+		}
+	}
 }
 
 export const countTables = [
@@ -127,7 +171,7 @@ export const countTables = [
 		},
 		items: metrics,
 	}),
-	defineTable<NumberItem>({
+	defineTable<Measure>({
 		name: "asynchronous_metrics",
 		columns: {
 			metric: ["string", (item) => item.name],
