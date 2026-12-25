@@ -7,6 +7,7 @@ import type { AlterCommand, SelectQuery, SelectUnion, TableExpression } from "..
 import { walk } from "../../parser/index.ts";
 import type { PlanStep } from "../../processors/plan.ts";
 import { viewQueryId } from "../../streaming/checkpoints/index.ts";
+import { ColumnsDescription } from "../columns.ts";
 import type { StreamTable } from "../stream/table.ts";
 import {
 	alterTypeOf,
@@ -237,6 +238,14 @@ export class MaterializedViewTable extends Table implements PipelineOwner {
 		throw unsupported("The new query of the Materialized View changed the stateful processors which is incompatible with existing query");
 	}
 
+	/** Without a stream of its own the view has the columns that its query gives. */
+	async #withColumnsOf(metadata: TableMetadata): Promise<TableMetadata> {
+		const { header } = await this.pipeline.describe(metadata.select!);
+		const given = ColumnsDescription.of(header);
+		const reserved = metadata.columns.all.filter(({ name }) => name.startsWith("_tp_") && !given.has(name));
+		return { ...metadata, columns: new ColumnsDescription([...given, ...reserved]) };
+	}
+
 	override async alter(change: TableChange, context: QueryContext): Promise<void> {
 		const { commands, metadata, save } = change;
 		const [{ kind }] = commands as [AlterCommand];
@@ -248,7 +257,7 @@ export class MaterializedViewTable extends Table implements PipelineOwner {
 			return;
 		}
 		await save();
-		this.metadata = metadata;
+		this.metadata = kind === "modify_query" && !this.inner ? await this.#withColumnsOf(metadata) : metadata;
 		this.inner?.schemas.change(
 			metadata.version,
 			metadata.columns.physical.map(({ name, type }) => ({ name, type })),

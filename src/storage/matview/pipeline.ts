@@ -1,4 +1,4 @@
-import type { NameAndType } from "../../common/block.ts";
+import type { Header, NameAndType } from "../../common/block.ts";
 import { DbError, toDbError } from "../../common/errors.ts";
 import { castColumn } from "../../interpreter/cast.ts";
 import { type Engine, QueryContext, Session } from "../../interpreter/context.ts";
@@ -59,6 +59,7 @@ interface Attempt {
 
 /** What is known of a query without running it. */
 export interface QueryShape {
+	readonly header: Header;
 	readonly statefulNames: readonly string[];
 	readonly isConsistentWithoutCheckpoint: boolean;
 }
@@ -353,7 +354,7 @@ export class ViewPipeline {
 		const run = await startPlan(await interpreter.plan(), context);
 		const { statefulNames } = run;
 		run.close();
-		return { statefulNames, isConsistentWithoutCheckpoint: interpreter.isConsistentWithoutCheckpoint };
+		return { header: interpreter.header, statefulNames, isConsistentWithoutCheckpoint: interpreter.isConsistentWithoutCheckpoint };
 	}
 
 	/**
