@@ -1,6 +1,9 @@
 /**
  * Compares joins of two streams with those of a real Proton: the same rows are inserted in the same order, while all kinds of joins go on.
- * `PROTON_STREAM_URL=… node conformance/streaming-joins.ts [--count=16] [--seed=1] [--steps=25] [--show] [--only=<regex>]`
+ * `PROTON_STREAM_URL=… node conformance/streaming-joins.ts [--count=16] [--seed=1] [--steps=25] [--show] [--only=<regex>] [--history]`
+ *
+ * With `--history` the queries start when all rows are there, and read them again. Two streams are then read at the same time, so that only
+ * the sums of the changes of each row are compared, and not joins whose rows depend on what came first.
  *
  * `join_buffered_data_block_size` is not tried: real Proton reads keys from behind the end of a block then, and loses rows.
  * Each round takes two streams with random modes and keys. `--only` chooses queries by their text. Give a server of your own.
@@ -139,20 +142,45 @@ interface Script {
 	readonly steps: readonly (readonly string[])[];
 }
 
+const isHistory = process.argv.includes("--history");
+/** The rows are the same whatever comes first, if those are left out that have been taken back. */
+const isOrdered = (sql: string): boolean => / (latest|asof|any|anti) /.test(sql) && !sql.includes(" full ");
+const isFixed = (sql: string, takesBack: boolean): boolean =>
+	isOrdered(sql) || (takesBack ? / inner .* emit changelog/.test(sql) : sql.includes(" emit changelog") || sql.includes(" inner "));
+
+/** How often each row is there in the end. */
+function sums(lines: readonly string[], hasDelta: boolean): string {
+	const counts = new Map<string, number>();
+	for (const line of lines) {
+		const cut = hasDelta ? line.lastIndexOf("\t") : line.length;
+		const row = line.slice(0, cut);
+		counts.set(row, (counts.get(row) ?? 0) + (hasDelta ? Number(line.slice(cut + 1)) : 1));
+	}
+	return Array.from(counts, ([row, count]) => `${count} × ${row}`)
+		.filter((text) => !text.startsWith("0 "))
+		.sort()
+		.join("\n");
+}
+
 async function play(server: StreamingServer, script: Script): Promise<{ lines: string[]; error: string | undefined }[]> {
 	for (const sql of script.creates) await server.run(sql);
+	const insert = async (): Promise<void> => {
+		for (const sql of script.steps.flat()) {
+			await server.run(sql);
+			await sleep(isHistory ? 0 : 140);
+		}
+	};
+	if (isHistory) {
+		await insert();
+		await sleep(4000);
+	}
 	const live: { query: LiveQuery; error: () => string | undefined }[] = [];
 	for (const sql of script.queries) {
 		const query = server.start(sql);
 		live.push({ query, error: () => server.failures.find((failure) => failure.endsWith(` <- ${sql}`)) });
 	}
 	await sleep(3000);
-	for (const step of script.steps) {
-		for (const sql of step) {
-			await server.run(sql);
-			await sleep(140);
-		}
-	}
+	if (!isHistory) await insert();
 	await sleep(1500);
 	const results = live.map(({ query, error }) => ({
 		lines: query.lines,
@@ -172,7 +200,14 @@ async function round(seed: number, engine: LocalEngine): Promise<void> {
 	const type = random.pick(keyTypes);
 	const feeds = [new Feed(random, "l", first, type), new Feed(random, "r", second, type)];
 	const only = new RegExp(option("only", ""));
-	const queries = queriesOf(random).filter((sql) => only.test(sql));
+	let queries = queriesOf(random);
+	if (isHistory) {
+		const takesBack = [first, second].some((mode) => mode === "changelog" || mode === "changelog_kv");
+		queries = queries
+			.filter((sql) => isFixed(sql, takesBack))
+			.map((sql) => `${sql}${sql.includes(" settings ") ? "," : " settings"} seek_to='earliest'`);
+	}
+	queries = queries.filter((sql) => only.test(sql));
 	const steps = Array.from({ length: Number(option("steps", "25")) }, (_, i) => random.pick(feeds).next(i * 2));
 	const script = { creates: feeds.map(({ create }) => create), queries, steps };
 	const database = `sj_${process.pid}_${seed}`;
@@ -186,7 +221,8 @@ async function round(seed: number, engine: LocalEngine): Promise<void> {
 	for (const [i, sql] of queries.entries()) {
 		const [a, b] = [real[i]!, own[i]!];
 		const [wanted, found] = [a, b].map(({ lines, error }) => [...lines, error ?? ""].join("\n"));
-		const isSame = wanted === found;
+		const hasDelta = sql.includes("_tp_delta");
+		const isSame = wanted === found || (isHistory && a.error === b.error && sums(a.lines, hasDelta) === sums(b.lines, hasDelta));
 		const isOrder = !isSame && [...a.lines].sort().join("\n") === [...b.lines].sort().join("\n") && a.error === b.error;
 		counts[isSame ? (a.error ? "same error" : "same") : isOrder ? "other order" : "different"]++;
 		if (isSame) continue;
@@ -197,7 +233,6 @@ async function round(seed: number, engine: LocalEngine): Promise<void> {
 }
 
 const engine = new LocalEngine();
-await engine.start();
 const start = Number(option("seed", "1"));
 const seeds = Array.from({ length: Number(option("count", "16")) }, (_, i) => start + i);
 for (const seed of seeds) await round(seed, engine);
