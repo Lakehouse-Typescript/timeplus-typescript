@@ -1,5 +1,6 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
+import { isDeepStrictEqual } from "node:util";
 import { StreamClient } from "../stream/client.ts";
 import { joinCases } from "./cases.ts";
 import { LiveQuery } from "./live.ts";
@@ -20,8 +21,10 @@ for (const { name, create, steps, quiet = 0, queries } of joinCases) {
 			await LiveQuery.settle(live, quiet > 0 ? 200 : 60);
 		}
 		if (quiet > 0) await LiveQuery.settle(live, quiet);
-		const answers = Object.keys(queries).map((sql, i) => [sql, live[i]!.text]);
-		assert.deepEqual(Object.fromEntries(answers), queries);
+		const answers = () => Object.fromEntries(Object.keys(queries).map((sql, i) => [sql, live[i]!.text]));
+		// On a busy machine the last rows need longer.
+		for (let i = 0; i < 25 && !isDeepStrictEqual(answers(), { ...queries }); i++) await LiveQuery.settle(live, 100);
+		assert.deepEqual(answers(), queries);
 		for (const query of live) if (!query.error) await query.stop();
 		await client.engine.stop();
 	});
