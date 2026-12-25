@@ -54,6 +54,48 @@ test("dictionaries over MySQL", async () => {
 	await client.engine.stop();
 });
 
+test("options of dictionaries over MySQL", async () => {
+	const server = new FakeMySql((query) => {
+		if (query.includes("lost")) throw new Error("The server goes away");
+		return [["1", "one"]];
+	});
+	server.socket = "/run/my.sock";
+	const client = await start(server);
+	const structure = "id uint64, v string";
+	const get = async (source: string): Promise<string> => {
+		await client.run("DROP DICTIONARY IF EXISTS d", create("d", structure, "id", source, "FLAT()"));
+		return client.run("SELECT dict_get('d', 'v', 1)");
+	};
+	const user = "USER 'u' PASSWORD 'p' DB 'd'";
+	const place = `HOST '127.0.0.1' PORT 3306 ${user}`;
+	assert.equal(await get(`MYSQL(HOST 'localhost' SOCKET '/run/my.sock' ${user} TABLE 't')`), "one");
+	assert.match(
+		await get(`MYSQL(HOST 'localhost' SOCKET '/run/no.sock' ${user} TABLE 't')`),
+		/d@localhost:0 as user u, ERROR 2002 : .* Can't connect to local MySQL server through socket '\/run\/no\.sock' \(2\) \(\(nullptr\):0\)/,
+	);
+	assert.match(await get(`MYSQL(${place} TABLE 't' OPT_RECONNECT 'x')`), /Syntax error: Cannot convert to boolean: x$/);
+
+	// How often a query is sent before a server that goes away counts as lost.
+	for (const [option, times] of [["", 4] as const, ["FAIL_ON_CONNECTION_LOSS 1", 2] as const]) {
+		server.heard.length = 0;
+		assert.match(await get(`MYSQL(${place} TABLE 'lost' ${option})`), /Lost connection to server during query/);
+		assert.equal(server.heard.length, times);
+	}
+
+	const inCollection = async (values: string, options = "TABLE 't'"): Promise<string> => {
+		await client.run("DROP NAMED COLLECTION IF EXISTS c", `CREATE NAMED COLLECTION c AS ${values}`);
+		return get(`MYSQL(NAME 'c' ${options})`);
+	};
+	const values = "host = '127.0.0.1', port = 3306, user = 'u', password = 'p', database = 'd'";
+	assert.equal(await inCollection(`${values}, query = 'SELECT 1, 2'`, ""), "one");
+	assert.match(await inCollection(`${values}, connection_pool_size = 0`), /^Code: 36\. .*Connection pool cannot have zero size/);
+	assert.match(await inCollection(`${values}, connect_timeout = 'x'`), /expected 'eof' before: 'x'/);
+	assert.match(await inCollection(`${values}, zz = 1`), /Unexpected key zz in named collection\. Required keys: , optional keys: close_c/);
+	assert.match(await inCollection("host = '127.0.0.1', user = 'u', password = 'p'"), /^Code: 36\. .*No such key `port`/);
+	assert.match(await inCollection(values, "TABLE 't' UPDATE_LAG 'x'"), /Cannot extract UInt64 from update_lag/);
+	await client.engine.stop();
+});
+
 test("dictionaries over PostgreSQL", async () => {
 	const server = new FakePostgres((query) =>
 		query.includes("nope")

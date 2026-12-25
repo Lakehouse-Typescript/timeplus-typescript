@@ -8,7 +8,7 @@ import type { Operator } from "../../processors/operator.ts";
 import { formatSettingsFrom } from "../../serialization/index.ts";
 import { fitted } from "../../storage/external/clickhouse/server.ts";
 import { DEFAULT_POOL_SIZE, networkOf } from "../../storage/external/databases/network.ts";
-import { MySqlPool, type MySqlServer } from "../../storage/external/mysql/pool.ts";
+import { MySqlPool, type MySqlPoolOptions, type MySqlServer } from "../../storage/external/mysql/pool.ts";
 import { MySqlSource } from "../../storage/external/mysql/rows.ts";
 import type { PostgresServer } from "../../storage/external/postgresql/pool.ts";
 import { PostgresSource } from "../../storage/external/postgresql/rows.ts";
@@ -60,28 +60,26 @@ async function* rowsOf(header: Header, { attributes }: DictionaryStructure, make
 	}
 }
 
-export interface MySqlTimes {
-	/** Milliseconds until a new connection counts as failed. */
-	readonly connectTimeout: number;
-	/** Milliseconds that a server may be silent. */
-	readonly timeout: number;
-	/** Milliseconds to wait for a connection that others use. */
-	readonly patience?: number;
+export interface MySqlLinkOptions extends MySqlPoolOptions {
+	/** Ends each connection after its query. */
+	readonly closes: boolean;
+	/** How many times a query is sent again because a connection was lost. */
+	readonly retries: number;
 }
 
-/** `closes` ends each connection after its query. */
-export function linkMySql(servers: readonly MySqlServer[], times: MySqlTimes, closes: boolean, args: SourceArguments): DatabaseLink {
+export function linkMySql(servers: readonly MySqlServer[], options: MySqlLinkOptions, args: SourceArguments): DatabaseLink {
 	const { engine, structure } = args;
 	const { settings, timeZone } = engine;
 	const log = (text: string): void => engine.log("warning", "MySQLDictionarySource", text);
-	const pool = new MySqlPool(networkOf(sourceContext(args), "MySQL"), servers, { size: DEFAULT_POOL_SIZE, ...times }, log);
+	const pool = new MySqlPool(networkOf(sourceContext(args), "MySQL"), servers, options, log);
+	const { closes, retries } = options;
 	const maxRows = settings.number("external_storage_max_read_rows") || settings.number("max_block_size");
 	const maxBytes = settings.number("external_storage_max_read_bytes");
 	return {
 		run: (query, header = textHeader) =>
 			whileExecuting(
 				"MySQL",
-				rowsOf(header, structure, (asked) => new MySqlSource(pool, { header: asked, query, timeZone, maxRows, maxBytes, closes })),
+				rowsOf(header, structure, (asked) => new MySqlSource(pool, { header: asked, query, timeZone, maxRows, maxBytes, closes, retries })),
 			),
 		close: () => pool.close(),
 	};

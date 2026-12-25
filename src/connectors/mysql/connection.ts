@@ -26,6 +26,8 @@ export interface MySqlOptions {
 	readonly password: string;
 	/** May be empty. */
 	readonly database: string;
+	/** Path of the socket of a server on this machine. It counts if there is no host, or if that is `localhost`. */
+	readonly socket?: string;
 	/** Milliseconds. */
 	readonly connectTimeout: number;
 	/** Milliseconds that the server may be silent. */
@@ -56,12 +58,28 @@ export class MySqlError extends Error {
 const commands = { quit: 1, query: 3, ping: 14 } as const;
 const longestPiece = 0xffffff;
 
-function connectError(error: unknown, { host }: MySqlOptions): MySqlError {
+const usualSocket = "/tmp/mysql.sock";
+
+/** The path of the socket, if the server is reached by one. */
+const socketOf = ({ host, socket }: MySqlOptions): string | undefined =>
+	host === "" || (host === "localhost" && socket) ? socket || usualSocket : undefined;
+
+/** Numbers of the errors that open a socket gives. */
+const socketErrors: Readonly<Record<string, number>> = { EACCES: 13, ECONNREFUSED: 111 };
+
+function connectError(error: unknown, options: MySqlOptions): MySqlError {
+	const { host } = options;
 	if (!(error instanceof ConnectionError)) return new MySqlError(clientErrors.noConnection, (error as Error).message, { cause: error });
 	if (error.reason === "unknown host") {
 		return new MySqlError(clientErrors.unknownHost, `Unknown MySQL server host '${host}' (-2)`, { cause: error });
 	}
 	if (error.reason === "tls") return new MySqlError(clientErrors.tls, `SSL connection error: ${error.message}`, { cause: error });
+	const socket = socketOf(options);
+	if (socket !== undefined) {
+		const number = socketErrors[(error.cause as { code?: string } | undefined)?.code ?? ""] ?? 2;
+		const message = `Can't connect to local MySQL server through socket '${socket}' (${number})`;
+		return new MySqlError(clientErrors.noConnection, message, { cause: error });
+	}
 	const number = error.reason === "timeout" ? 110 : 115;
 	return new MySqlError(clientErrors.noConnection, `Can't connect to MySQL server on '${host}' (${number})`, { cause: error });
 }
@@ -81,12 +99,11 @@ export class MySqlConnection implements Poolable {
 
 	static async open(host: Host, options: MySqlOptions): Promise<MySqlConnection> {
 		const { connectTimeout } = options;
-		if (options.host === "") {
-			throw new MySqlError(clientErrors.noConnection, "Can't connect to local MySQL server through socket '/tmp/mysql.sock' (2)");
-		}
+		const socket = socketOf(options);
+		const address = socket === undefined ? { host: options.host, port: options.port } : { host: host.fullPath(socket), port: 0 };
 		let wire: Wire;
 		try {
-			wire = new Wire(await host.connect({ host: options.host, port: options.port }, { timeout: connectTimeout }));
+			wire = new Wire(await host.connect(address, { timeout: connectTimeout }));
 		} catch (error) {
 			throw connectError(error, options);
 		}

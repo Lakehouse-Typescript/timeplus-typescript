@@ -10,6 +10,11 @@ export interface MySqlServer {
 	readonly password: string;
 	readonly database: string;
 	readonly priority: number;
+	/** Path of the socket of a server on this machine. */
+	readonly socket?: string;
+	/** Times that count for this server instead of those of all. */
+	readonly connectTimeout?: number;
+	readonly timeout?: number;
 }
 
 export interface MySqlPoolOptions {
@@ -55,7 +60,7 @@ export class MySqlPool {
 			priority,
 			port: server.port,
 			label: `${server.database}@${server.host}:${server.port} as user ${server.user}`,
-			pool: new Pool(size, () => MySqlConnection.open(host, { ...server, connectTimeout, timeout })),
+			pool: new Pool(size, () => MySqlConnection.open(host, { connectTimeout, timeout, ...server })),
 		}));
 	}
 
@@ -84,7 +89,7 @@ export class MySqlPool {
 			if (late) return late;
 			throw new SystemError(0, `${isFull} (connection_wait_timeout is exceeded)`);
 		}
-		const list = labels.map((label) => (problems.has(label) ? `${label}, ${problems.get(label)}` : label)).join(", ");
+		const list = labels.map((label) => (problems.has(label) ? `${label}, ${problems.get(label)}` : "")).join(", ");
 		const which = new Set(this.#servers.map(({ priority }) => priority)).size > 1 ? "all mysql replicas" : "mysql";
 		throw new DbError("ALL_CONNECTION_TRIES_FAILED", `Connections to ${which} failed: ${list}`);
 	}

@@ -8,6 +8,8 @@ export abstract class FakeHost implements Host {
 	readonly environment = {};
 	readonly name = "test";
 	readonly #ports: readonly number[];
+	/** Path of a socket that stands for the first port. */
+	socket: string | undefined;
 	/** How many connections there were. */
 	connections = 0;
 
@@ -23,7 +25,8 @@ export abstract class FakeHost implements Host {
 		return path;
 	}
 
-	async connect({ port }: Address): Promise<Connection> {
+	async connect({ host, port: wanted }: Address): Promise<Connection> {
+		const port = host === this.socket ? this.#ports[0]! : wanted;
 		if (!this.#ports.includes(port)) throw new ConnectionError("refused", "Nobody is there");
 		this.connections++;
 		const [client, server] = pipe();

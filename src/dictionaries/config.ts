@@ -1,5 +1,6 @@
-import { SystemError } from "../common/errors.ts";
+import { DbError, SystemError } from "../common/errors.ts";
 import type { Expression, KeyValuePair } from "../parser/ast.ts";
+import type { NamedCollection } from "../storage/named-collections.ts";
 
 const trueTexts = new Set(["true", "yes", "on"]);
 const falseTexts = new Set(["false", "no", "off"]);
@@ -48,9 +49,11 @@ export class Options {
 
 	/** Throws if there is no value and no `other` one is given. */
 	text(name: string, other?: string): string {
-		const found = this.#find(name) ?? other;
-		if (found === undefined) throw new SystemError(0, `Not found: ${this.#path}.${name}`);
-		return found;
+		return this.#find(name) ?? other ?? this.missing(name);
+	}
+
+	protected missing(name: string): never {
+		throw new SystemError(0, `Not found: ${this.#path}.${name}`);
 	}
 
 	number(name: string, other?: number): number {
@@ -75,5 +78,35 @@ export class Options {
 		if (trueTexts.has(text)) return true;
 		if (falseTexts.has(text)) return false;
 		return /^[+-]?\d+$/.test(text) ? Number(text) !== 0 : syntaxError(`Cannot convert to boolean: ${text}`);
+	}
+}
+
+/** Options that a named collection gives; the messages about wrong ones are others. */
+export class CollectionOptions extends Options {
+	constructor(collection: NamedCollection) {
+		super(
+			"",
+			[...collection.entries].map(([name, { value }]) => [name, value]),
+		);
+	}
+
+	protected override missing(name: string): never {
+		throw new DbError("BAD_ARGUMENTS", `No such key \`${name}\``);
+	}
+
+	#read<Value>(type: string, name: string, read: () => Value): Value {
+		try {
+			return read();
+		} catch (error) {
+			throw error instanceof SystemError ? new DbError("BAD_ARGUMENTS", `Cannot extract ${type} from ${name}`) : error;
+		}
+	}
+
+	override number(name: string, other?: number): number {
+		return this.#read("UInt64", name, () => super.number(name, other));
+	}
+
+	override flag(name: string, other: boolean): boolean {
+		return this.#read("Bool", name, () => super.flag(name, other));
 	}
 }

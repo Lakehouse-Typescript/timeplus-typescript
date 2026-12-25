@@ -61,6 +61,8 @@ export interface MySqlSourceOptions {
 	readonly maxBytes?: number;
 	/** Closes the connection after the query. */
 	readonly closes?: boolean;
+	/** How many times the query is sent again because a connection was lost; 5 if it is left out. */
+	readonly retries?: number;
 	/** Finds the columns of the result by their names, and not by their order. */
 	readonly byName?: boolean;
 }
@@ -147,14 +149,15 @@ export class MySqlSource extends Operator {
 
 	/** A connection that was lost while nobody used it does not matter. */
 	async #start(): Promise<RowReader> {
+		const { query, retries = 5 } = this.#options;
 		for (let losses = 0; ; losses++) {
 			this.#lease = await this.#pool.take();
 			const { connection } = this.#lease;
 			try {
-				return new RowReader(await connection.query(this.#options.query), this.#options);
+				return new RowReader(await connection.query(query), this.#options);
 			} catch (error) {
 				this.#lease.drop();
-				if (!(error instanceof MySqlError && error.isLost) || losses === 5) throw mySqlFailure(error, connection, this.#options.query);
+				if (!(error instanceof MySqlError && error.isLost) || losses === retries) throw mySqlFailure(error, connection, query);
 			}
 		}
 	}

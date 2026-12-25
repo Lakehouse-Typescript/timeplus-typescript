@@ -12,7 +12,11 @@ export class EngineSettings<Name extends string> {
 		for (const { name, value } of changes) {
 			if (!Object.hasOwn(defaults, name)) throw new DbError("UNKNOWN_SETTING", `Unknown setting ${name}: for storage ${engine}`);
 			const text = settingText(value).toLowerCase();
-			this.#values[name as Name] = text === "true" ? 1 : text === "false" ? 0 : Number(text);
+			const number = text === "true" ? 1 : text === "false" ? 0 : Number(text);
+			if (Number.isNaN(number)) {
+				throw new DbError("CANNOT_PARSE_INPUT_ASSERTION_FAILED", `Cannot parse input: expected 'eof' before: '${text}'`);
+			}
+			this.#values[name as Name] = number;
 		}
 	}
 
