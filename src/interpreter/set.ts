@@ -267,6 +267,7 @@ function defineIn(name: string, negative: boolean, skipsNulls: boolean): Functio
 		anyCase: true,
 		arity: 2,
 		ownNulls: !skipsNulls,
+		ownConstants: true,
 		category: "Other",
 		returnType: () => types.bool,
 		execute([left, right], _resultType, rows, context) {
@@ -277,7 +278,7 @@ function defineIn(name: string, negative: boolean, skipsNulls: boolean): Functio
 			const { column, type } = left!;
 			if (column.isConst && !isTuple(type)) {
 				const one = set.has([{ ...left!, column: (column as ColumnConst).data }], 1, negative, context);
-				return new ColumnConst(one, rows);
+				return new ColumnConst(one, rows).full();
 			}
 			if (!isTuple(type) || set.types.length === 1 || set.types.length !== type.elements.length) {
 				return set.has([left!], rows, negative, context);

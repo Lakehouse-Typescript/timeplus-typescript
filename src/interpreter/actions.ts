@@ -134,7 +134,7 @@ export class ActionsDag {
 
 	/** Adds a call. If all arguments are known, so is the result. */
 	addFunction(definition: FunctionDefinition, children: readonly ActionNode[], name?: string): ActionNode {
-		const infos = children.map((child) => ({ type: child.type, name: child.name, constant: child.constant }));
+		const infos = children.map((child) => ({ type: child.type, name: child.name, constant: isKnown(child) ? child.constant : undefined }));
 		const type = resolveReturnType(definition, infos, this.context);
 		let constant: Column | undefined;
 		const isElsewhere = definition.ofServer && this.context.isDistributed;
