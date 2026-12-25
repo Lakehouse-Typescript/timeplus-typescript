@@ -276,7 +276,7 @@ export class TemplateInput extends ExplainingRowInput {
 	}
 
 	protected override get isGone(): boolean {
-		return this.#reader.hasSeenEnd;
+		return this.#reader.hasSeenEnd || super.isGone;
 	}
 
 	protected override explainAt(out: string[]): boolean {

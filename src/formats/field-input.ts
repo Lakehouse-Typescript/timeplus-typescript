@@ -142,10 +142,15 @@ function hasLimitedSize(type: DataType): boolean {
 export abstract class ExplainingRowInput extends RowInput {
 	#current = -1;
 	#previous = -1;
+	/** The buffers in which these rows start. */
+	#currentBuffer = 0;
+	#previousBuffer = 0;
 	protected rowNumber = 0;
 
 	protected startOfRow(): void {
 		this.rowNumber++;
+		this.#previousBuffer = this.#currentBuffer;
+		this.#currentBuffer = this.#buffer;
 		this.#previous = this.#current;
 		this.#current = this.input.position;
 	}
@@ -159,6 +164,8 @@ export abstract class ExplainingRowInput extends RowInput {
 		super.reset();
 		this.#current = -1;
 		this.#previous = -1;
+		this.#currentBuffer = 0;
+		this.#previousBuffer = 0;
 		this.rowNumber = 0;
 	}
 
@@ -186,9 +193,15 @@ export abstract class ExplainingRowInput extends RowInput {
 		return { reason: this.#explain(false), data: nextBytes(new ByteReader(bytes, start, at), at - start) };
 	}
 
-	/** True if the start of the row is not at hand any more. */
+	/** The number of the buffer in which Proton is, if the data are a file. */
+	get #buffer(): number {
+		const { position, buffers } = this.input;
+		return buffers ? Math.floor((buffers.start + position) / buffers.size) : 0;
+	}
+
+	/** True if the start of the row before is not at hand any more. */
 	protected get isGone(): boolean {
-		return false;
+		return this.#buffer !== this.#previousBuffer;
 	}
 
 	#explain(withPrevious: boolean): string {
@@ -236,7 +249,11 @@ export abstract class ExplainingRowInput extends RowInput {
 		} catch (error) {
 			problem = markTextError(error);
 		}
-		const textFrom = (from: number, to: number): string => verboseText(nextBytes(new ByteReader(input.bytes, from, input.end), to - from));
+		const textFrom = (from: number, to: number): string => {
+			const text = new ByteReader(input.bytes, from, input.end);
+			if (input.buffers) text.buffers = input.buffers;
+			return verboseText(nextBytes(text, to - from));
+		};
 		const { position: end } = input;
 		if (simpleKinds.test(cell?.type.id ?? "") && end === start) {
 			out.push(`ERROR: text ${textFrom(start, start + 10)} is not like ${typeName}\n`);
@@ -408,7 +425,7 @@ export class FieldInput extends ExplainingRowInput {
 	}
 
 	protected override get isGone(): boolean {
-		return this.#hadOneRow || this.reader.hasSeenEnd;
+		return this.#hadOneRow || this.reader.hasSeenEnd || super.isGone;
 	}
 
 	protected override isGarbage(byte: number): boolean {

@@ -127,6 +127,15 @@ export class ByteWriter {
 	}
 }
 
+/** How Proton would have read the same bytes from a file: in buffers of one size after the other. */
+export interface ReadBuffers {
+	readonly size: number;
+	/** The place of the first byte in the file. */
+	readonly start: number;
+	/** Where the file ends, if that is known already. */
+	readonly end: number;
+}
+
 /** Reads bytes that are all in memory. */
 export class ByteReader {
 	readonly bytes: Uint8Array;
@@ -134,6 +143,8 @@ export class ByteReader {
 	position: number;
 	/** Where the input ends. It can be moved, to read one piece of the bytes after the other. */
 	end: number;
+	/** Known only where errors depend on it. */
+	buffers?: ReadBuffers;
 
 	constructor(bytes: Uint8Array, position = 0, end: number = bytes.length) {
 		this.bytes = bytes;

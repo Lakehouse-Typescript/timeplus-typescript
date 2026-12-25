@@ -8,6 +8,8 @@ import { createInput, findFormat } from "./registry.ts";
 export interface ReadOptions extends InputParams {
 	/** How many bytes are gathered before they are read. */
 	readonly pieceSize?: number;
+	/** The data are a file, which is read in buffers of this size. */
+	readonly bufferSize?: number;
 }
 
 /** 1 MiB. */
@@ -73,11 +75,18 @@ export async function* readBlocks(
 		yield* readPiece(format, new ByteReader(source), true, reader);
 		return;
 	}
-	const { pieceSize = usualPiece } = options;
+	const { pieceSize = usualPiece, bufferSize } = options;
 	let parts: Uint8Array[] = [];
 	let size = 0;
 	let wanted = pieceSize;
 	let isFirst = true;
+	/** Bytes that were read before those in `parts`. */
+	let done = 0;
+	const readerOf = (bytes: Uint8Array, end: number, isLast: boolean): ByteReader => {
+		const input = new ByteReader(bytes, 0, end);
+		if (bufferSize && !isInPieces) input.buffers = { size: bufferSize, start: done, end: isLast ? done + end : Number.POSITIVE_INFINITY };
+		return input;
+	};
 	for await (const chunk of source) {
 		if (chunk.length === 0) continue;
 		parts.push(chunk);
@@ -86,7 +95,7 @@ export async function* readBlocks(
 		const bytes = joinBytes(parts);
 		let end = findRowsEnd ? findRowsEnd(bytes, size, settings, isFirst) : size;
 		if (end > 0) {
-			const input = new ByteReader(bytes, 0, end);
+			const input = readerOf(bytes, end, false);
 			yield* readPiece(format, input, false, reader);
 			if (format.isPartial) end = input.position;
 		}
@@ -95,8 +104,9 @@ export async function* readBlocks(
 		// Without a whole row in it the piece has to become larger.
 		wanted = end > 0 ? Math.max(pieceSize, 2 * (size - end)) : 2 * size;
 		size -= end;
+		done += end;
 	}
-	yield* readPiece(format, new ByteReader(joinBytes(parts)), true, reader);
+	yield* readPiece(format, readerOf(joinBytes(parts), size, true), true, reader);
 }
 
 async function* readPiece(

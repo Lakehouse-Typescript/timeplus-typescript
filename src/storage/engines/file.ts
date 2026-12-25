@@ -85,6 +85,7 @@ function dataPlace(place: UserFiles, path: string, compression: string, context:
 	return {
 		path: encodeUtf8(path),
 		compression: chooseCompressionMethod(path, compression),
+		bufferSize: context.settings.number("max_read_buffer_size"),
 		open() {
 			if (isMissing(place, path)) {
 				const reason = "errno: 2, strerror: No such file or directory";

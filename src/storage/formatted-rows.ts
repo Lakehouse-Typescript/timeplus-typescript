@@ -28,6 +28,8 @@ export interface DataPlace {
 	/** Stands in messages and in `_path`. */
 	readonly path: string;
 	readonly compression: CompressionMethod;
+	/** The size of the buffers in which a file is read. */
+	readonly bufferSize?: number;
 	/** The bytes, or nothing if the place is to be left out. Called when the ones before have been read. */
 	open(): ByteSource | undefined | Promise<ByteSource | undefined>;
 }
@@ -133,11 +135,11 @@ export class FormatReading {
 		const windowLogMax = context.settings.number("zstd_window_log_max");
 		const fills = !this.#counts && this.#table.metadata.columns.physical.some(({ defaultExpression }) => defaultExpression);
 		const cells = fills ? new CellDefaults(this.#read, this.#table.metadata.columns, context) : undefined;
-		for (const { path, compression, open } of places) {
+		for (const { path, compression, bufferSize = 0, open } of places) {
 			const bytes = await open();
 			if (!bytes) continue;
 			const source = compression === "none" ? bytes : decompressStream(compression, bytes, { windowLogMax });
-			const params = { ...inputParams(context), maxRows: maxBlockSize, source: path };
+			const params = { ...inputParams(context), maxRows: maxBlockSize, source: path, bufferSize: compression === "none" ? bufferSize : 0 };
 			for await (const { block, missing } of readBlocks(this.#format, this.#read, source, this.#settings, params)) {
 				const filled = cells ? await whenReady(() => cells.fill(block, missing)) : block;
 				yield new Chunk(

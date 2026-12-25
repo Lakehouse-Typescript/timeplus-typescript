@@ -92,7 +92,13 @@ export class JsonColumnsInput extends InputFormat {
 
 	read(): InputBlock | undefined {
 		try {
-			return this.#read();
+			// Documents without rows make no block.
+			for (;;) {
+				skipSpaces(this.input);
+				if (this.input.atEnd) return undefined;
+				const block = this.#read();
+				if (block) return block;
+			}
 		} catch (error) {
 			for (const { builder } of this.#cells) builder.finish();
 			throw markTextError(error);
@@ -102,8 +108,6 @@ export class JsonColumnsInput extends InputFormat {
 	#read(): InputBlock | undefined {
 		const { input, settings, header } = this;
 		const cells = this.#cells;
-		skipSpaces(input);
-		if (input.atEnd) return undefined;
 		readChunkStart(input, this.#layout, settings, header);
 		const seen = new Set<number>();
 		let rows = -1;

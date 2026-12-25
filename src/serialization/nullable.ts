@@ -1,5 +1,7 @@
 import { type Column, type ColumnBuilder, ColumnNullable, type NullableBuilder } from "../columns/index.ts";
-import type { ByteReader, ByteWriter } from "../common/bytes.ts";
+import { bytesToString } from "../common/bstr.ts";
+import { type ByteReader, ByteWriter } from "../common/bytes.ts";
+import { DbError } from "../common/errors.ts";
 import type { NullableType } from "../types/index.ts";
 import { BaseSerialization, readFixed } from "./base.ts";
 import type { FormatSettings } from "./format-settings.ts";
@@ -73,6 +75,67 @@ export function takeNull(mode: TextMode, input: ByteReader, settings: FormatSett
 	return found;
 }
 
+const isLetterN = (byte: number): boolean => byte === 78 || byte === 110;
+
+/** Compares the text at a place with that of null and gives the place where that ended. */
+function comparedUntil(mode: TextMode, { bytes, end }: ByteReader, start: number, text: string): number {
+	for (let i = 0; i < text.length; i++) {
+		const place = start + i;
+		const byte = place < end ? bytes[place]! : -1;
+		if (byte !== text.charCodeAt(i) && !(mode === "quoted" && byte >= 65 && (byte ^ 32) === text.charCodeAt(i))) return place;
+	}
+	return start + text.length;
+}
+
+/**
+ * Proton has to copy what it compares with null if that goes over the end of a buffer. A value has to use up that copy, or the rest would be
+ * lost, so that Proton gives up. `start` is the place of the value that was read, the last one of `output`.
+ */
+function checkCopy(
+	mode: TextMode,
+	input: ByteReader,
+	start: number,
+	output: ColumnBuilder,
+	nested: Serialization,
+	settings: FormatSettings,
+): void {
+	const { bytes, position } = input;
+	const { size, start: before, end: fileEnd } = input.buffers!;
+	if (mode === "json" || mode === "plain" || mode === "xml" || start >= input.end) return;
+	const text = mode === "quoted" ? "null" : nullText(mode, settings);
+	if (mode === "quoted" ? !isLetterN(bytes[start]!) : text !== "" && bytes[start] !== text.charCodeAt(0)) return;
+	const from = before + start;
+	const available = Math.min(size - (from % size), fileEnd - from);
+	const { customDelimiter, delimiter } = settings.csv;
+	if (mode === "quoted" ? available >= 4 : available > text.length && !(mode === "csv" && customDelimiter)) return;
+	const until = before + comparedUntil(mode, input, start, text);
+	const copied = (until === fileEnd ? until : until - (until % size)) - before;
+	if (position >= copied || copied <= start) return;
+	input.position = copied;
+	if (mode === "quoted") {
+		const rest = bytesToString(bytes, position, Math.min(position + 10, copied));
+		throw new DbError("CANNOT_READ_ALL_DATA", `Error while parsing Nullable: got an unquoted string ${rest} instead of a number`);
+	}
+	const isCsv = mode === "csv";
+	if (isCsv ? /[\r\n]/.test(text) || text.includes(String.fromCharCode(delimiter)) : /[\t\n]/.test(text)) {
+		const marks = isCsv ? "format_csv_delimiter, '\\r' or '\\n'" : "'\\t' or '\\n'";
+		throw new DbError(
+			"CANNOT_READ_ALL_DATA",
+			`${isCsv ? "CSV" : "TSV"} custom null representation containing ${marks} may not work correctly for large input.`,
+		);
+	}
+	const parsed = new ByteWriter();
+	// Proton looks for the value after it has taken it away, and so finds the one before.
+	const values = output.finish();
+	const isFirst = values.size === 1;
+	nested.writeText(mode, isFirst ? nested.type.defaults(1) : values, isFirst ? 0 : values.size - 2, parsed, settings);
+	const shown = bytesToString(bytes, start, Math.min(copied + Math.min(10, size), input.end));
+	throw new DbError(
+		"CANNOT_READ_ALL_DATA",
+		`Error while parsing "${shown}" as Nullable at position ${before + copied}: got "${bytesToString(bytes, start, position)}", which was deserialized as "${parsed.toString()}". It seems that input data is ill-formatted.`,
+	);
+}
+
 export class NullableSerialization extends BaseSerialization {
 	declare readonly type: NullableType;
 	readonly nested: BaseSerialization;
@@ -141,7 +204,9 @@ export class NullableSerialization extends BaseSerialization {
 			builder.appendDefault();
 			return true;
 		}
+		const start = input.position;
 		if (!this.nested.parse(mode, input, builder.nested, settings, strict)) return false;
+		if (input.buffers && strict) checkCopy(mode, input, start, builder.nested, this.nested, settings);
 		builder.commit(false);
 		return true;
 	}
@@ -183,6 +248,8 @@ export function readTextOrDefault(
 		output.appendDefault();
 		return false;
 	}
+	const start = input.position;
 	serialization.readText(mode, input, output, settings);
+	if (input.buffers) checkCopy(mode, input, start, output, serialization, settings);
 	return true;
 }

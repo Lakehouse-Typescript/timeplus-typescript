@@ -43,9 +43,10 @@ export function pieceOf(bytes: Uint8Array, start: number, end: number): Piece {
 
 const decoded = new ByteWriter(1024);
 
-/** The next bytes of the input, for messages. */
-export function nextBytes(input: ByteReader, count: number): string {
-	return bytesToString(input.bytes, input.position, Math.min(input.end, input.position + count));
+/** The next bytes of the input, for messages. Proton shows only those that are in its buffer. */
+export function nextBytes({ bytes, position, end, buffers }: ByteReader, count: number): string {
+	const inBuffer = buffers ? buffers.size - ((buffers.start + position) % buffers.size) : count;
+	return bytesToString(bytes, position, Math.min(end, position + Math.min(count, inBuffer)));
 }
 
 export function endOfInput(): never {
