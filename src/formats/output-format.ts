@@ -63,7 +63,7 @@ export abstract class OutputFormat {
 		this.writeSuffix();
 	}
 
-	#run(write: () => void): void {
+	protected run(write: () => void): void {
 		const start = this.output.length;
 		this.#prefix();
 		write();
@@ -71,12 +71,12 @@ export abstract class OutputFormat {
 	}
 
 	write(block: Block): void {
-		this.#run(() => this.writeBlock(block));
+		this.run(() => this.writeBlock(block));
 	}
 
 	totals(block: Block): void {
 		if (block.rows === 0) return;
-		this.#run(() => {
+		this.run(() => {
 			this.#suffix();
 			this.writeTotals(block.rows > 1 ? block.slice(0, 1) : block);
 			this.totalsWritten = true;
@@ -84,7 +84,7 @@ export abstract class OutputFormat {
 	}
 
 	extremes(block: Block): void {
-		this.#run(() => {
+		this.run(() => {
 			this.#suffix();
 			this.writeExtremes(block);
 		});
@@ -124,10 +124,24 @@ export abstract class OutputFormat {
 	finish(): void {
 		if (this.#finished) return;
 		this.#finished = true;
-		this.#run(() => {
+		this.run(() => {
 			this.#suffix();
 			this.writeEnd();
 		});
+	}
+
+	/** True for formats that write rows one after the other. */
+	get writesRows(): boolean {
+		return false;
+	}
+
+	/** Forgets what was written and starts a new output with the same columns. */
+	reset(): void {
+		this.output.clear();
+		this.#startedAt = performance.now();
+		this.#prefixWritten = false;
+		this.#suffixWritten = false;
+		this.#finished = false;
 	}
 
 	/** Takes the bytes that were written since the last call. */
@@ -153,6 +167,23 @@ export abstract class RowOutputFormat extends OutputFormat {
 		super(header, settings);
 		this.types = header.map(({ type }) => type);
 		this.serializations = this.types.map(getSerialization);
+	}
+
+	override get writesRows(): boolean {
+		return true;
+	}
+
+	override reset(): void {
+		super.reset();
+		this.hasRows = false;
+	}
+
+	/** Writes one row as an output of its own. */
+	writeOnly(columns: readonly Column[], row: number): void {
+		this.reset();
+		this.run(() => this.writeRow(columns, row));
+		this.hasRows = true;
+		this.finish();
 	}
 
 	protected abstract writeField(serialization: Serialization, column: Column, row: number): void;

@@ -156,6 +156,8 @@ const custom = {
 };
 
 const json = {
+	/** Which parser reads values of type `json`: the strict one, or the tolerant one. */
+	strictParser: flag("allow_simdjson"),
 	maxDepth: fixed(1000),
 	arrayOfRows: flag("output_format_json_array_of_rows"),
 	quoteIntegers: flag("output_format_json_quote_64bit_integers"),

@@ -12,6 +12,7 @@ const control = { "\b": "b", "\f": "f", "\n": "n", "\r": "r", "\t": "t", "\0": "
 const tsvEscapes = escapes({ ...control, "'": "'" });
 const doubleQuoteEscapes = escapes({ ...control, '"': '"' });
 const backQuoteEscapes = escapes({ ...control, "`": "`" });
+const tskvNameEscapes = escapes({ ...control, "=": "=" });
 
 function writeWithEscapes(output: ByteWriter, table: Uint8Array, bytes: Uint8Array, start: number, end: number): void {
 	output.reserve((end - start) * 2);
@@ -31,6 +32,12 @@ function writeWithEscapes(output: ByteWriter, table: Uint8Array, bytes: Uint8Arr
 /** Text as in TabSeparated. */
 export function writeEscaped(output: ByteWriter, bytes: Uint8Array, start = 0, end: number = bytes.length): void {
 	writeWithEscapes(output, tsvEscapes, bytes, start, end);
+}
+
+/** The name in front of a value in TSKV. */
+export function writeTskvName(output: ByteWriter, name: Uint8Array): void {
+	writeWithEscapes(output, tskvNameEscapes, name, 0, name.length);
+	output.u8(61);
 }
 
 /** Text in single quotes as in SQL. */

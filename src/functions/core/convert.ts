@@ -164,10 +164,11 @@ export class Converter {
 	}
 
 	#dynamic(from: DataType, to: DataType): Conversion {
-		if (!isDynamic(from)) return columnToDynamic(from, to, this);
-		return isDynamic(to)
-			? (column) => limitTypes(column as ColumnVariant, (to as DynamicType).maxTypes)
-			: variantToColumn(undefined, to, this);
+		if (!isDynamic(to)) return variantToColumn(undefined, to, this);
+		const { maxTypes } = to as DynamicType;
+		if (isDynamic(from)) return (column) => limitTypes(column as ColumnVariant, maxTypes);
+		const convert = columnToDynamic(from, to, this);
+		return (column, rows) => limitTypes(convert(column, rows) as ColumnVariant, maxTypes);
 	}
 
 	/** Conversions between types that are not nullable. `isNullableTarget` tells that the result may have nulls. */

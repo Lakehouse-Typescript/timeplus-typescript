@@ -5,7 +5,7 @@ import { ByteWriter } from "../common/bytes.ts";
 import { DbError } from "../common/errors.ts";
 import { encodeDataType } from "../serialization/binary-types.ts";
 import { type FormatSettings, getSerialization, type Serialization, type TextMode } from "../serialization/index.ts";
-import { writeCsvString, writeEscaped, writeXmlText } from "../serialization/write-text.ts";
+import { writeCsvString, writeEscaped, writeTskvName, writeXmlText } from "../serialization/write-text.ts";
 import { type DataType, isDecimal, removeNullable } from "../types/index.ts";
 import { modeOfRule, writeStringByRule } from "./escaping-rules.ts";
 import { withoutLowCardinality } from "./low-cardinality.ts";
@@ -117,8 +117,8 @@ export class TskvOutput extends TabSeparatedOutput {
 		super(header, settings, { names: false, types: false });
 		this.#names = header.map(({ name }) => {
 			const output = new ByteWriter();
-			writeEscaped(output, stringToBytes(name));
-			return stringToBytes(`${output.toString().replaceAll("=", "\\=")}=`);
+			writeTskvName(output, stringToBytes(name));
+			return output.copy();
 		});
 	}
 
@@ -334,6 +334,11 @@ export class VerticalOutput extends RowOutputFormat {
 		this.#names = header.map(({ name }, i) => `${name}: ${" ".repeat(most - widths[i]!)}`);
 	}
 
+	override reset(): void {
+		super.reset();
+		this.#row = 0;
+	}
+
 	get #isOver(): boolean {
 		return this.#row > this.settings.pretty.maxRows;
 	}
@@ -438,6 +443,11 @@ export class XmlOutput extends RowOutputFormat {
 		return true;
 	}
 
+	override reset(): void {
+		super.reset();
+		this.#rows = 0;
+	}
+
 	#element(tag: string, text: string): void {
 		this.output.text(`<${tag}>`);
 		writeXmlText(this.output, stringToBytes(text));
@@ -529,6 +539,10 @@ export class XmlOutput extends RowOutputFormat {
 export class OdbcOutput extends RowOutputFormat {
 	override readonly contentType: string = "application/octet-stream";
 	readonly #text = new ByteWriter();
+
+	override get writesRows(): boolean {
+		return false;
+	}
 
 	#writeStrings(values: readonly string[]): void {
 		this.output.i32(values.length);

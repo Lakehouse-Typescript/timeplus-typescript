@@ -449,7 +449,7 @@ export class ObjectSerialization extends BaseSerialization {
 
 	#insertText({ bytes, start, end }: PieceOfBytes, output: ColumnBuilder, settings: FormatSettings, strict: boolean): boolean {
 		const document = this.#document;
-		if (!document.parse(bytes, start, end)) {
+		if (!document.parse(bytes, start, end, !settings.json.strictParser)) {
 			if (!strict) return false;
 			throw new DbError("INCORRECT_DATA", `Cannot parse JSON object here: ${bytesToString(bytes, start, end)}`);
 		}

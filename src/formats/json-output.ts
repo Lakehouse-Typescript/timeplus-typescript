@@ -93,6 +93,11 @@ export class JsonOutput extends RowOutputFormat {
 		return true;
 	}
 
+	override reset(): void {
+		super.reset();
+		this.rows = 0;
+	}
+
 	protected override writePrefix(): void {
 		this.output.text("{\n");
 		writeMetadata(this.output, this.header, this.names, this.settings);
