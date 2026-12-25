@@ -9,7 +9,8 @@ import { aggregationTable } from "./hash-table/choose.ts";
 import { KeyColumns, type KeyTable, NO_GROUP } from "./hash-table/key-table.ts";
 import { plainColumn } from "./plain-column.ts";
 
-function positionsOf(header: Header, names: readonly string[]): number[] {
+/** Where the columns with some names are. */
+export function positionsOf(header: Header, names: readonly string[]): number[] {
 	return names.map((name) => {
 		const position = header.findIndex((column) => column.name === name);
 		if (position < 0) throw new DbError("NOT_FOUND_COLUMN_IN_BLOCK", `Not found column ${name} in block`);

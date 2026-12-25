@@ -1,5 +1,6 @@
 import type { NameAndType } from "../common/block.ts";
 import { DbError } from "../common/errors.ts";
+import type { QueryContext } from "../interpreter/context.ts";
 import { type AggregationParams, aggregatedHeader, explainAggregation, explainAggregationJson } from "../processors/aggregation-params.ts";
 import type { JsonMap } from "../processors/json-text.ts";
 import type { Operator } from "../processors/operator.ts";
@@ -7,6 +8,7 @@ import type { PipelineModel } from "../processors/pipeline-model.ts";
 import type { PlanOutput, PlanStep } from "../processors/plan.ts";
 import { TransformStep } from "../processors/steps/step.ts";
 import { types } from "../types/index.ts";
+import { StreamingAggregatingOperator, SubstreamAggregatingOperator } from "./aggregating-operators.ts";
 import type { EmitParams } from "./emit-params.ts";
 import { emitVersionColumn } from "./names.ts";
 
@@ -57,6 +59,14 @@ export interface SessionKeyParams {
 	readonly includeEnd: boolean;
 }
 
+function shufflingError(title: string, emit = "", firstKey = "key_col1"): string {
+	return (
+		`Data shuffling is required for multiple shards for ${title}. Shuffle data by \`shuffle by\` or use query setting ` +
+		"allow_independent_shard_processing=true if the data is already shuffled. For example, SELECT ... SHUFFLE BY key_col1, key_col2, ... " +
+		`GROUP BY ${firstKey}, key_col2, ...${emit};`
+	);
+}
+
 const titles = { tumble: "Tumble", hop: "Hop", session: "Session" } as const;
 
 /** `GROUP BY` over a stream. */
@@ -93,25 +103,56 @@ export class StreamingAggregatingStep extends TransformStep {
 		return this.derive(input!, [...aggregatedHeader(input!.header, this.params, true), ...more]);
 	}
 
-	/** Combinations that cannot be computed. */
-	#check(): void {
-		const { emitChangelog, grouping, emit } = this.params;
+	/** Inputs have no key in common, so that each can be grouped alone. */
+	#isApart(context: QueryContext): boolean {
+		const { settings } = context;
+		if (settings.bool("keys_already_sharded") || settings.bool("allow_independent_shard_processing")) return true;
+		const { shuffledBy } = this.input.output;
+		return shuffledBy?.kind === "light" && shuffledBy.columns.every((name) => this.params.keys.includes(name));
+	}
+
+	/** Refuses combinations that cannot be computed. */
+	#check(needsShuffling: boolean): void {
+		const { emitChangelog, grouping, emit, hybrid } = this.params;
+		const { mode } = emit;
 		const unsupported = (message: string): never => {
 			throw new DbError("UNSUPPORTED", message);
 		};
-		if (emitChangelog) {
-			if (grouping !== "other") unsupported("EMIT CHANGELOG is only supported in Streaming Global Aggregation");
-			if (emit.mode === "after session close") unsupported("EMIT CHANGELOG with AFTER KEY EXPIRE is not supported");
-			if (emit.mode === "per event") unsupported("EMIT CHANGELOG with PER EVENT is not supported");
+		if (this.hasSubstreams) {
+			if (emitChangelog && grouping !== "other") unsupported("Only support streaming global aggregation emit changelog");
+			if (hybrid) unsupported("Substream aggregating does not support hybrid aggregator, use memory aggregator instead");
+			if (mode === "per event") unsupported("Substream aggregating with emit mode 'PerEvent' is not supported");
+			if (mode === "after session close") unsupported("Substream aggregating with emit mode 'AfterSessionClose' is not supported");
+		} else {
+			if (emitChangelog) {
+				if (grouping !== "other") unsupported("EMIT CHANGELOG is only supported in Streaming Global Aggregation");
+				if (mode === "after session close") unsupported("EMIT CHANGELOG with AFTER KEY EXPIRE is not supported");
+				if (mode === "per event") unsupported("EMIT CHANGELOG with PER EVENT is not supported");
+			}
+			if (mode === "after session close" && grouping !== "other") {
+				unsupported("'EMIT AFTER SESSION CLOSE' can only be used in global aggregation");
+			}
+			if (needsShuffling) {
+				if (mode === "after session close")
+					unsupported(shufflingError("`EMIT AFTER SESSION CLOSE`", " EMIT AFTER SESSION CLOSE...", "key_co1"));
+				if (mode === "per event") unsupported(shufflingError("`EMIT PER EVENT`", " EMIT PER EVENT ..."));
+				if (emit.window?.kind === "session") unsupported(shufflingError("session window"));
+				if (grouping === "user defined") unsupported(shufflingError("user-defined emit strategy"));
+			}
 		}
-		if (emit.mode === "after session close" && grouping !== "other") {
-			unsupported("'EMIT AFTER SESSION CLOSE' can only be used in global aggregation");
-		}
+		if (emitChangelog && this.params.emitVersion) unsupported("'emit_version()' is not supported in global aggregation emit changelog");
 	}
 
-	build(_inputs: readonly Operator[]): Operator {
-		this.#check();
-		throw new DbError("NOT_IMPLEMENTED", "aggregation over streams");
+	build([input]: readonly Operator[], context: QueryContext): Operator {
+		const isApart = this.#isApart(context);
+		this.#check(input!.streams > 1 && !isApart);
+		const name = this.#processor;
+		if (this.hasSubstreams) return new SubstreamAggregatingOperator(name, this.header, input!, this.params, Date.now);
+		return new StreamingAggregatingOperator(name, this.header, input!, this.params, isApart, Date.now);
+	}
+
+	get #processor(): string {
+		return `${this.#kind.replace("StreamingAggregating", "Aggregating")}Transform`;
 	}
 
 	override describeActions(): string[] {
@@ -124,6 +165,6 @@ export class StreamingAggregatingStep extends TransformStep {
 	}
 
 	override modelPipeline([input]: readonly PipelineModel[]): PipelineModel {
-		return input!.simple(`${this.#kind.replace("StreamingAggregating", "Aggregating")}Transform`, this.header);
+		return input!.simple(this.#processor, this.header);
 	}
 }

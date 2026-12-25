@@ -1,9 +1,10 @@
-import { DbError } from "../common/errors.ts";
+import type { QueryContext } from "../interpreter/context.ts";
 import type { Operator } from "../processors/operator.ts";
 import type { PipelineModel } from "../processors/pipeline-model.ts";
 import type { PlanStep } from "../processors/plan.ts";
 import { TransformStep } from "../processors/steps/step.ts";
 import type { EmitParams } from "./emit-params.ts";
+import { SubstreamWatermarkOperator, WatermarkOperator } from "./watermark-operators.ts";
 
 /** Marks the chunks with the time up to which all rows have come, or with the moments at which results are wanted. */
 export class WatermarkStep extends TransformStep {
@@ -28,8 +29,10 @@ export class WatermarkStep extends TransformStep {
 		return { distinct: true, sorting: true, singleStream: false, streams: true, shuffling: true, rows: false };
 	}
 
-	build(_inputs: readonly Operator[]): Operator {
-		throw new DbError("NOT_IMPLEMENTED", "watermarks");
+	build([input]: readonly Operator[], context: QueryContext): Operator {
+		const Kind = this.hasSubstreams ? SubstreamWatermarkOperator : WatermarkOperator;
+		const report = (message: string): void => context.engine.log("warning", Kind.name, message);
+		return new Kind(input!, { emit: this.emit, skipsHistory: this.skipsHistory, report });
 	}
 
 	override modelPipeline([input]: readonly PipelineModel[]): PipelineModel {

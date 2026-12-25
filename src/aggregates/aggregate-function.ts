@@ -32,6 +32,10 @@ export interface AggregateFunction<S = unknown> {
 	readonly nullForEmpty?: boolean;
 	/** The function says itself when a query over a stream gives results; only functions of users do. */
 	readonly ownEmit?: boolean;
+	/**
+	 * For {@link ownEmit}: called after some rows were added. Returns how many results are ready; {@link result} then appends all of them.
+	 */
+	flush?(state: S): number;
 }
 
 /** The states of groups that are numbered from 0. */
