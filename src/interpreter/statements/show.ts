@@ -2,6 +2,7 @@ import { Block } from "../../common/block.ts";
 import { DbError } from "../../common/errors.ts";
 import type { CreateQuery, ShowCreateQuery, ShowQuery } from "../../parser/ast.ts";
 import { backQuote, formatNode, quoteString } from "../../parser/index.ts";
+import type { Database } from "../../storage/catalog.ts";
 import { definitionText } from "../../storage/definition-text.ts";
 import { definitionOfSystemTable } from "../../storage/system/system-table.ts";
 import { type DataType, types } from "../../types/index.ts";
@@ -18,11 +19,18 @@ const oneRow = (...cells: [name: string, type: DataType, value: string | number]
 
 // SHOW CREATE
 
+/** The definition of a database. Those that are only in memory do not know the settings that they were made with. */
+function definitionOfDatabase({ definition }: Database): CreateQuery {
+	const engine = definition.storage?.engine;
+	if (engine?.name !== "Memory" && engine?.name !== "Dictionary") return definition;
+	return { ...definition, storage: { kind: "storage", engine: { ...engine, noBrackets: engine.name === "Dictionary" } } };
+}
+
 function definitionOf({ object, database, table, temporary }: ShowCreateQuery, context: QueryContext): CreateQuery {
 	const { catalog, currentDatabase, session } = context;
 	if (object === "database") {
 		if (temporary) throw new DbError("SYNTAX_ERROR", "Temporary databases are not possible.");
-		return catalog.getDatabase(database ?? currentDatabase).definition;
+		return definitionOfDatabase(catalog.getDatabase(database ?? currentDatabase));
 	}
 	const isTemporary = temporary || (database === undefined && session.temporaryTables.has(table!));
 	const home = isTemporary ? undefined : catalog.getDatabase(database ?? currentDatabase);
@@ -32,6 +40,9 @@ function definitionOf({ object, database, table, temporary }: ShowCreateQuery, c
 		throw home ? noDefinition(home, table!) : new DbError("UNKNOWN_STREAM", `Temporary stream ${backQuote(table!)} doesn't exist`);
 	}
 	const definition = saved ?? (found?.id.database === "system" ? definitionOfSystemTable(found) : undefined);
+	if (!definition && home?.fetch) {
+		throw new DbError("CANNOT_GET_CREATE_STREAM_QUERY", `There is no SHOW CREATE STREAM query for Database${home.engine}`);
+	}
 	if (!definition) {
 		throw new DbError("THERE_IS_NO_QUERY", `Unable to show the create query of ${table}. Maybe it was created by the system.`);
 	}

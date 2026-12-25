@@ -7,16 +7,16 @@ import { QueryContext, Session } from "../context.ts";
 import { loadTables } from "./load.ts";
 
 /** What the engines of databases take. */
-const engines: Readonly<Record<string, { arguments?: boolean; settings?: boolean; overrides?: boolean }>> = {
-	Atomic: { settings: true },
+const engines: Readonly<Record<string, { arguments?: boolean; overrides?: boolean }>> = {
+	Atomic: {},
 	Ordinary: {},
 	Memory: {},
 	Lazy: { arguments: true },
 	Dictionary: {},
 	Filesystem: { arguments: true },
-	MySQL: { arguments: true, settings: true },
+	MySQL: { arguments: true },
 	PostgreSQL: { arguments: true },
-	Iceberg: { arguments: true, settings: true },
+	Iceberg: { arguments: true },
 };
 
 /** `CREATE DATABASE … SETTINGS type = 'mysql', address = '…'` is another way to write `ENGINE = MySQL('…')`. */
@@ -55,14 +55,14 @@ function engineFromSettings(storage: StorageDefinition): FunctionCall | undefine
 }
 
 function checkEngine({ storage, overrides }: CreateQuery): void {
-	const { engine, settings, partitionBy, primaryKey, orderBy, sampleBy } = storage!;
+	const { engine, partitionBy, primaryKey, orderBy, sampleBy } = storage!;
 	const { name } = engine!;
 	const features = engines[name];
 	if (!features) throw new DbError("UNKNOWN_DATABASE_ENGINE", `Unknown database engine: ${name}`);
 	if (engine!.args.length > 0 && !features.arguments) {
 		throw new DbError("BAD_ARGUMENTS", `Database engine \`${name}\` cannot have arguments`);
 	}
-	if (engine!.parameters || partitionBy || primaryKey || orderBy || sampleBy || (settings && !features.settings)) {
+	if (engine!.parameters || partitionBy || primaryKey || orderBy || sampleBy) {
 		throw new DbError(
 			"UNKNOWN_ELEMENT_IN_AST",
 			`Database engine \`${name}\` cannot have parameters, primary_key, order_by, sample_by, settings`,
