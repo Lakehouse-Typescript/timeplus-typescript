@@ -54,7 +54,8 @@ function join(random: Random): string {
 	const blockSize = pick([100, 700, 65409]);
 	// With smaller parts of the result, Proton gives rows of `LEFT` and `FULL` more than once, or an error.
 	const part = algorithm === "partial_merge" && kind !== "" ? 65536 : pick([1000, 65536]);
-	const useNulls = random.below(4) === 0;
+	// Proton refuses keys with a dictionary here, since only one side becomes nullable.
+	const useNulls = random.below(4) === 0 && !(algorithm === "full_sorting_merge" && type.startsWith("low_cardinality"));
 	return (
 		`SELECT lk, ls, ln, rk, rs, rn FROM ${side("l", 7, leftKeys, leftRows)} AS l ${kind} JOIN ${side("r", 11, rightKeys, rightRows)} AS r ON ${on} ` +
 		`SETTINGS join_algorithm = '${algorithm}', max_block_size = ${blockSize}, max_joined_block_size_rows = ${part}, join_use_nulls = ${useNulls ? 1 : 0}`

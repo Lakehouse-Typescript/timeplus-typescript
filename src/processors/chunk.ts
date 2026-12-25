@@ -23,7 +23,10 @@ export interface ChunkContext {
 	readonly appendTime?: number;
 	/** The last sequence number of the rows. */
 	readonly sequence?: number;
-	/** The rows before belong to these, as a retraction and what comes in its place; nothing may come in between. */
+	/**
+	 * The next rows belong to these, as what comes in the place of a retraction; there must be no result in between.
+	 * {@link avoidWatermark} is set too.
+	 */
 	readonly consecutive?: boolean;
 	/** The rows are old ones that a query reads before it goes on with new ones. */
 	readonly historicalStart?: boolean;

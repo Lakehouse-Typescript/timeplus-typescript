@@ -36,19 +36,24 @@ interface MergeOptions {
 	readonly onCut?: () => void;
 	/** For rows of the left side that come sorted: where their chunks end. Each chunk goes through the rows of a key on its own. */
 	readonly leftEnds?: readonly number[];
+	/** The keys in which a null is the same as another null. */
+	readonly nullsMatch?: readonly boolean[];
 	/** Marks rows of the right side that have a match. */
 	readonly used?: Uint8Array | undefined;
 }
 
-/** Compares keys of two sides. A null is greater than everything else and never the same as another null. */
-function compareSides(left: readonly Column[], right: readonly Column[]): Compare {
+/** Compares keys of two sides. A null is greater than everything else and the same as another null only where `nullsMatch` says so. */
+function compareSides(left: readonly Column[], right: readonly Column[], nullsMatch: readonly boolean[]): Compare {
 	const parts = left.map((leftKey, i) => {
 		const rightKey = right[i]!;
 		const [leftNulls, leftValues] = leftKey instanceof ColumnNullable ? [leftKey.nulls, leftKey.nested] : [undefined, leftKey];
 		const [rightNulls, rightValues] = rightKey instanceof ColumnNullable ? [rightKey.nulls, rightKey.nested] : [undefined, rightKey];
 		const compare = comparison(leftValues, rightValues);
 		if (!leftNulls && !rightNulls) return compare;
-		return (a: number, b: number): number => (leftNulls?.[a] ? 1 : rightNulls?.[b] ? -1 : compare(a, b));
+		return (a: number, b: number): number => {
+			if (leftNulls?.[a]) return nullsMatch[i] && rightNulls?.[b] ? 0 : 1;
+			return rightNulls?.[b] ? -1 : compare(a, b);
+		};
 	});
 	if (parts.length === 1) return parts[0]!;
 	return (a, b) => {
@@ -76,8 +81,8 @@ const RIGHT_BLOCK = 65536;
 
 /** Walks through both sides at the same time and gives the pairs of rows with equal keys. */
 function* mergePairs(left: SortedSide, right: SortedSide, options: MergeOptions): Generator<Pairs, void> {
-	const { all, once, eachRight, rightNone, leftNone, limit, used, onCut, leftEnds } = options;
-	const compare = compareSides(left.keys, right.keys);
+	const { all, once, eachRight, rightNone, leftNone, limit, used, onCut, leftEnds, nullsMatch = [] } = options;
+	const compare = compareSides(left.keys, right.keys, nullsMatch);
 	const [sameLeft, sameRight] = [sameKeys(left.keys), sameKeys(right.keys)];
 	const [leftOrder, rightOrder] = [left.order, right.order];
 	let [leftRows, rightRows] = [new NumberList(), new NumberList()];
@@ -322,6 +327,8 @@ export function* mergeSorted(
 		rightNone: kind === "left" || kind === "full" ? right.rows : undefined,
 		leftNone: kind === "right" || kind === "full" ? left.rows : undefined,
 		leftEnds,
+		// Proton compares columns with dictionaries as they are
+		nullsMatch: clause!.leftKeys.map((name) => left.header[positionOf(left.header, name)]!.type.id === "low_cardinality"),
 		limit: maxBlockSize || Number.POSITIVE_INFINITY,
 	});
 	const joiner = new Joiner(right, join, left.header, true);

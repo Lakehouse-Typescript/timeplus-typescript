@@ -31,10 +31,10 @@ export class PipelineModel {
 	}
 
 	/** Starts with sources side by side. */
-	source(name: string, streams: number, header: Header = this.header): this {
+	source(name: string, streams: number, header: Header = this.header, description?: string): this {
 		this.header = header;
 		this.streams += streams;
-		for (let i = 0; i < streams; i++) this.#added.push({ name, inputs: 0, outputs: [header] });
+		for (let i = 0; i < streams; i++) this.#added.push({ name, inputs: 0, outputs: [header], description });
 		return this;
 	}
 

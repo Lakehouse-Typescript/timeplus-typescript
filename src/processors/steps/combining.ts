@@ -40,7 +40,7 @@ function commonHeader(inputs: readonly PlanOutput[], step: string): Header {
 
 /** `UNION ALL`: the rows of all inputs, one input after the other, or as they come if one of them does not end. */
 export class UnionStep extends PlanStep {
-	readonly name = "Union";
+	readonly name: string = "Union";
 	readonly maxThreads: number;
 
 	constructor(inputs: PlanStep[], maxThreads = 0, description = "") {

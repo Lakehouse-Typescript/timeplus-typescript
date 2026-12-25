@@ -36,6 +36,14 @@ export abstract class Operator {
 		this.inputs = inputs;
 	}
 
+	/**
+	 * From how many inputs side by side the chunks come, each of which has a watermark of its own. {@link ChunkContext.input} counts them
+	 * from 0. Rows without it are from the first one, and chunks without rows and without it are for all of them.
+	 */
+	get streams(): number {
+		return this.inputs.reduce((most, { streams }) => Math.max(most, streams), 1);
+	}
+
 	/** The next chunk. Must not be called again before the promise of the last call is settled, nor after the end. */
 	abstract next(): Next;
 

@@ -34,6 +34,10 @@ export class StreamingUnion extends Operator {
 		});
 	}
 
+	override get streams(): number {
+		return this.inputs.reduce((sum, { streams }) => sum + streams, 0);
+	}
+
 	next(): Next {
 		return this.#take() ?? (this.#sides.every(({ ended }) => ended) ? undefined : this.#wait());
 	}

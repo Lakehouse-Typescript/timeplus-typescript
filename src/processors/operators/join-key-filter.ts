@@ -1,14 +1,20 @@
 import type { Column } from "../../columns/index.ts";
 import type { Header } from "../../common/block.ts";
+import { type DataType, isNullable, removeLowCardinality, removeNullable } from "../../types/index.ts";
 import type { Chunk } from "../chunk.ts";
 import { NO_GROUP } from "../hash-table/key-table.ts";
+import { adaptColumn, anyOf, joinKeys } from "../join/keys.ts";
 import { GeneratorOperator, type Operator } from "../operator.ts";
 import { KeyFinder } from "./distinct.ts";
+
+const plain = (type: DataType): DataType => removeNullable(removeLowCardinality(type));
 
 /** The keys of one side of a join, collected while its rows pass. */
 export class JoinKeys {
 	readonly mostRows: number;
-	#header: Header | undefined;
+	#header: Header = [];
+	/** Types of the keys without dictionaries. */
+	#types: readonly DataType[] = [];
 	#finder: KeyFinder | undefined;
 	#isComplete = false;
 	/** Reads about {@link mostRows} rows of this side before they are asked for. */
@@ -21,13 +27,21 @@ export class JoinKeys {
 
 	start(header: Header): void {
 		this.#header = header;
-		this.#finder = new KeyFinder(header, undefined, true);
+		this.#types = header.map(({ type }) => removeLowCardinality(type));
+		this.#finder = new KeyFinder(
+			header.map(({ name }, i) => ({ name, type: this.#types[i]! })),
+			undefined,
+			true,
+		);
 		this.#isComplete = false;
 	}
 
 	add(keys: readonly Column[], rows: number): void {
 		if (!this.#finder || rows === 0) return;
-		this.#finder.insert(keys, rows);
+		this.#finder.insert(
+			keys.map((key, i) => adaptColumn(key, this.#header[i]!.type, this.#types[i]!)),
+			rows,
+		);
 		if (this.#finder.size >= this.mostRows) this.#finder = undefined;
 	}
 
@@ -36,14 +50,20 @@ export class JoinKeys {
 		this.#isComplete = true;
 	}
 
-	/** The rows whose keys are there, or nothing if that cannot be told. */
+	/** The rows whose keys are there, or nothing if that cannot be told. A null is a key like others. */
 	select(keys: readonly Column[], header: Header, rows: number): Uint32Array | undefined {
 		if (!this.#isComplete || !this.#finder) return undefined;
-		if (!header.every(({ type }, i) => type.equals(this.#header![i]!.type))) return undefined;
-		const found = this.#finder.find(keys, rows);
+		if (!header.every(({ type }, i) => plain(type).equals(plain(this.#types[i]!)))) return undefined;
+		let nulls: Uint8Array | undefined;
+		const adapted = keys.map((key, i) => {
+			const wanted = this.#types[i]!;
+			if (!isNullable(wanted)) nulls = anyOf(nulls, joinKeys([key]).nulls);
+			return adaptColumn(key, header[i]!.type, wanted);
+		});
+		const found = this.#finder.find(adapted, rows);
 		const selected = new Uint32Array(rows);
 		let count = 0;
-		for (let row = 0; row < rows; row++) if (found[row] !== NO_GROUP) selected[count++] = row;
+		for (let row = 0; row < rows; row++) if (found[row] !== NO_GROUP && !nulls?.[row]) selected[count++] = row;
 		return selected.subarray(0, count);
 	}
 }
