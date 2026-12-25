@@ -1,5 +1,6 @@
 import type { Header } from "../common/block.ts";
 import { DbError } from "../common/errors.ts";
+import type { ActionsDag } from "../interpreter/actions.ts";
 import type { QueryContext } from "../interpreter/context.ts";
 import type { SortDescription } from "./descriptions.ts";
 import type { JsonMap } from "./json-text.ts";
@@ -89,6 +90,16 @@ export abstract class PlanStep {
 	 */
 	modelPipeline(inputs: readonly PipelineModel[], _context: QueryContext): PipelineModel {
 		return inputs[0] ?? new PipelineModel(this.header).source(this.name, 1);
+	}
+}
+
+/** Reads a table that can skip rows. Conditions of later steps are added when the plan is complete. */
+export abstract class FilterableSource extends PlanStep {
+	/** Conditions that all rows of the result meet. The steps that they come from still check them. */
+	readonly filters: { readonly actions: ActionsDag; readonly column: string }[] = [];
+
+	addFilter(actions: ActionsDag, column: string): void {
+		this.filters.push({ actions, column });
 	}
 }
 

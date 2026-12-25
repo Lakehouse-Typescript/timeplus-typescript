@@ -1,0 +1,43 @@
+import { DbError } from "../../common/errors.ts";
+import { findHints, hintsSuffix } from "../../common/hints.ts";
+import type { QueryContext } from "../../interpreter/context.ts";
+import type { FunctionCall } from "../../parser/ast.ts";
+import type { Table } from "../table.ts";
+
+/** Stands in `FROM` and makes a table out of its arguments. */
+export interface TableFunction {
+	readonly name: string;
+	readonly aliases?: readonly string[];
+	/** May be written in any case. */
+	readonly anyCase?: boolean;
+	/** Can be used with `readonly = 1`. */
+	readonly allowReadonly?: boolean;
+	readonly description?: string;
+	execute(call: FunctionCall, context: QueryContext): Table | Promise<Table>;
+}
+
+const byName = new Map<string, TableFunction>();
+const byLowerName = new Map<string, TableFunction>();
+
+export function registerTableFunctions(...list: TableFunction[]): void {
+	for (const definition of list) {
+		for (const name of [definition.name, ...(definition.aliases ?? [])]) {
+			byName.set(name, definition);
+			if (definition.anyCase) byLowerName.set(name.toLowerCase(), definition);
+		}
+	}
+}
+
+export function findTableFunction(name: string): TableFunction | undefined {
+	return byName.get(name) ?? byLowerName.get(name.toLowerCase());
+}
+
+export function tableFunctionNames(): string[] {
+	return [...byName.keys()];
+}
+
+export function getTableFunction(name: string): TableFunction {
+	const found = findTableFunction(name);
+	if (found) return found;
+	throw new DbError("UNKNOWN_FUNCTION", `Unknown table function ${name}${hintsSuffix(findHints(name, tableFunctionNames()))}`);
+}

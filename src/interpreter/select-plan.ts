@@ -1,0 +1,485 @@
+import { CountFunction, type CountState } from "../aggregates/sums.ts";
+import { wrapState } from "../aggregates/aggregate-function.ts";
+import type { Header } from "../common/block.ts";
+import { DbError } from "../common/errors.ts";
+import type { Settings } from "../common/settings.ts";
+import { columnName } from "../parser/index.ts";
+import { stateType } from "../processors/aggregation-params.ts";
+import { Chunk } from "../processors/chunk.ts";
+import type { SortDescription, WindowDescription } from "../processors/descriptions.ts";
+import type { PlanStep } from "../processors/plan.ts";
+import { sizeLimits } from "../processors/limits.ts";
+import {
+	AggregatingStep,
+	aggregationParams,
+	ArrayJoinStep,
+	CubeStep,
+	DelayedCreatingSetsStep,
+	DistinctStep,
+	ExpressionStep,
+	ExtremesStep,
+	FillingStep,
+	FilterStep,
+	LimitByStep,
+	LimitStep,
+	MergingAggregatedStep,
+	OffsetStep,
+	ReadFromPreparedSourceStep,
+	ReadNothingStep,
+	RollupStep,
+	SortingStep,
+	sortingSettings,
+	TotalsHavingStep,
+	totalsModeFrom,
+	WindowStep,
+} from "../processors/steps/index.ts";
+import { types } from "../types/index.ts";
+import { ActionsDag } from "./actions.ts";
+import type { Analysis, FilterAnalysis, QueryAnalyzer } from "./analyzer.ts";
+import { castFunction } from "./cast.ts";
+import type { QueryContext } from "./context.ts";
+import {
+	describeInterpolate,
+	hasTotalsInFrom,
+	type Limits,
+	limitByOf,
+	limitForSorting,
+	limitsOf,
+	rowsWithin,
+	sortDescriptionOf,
+	sortDescriptionOfKeys,
+} from "./order-by.ts";
+import { interpretQuery, isAfter, type Stage, subqueryOptions } from "./query.ts";
+import type { PreparedSelect } from "./select.ts";
+import { subqueryContext } from "./subquery.ts";
+
+/** Makes the steps of a query after its analysis. */
+export async function planSelect(prepared: PreparedSelect): Promise<PlanStep> {
+	const planner = new SelectPlanner(prepared);
+	const step = await planner.plan();
+	const { header, context } = prepared;
+	const isSame =
+		step.header.length === header.length &&
+		header.every(({ name, type }, i) => {
+			const column = step.header[i]!;
+			return column.name === name && column.type.equals(type);
+		});
+	if (isSame || prepared.options.stage !== "complete") return step;
+	return new ExpressionStep(step, ActionsDag.converting(context, step.header, header, "name", castFunction(), types.string));
+}
+
+function compareWindows(a: WindowDescription, b: WindowDescription): number {
+	const [left, right] = [a.fullSort, b.fullSort];
+	for (let i = 0; i < Math.min(left.length, right.length); i++) {
+		const [x, y] = [left[i]!, right[i]!];
+		if (x.name !== y.name) return x.name < y.name ? -1 : 1;
+		if (x.direction !== y.direction) return x.direction - y.direction;
+		if (x.nullsDirection !== y.nullsDirection) return x.nullsDirection - y.nullsDirection;
+	}
+	return right.length - left.length;
+}
+
+const isPrefix = (prefix: SortDescription, full: SortDescription): boolean =>
+	prefix.every(({ name, direction, nullsDirection }, i) => {
+		const other = full[i];
+		return other?.name === name && other.direction === direction && other.nullsDirection === nullsDirection;
+	});
+
+class SelectPlanner {
+	readonly #query: PreparedSelect;
+	readonly #context: QueryContext;
+	readonly #settings: Settings;
+	readonly #analysis: Analysis;
+	readonly #analyzer: QueryAnalyzer;
+	readonly #limits: Limits;
+	readonly #order: SortDescription;
+	/** Where the query is computed up to. */
+	readonly #to: Stage;
+	/** How far the source of the rows has come with it. */
+	#from: Stage;
+	#step!: PlanStep;
+
+	constructor(query: PreparedSelect) {
+		this.#query = query;
+		this.#context = query.context;
+		this.#settings = query.context.settings;
+		this.#analysis = query.analysis;
+		this.#analyzer = query.analyzer;
+		this.#limits = limitsOf(query.select, query.context);
+		this.#order = sortDescriptionOf(query.select, query.context);
+		this.#to = query.options.stage;
+		this.#from = (!query.options.onlyAnalyze && query.table?.stage(this.#to, query.select, query.context)) || "fetch_columns";
+	}
+
+	async plan(): Promise<PlanStep> {
+		const { select, options, sets } = this.#query;
+		const hasSubtotals = select.withRollup || select.withCube;
+		const unsupported = (message: string): never => {
+			throw new DbError("NOT_IMPLEMENTED", message);
+		};
+		if (select.groupingSets && select.withTotals) unsupported("WITH TOTALS and GROUPING SETS are not supported together");
+		if (select.groupingSets && hasSubtotals) unsupported("GROUPING SETS are not supported together with ROLLUP and CUBE");
+		if (this.#analysis.having && select.withTotals && hasSubtotals) {
+			unsupported("WITH TOTALS and WITH ROLLUP or CUBE are not supported together in presence of HAVING");
+		}
+		if (options.onlyAnalyze) this.#readNothing();
+		else await this.#read();
+		if (this.#to !== "fetch_columns") {
+			const isIntermediate = this.#from === "with_mergeable_state" && this.#to === "with_mergeable_state";
+			const isFirst = this.#from === "fetch_columns";
+			if (isIntermediate) {
+				this.#sortAhead();
+				if (this.#analyzer.hasAggregation) this.#mergeAggregated();
+			}
+			if (isFirst) this.#addFirstStage();
+			if (isAfter(this.#to, "with_mergeable_state")) await this.#addSecondStage(isFirst);
+		}
+		const subqueries = sets.subqueries;
+		return subqueries.length > 0 ? new DelayedCreatingSetsStep(this.#step, subqueries) : this.#step;
+	}
+
+	#compute(actions: ActionsDag | undefined, description: string): void {
+		if (actions) this.#step = new ExpressionStep(this.#step, actions, description);
+	}
+
+	#filter(filter: FilterAnalysis | undefined, description: string): void {
+		if (filter) this.#step = new FilterStep(this.#step, filter.actions, filter.column, filter.remove, description);
+	}
+
+	#readNothing(): void {
+		const { source, streaming, reading } = this.#query;
+		this.#step = new ReadNothingStep(source, streaming);
+		this.#filter(reading.rowFilter, "Row-level security filter");
+		const { prewhere } = reading;
+		if (!prewhere) return;
+		const { rowFilter } = prewhere;
+		if (rowFilter) this.#filter({ ...rowFilter, remove: true }, "Row-level security filter (PREWHERE)");
+		this.#filter({ ...prewhere, remove: prewhere.removeColumn }, "PREWHERE");
+	}
+
+	/** Takes `count()` over a whole table from the table itself. */
+	#countAtOnce(): PlanStep | undefined {
+		const { resolved, streaming, table, reading, additionalFilter, select, sets } = this.#query;
+		const [aggregate, ...others] = this.#analyzer.aggregates;
+		if (!resolved.onlyCounts || streaming || !table || reading.rowFilter || reading.prewhere?.rowFilter || additionalFilter)
+			return undefined;
+		if (this.#to === "fetch_columns" || this.#from !== "fetch_columns") return undefined;
+		if (others.length > 0 || !(aggregate?.function instanceof CountFunction)) return undefined;
+		const hasCondition = select.prewhere || select.where;
+		const rows = hasCondition ? table.totalRowsByPartition(select, sets, this.#context) : table.totalRows(this.#settings);
+		if (rows === undefined) return undefined;
+		const type = stateType(aggregate);
+		const state: CountState = { count: rows };
+		const header = [{ name: aggregate.name, type }];
+		return new ReadFromPreparedSourceStep(header, [new Chunk([type.columnOf([wrapState(state)])], 1)], {
+			description: "Optimized trivial count",
+		});
+	}
+
+	async #read(): Promise<void> {
+		const { select, context, options, rows, subquery, table, reading, source, additionalFilter } = this.#query;
+		const settings = this.#settings;
+		const count = this.#countAtOnce();
+		if (count) {
+			this.#step = count;
+			this.#from = "with_mergeable_state";
+			return;
+		}
+		const mostColumns = settings.number("max_columns_to_read");
+		if (mostColumns > 0 && reading.columns.length > mostColumns) {
+			throw new DbError(
+				"TOO_MANY_COLUMNS",
+				`Limit for number of columns to read exceeded. Requested: ${reading.columns.length}, maximum: ${mostColumns}`,
+			);
+		}
+
+		// Without anything that needs more rows, it is enough to read as many as `LIMIT` lets through.
+		let maxBlockSize = settings.number("max_block_size");
+		let singleStream = false;
+		let limit = 0;
+		const isFiltered = select.prewhere || select.where || reading.rowFilter || reading.prewhere || additionalFilter;
+		const isGrouped = select.groupBy || select.having || this.#analyzer.hasAggregation || this.#analyzer.hasWindows;
+		const isPlain = !select.distinct && !select.limitWithTies && !select.orderBy && !select.limitBy && !this.#query.joinPlan;
+		const wanted = rowsWithin(this.#limits);
+		if (isPlain && !isFiltered && !isGrouped && this.#limits.limit > 0 && wanted !== undefined) {
+			if (wanted < maxBlockSize) {
+				maxBlockSize = Math.max(1, wanted);
+				singleStream = true;
+			}
+			limit = wanted;
+		}
+		if (maxBlockSize === 0) throw new DbError("PARAMETER_OUT_OF_BOUND", "Setting 'max_block_size' cannot be zero");
+
+		if (rows) this.#step = rows;
+		else if (subquery) {
+			const names = source.map(({ name }) => name);
+			const inner = await interpretQuery(subquery, subqueryContext(context), subqueryOptions({ ...options, modifyInPlace: false }), names);
+			if (this.#analyzer.hasAggregation) inner.ignoreTotals();
+			this.#step = await inner.plan();
+		} else if (table) {
+			const left = select.from?.find((element) => element.kind === "table")?.table;
+			const { sample, sampleOffset } = left ?? {};
+			const ratio = (part: NonNullable<typeof sample>): number => Number(part.numerator) / Number(part.denominator);
+			this.#step = await table.read({
+				columns: reading.columns.map(({ name }) => name),
+				context,
+				query: select,
+				viewQuery: this.#query.viewQuery,
+				sets: this.#query.sets,
+				final: left?.final ?? false,
+				sample: sample && { size: ratio(sample), offset: sampleOffset ? ratio(sampleOffset) : 0 },
+				prewhere: reading.prewhere,
+				limit,
+				maxBlockSize,
+				stage: this.#from,
+				singleStream,
+			});
+		} else throw new DbError("LOGICAL_ERROR", "Logical error in InterpreterSelectQuery: nowhere to read");
+		if (this.#from === "fetch_columns") this.#compute(reading.aliases, "Add stream aliases");
+	}
+
+	/** Sorts and limits rows that another server will put together with those of others. */
+	#sortAhead(): void {
+		const { select } = this.#query;
+		if (this.#analyzer.hasAggregation || this.#analysis.having || this.#analyzer.hasWindows) return;
+		if (isAfter(this.#to, "with_mergeable_state")) return;
+		if (select.orderBy) this.#sort();
+		if (select.orderBy && select.limit) this.#distinct(false, true);
+		if (select.limitBy) this.#limitBy();
+		const rows = select.limit && rowsWithin(this.#limits);
+		if (rows) this.#step = new LimitStep(this.#step, rows, 0, {}, "preliminary LIMIT (with OFFSET)");
+	}
+
+	/** Everything up to the aggregation; servers can do it for each part of the rows on its own. */
+	#addFirstStage(): void {
+		const { reading, additionalFilter, joinPlan } = this.#query;
+		const analysis = this.#analysis;
+		if (!this.#query.options.onlyAnalyze) this.#filter(reading.rowFilter, "Row-level security filter");
+		this.#filter(additionalFilter, "Additional filter");
+		this.#compute(analysis.beforeArrayJoin, "Before ARRAY JOIN");
+		if (analysis.arrayJoin) {
+			const { columns, left } = analysis.arrayJoin;
+			const unaligned = this.#settings.bool("enable_unaligned_array_join");
+			this.#step = new ArrayJoinStep(this.#step, [...columns], { left, unaligned });
+		}
+		this.#compute(analysis.beforeJoin, "Before JOIN");
+		this.#compute(analysis.convertBeforeJoin, "Convert JOIN columns");
+		if (joinPlan) this.#step = joinPlan.addTo(this.#step);
+		this.#filter(analysis.where, "WHERE");
+
+		if (this.#analyzer.hasAggregation) this.#aggregate();
+		else if (this.#analyzer.hasWindows) this.#compute(analysis.beforeWindow, "Before window functions");
+		else {
+			this.#compute(analysis.beforeOrderBy, "Before ORDER BY");
+			this.#distinct(true, true);
+		}
+		this.#sortAhead();
+	}
+
+	async #addSecondStage(isFirst: boolean): Promise<void> {
+		const { select } = this.#query;
+		const analysis = this.#analysis;
+		const { hasAggregation, hasWindows } = this.#analyzer;
+		const isAggregated = isAfter(this.#from, "with_mergeable_state") && this.#from !== "complete";
+		if (isAggregated) {
+			if (hasWindows) {
+				throw new DbError("NOT_IMPLEMENTED", "Window functions does not support processing from WithMergeableStateAfterAggregation");
+			}
+		} else {
+			if (hasAggregation) {
+				if (!isFirst) this.#mergeAggregated();
+				this.#finishAggregation();
+			} else if (select.withTotals || select.withRollup || select.withCube || select.groupingSets) {
+				throw new DbError("NOT_IMPLEMENTED", "WITH TOTALS, ROLLUP, CUBE or GROUPING SETS are not supported without aggregation");
+			}
+			if (hasAggregation) this.#compute(analysis.beforeWindow, "Before window functions");
+			if (hasAggregation || hasWindows) {
+				this.#window();
+				this.#compute(analysis.beforeOrderBy, "Before ORDER BY");
+				this.#distinct(true, true);
+			}
+		}
+		if (select.orderBy) {
+			if (isAggregated) this.#mergeSorted("after aggregation stage for ORDER BY");
+			else if (!isFirst && !hasAggregation && !hasWindows && !select.withTotals) this.#mergeSorted("for ORDER BY, without aggregation");
+			else this.#sort();
+		}
+
+		const appliesLimit = this.#to !== "after_aggregation";
+		const appliesOffset = this.#to !== "after_aggregation_and_limit";
+		const hasArrayJoin = select.from?.some(({ kind }) => kind === "array_join");
+		const fill = this.#order.filter(({ fill: described }) => described);
+		const extremes = this.#settings.bool("extremes");
+		const { limit, offset } = this.#limits;
+		// The limit goes first if nothing that follows needs more rows.
+		const isEarly = select.limit && !select.limitWithTies && !select.distinct && !select.limitBy && !extremes && fill.length === 0;
+		const limitsEarly = appliesLimit && isEarly && !hasTotalsInFrom(select) && !hasArrayJoin;
+		if (limitsEarly) {
+			const rows = rowsWithin(this.#limits);
+			if (appliesOffset) this.#step = new LimitStep(this.#step, limit, offset, {}, "preliminary LIMIT (without OFFSET)");
+			else if (rows !== undefined) this.#step = new LimitStep(this.#step, rows, 0, {}, "preliminary LIMIT (with OFFSET)");
+		}
+		if (!isAggregated) {
+			this.#distinct(false, false);
+			if (select.limitBy) this.#limitBy();
+		}
+		if (fill.length > 0) await this.#fill(fill);
+		if (select.limitWithTies && appliesOffset) this.#limit();
+		if (this.#to === "complete") this.#compute(analysis.projection, "Projection");
+		if (extremes) this.#step = new ExtremesStep(this.#step);
+		if (appliesLimit && appliesOffset && !limitsEarly && !select.limitWithTies) this.#limit();
+		if (appliesOffset && !select.limit && select.offset) this.#step = new OffsetStep(this.#step, offset);
+	}
+
+	get #keys(): string[] {
+		return this.#analyzer.keys.map(({ name }) => name);
+	}
+
+	/** Groups beyond `max_rows_to_group_by` go to a row of their own, to count them in the totals. */
+	get #hasOverflowRow(): boolean {
+		return Boolean(
+			this.#query.select.withTotals &&
+				this.#settings.number("max_rows_to_group_by") > 0 &&
+				this.#settings.string("group_by_overflow_mode") === "any" &&
+				this.#settings.string("totals_mode") !== "after_having_exclusive",
+		);
+	}
+
+	/** The aggregation gives results at once, and not states. */
+	get #isFinal(): boolean {
+		const { withTotals, withRollup, withCube } = this.#query.select;
+		return isAfter(this.#to, "with_mergeable_state") && !withTotals && !withRollup && !withCube;
+	}
+
+	#aggregationParams(isSubtotal = false) {
+		const settings = this.#settings;
+		const keys = this.#keys;
+		const { aggregates } = this.#analyzer;
+		return aggregationParams(settings, keys, isSubtotal ? aggregates.map((aggregate) => ({ ...aggregate, arguments: [] })) : aggregates, {
+			overflowRow: !isSubtotal && this.#hasOverflowRow,
+			emptyResultForEmptySet:
+				settings.bool("empty_result_for_aggregation_by_empty_set") ||
+				(settings.bool("empty_result_for_aggregation_by_constant_keys_on_empty_set") &&
+					keys.length === 0 &&
+					this.#query.select.hasConstantKeys === true),
+		});
+	}
+
+	get #inOrderOfBuckets(): boolean {
+		const settings = this.#settings;
+		return (
+			this.#to === "with_mergeable_state" &&
+			(settings.bool("distributed_aggregation_memory_efficient") || settings.bool("enable_memory_bound_merging_of_aggregation_results"))
+		);
+	}
+
+	#aggregate(): void {
+		const settings = this.#settings;
+		this.#compute(this.#analysis.beforeAggregation, "Before GROUP BY");
+		let order: SortDescription | undefined;
+		if (settings.bool("force_aggregation_in_order")) {
+			order = sortDescriptionOfKeys(this.#query.select.groupBy ?? []);
+			this.#step = new SortingStep(this.#step, order, 0, sortingSettings(settings), "Enforced sorting for aggregation in order");
+		}
+		this.#step = new AggregatingStep(this.#step, this.#aggregationParams(), {
+			final: this.#isFinal,
+			groupingSets: this.#analyzer.groupingSets,
+			maxThreads: settings.number("max_threads"),
+			memoryBoundMerging: settings.bool("enable_memory_bound_merging_of_aggregation_results"),
+			inOrderOfBuckets: this.#inOrderOfBuckets,
+			...(order && { inputOrder: order, groupOrder: order }),
+		});
+	}
+
+	#mergeAggregated(): void {
+		const options = { final: this.#isFinal, maxThreads: this.#settings.number("max_threads") };
+		this.#step = new MergingAggregatedStep(this.#step, this.#aggregationParams(), options);
+	}
+
+	/** `WITH TOTALS`, `ROLLUP`, `CUBE` and `HAVING`. */
+	#finishAggregation(): void {
+		const { select } = this.#query;
+		const { having } = this.#analysis;
+		if (this.#isFinal) {
+			this.#filter(having, "HAVING");
+			return;
+		}
+		if (select.withTotals) {
+			this.#step = new TotalsHavingStep(this.#step, {
+				aggregates: this.#analyzer.aggregates,
+				overflowRow: this.#hasOverflowRow,
+				mode: totalsModeFrom(this.#settings),
+				autoThreshold: this.#settings.number("totals_auto_threshold"),
+				final: !select.withRollup && !select.withCube,
+				actions: having?.actions,
+				filterColumn: having?.column ?? "",
+				removeFilter: having?.remove ?? false,
+			});
+		}
+		if (select.withRollup) this.#step = new RollupStep(this.#step, this.#aggregationParams(true), true);
+		else if (select.withCube) this.#step = new CubeStep(this.#step, this.#aggregationParams(true), true);
+		if (select.withRollup || select.withCube) this.#filter(having, "HAVING");
+	}
+
+	#window(): void {
+		const windows = [...this.#analyzer.windows].sort(compareWindows);
+		for (const [i, window] of windows.entries()) {
+			const order = window.fullSort;
+			if (order.length > 0 && (i === 0 || !isPrefix(order, windows[i - 1]!.fullSort))) {
+				const settings = sortingSettings(this.#settings);
+				this.#step = new SortingStep(this.#step, order, 0, settings, `Sorting for window '${window.name}'`);
+			}
+			this.#step = new WindowStep(this.#step, window, `Window step for window '${window.name}'`);
+		}
+	}
+
+	#sort(): void {
+		const limit = limitForSorting(this.#query.select, this.#context);
+		this.#step = new SortingStep(this.#step, this.#order, limit, sortingSettings(this.#settings), "Sorting for ORDER BY");
+	}
+
+	#mergeSorted(what: string): void {
+		const limit = limitForSorting(this.#query.select, this.#context);
+		this.#step = SortingStep.merge(this.#step, this.#order, limit, sortingSettings(this.#settings), `Merge sorted streams ${what}`);
+	}
+
+	#distinct(isBeforeOrder: boolean, preliminary: boolean): void {
+		const { select } = this.#query;
+		if (!select.distinct) return;
+		this.#step = new DistinctStep(this.#step, this.#analysis.selected, {
+			limits: sizeLimits(this.#settings, "max_rows_in_distinct", "max_bytes_in_distinct", "distinct_overflow_mode"),
+			limitHint: !select.orderBy || !isBeforeOrder ? (rowsWithin(this.#limits) ?? 0) : 0,
+			preliminary,
+			inOrder: this.#settings.bool("optimize_distinct_in_order"),
+		});
+	}
+
+	#limitBy(): void {
+		const { select } = this.#query;
+		this.#compute(this.#analysis.beforeLimitBy, "Before LIMIT BY");
+		const { limit, offset } = limitByOf(select, this.#context);
+		this.#step = new LimitByStep(this.#step, limit, offset, select.limitBy!.by.map(columnName));
+	}
+
+	async #fill(fill: SortDescription): Promise<void> {
+		const { select, source, header, resolved, rewriteContext } = this.#query;
+		const interpolate = await describeInterpolate(select, source, header, resolved.aliases, this.#context, rewriteContext);
+		const bySortingPrefix = this.#settings.bool("use_with_fill_by_sorting_prefix");
+		this.#step = new FillingStep(this.#step, this.#order, fill, { interpolate, bySortingPrefix });
+	}
+
+	#limit(): void {
+		const { select } = this.#query;
+		if (!select.limit) return;
+		const { limit, offset } = this.#limits;
+		// The totals would be about only a part of the rows otherwise.
+		const alwaysReadTillEnd = select.withTotals ? !select.orderBy : hasTotalsInFrom(select);
+		const withTies = select.limitWithTies ?? false;
+		if (withTies && !select.orderBy) throw new DbError("LOGICAL_ERROR", "LIMIT WITH TIES without ORDER BY");
+		const options = { alwaysReadTillEnd, withTies, order: withTies ? this.#order : [] };
+		this.#step = new LimitStep(this.#step, limit, offset, options, withTies ? "LIMIT WITH TIES" : "");
+	}
+}
+
+/** Names and types without constants. */
+export const plainHeader = (header: Header): Header => header.map(({ name, type }) => ({ name, type }));

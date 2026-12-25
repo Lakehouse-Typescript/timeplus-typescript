@@ -1,0 +1,168 @@
+import type { Header } from "../common/block.ts";
+import { DbError } from "../common/errors.ts";
+import type { Settings } from "../common/settings.ts";
+import type { JoinDescription } from "../processors/descriptions.ts";
+import type { JoinSide } from "../processors/join/join.ts";
+import type { PlanStep } from "../processors/plan.ts";
+import {
+	ExpressionStep,
+	FilledJoinStep,
+	type JoinAlgorithm as JoinImplementation,
+	JoinStep,
+	SortingStep,
+	sortingSettings,
+} from "../processors/steps/index.ts";
+import type { TableExpression } from "../parser/ast.ts";
+import { ActionsDag } from "./actions.ts";
+import type { QueryContext } from "./context.ts";
+import type { SelectOptions } from "./query.ts";
+import { resolveExpressions } from "./resolve.ts";
+import type { RewriteContext } from "./rewrite/index.ts";
+import { interpretSubquery } from "./subquery.ts";
+import type { JoinAlgorithm, TableJoin } from "./table-join.ts";
+
+const supportsMerge = ({ kind, strictness, clauses }: TableJoin): boolean => {
+	if (clauses.length !== 1 || kind === "cross" || kind === "comma") return false;
+	return strictness === "all" || ((kind === "inner" || kind === "left") && (strictness === "any" || strictness === "semi"));
+};
+
+const supportsSorting = (join: TableJoin): boolean => {
+	const [clause] = join.clauses;
+	if (join.clauses.length !== 1 || join.isSpecial || (join.using && join.useNulls)) return false;
+	return !clause!.leftCondition && !clause!.rightCondition;
+};
+
+const supportsGrace = ({ kind, strictness, clauses }: TableJoin): boolean =>
+	strictness !== "asof" && kind !== "cross" && kind !== "comma" && clauses.length === 1;
+
+/** The first algorithm of `join_algorithm` that can do the join. */
+function chooseAlgorithm(join: TableJoin): JoinImplementation {
+	const byName: Record<JoinAlgorithm, () => JoinImplementation | undefined> = {
+		direct: () => undefined,
+		default: () => "HashJoin",
+		hash: () => "HashJoin",
+		parallel_hash: () => (join.allowsParallelHash ? "ConcurrentHashJoin" : "HashJoin"),
+		partial_merge: () => (supportsMerge(join) ? "PartialMergeJoin" : undefined),
+		prefer_partial_merge: () => {
+			if (supportsMerge(join)) return "PartialMergeJoin";
+			return join.allowsParallelHash ? "ConcurrentHashJoin" : "HashJoin";
+		},
+		full_sorting_merge: () => (supportsSorting(join) ? "FullSortingMergeJoin" : undefined),
+		grace_hash: () => (supportsGrace(join) ? "GraceHashJoin" : undefined),
+		auto: () => (supportsMerge(join) ? "JoinSwitcher" : undefined),
+	};
+	for (const name of join.algorithms) {
+		const found = byName[name]();
+		if (found) return found;
+	}
+	throw new DbError(
+		"NOT_IMPLEMENTED",
+		`Can't execute any of specified join algorithms (${join.algorithms.join(", ")}) for this strictness/kind and right storage type. ` +
+			"If it is direct join, make sure there is an existing primary index or secondary index which can service the direct lookup for the join column",
+	);
+}
+
+const plain = (header: Header): Header => header.map(({ name, type }) => ({ name, type }));
+
+/** The right side of a join, and the way in which it is joined. */
+export class JoinPlan {
+	readonly #join: TableJoin;
+	readonly #context: QueryContext;
+	readonly #streaming: boolean;
+	#right: PlanStep | undefined;
+	#filled: { side: JoinSide; description: JoinDescription; algorithm: JoinImplementation } | undefined;
+	#algorithm: JoinImplementation = "HashJoin";
+	#columns: readonly string[] = [];
+
+	private constructor(join: TableJoin, context: QueryContext, streaming: boolean) {
+		this.#join = join;
+		this.#context = context;
+		this.#streaming = streaming;
+	}
+
+	/** Plans the right side. `streaming` tells whether the left side never ends. */
+	static async create(
+		join: TableJoin,
+		right: TableExpression,
+		context: QueryContext,
+		rewriteContext: RewriteContext,
+		options: SelectOptions,
+		streaming: boolean,
+	): Promise<JoinPlan> {
+		const plan = new JoinPlan(join, context, streaming);
+		const computed = await resolveExpressions(join.rightExpressions, join.joinedColumns, context, rewriteContext, { aliases: true });
+		const required = join.requiredColumns(new Set(computed.actions.names), computed.actions.requiredNames);
+		const names = required.map(([name]) => name);
+		plan.#columns = names;
+		if (join.joinTable) return plan;
+
+		const interpreter = await interpretSubquery(right, context, names, { ...options, withAllColumns: true, ignoreAlias: false });
+		const source = await interpreter.plan();
+		const rename = new ActionsDag(context, plain(interpreter.header));
+		for (const [name, alias] of required) {
+			const position = name === alias ? -1 : interpreter.header.findIndex((column) => column.name === name);
+			if (position >= 0) rename.outputs[position] = rename.addAlias(rename.inputs[position]!, alias);
+		}
+		const renamed = new ExpressionStep(source, rename, "Rename joined columns");
+		plan.#right = new ExpressionStep(renamed, computed.actions, "Joined actions");
+		return plan;
+	}
+
+	/** Brings both sides to the same types of keys, and chooses the algorithm. Gives what has to be done on the left side. */
+	convert(left: Header): ActionsDag | undefined {
+		const join = this.#join;
+		const context = this.#context;
+		if (join.joinTable) {
+			const columns = Array.from(join.joinTable.metadata.columns.physical, ({ name, type }) => ({ name, type }));
+			const { left: converting } = join.convertingActions(left, columns, context);
+			this.#fill(join.joinTable, "HashJoin");
+			return converting;
+		}
+		const right = this.#right!;
+		const converting = join.convertingActions(left, right.header, context);
+		if (converting.right) this.#right = new ExpressionStep(right, converting.right, "Convert joined columns");
+		if (right.streaming && !this.#streaming) {
+			throw new DbError("NOT_IMPLEMENTED", "Table to stream join is currently not supported. Use Stream to table join instead");
+		}
+		if (join.strictness === "latest" && !right.streaming) {
+			throw new DbError("UNSUPPORTED", "LATEST JOINs are only supported in streaming joins");
+		}
+		if (join.keyValueTable && (join.isEnabled("direct") || join.isEnabled("default"))) this.#fill(join.keyValueTable, "DirectKeyValueJoin");
+		if (!this.#filled) this.#algorithm = chooseAlgorithm(join);
+		return converting.left;
+	}
+
+	#fill(table: NonNullable<TableJoin["joinTable"]>, algorithm: JoinImplementation): void {
+		const answer = table.joinSide?.({ join: this.#join, columns: this.#columns, context: this.#context });
+		if (answer) this.#filled = { ...answer, algorithm };
+		else if (algorithm === "HashJoin") throw new DbError("LOGICAL_ERROR", `Storage ${table.engine} cannot be joined`);
+	}
+
+	/** Puts the join on top of the left side. */
+	addTo(left: PlanStep): PlanStep {
+		if (this.#filled) {
+			const { side, description, algorithm } = this.#filled;
+			return new FilledJoinStep(left, side, description, algorithm, "JOIN");
+		}
+		const { settings } = this.#context;
+		const description = this.#join.describe(this.#right!.header);
+		let right = this.#right!;
+		let sorted = left;
+		if (this.#algorithm === "FullSortingMergeJoin") {
+			const [clause] = description.clauses;
+			sorted = sortByKeys(left, clause!.leftKeys, "Left", settings);
+			right = sortByKeys(right, clause!.rightKeys, "Right", settings);
+		}
+		return new JoinStep(sorted, right, description, {
+			algorithm: this.#algorithm,
+			maxThreads: settings.number("max_threads"),
+			initialBuckets: settings.number("grace_hash_join_initial_buckets"),
+			maxBuckets: settings.number("grace_hash_join_max_buckets"),
+		});
+	}
+}
+
+function sortByKeys(input: PlanStep, keys: readonly string[], side: "Left" | "Right", settings: Settings): PlanStep {
+	const order = keys.map((name) => ({ name, direction: 1, nullsDirection: 1 }) as const);
+	return new SortingStep(input, order, 0, sortingSettings(settings), `Sort ${side} before JOIN`);
+}

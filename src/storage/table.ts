@@ -1,8 +1,11 @@
 import type { Header, NameAndType } from "../common/block.ts";
 import { DbError } from "../common/errors.ts";
+import { findHints } from "../common/hints.ts";
 import type { ActionsDag } from "../interpreter/actions.ts";
 import type { QueryContext } from "../interpreter/context.ts";
-import type { PreparedSets } from "../interpreter/set.ts";
+import type { Stage } from "../interpreter/query.ts";
+import type { PreparedSet, PreparedSets } from "../interpreter/set.ts";
+import type { TableJoin } from "../interpreter/table-join.ts";
 import type {
 	ConstraintDeclaration,
 	Expression,
@@ -15,7 +18,8 @@ import type {
 	TtlElement,
 } from "../parser/ast.ts";
 import type { Chunk } from "../processors/chunk.ts";
-import type { AggregateDescription, SortDescription } from "../processors/descriptions.ts";
+import type { AggregateDescription, JoinDescription, SortDescription } from "../processors/descriptions.ts";
+import type { JoinSide } from "../processors/join/join.ts";
 import type { PlanStep } from "../processors/plan.ts";
 import type { DataType } from "../types/index.ts";
 import type { ColumnsDescription } from "./columns.ts";
@@ -168,7 +172,10 @@ export interface StreamingRead {
 
 /** What a query wants from a table. A table may use the hints or not, except {@link final}, {@link sample} and {@link prewhere}. */
 export interface ReadRequest {
-	/** Names of columns, subcolumns and virtual columns. The step must give exactly these, in this order. */
+	/**
+	 * Names of columns, subcolumns and virtual columns. The step must give exactly these, in this order, except that
+	 * {@link prewhere} is applied to them.
+	 */
 	readonly columns: readonly string[];
 	readonly context: QueryContext;
 	/** The query after analysis. */
@@ -182,13 +189,15 @@ export interface ReadRequest {
 	readonly final: boolean;
 	readonly sample?: { readonly size: number; readonly offset: number } | undefined;
 	readonly prewhere?: PrewhereDescription | undefined;
-	/** The conditions that all rows of the result meet; to skip data. The filter step still checks them. */
-	readonly filter?: ActionsDag | undefined;
 	/** The query sorts by this, or groups by it if `limit` is 0. Rows may come in that order. */
 	readonly order?: { readonly columns: SortDescription; readonly limit: number } | undefined;
 	/** The query needs no more than this many rows, whichever they are; 0 means all. */
 	readonly limit: number;
 	readonly maxBlockSize: number;
+	/** How far the table has to compute the query; the same that {@link Table.stage} gave. */
+	readonly stage: Stage;
+	/** Reads with one thread, as far as `EXPLAIN PIPELINE` is concerned. */
+	readonly singleStream: boolean;
 }
 
 /** Takes the rows of an `INSERT`. */
@@ -223,6 +232,19 @@ export interface TableFeatures {
 	readonly external?: boolean;
 	/** Made by the engine, such as `system.one`. */
 	readonly system?: boolean;
+}
+
+export interface JoinSideRequest {
+	/** The keys and columns of the join, in the names of the query. */
+	readonly join: TableJoin;
+	/** Columns of the table that are asked for. */
+	readonly columns: readonly string[];
+	readonly context: QueryContext;
+}
+
+export interface JoinSideAnswer {
+	readonly side: JoinSide;
+	readonly description: JoinDescription;
 }
 
 export interface ColumnSize {
@@ -273,6 +295,29 @@ export abstract class Table {
 		return false;
 	}
 
+	/** The query that the table stands for, if it is a view. Conditions on the view can go into it. */
+	get inlineQuery(): SelectUnion | undefined {
+		return undefined;
+	}
+
+	/** The values of a table that is made for the right side of `IN`. */
+	get preparedSet(): PreparedSet | undefined {
+		return undefined;
+	}
+
+	/** What a join needs if this table is its right side and keeps its rows by key; absent if they have to be read. */
+	joinSide?(request: JoinSideRequest): JoinSideAnswer | undefined;
+
+	/** `SELECT` must act as if it had `FINAL`. */
+	needsFinal(_columns: readonly string[]): boolean {
+		return false;
+	}
+
+	/** Columns that `PREWHERE` can use; absent if all can. */
+	get prewhereColumns(): ReadonlySet<string> | undefined {
+		return undefined;
+	}
+
 	/** Bytes that each column takes, to find one that is cheap to read. Empty if that is not known. */
 	columnSizes(): ReadonlyMap<string, ColumnSize> {
 		return new Map();
@@ -281,6 +326,17 @@ export abstract class Table {
 	/** The column to read if a query only wants to know how many rows there are. */
 	get preferredColumn(): string | undefined {
 		return undefined;
+	}
+
+	/** Columns that a time window over the table needs, whether or not the query asks for them. */
+	get windowColumns(): readonly string[] {
+		return [];
+	}
+
+	/** Names of columns that look like a name that is not there. */
+	columnHints(name: string): string[] {
+		const names = Array.from(this.queryMetadata.columns, (column) => column.name).filter((other) => !other.includes("."));
+		return findHints(name, names);
 	}
 
 	/** Adds the step that reads the table. */
@@ -296,6 +352,16 @@ export abstract class Table {
 	/** Exact number of rows, if that is known without reading. */
 	totalRows(_settings: QueryContext["settings"]): number | undefined {
 		return undefined;
+	}
+
+	/** Like {@link totalRows} for a query with conditions that only depend on the partition. */
+	totalRowsByPartition(_query: SelectQuery, _sets: PreparedSets, _context: QueryContext): number | undefined {
+		return undefined;
+	}
+
+	/** How far the table computes a query on its own. */
+	stage(_wanted: Stage, _query: SelectQuery, _context: QueryContext): Stage {
+		return "fetch_columns";
 	}
 
 	totalBytes(_settings: QueryContext["settings"]): number | undefined {

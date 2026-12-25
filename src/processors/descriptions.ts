@@ -60,7 +60,8 @@ export interface WindowFrame {
 export interface WindowFunctionDescription {
 	readonly name: string;
 	readonly function: AggregateFunction;
-	readonly family: AggregateFunctionFamily;
+	/** Absent for functions with combinators. */
+	readonly family: AggregateFunctionFamily | undefined;
 	readonly parameters: readonly Value[];
 	readonly arguments: readonly string[];
 	readonly argumentTypes: readonly DataType[];
@@ -107,7 +108,12 @@ export interface JoinDescription {
 	/** Cells without a match are null and not defaults. */
 	readonly useNulls: boolean;
 	/** Columns of the right side that the result has, in this order after all columns of the left side. */
-	readonly addedColumns: readonly { readonly name: string; readonly type: DataType }[];
+	readonly addedColumns: readonly {
+		readonly name: string;
+		readonly type: DataType;
+		/** Name on the right side, if it is another. */
+		readonly source?: string;
+	}[];
 	/** Keys of the right side that the result needs and that have the value of the left key, as `USING` has it. */
 	readonly rightKeysFromLeft: readonly {
 		readonly name: string;
@@ -115,6 +121,8 @@ export interface JoinDescription {
 		/** Type of the key on the right side, if it is not that of the left key. */
 		readonly type?: DataType;
 	}[];
+	/** For `USING`: keys of the left side that take the value of the right key in rows that only the right side has. */
+	readonly leftKeysFromRight?: readonly { readonly leftName: string; readonly name: string }[];
 	readonly limits: SizeLimits;
 	readonly maxBlockSize: number;
 	/** Rows of the right side replace earlier rows with the same key, for the engine `Join` with `join_any_take_last_row`. */

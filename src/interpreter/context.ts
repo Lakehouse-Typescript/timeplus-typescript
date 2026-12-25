@@ -2,6 +2,7 @@ import type { Block } from "../common/block.ts";
 import { DbError } from "../common/errors.ts";
 import type { Settings } from "../common/settings.ts";
 import type { FunctionContext, FunctionServices } from "../functions/function.ts";
+import type { Expression } from "../parser/ast.ts";
 import type { Catalog } from "../storage/catalog.ts";
 import type { Files } from "../storage/files.ts";
 import type { Table, TableId } from "../storage/table.ts";
@@ -25,6 +26,14 @@ export interface Background {
 	stop(): Promise<void>;
 }
 
+/** Decides who may do what. */
+export interface AccessControl {
+	/** Throws unless the user may read the columns. If there are none, one readable column of the table is enough. */
+	checkSelect(table: Table, columns: readonly string[], context: QueryContext): void;
+	/** The condition of the row policies for the user. */
+	rowFilter(id: TableId, context: QueryContext): Expression | undefined;
+}
+
 /** What one database server, or one embedded database, shares among all of its sessions. */
 export interface Engine {
 	readonly files: Files;
@@ -33,6 +42,8 @@ export interface Engine {
 	readonly settings: Settings;
 	readonly background: Background;
 	readonly services: FunctionServices;
+	/** Absent if everybody may do everything. */
+	readonly access?: AccessControl | undefined;
 	/** Name of the time zone of the server. */
 	readonly timeZone: string;
 	/** Queries that run now, by their id. */

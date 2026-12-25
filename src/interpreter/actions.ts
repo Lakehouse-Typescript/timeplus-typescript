@@ -9,6 +9,7 @@ import {
 	type FunctionDefinition,
 	resolveReturnType,
 } from "../functions/function.ts";
+import { ColumnSet } from "../processors/sets.ts";
 import { type DataType, isArray, isMap } from "../types/index.ts";
 
 export type ActionKind = "input" | "constant" | "alias" | "array_join" | "function";
@@ -25,6 +26,9 @@ export interface ActionNode {
 	/** False if the value can be another one in the next query, as for `now()`, also when it has become a constant. */
 	readonly deterministic: boolean;
 }
+
+/** The value is there now, and not only once the sets of the query are filled. */
+const isKnown = (node: ActionNode): boolean => node.constant !== undefined && !(node.constant instanceof ColumnSet && node.constant.future);
 
 /** The type that `array_join` takes apart: an array, or a map as an array of tuples. */
 export function arrayJoinElement(type: DataType): DataType | undefined {
@@ -47,6 +51,8 @@ export class ActionsDag {
 	outputs: ActionNode[] = [];
 	/** Columns of the input that are not among {@link inputs} are left out of the result. */
 	projectsInput = false;
+	/** The outputs are those that {@link project} was called for. */
+	isProjected = false;
 
 	constructor(context: FunctionContext, inputs: Header = []) {
 		this.context = context;
@@ -88,7 +94,7 @@ export class ActionsDag {
 		const type = resolveReturnType(definition, infos, this.context);
 		let constant: Column | undefined;
 		if (definition.foldable !== false && !definition.stateful && definition.deterministicInQuery !== false) {
-			if (children.every((child) => child.constant)) {
+			if (children.every(isKnown)) {
 				const args = children.map(
 					(child): Argument => ({ type: child.type, name: child.name, column: new ColumnConst(child.constant!, 1) }),
 				);
@@ -149,6 +155,7 @@ export class ActionsDag {
 		}
 		this.outputs = outputs;
 		this.projectsInput = true;
+		this.isProjected = true;
 		this.removeUnused();
 	}
 
@@ -202,6 +209,7 @@ export class ActionsDag {
 		copy.inputs = this.inputs.map(visit);
 		copy.outputs = this.outputs.map(visit);
 		copy.projectsInput = this.projectsInput;
+		copy.isProjected = this.isProjected;
 		return copy;
 	}
 
@@ -257,6 +265,7 @@ export class ActionsDag {
 		if (!second.projectsInput) for (const node of result.outputs) if (!taken.has(node)) outputs.push(node);
 		result.outputs = outputs;
 		result.projectsInput = first.projectsInput || second.projectsInput;
+		result.isProjected = first.isProjected || second.isProjected;
 		return result;
 	}
 
