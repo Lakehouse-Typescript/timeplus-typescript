@@ -171,6 +171,8 @@ class SelectPlanner {
 		const [aggregate, ...others] = this.#analyzer.aggregates;
 		if (!resolved.onlyCounts || streaming || !table || reading.rowFilter || reading.prewhere?.rowFilter || additionalFilter)
 			return undefined;
+		// The number of rows of the parts can contain deleted ones.
+		if (table.features.trivialCount === false) return undefined;
 		if (this.#to === "fetch_columns" || this.#from !== "fetch_columns") return undefined;
 		if (others.length > 0 || !(aggregate?.function instanceof CountFunction)) return undefined;
 		const hasCondition = select.prewhere || select.where;
