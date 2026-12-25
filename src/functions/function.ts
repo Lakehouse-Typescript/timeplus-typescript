@@ -350,7 +350,7 @@ function resolveWithNulls(definition: FunctionDefinition, args: readonly Argumen
 			constant: constant instanceof ColumnNullable && !constant.isNullAt(0) ? constant.nested : constant && arg.type.nested.defaults(1),
 		};
 	});
-	return makeNullableSafe(definition.returnType(values, context));
+	return makeNullable(definition.returnType(values, context));
 }
 
 type DynamicRunner = (
