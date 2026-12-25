@@ -1,9 +1,14 @@
 /** Compares the functions of dates and times with a running Proton. Arguments: groups of functions to run, all if there are none. */
 import "../src/functions/core/index.ts";
 import "../src/functions/dates/index.ts";
-import type { Value } from "../src/columns/index.ts";
-import { type CompareOptions, column, constant, FunctionComparer, type Input, randomColumn } from "./functions.ts";
+import type { Column, Value } from "../src/columns/index.ts";
+import { TimeZone } from "../src/common/time-zone.ts";
+import { checkWindow, windowsOf } from "../src/functions/dates/windows.ts";
+import type { IntervalUnit } from "../src/types/index.ts";
+import { type AnswerColumn, readAnswer } from "./binary-values.ts";
+import { type CompareOptions, column, constant, errorMessage, FunctionComparer, type Input, randomColumn } from "./functions.ts";
 import { pick, quote, random } from "./random-values.ts";
+import { reference } from "./reference.ts";
 
 const comparer = new FunctionComparer(40);
 const zones = [
@@ -706,6 +711,51 @@ const groups: Record<string, () => Promise<void>> = {
 			await compare(name, []);
 			await compare("parse_time_delta", []);
 		}
+	},
+	/** Start and end of windows, which are plain functions here and columns of `tumble` on the server. */
+	async windows() {
+		const units: Record<string, number[]> = {
+			...{ nanosecond: [1, 7, 1000, 7_000_000], microsecond: [1, 3, 5000, 1_200_000], millisecond: [1, 7, 500, 1200, 5000] },
+			...{ second: [1, 5, 7, 60, 90, 3600], minute: [1, 7, 15, 60, 90], hour: [1, 2, 5, 6, 24, 25] },
+			...{ day: [1, 2, 7, 30], week: [1, 2, 5], month: [1, 2, 5, 12, 13], quarter: [1, 2, 5], year: [1, 2, 5, 100] },
+		};
+		let compared = 0;
+		for (const [unit, counts] of Object.entries(units)) {
+			for (const count of counts) {
+				for (const typeName of ["datetime", "datetime64(1)", "datetime64(3)", "datetime64(6)", "datetime64(9)"]) {
+					const name = zone();
+					const values = Array.from({ length: 40 }, () => 86400 * 366 + random(3e9) + random(1000) / 1000);
+					const list = values.map((value) => `(${typeName === "datetime" ? Math.trunc(value) : value})`).join(", ");
+					const answer = await reference(
+						`WITH source AS (SELECT cast(a, '${typeName}') AS t FROM values('a ${typeName === "datetime" ? "uint32" : "decimal(18, 3)"}', ${list})) ` +
+							`SELECT t, window_start, window_end FROM tumble(source, t, to_interval_${unit}(${count}), '${name}')`,
+						"RowBinaryWithNamesAndTypes",
+					);
+					const size = { unit: unit as IntervalUnit, count: BigInt(count) };
+					const show = (column: Column) => Array.from({ length: column.size }, (_, row) => String(column.get(row))).join();
+					const digits = Number(/\d(?=\))/.exec(typeName)?.[0] ?? 0);
+					let ours: string;
+					let theirs: string;
+					if (answer.code !== 0) {
+						theirs = errorMessage(answer.text);
+						ours = "no error";
+						try {
+							checkWindow("tumble", size.unit, size.count, digits);
+						} catch (error) {
+							ours = (error as Error).message;
+						}
+					} else {
+						const [t, starts, ends] = readAnswer(answer.bytes) as [AnswerColumn, AnswerColumn, AnswerColumn];
+						const found = windowsOf(t, size.unit, size.count, TimeZone.get(name));
+						ours = `${show(found.starts)}\n${show(found.ends)}`;
+						theirs = `${show(starts.column)}\n${show(ends.column)}`;
+					}
+					compared++;
+					if (ours !== theirs) console.log(`tumble ${typeName} ${count} ${unit} ${name}\n  proton ${theirs}\n  here   ${ours}`);
+				}
+			}
+		}
+		console.log(`${compared} calls of tumble with 40 rows`);
 	},
 	/** Numbers so large that the arithmetic wraps. */
 	async shiftFar() {

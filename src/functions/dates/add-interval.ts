@@ -24,7 +24,7 @@ import { isDay, isMoment, putTicks, resultZone, secondsOfTicks, zoneOf } from ".
 /** Units with the same length everywhere, in seconds. */
 const unitSeconds: Partial<Record<IntervalUnit, number>> = { second: 1, minute: 60, hour: 3600 };
 /** Digits after the point of a second that parts of a second have. */
-const unitScale: Partial<Record<IntervalUnit, number>> = { millisecond: 3, microsecond: 6, nanosecond: 9 };
+export const unitScale: Partial<Record<IntervalUnit, number>> = { millisecond: 3, microsecond: 6, nanosecond: 9 };
 /** The other units, in days or months. */
 const unitDays: Partial<Record<IntervalUnit, number>> = { day: 1, week: 7 };
 const unitMonths: Partial<Record<IntervalUnit, number>> = { month: 1, quarter: 3 };

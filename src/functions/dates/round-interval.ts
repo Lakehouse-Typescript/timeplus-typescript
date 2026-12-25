@@ -27,6 +27,7 @@ import {
 } from "../../types/index.ts";
 import { register } from "../core/define.ts";
 import { type Argument, type ArgumentInfo, constantValue, type FunctionDefinition } from "../function.ts";
+import { unitScale } from "./add-interval.ts";
 import { alwaysIncreasing } from "./extract.ts";
 import {
 	dayIndexesOf,
@@ -42,9 +43,7 @@ import {
 import { roundSeconds, timesColumn } from "./round.ts";
 
 /** Units for which the result is a `date`. */
-const dayUnits: ReadonlySet<IntervalUnit> = new Set(["week", "month", "quarter", "year"]);
-/** Digits after the point of a second that parts of a second have. */
-const unitScale: Partial<Record<IntervalUnit, number>> = { millisecond: 3, microsecond: 6, nanosecond: 9 };
+export const dayUnits: ReadonlySet<IntervalUnit> = new Set(["week", "month", "quarter", "year"]);
 
 /** Rounds down to a multiple. Negative numbers are first made positive in 64 bits, as in Proton, and leave an odd remainder. */
 function roundDown(value: number, multiple: bigint): number {
@@ -54,14 +53,14 @@ function roundDown(value: number, multiple: bigint): number {
 }
 
 /** Day of each row. Parts of a second before 1970 are cut off towards it. */
-function daysOf(moment: Argument, zone: TimeZone): Int32Array {
+export function daysOf(moment: Argument, zone: TimeZone): Int32Array {
 	const { type, column } = moment;
 	if (!isDateTime64(type)) return dayIndexesOf(moment, zone);
 	return dayIndexesOfSeconds(secondsOfTicks(column, type.scale, true), zone);
 }
 
 /** The first day of a period of `count` weeks, months, quarters or years, for the day `index`. */
-function dayPeriod(unit: IntervalUnit, count: bigint): (index: number) => number {
+export function dayPeriod(unit: IntervalUnit, count: bigint): (index: number) => number {
 	if (unit === "week") {
 		if (count === 1n) return startOfWeek;
 		// 1970-01-05 was a Monday.
@@ -84,7 +83,7 @@ function dayPeriod(unit: IntervalUnit, count: bigint): (index: number) => number
 	};
 }
 
-function roundDays(moment: Argument, unit: IntervalUnit, count: bigint, zone: TimeZone): ColumnVector {
+export function roundDays(moment: Argument, unit: IntervalUnit, count: bigint, zone: TimeZone): ColumnVector {
 	const indexes = daysOf(moment, zone);
 	const unsigned = isUnsigned(moment.type);
 	const start = dayPeriod(unit, count);
@@ -98,7 +97,7 @@ function roundDays(moment: Argument, unit: IntervalUnit, count: bigint, zone: Ti
 	return new ColumnVector("u16", result);
 }
 
-function roundToDays(moment: Argument, count: bigint, zone: TimeZone): Float64Array {
+export function roundToDays(moment: Argument, count: bigint, zone: TimeZone): Float64Array {
 	const indexes = daysOf(moment, zone);
 	const unsigned = moment.type.id === "datetime";
 	const result = new Float64Array(indexes.length);
@@ -128,7 +127,7 @@ function roundToHours(times: Seconds, count: bigint, zone: TimeZone): Float64Arr
 	});
 }
 
-function roundTimes(moment: Argument, unit: IntervalUnit, count: bigint, zone: TimeZone): Seconds {
+export function roundTimes(moment: Argument, unit: IntervalUnit, count: bigint, zone: TimeZone): Seconds {
 	const unsigned = !isDateTime64(moment.type);
 	const times = isDateTime64(moment.type) ? secondsOfTicks(moment.column, moment.type.scale, true) : secondsOf(moment);
 	const seconds = unit === "second" ? count : count * 60n;
