@@ -237,6 +237,7 @@ export class StripeReader {
 		let offset = 0;
 		for (let i = 0; i < length; i++) {
 			if (nulls?.[i] === 1) continue;
+			let shift = epoch;
 			let time = seconds[2 * i + 1]! * 2 ** 32 + (seconds[2 * i]! >>> 0) + epoch;
 			if (zone) {
 				if (time < from || time >= until) {
@@ -244,21 +245,22 @@ export class StripeReader {
 					else offset = zone.offsetAt(time);
 				}
 				time += offset;
+				shift += offset;
 			}
 			// The lowest three bits say how many zeros are left out behind the digits.
 			const packed = nanos[2 * i]! >>> 0;
 			const zeros = packed & 7;
 			let nano = (nanos[2 * i + 1]! * 2 ** 32 + (packed - zeros)) / 8;
 			if (zeros > 0) nano *= 10 ** (zeros + 1);
-			if (time < 0 && nano > 999_999) time -= 1;
-			// time * 10^9 + nano, of which the upper 48 bits of the time and the lower 16 are multiplied on their own.
-			const upper = Math.floor(time / 65536);
-			const high = upper * 1e9;
-			const low = (time - upper * 65536) * 1e9 + nano;
-			const highRest = high - Math.floor(high / 65536) * 65536;
-			const sum = highRest * 65536 + (low - Math.floor(low / 2 ** 32) * 2 ** 32);
-			seconds[2 * i] = sum % 2 ** 32;
-			seconds[2 * i + 1] = Math.floor(high / 65536) + Math.floor(low / 2 ** 32) + Math.floor(sum / 2 ** 32);
+			if (time < 0 && nano > 999_999) shift -= 1;
+			// time * 10^9 + nano, of which only 64 bits count: Proton itself writes times before 1970 so far off that nothing else gives them back.
+			let low = (seconds[2 * i]! >>> 0) + shift;
+			const high = seconds[2 * i + 1]! + Math.floor(low / 2 ** 32);
+			low >>>= 0;
+			const middle = (low >>> 16) * 1e9;
+			const sum = (low & 65535) * 1e9 + nano + (middle % 65536) * 65536;
+			seconds[2 * i] = sum;
+			seconds[2 * i + 1] = Math.imul(high, 1e9) + Math.floor(middle / 65536) + Math.floor(sum / 2 ** 32);
 		}
 		return new BigInt64Array(seconds.buffer);
 	}

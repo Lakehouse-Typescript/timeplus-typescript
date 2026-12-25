@@ -4,6 +4,7 @@ import { AvroSchemaReader, ConfluentSchemaReader, createAvroInput, createConflue
 import { parseSchema } from "./avro/schema.ts";
 import { createAvroOutput, prepareAvroOutput } from "./avro/schema-output.ts";
 import { OrcInput, OrcSchemaReader } from "./orc/input.ts";
+import { OrcOutput } from "./orc/output.ts";
 import { ParquetInput, ParquetSchemaReader } from "./parquet/input.ts";
 import { ParquetOutput } from "./parquet/output.ts";
 import { createProtobufInput, createProtobufListInput, createProtobufSingleInput, ProtobufSchemaReader } from "./protobuf/input.ts";
@@ -40,6 +41,8 @@ registerFormat("ArrowStream", {
 });
 
 registerFormat("ORC", {
+	createOutput: (header, settings) => new OrcOutput(header, settings),
+	canAppend: never,
 	createInput: (header, settings, params) => new OrcInput(header, settings, params),
 	createSchemaReader: (settings) => new OrcSchemaReader(settings),
 	canReadSomeColumns: () => true,

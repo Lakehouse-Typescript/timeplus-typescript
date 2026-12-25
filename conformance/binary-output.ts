@@ -1,7 +1,7 @@
 /**
  * Writes values of all types in a binary format here and with a running Proton, and lets both read both files:
  * `node conformance/binary-output.ts Parquet [--only=regex]`. The address of a Proton server that may crash has to be in PROTON_URL.
- * `--set=name=value` changes a setting; `--bytes` tells where bytes differ too, and `--dump=directory` keeps such files.
+ * `--sql=query` takes queries of one's own instead, `--set=name=value` changes a setting; `--bytes` tells where bytes differ too, and `--dump=directory` keeps such files.
  */
 import { writeFileSync } from "node:fs";
 import { createServer } from "node:http";
@@ -281,7 +281,8 @@ async function headerOf(sql: string): Promise<Header> {
 	return parseColumns(encodeUtf8(structure.join(", "))).map(({ name, type }) => ({ name, type: makeType(type!) }));
 }
 
-const chosen = cases.filter(({ name }) => only.test(name));
+const own = optionsOf("sql").map((sql) => pair(sql, sql));
+const chosen = own.length > 0 ? own : cases.filter(({ name }) => only.test(name));
 const [part, parts] = (optionsOf("part")[0] ?? "0/1").split("/").map(Number) as [number, number];
 for (const [i, one] of chosen.entries()) {
 	if (i % parts !== part) continue;
