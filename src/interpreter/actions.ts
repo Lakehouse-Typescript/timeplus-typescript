@@ -710,7 +710,15 @@ export class CompiledActions {
 	/** Computes no rows at all: what is wrong with the types of arguments comes up even if no rows follow. */
 	check(input: Header): void {
 		if (this.#stateful.length > 0) return;
-		const calls = this.#steps.flatMap(({ node }) => (node.kind === "function" && !node.constant ? [{ node, form: formOf(node) }] : []));
+		// Steps stand behind those that they need.
+		const given = new Set<ActionNode>();
+		for (const { node, inputPosition } of this.#steps) {
+			if (node.constant) continue;
+			if (node.kind === "input" ? input[inputPosition]?.constant : node.children.some((child) => given.has(child))) given.add(node);
+		}
+		const calls = this.#steps.flatMap(({ node }) =>
+			node.kind === "function" && !node.constant ? [{ node, form: given.has(node) ? undefined : formOf(node) }] : [],
+		);
 		const isTried = ({ node, form }: (typeof calls)[number]) => form !== undefined && triedCalls.get(node.function!)?.has(form);
 		if (calls.every(isTried)) return;
 		const columns = input.map(({ type, constant }) => (constant ? new ColumnConst(constant, 0) : type.createColumn()));

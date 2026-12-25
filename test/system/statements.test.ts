@@ -81,10 +81,10 @@ test("A condition that always holds is a step of its own behind a lambda", async
 test("A call that fails for its constant fails also after the same call with other rows", async () => {
 	const client = new TestClient();
 	const join = (key: string) =>
-		`SELECT count() FROM (SELECT number AS n FROM numbers(0)) AS a INNER JOIN (SELECT ${key} AS k FROM numbers(3)) AS b ON a.n::string = b.k::string`;
-	assert.equal(await client.run(join("null_if(number::int32, 100)")), "0");
+		`SELECT a.n FROM (SELECT number AS n FROM numbers(3)) AS a ANY LEFT JOIN (SELECT ${key} AS k FROM numbers(3)) AS b ON a.n::string = b.k::string WHERE b.k IS NOT NULL`;
+	assert.equal(await client.run(join("null_if(number::int32, 0)")), "1\n2");
 	assert.match(await client.run(join("to_int32_or_null('')")), /^Code: 349\. /);
-	assert.equal(await client.run(join("to_int32_or_null('5')")), "0");
+	assert.equal(await client.run(join("to_int32_or_null('2')")), "2");
 	assert.match(await client.run(join("to_int32_or_null('')")), /^Code: 349\. /);
 });
 
