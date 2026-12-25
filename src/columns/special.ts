@@ -238,6 +238,8 @@ export class LowCardinalityBuilder implements ColumnBuilder {
 	#indexes: Uint32Array;
 	/** Takes single values that are read from outside. */
 	#value: ColumnBuilder | undefined;
+	/** Where the default value stands in the dictionary, or -1. */
+	#default = -1;
 	size = 0;
 
 	constructor(dictionary: ColumnBuilder, capacity = 16) {
@@ -265,8 +267,11 @@ export class LowCardinalityBuilder implements ColumnBuilder {
 	}
 
 	appendDefault(): void {
-		this.#dictionary.appendDefault();
-		this.#push(this.#dictionary.size - 1);
+		if (this.#default < 0) {
+			this.#default = this.#dictionary.size;
+			this.#dictionary.appendDefault();
+		}
+		this.#push(this.#default);
 	}
 
 	/** Appends a row of a column of the type of the dictionary. */
@@ -312,6 +317,7 @@ export class LowCardinalityBuilder implements ColumnBuilder {
 	finish(): ColumnLowCardinality {
 		const column = new ColumnLowCardinality(this.#dictionary.finish(), this.#indexes.subarray(0, this.size));
 		this.#known.clear();
+		this.#default = -1;
 		this.#indexes = new Uint32Array(4);
 		this.size = 0;
 		return column;

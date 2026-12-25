@@ -10,7 +10,7 @@ import {
 import type { ByteReader, ByteWriter } from "../common/bytes.ts";
 import { DbError } from "../common/errors.ts";
 import { type DataType, type LowCardinalityType, removeNullable } from "../types/index.ts";
-import { type BaseSerialization, BaseSerialization as Base, readFixed } from "./base.ts";
+import { BaseSerialization as Base, type BaseSerialization, readFixed } from "./base.ts";
 import type { FormatSettings } from "./format-settings.ts";
 import type { BulkReadOptions, BulkWriteOptions, Serialization, Substream, SubstreamPath, TextMode } from "./serialization.ts";
 

@@ -255,6 +255,11 @@ export class ObjectBuilder implements ColumnBuilder {
 		return this.#filled(builder, this.size);
 	}
 
+	/** True if a path without a type has a column already. */
+	hasDynamicPath(path: ByteString): boolean {
+		return this.#dynamic.has(path);
+	}
+
 	/** Adds an entry of the shared data. They have to come in the order of their paths. */
 	appendShared(path: ByteString, value: Uint8Array): void {
 		this.#paths.append(path);

@@ -1,5 +1,6 @@
-import { doubleWidthRanges, zeroWidthRanges } from "../common/char-widths.ts";
 import { type ByteWriter, ByteWriter as Writer } from "../common/bytes.ts";
+import { doubleWidthRanges, zeroWidthRanges } from "../common/char-widths.ts";
+import { findInvalidUtf8, utf8Length } from "../common/utf8.ts";
 import { ArrayType, type DataType, EnumType, LowCardinalityType, MapType, NullableType, TupleType, VariantType } from "../types/index.ts";
 
 /** Types whose text can hold any bytes. */
@@ -14,39 +15,11 @@ export function holdsOnlyUtf8(type: DataType): boolean {
 	return !anyBytes.has(type.id) && !(type instanceof EnumType);
 }
 
-/** The number of bytes of the character at `position`, or 0 if there is no valid one. */
-function charLength(bytes: Uint8Array, position: number, end: number): number {
-	const first = bytes[position]!;
-	if (first < 0x80) return 1;
-	const length = first < 0xc2 ? 0 : first < 0xe0 ? 2 : first < 0xf0 ? 3 : first < 0xf5 ? 4 : 0;
-	if (length === 0 || position + length > end) return 0;
-	for (let i = 1; i < length; i++) if ((bytes[position + i]! & 0xc0) !== 0x80) return 0;
-	const second = bytes[position + 1]!;
-	if (first === 0xe0 && second < 0xa0) return 0;
-	if (first === 0xed && second > 0x9f) return 0;
-	if (first === 0xf0 && second < 0x90) return 0;
-	if (first === 0xf4 && second > 0x8f) return 0;
-	return length;
-}
-
-/** The place of the first byte that is not valid UTF-8, or -1. */
-function findInvalid(bytes: Uint8Array, start: number, end: number): number {
-	for (let i = start; i < end; ) {
-		if (bytes[i]! < 0x80) i++;
-		else {
-			const length = charLength(bytes, i, end);
-			if (length === 0) return i;
-			i += length;
-		}
-	}
-	return -1;
-}
-
 /** Writes bytes and puts one U+FFFD in the place of each run of bytes that are not valid UTF-8. */
 export function writeValidUtf8(output: ByteWriter, bytes: Uint8Array, start = 0, end: number = bytes.length): void {
 	let replaced = false;
 	for (let i = start; i < end; ) {
-		const length = charLength(bytes, i, end);
+		const length = utf8Length(bytes, i, end);
 		if (length > 0) {
 			output.append(bytes.subarray(i, i + length));
 			replaced = false;
@@ -61,7 +34,7 @@ export function writeValidUtf8(output: ByteWriter, bytes: Uint8Array, start = 0,
 
 /** Does the same for what `output` holds from `start` on. */
 export function fixUtf8(output: ByteWriter, start: number): void {
-	const invalid = findInvalid(output.bytes, start, output.length);
+	const invalid = findInvalidUtf8(output.bytes, start, output.length);
 	if (invalid < 0) return;
 	const rest = output.bytes.slice(invalid, output.length);
 	output.length = invalid;

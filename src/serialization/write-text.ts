@@ -1,5 +1,5 @@
-import type { ByteWriter } from "../common/bytes.ts";
 import { stringToBytes } from "../common/bstr.ts";
+import type { ByteWriter } from "../common/bytes.ts";
 
 /** For each byte the character to write behind a backslash, or 0 if the byte stands for itself. */
 function escapes(pairs: Record<string, string>): Uint8Array {

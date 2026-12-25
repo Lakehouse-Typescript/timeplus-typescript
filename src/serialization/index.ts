@@ -16,6 +16,7 @@ import {
 	type IntervalType,
 	type Ipv4Type,
 	type Ipv6Type,
+	type JsonType,
 	type LowCardinalityType,
 	type MapType,
 	type NullableType,
@@ -31,6 +32,7 @@ import { LowCardinalitySerialization } from "./low-cardinality.ts";
 import { ArraySerialization, MapSerialization, TupleSerialization } from "./nested.ts";
 import { NullableSerialization } from "./nullable.ts";
 import { FloatSerialization, IntegerSerialization } from "./number.ts";
+import { ObjectSerialization } from "./object.ts";
 import {
 	DateSerialization,
 	DateTime64Serialization,
@@ -140,6 +142,8 @@ function make(type: DataType): BaseSerialization {
 			return new VariantSerialization(type as VariantType, (type as VariantType).variants.map(serializationOf));
 		case "dynamic":
 			return new DynamicSerialization(type as DynamicType, serializationOf);
+		case "json":
+			return new ObjectSerialization(type as JsonType, serializationOf);
 		default:
 			return new NoSerialization(type);
 	}

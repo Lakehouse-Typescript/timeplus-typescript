@@ -55,6 +55,12 @@ function priorityOf(type: DataType, depth = 0, simpleDepth = 0): Priority {
 
 const comparePriorities = (a: Priority, b: Priority): number => a[0] - b[0] || a[1] - b[1] || a[2] - b[2];
 
+/** The order in which types are tried on text whose type is not known. */
+export function textOrder(types: readonly DataType[]): number[] {
+	const priorities = types.map((type) => priorityOf(type));
+	return [...priorities.keys()].sort((a, b) => comparePriorities(priorities[b]!, priorities[a]!));
+}
+
 const modeNames: Record<TextMode, string> = {
 	escaped: "escaped",
 	raw: "raw",
@@ -108,8 +114,7 @@ export class VariantSerialization extends BaseSerialization {
 		super(type);
 		this.#nested = nested;
 		this.#paths = type.variants.map(({ name }) => ({ kind: "variant_element", name }));
-		const priorities = type.variants.map((variant) => priorityOf(variant));
-		this.#textOrder = [...priorities.keys()].sort((a, b) => comparePriorities(priorities[b]!, priorities[a]!));
+		this.#textOrder = textOrder(type.variants);
 	}
 
 	#path(path: SubstreamPath, variant: number): SubstreamPath {

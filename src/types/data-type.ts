@@ -478,6 +478,10 @@ export class UuidType extends DataType {
 	readonly id = "uuid";
 	readonly name = "uuid";
 
+	override get canBeLowCardinality(): boolean {
+		return true;
+	}
+
 	createColumn(): Column {
 		return emptyNumbers("u128");
 	}
@@ -605,6 +609,10 @@ export class IntervalType extends DataType {
 		super();
 		this.unit = unit;
 		this.name = `interval_${unit}`;
+	}
+
+	override get canBeLowCardinality(): boolean {
+		return true;
 	}
 
 	createColumn(): Column {

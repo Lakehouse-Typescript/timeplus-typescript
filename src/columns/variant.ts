@@ -189,6 +189,11 @@ export class VariantBuilder implements ColumnBuilder {
 		return index;
 	}
 
+	/** How many types have a place of their own. */
+	get ownCount(): number {
+		return this.#own.size;
+	}
+
 	/** The types with a place of their own and their numbers, sorted by name. */
 	ownTypes(): [type: string, index: number][] {
 		return [...this.#own].sort((a, b) => (a[0] < b[0] ? -1 : 1));
