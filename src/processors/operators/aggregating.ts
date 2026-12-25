@@ -154,6 +154,8 @@ export class GroupingSetsTransform extends GeneratorOperator {
 		}
 		for (const [i, aggregator] of aggregators.entries()) {
 			const { usedKeys } = this.#sets[i]!;
+			// A set without columns has no rows either.
+			if (usedKeys.length === 0 && params.aggregates.length === 0) continue;
 			for (const chunk of resultOf(aggregator, this.#final)) {
 				const { columns, rows } = chunk;
 				const all: Column[] = [groupingSetColumn(i, rows)];
