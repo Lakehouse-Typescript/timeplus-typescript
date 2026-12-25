@@ -1,4 +1,5 @@
 import { DbError } from "./errors.ts";
+import { type SettingConstant, valueFromConstant, valueFromText } from "./setting-values.ts";
 import { settingAliases, settingsList } from "./settings-list.ts";
 
 export interface SettingInfo {
@@ -19,55 +20,15 @@ export function settingInfo(name: string): SettingInfo | undefined {
 	return known.get(name);
 }
 
+function infoOf(name: string): SettingInfo {
+	const info = known.get(name);
+	if (!info) throw new DbError("UNKNOWN_SETTING", `Unknown setting ${name}`);
+	return info;
+}
+
 export function allSettings(): Iterable<SettingInfo> {
 	return new Set(known.values());
 }
-
-const unsignedTypes = new Set(["UInt64", "MaxThreads", "Seconds", "Milliseconds"]);
-
-/** Brings the text of a value into the form in which settings are kept, or throws. */
-function normalize(info: SettingInfo, text: string): string {
-	if (info.type === "Bool") {
-		const lower = text.toLowerCase();
-		if (lower === "1" || lower === "true") return "1";
-		if (lower === "0" || lower === "false") return "0";
-		if (/^\d+$/.test(text)) return "1";
-		throw new DbError("CANNOT_PARSE_BOOL", `Cannot parse bool from string '${text}'`);
-	}
-	if (info.type === "MaxThreads" && /^(auto|'auto.*)$/.test(text)) return "0";
-	if (unsignedTypes.has(info.type)) {
-		const suffixed = /^(\d+)([KMGT])i?$/i.exec(text);
-		if (suffixed) {
-			const power = "KMGT".indexOf(suffixed[2]!.toUpperCase()) + 1;
-			return String(BigInt(suffixed[1]!) * (/i$/i.test(text) ? 1024n : 1000n) ** BigInt(power));
-		}
-		const number = Number(text);
-		if (text === "" || Number.isNaN(number)) throw new DbError("CANNOT_PARSE_TEXT", `Cannot parse uint64 from string '${text}'`);
-		return text;
-	}
-	if (info.type === "Char" && text.length > 1) {
-		throw new DbError("SIZE_OF_FIXED_STRING_DOESNT_MATCH", "A setting's value string has to be an exactly one character long.");
-	}
-	if (info.type === "Int64" && !/^[+-]?\d+(\.\d+)?$/.test(text))
-		throw new DbError("CANNOT_PARSE_TEXT", `Cannot parse int64 from string '${text}'`);
-	if (info.type === "Float" && Number.isNaN(Number(text)))
-		throw new DbError("CANNOT_PARSE_NUMBER", `Cannot parse float from string '${text}'`);
-	return text;
-}
-
-const largest: Readonly<Record<string, number>> = { Bool: 1, Int64: 2 ** 63 };
-
-/** Text of a number with a fraction, or of an infinite one, for a setting that is a whole number or a flag. */
-function wholeText({ type }: SettingInfo, value: number): string {
-	if (type === "Bool" && !Number.isFinite(value)) return "1";
-	if (!Number.isFinite(value)) throw new DbError("CANNOT_CONVERT_TYPE", "Cannot convert infinite value to integer type");
-	if (value > (largest[type] ?? 2 ** 64) || value < (type === "Int64" ? -(2 ** 63) : 0)) {
-		throw new DbError("CANNOT_CONVERT_TYPE", "Cannot convert out of range floating point value to integer type");
-	}
-	return type === "Bool" ? (value === 0 ? "0" : "1") : String(BigInt(Math.trunc(value)));
-}
-
-const wholeTypes = new Set(["Bool", "Int64", ...unsignedTypes]);
 
 /** How many threads the machine runs at once: the meaning of `max_threads = auto`. */
 export function threadCount(): number {
@@ -75,8 +36,18 @@ export function threadCount(): number {
 	return navigator?.hardwareConcurrency ?? 1;
 }
 
+/** What a user may set. */
+export interface SettingRules {
+	/** Throws unless the setting may get this value on top of the others. */
+	check(settings: Settings, name: string, value: string): void;
+	/** Carries out `profile = '…'`, which brings settings and rules of its own. */
+	useProfile(settings: Settings, name: string): void;
+}
+
 /** Values of settings: those that were changed, on top of the defaults. */
 export class Settings {
+	/** Absent if everything may be set. Copies have the same. */
+	rules: SettingRules | undefined;
 	readonly #changed: Map<string, string>;
 	/** Names of settings that somebody has set back to the default. */
 	readonly #reset: Set<string>;
@@ -88,22 +59,19 @@ export class Settings {
 
 	/** Sets a value from its text. */
 	set(name: string, value: string): void {
-		const info = known.get(name);
-		if (!info) {
-			if (/^(custom_|SQL_)/.test(name)) {
-				this.#changed.set(name, value);
-				return;
-			}
-			throw new DbError("UNKNOWN_SETTING", `Unknown setting ${name}`);
-		}
-		this.#changed.set(info.name, normalize(info, value));
+		const info = infoOf(name);
+		this.#changed.set(info.name, valueFromText(info.type, value));
 	}
 
-	/** Sets a value from a number that was written with a fraction or an exponent. */
-	setFloat(name: string, value: number, text: string): void {
-		const info = known.get(name);
-		const isWhole = info && wholeTypes.has(info.type) && !(info.type === "Seconds" && Number.isFinite(value));
-		this.set(name, isWhole ? wholeText(info, value) : text);
+	/** Sets a value from a constant of a query that is not a text. */
+	setConstant(name: string, constant: SettingConstant): void {
+		const info = infoOf(name);
+		this.#changed.set(info.name, valueFromConstant(info.type, constant));
+	}
+
+	/** Sets a value of a setting that nobody knows but the user. */
+	setCustom(name: string, value: string): void {
+		this.#changed.set(name, value);
 	}
 
 	/** Goes back to the default. */
@@ -152,6 +120,8 @@ export class Settings {
 	}
 
 	clone(): Settings {
-		return new Settings(this.#changed, this.#reset);
+		const copy = new Settings(this.#changed, this.#reset);
+		copy.rules = this.rules;
+		return copy;
 	}
 }

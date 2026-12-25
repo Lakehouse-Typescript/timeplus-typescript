@@ -7,7 +7,7 @@ import type { Settings } from "../../common/settings.ts";
 import { findFormat } from "../../formats/registry.ts";
 import type { QueryContext } from "../../interpreter/context.ts";
 import { evaluateOrName } from "../../interpreter/evaluate.ts";
-import { settingText } from "../../interpreter/setting-changes.ts";
+import { changeSetting } from "../../interpreter/setting-changes.ts";
 import type { AlterCommand, Expression, SettingChange } from "../../parser/ast.ts";
 import type { PlanStep } from "../../processors/plan.ts";
 import { type FormatSettings, formatSettingsFrom } from "../../serialization/index.ts";
@@ -320,7 +320,7 @@ export function tableFormatSettings(changes: readonly SettingChange[] | undefine
 	const settings = context.engine.settings.clone();
 	for (const { name, value } of changes ?? []) {
 		if (!isFormatSetting(name)) throw new DbError("UNKNOWN_SETTING", `Unknown setting ${name}`);
-		settings.set(name, settingText(value));
+		changeSetting(settings, name, value);
 	}
 	return formatSettingsFrom(settings);
 }

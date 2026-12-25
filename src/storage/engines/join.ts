@@ -1,7 +1,7 @@
 import { Block, type Header } from "../../common/block.ts";
 import { DbError } from "../../common/errors.ts";
 import type { QueryContext } from "../../interpreter/context.ts";
-import { settingText } from "../../interpreter/setting-changes.ts";
+import { changeSetting, settingText } from "../../interpreter/setting-changes.ts";
 import type { Expression } from "../../parser/ast.ts";
 import { Chunk } from "../../processors/chunk.ts";
 import type { JoinClause, JoinDescription, JoinKind, JoinStrictness } from "../../processors/descriptions.ts";
@@ -254,7 +254,7 @@ function readArguments({ args, storage, columns, context }: EngineArguments): { 
 	let persistent = true;
 	let disk = "default";
 	for (const { name, value } of storage?.settings ?? []) {
-		if (settingNames.has(name)) settings.set(name, settingText(value));
+		if (settingNames.has(name)) changeSetting(settings, name, value);
 		else if (name === "disk") disk = settingText(value);
 		else if (name === "persistent") persistent = parseBool(settingText(value));
 		else throw new DbError("BAD_ARGUMENTS", `Unknown setting ${name} for storage Join`);

@@ -55,7 +55,8 @@ function parameterText({ value }: WireSetting): string {
 function passSettings(settings: Settings, passed: readonly WireSetting[], log: (message: string) => void): void {
 	for (const setting of passed) {
 		const { name, value, isImportant, isCustom } = setting;
-		if (settings.has(name) || isCustom) settings.set(name, isCustom ? parameterText(setting) : value);
+		if (settings.has(name)) settings.set(name, value);
+		else if (isCustom) settings.setCustom(name, parameterText(setting));
 		else if (isImportant) throw new DbError("UNKNOWN_SETTING", `Unknown setting ${name}`);
 		else log(`Unknown setting ${name}, skipping`);
 	}

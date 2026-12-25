@@ -1,10 +1,11 @@
 import { DbError } from "../common/errors.ts";
+import { mapText } from "../common/setting-values.ts";
 import type { Settings } from "../common/settings.ts";
 import type { LiteralValue, SettingChange } from "../parser/ast.ts";
 import { formatLiteral } from "../parser/index.ts";
 import type { AccessControl, QueryContext } from "./context.ts";
 
-/** The value of a setting as it was written, in the form in which settings are kept. */
+/** The text of a value for a setting. */
 export function settingText(value: LiteralValue): string {
 	switch (value.type) {
 		case "string":
@@ -12,20 +13,40 @@ export function settingText(value: LiteralValue): string {
 		case "bool":
 			return value.value ? "1" : "0";
 		case "null":
-			throw new DbError("CANNOT_CONVERT_TYPE", "Cannot convert NULL to the type of a setting");
+			throw new DbError("BAD_GET", "Bad get: has null, requested String");
 		default:
 			return formatLiteral(value);
+	}
+}
+
+/** Gives a setting the value that a query has for it. */
+export function changeSetting(settings: Settings, name: string, value: LiteralValue): void {
+	switch (value.type) {
+		case "null":
+			settings.setConstant(name, { type: "null", value: undefined });
+			break;
+		case "bool":
+		case "uint64":
+		case "int64":
+		case "float64":
+			settings.setConstant(name, value);
+			break;
+		case "map":
+			settings.set(name, mapText(value.value.map(([key, item]) => [settingText(key), settingText(item)])));
+			break;
+		default:
+			settings.set(name, settingText(value));
 	}
 }
 
 /** Carries out `a = 1, b = DEFAULT`, if the user may do that. */
 export function changeSettings(settings: Settings, changes: readonly SettingChange[], access?: AccessControl): void {
 	if (access?.checkSetting)
-		for (const { name, value, isDefault } of changes) if (!isDefault) access.checkSetting(settings, name, settingText(value));
+		for (const { name, value, isDefault } of changes)
+			if (!isDefault && value.type !== "null") access.checkSetting(settings, name, settingText(value));
 	for (const { name, value, isDefault } of changes) {
 		if (isDefault) settings.reset(name);
-		else if (value.type === "float64") settings.setFloat(name, value.value, settingText(value));
-		else settings.set(name, settingText(value));
+		else changeSetting(settings, name, value);
 	}
 }
 

@@ -1,5 +1,6 @@
 import type { Header, NameAndType } from "../common/block.ts";
 import { DbError } from "../common/errors.ts";
+import { mapOf } from "../common/setting-values.ts";
 import { untilReady } from "../functions/not-ready.ts";
 import type { Expression, SelectQuery, SelectUnion, TableExpression } from "../parser/ast.ts";
 import { cloneNode, formatNode, parseExpression } from "../parser/index.ts";
@@ -469,8 +470,8 @@ class SelectAnalysis {
 		this.#rowPolicy = this.#context.engine.access?.rowFilter(id, this.#context);
 		const filters = this.#settings.string("additional_table_filters");
 		const target = this.#tables.tables[0]?.table;
-		if (filters === "" || filters === "{}" || !target) return;
-		for (const [name, condition] of parseTextMap(filters)) {
+		if (filters === "" || !target) return;
+		for (const [name, condition] of mapOf(filters)) {
 			const isMeant =
 				name === target.alias ||
 				(name === target.table && this.#context.currentDatabase === target.database) ||
@@ -630,15 +631,4 @@ function hasStatefulFunctions(analysis: Analysis): boolean {
 	const { beforeArrayJoin, beforeJoin, where, partitionBy, shuffleBy, beforeOrderBy, beforeLimitBy, projection } = analysis;
 	const steps = [beforeArrayJoin, beforeJoin, where?.actions, partitionBy?.actions, shuffleBy?.actions, beforeOrderBy, beforeLimitBy];
 	return [...steps, projection].some((actions) => actions?.hasStateful);
-}
-
-/** Reads `{'table': 'condition', …}`, the form of settings that are maps. */
-function parseTextMap(text: string): [string, string][] {
-	const node = parseExpression(text);
-	const list = node.kind === "function" ? node.args : [];
-	const pairs: [string, string][] = [];
-	const textOf = (item: Expression | undefined): string =>
-		item?.kind === "literal" && item.value.type === "string" ? item.value.value : "";
-	for (let i = 0; i + 1 < list.length; i += 2) pairs.push([textOf(list[i]), textOf(list[i + 1])]);
-	return pairs;
 }
