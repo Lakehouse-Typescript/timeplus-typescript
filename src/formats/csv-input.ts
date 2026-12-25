@@ -21,6 +21,7 @@ function skipSpacesAndTabs(input: ByteReader): void {
 
 /** Fields between delimiters, in quotes where they need them. */
 export class CsvReader extends FieldReader {
+	override readonly looksBehindRow = true;
 	readonly #delimiter: number;
 
 	constructor(settings: FormatSettings) {
@@ -164,4 +165,37 @@ export class CsvInput extends FieldInput {
 	protected override syncAfterError(): void {
 		skipLine(this.input);
 	}
+}
+
+/** Finds the end of the last line; line ends in quotes do not count. The first piece needs lines for names, types and a row. */
+export function findCsvEnd(bytes: Uint8Array, end: number, { csv }: FormatSettings, isFirst: boolean): number {
+	const least = isFirst ? csv.skipFirstLines + 3 : 1;
+	const allowed = (quote: number): boolean => (quote === 34 ? csv.allowDoubleQuotes : csv.allowSingleQuotes);
+	let lines = 0;
+	let last = 0;
+	let inQuotes = 0;
+	let atFieldStart = true;
+	for (let at = 0; at < end; at++) {
+		const byte = bytes[at]!;
+		if (inQuotes !== 0) {
+			if (byte === inQuotes) inQuotes = 0;
+			continue;
+		}
+		if (byte === space || byte === tab) continue;
+		const wasAtStart = atFieldStart;
+		atFieldStart = byte === csv.delimiter || byte === lineFeed || byte === carriageReturn;
+		if (byte === 34 || byte === 39) {
+			// Text with quotes in it can have quotes again behind a pair of them.
+			if ((wasAtStart || (at > 0 && bytes[at - 1] === byte)) && allowed(byte)) inQuotes = byte;
+		} else if (byte === lineFeed || byte === carriageReturn) {
+			// The other half of the line end may be in the next piece.
+			const other = byte === lineFeed ? carriageReturn : lineFeed;
+			if (at + 1 === end) break;
+			if (bytes[at + 1] === other) at++;
+			else if (byte === carriageReturn && !csv.allowCr) continue;
+			lines++;
+			last = at + 1;
+		}
+	}
+	return lines >= least ? last : 0;
 }

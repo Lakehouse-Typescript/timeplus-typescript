@@ -1,18 +1,22 @@
-/** Reads the same data here and with a running Proton, and shows where the results differ: `node conformance/formats-input.ts [format…]`. */
+/**
+ * Reads the same data here and with a running Proton, and shows where the results differ: `node conformance/formats-input.ts [format…]`.
+ * Wrong data can crash Proton, so its address has to be given in PROTON_URL: take a server that nobody else uses.
+ */
 import { createServer } from "node:http";
 import type { Header } from "../src/common/block.ts";
 import { bytesToString, decodeUtf8, encodeUtf8, stringToBytes } from "../src/common/bstr.ts";
-import { toDbError } from "../src/common/errors.ts";
+import { DbError, toDbError } from "../src/common/errors.ts";
 import { Settings } from "../src/common/settings.ts";
 import { LocalEngine } from "../src/engine.ts";
 import { valuesEvaluator } from "../src/formats/evaluate-values.ts";
-import { createOutput, formatSettingsFrom, type InputParams, readBlocks } from "../src/formats/index.ts";
+import { canInferSchema, createOutput, formatSettingsFrom, type InputParams, inferSchema, readBlocks } from "../src/formats/index.ts";
 import { QueryContext, Session } from "../src/interpreter/context.ts";
 import { parseColumns } from "../src/parser/index.ts";
 import { makeType } from "../src/types/index.ts";
 import { type InputCase, inputCases } from "./input-cases.ts";
 import { reference } from "./reference.ts";
 
+if (!process.env.PROTON_URL) throw new Error("PROTON_URL must be the address of a server that may crash");
 const port = Number(process.env.PORT ?? 18097);
 const contents: Uint8Array[] = [];
 const server = createServer((request, response) => {
@@ -40,6 +44,16 @@ async function ours({ format, structure, settings = {} }: InputCase, data: Uint8
 		const own = new Settings();
 		for (const [name, value] of Object.entries(settings)) own.set(name, encodeUtf8(String(value)));
 		const formatSettings = formatSettingsFrom(own);
+		if (structure === undefined) {
+			if (!canInferSchema(format)) {
+				throw new DbError(
+					"NUMBER_OF_ARGUMENTS_DOESNT_MATCH",
+					"Function 'url' allows automatic structure determination only for formats that support schema inference and for Distributed format in function 'file'",
+				);
+			}
+			const { columns } = await inferSchema(format, size > 0 ? chunks(data, size) : data, formatSettings);
+			return columns.map(({ name, type }) => `${name}\t${type.name}\n`).join("");
+		}
 		const header = headerOf(structure);
 		const output = createOutput("TSV", header, formatSettingsFrom(new Settings()));
 		const params: InputParams = { evaluate: valuesEvaluator(new QueryContext(session, { settings: own })), source: address(id) };
@@ -57,15 +71,21 @@ async function ours({ format, structure, settings = {} }: InputCase, data: Uint8
 /** Takes out what depends on the way that data went through the server. */
 const cleaned = (text: string): string =>
 	text
-		.replace(/ \(version [^)]*\)\s*$/, "")
+		.replace(/^(?!Code: )[\s\S]*?(?=Code: \d+\. DB::)/, "")
+		.replace(/ \(version 3[^)]*\)/g, "")
+		.replace(/\s+$/, "")
 		.replace(/: while executing 'FUNCTION .*'(?=: While|\. \(| \()/, "")
 		.replace(/: While executing [A-Za-z]+(?=: While|: \(in file|\. \(|: \(at row)/g, "")
 		.replace(/\.*( \([A-Z0-9_]+\))$/, "$1");
 
 async function theirs({ format, structure, settings = {} }: InputCase, id: number): Promise<string> {
 	const changes = Object.entries(settings).map(([name, value]) => `${name} = ${typeof value === "string" ? quote(value) : value}`);
-	const sql = `select * from url('${address(id)}', '${format}', ${quote(structure)})${changes.length > 0 ? ` settings ${changes.join(", ")}` : ""}`;
-	return (await reference(sql, "TSV")).text;
+	const end = changes.length > 0 ? ` settings ${changes.join(", ")}` : "";
+	if (structure === undefined) {
+		const { text, code } = await reference(`describe url('${address(id)}', '${format}')${end}`, "TSV");
+		return code ? text : text.replace(/^([^\t\n]*\t[^\t\n]*)\t.*$/gm, "$1");
+	}
+	return (await reference(`select * from url('${address(id)}', '${format}', ${quote(structure)})${end}`, "TSV")).text;
 }
 
 const wanted = process.argv.slice(2);
@@ -93,7 +113,7 @@ for (const one of inputCases) {
 			else {
 				different++;
 				const settings = one.settings ? JSON.stringify(one.settings) : "";
-				console.log(`== ${one.format} | ${one.structure} | ${JSON.stringify(text)} ${settings}\n${problems.join("\n")}\n`);
+				console.log(`== ${one.format} | ${one.structure ?? "?"} | ${JSON.stringify(text)} ${settings}\n${problems.join("\n")}\n`);
 			}
 		});
 	}

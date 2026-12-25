@@ -2,6 +2,7 @@ import "./inputs.ts";
 import "./outputs.ts";
 
 export * from "../serialization/format-settings.ts";
+export * from "./infer-schema.ts";
 export * from "./input-format.ts";
 export { MissingValues } from "./missing-values.ts";
 export * from "./native.ts";

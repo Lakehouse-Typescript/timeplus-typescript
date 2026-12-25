@@ -439,7 +439,7 @@ export class ObjectSerialization extends BaseSerialization {
 			case "csv":
 				return readCsvString(input, settings.csv, false, strict);
 			case "json":
-				return readJsonBrackets(input, 123, strict);
+				return readJsonBrackets(input, 123, strict, true);
 			case "raw":
 				return readUntilTab(input);
 			default:

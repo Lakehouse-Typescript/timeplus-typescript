@@ -4,6 +4,7 @@ import { DbError } from "../common/errors.ts";
 import type { FormatSettings } from "../serialization/index.ts";
 import { readTsvField } from "../serialization/read-field.ts";
 import { expectByte, nextBytes, readEscaped, readUntilTab, tryByte } from "../serialization/read-text.ts";
+import { isLowCardinality, isNullable } from "../types/index.ts";
 import { FieldInput, FieldReader, type HeaderOptions } from "./field-input.ts";
 import type { CellReader, InputParams } from "./input-format.ts";
 import { verboseText } from "./template-string.ts";
@@ -135,6 +136,14 @@ export class TsvReader extends FieldReader {
 		return false;
 	}
 
+	override beforeField({ type }: CellReader): void {
+		if (this.settings.nullAsDefault || isNullable(type) || (isLowCardinality(type) && isNullable(type.nested))) return;
+		const { input } = this;
+		if (input.peek() !== backslash || input.bytes[input.position + 1] !== 78 || input.remaining < 2) return;
+		input.position += 2;
+		throw new DbError("INCORRECT_DATA", `Unexpected NULL value of not Nullable type ${type.name}`);
+	}
+
 	override isGarbage(byte: number): boolean {
 		return byte !== lineFeed && byte !== tab;
 	}
@@ -152,4 +161,30 @@ export class TabSeparatedInput extends FieldInput {
 	protected override syncAfterError(): void {
 		skipEscapedLine(this.input);
 	}
+}
+
+/** Finds the end of the last line, in which `isEscaped` line ends do not count. The first piece needs lines for names, types and a row. */
+function lastLineEnd(bytes: Uint8Array, end: number, isFirst: boolean, first: number, isEscaped: boolean): number {
+	let last = bytes.lastIndexOf(lineFeed, end - 1);
+	while (isEscaped && last > 0 && bytes[last - 1] === backslash) {
+		let count = 1;
+		while (last - count - 1 >= 0 && bytes[last - count - 1] === backslash) count++;
+		if (count % 2 === 0) break;
+		last = bytes.lastIndexOf(lineFeed, last - 1);
+	}
+	if (last < 0 || !isFirst) return last + 1;
+	let at = -1;
+	for (let i = 0; i < first; i++) {
+		at = bytes.indexOf(lineFeed, at + 1);
+		if (at < 0 || at > last) return 0;
+	}
+	return last + 1;
+}
+
+export function findTsvEnd(bytes: Uint8Array, end: number, settings: FormatSettings, isFirst: boolean): number {
+	return lastLineEnd(bytes, end, isFirst, settings.tsv.skipFirstLines + 3, true);
+}
+
+export function findLinesEnd(bytes: Uint8Array, end: number, settings: FormatSettings, isFirst: boolean): number {
+	return lastLineEnd(bytes, end, isFirst, settings.tsv.skipFirstLines + 3, false);
 }

@@ -29,6 +29,8 @@ import { type FieldReader, type HeaderOptions, isTypeName } from "./field-input.
 /** Finds the names and the types of the columns in some data. */
 export interface SchemaReader {
 	readonly rowsRead: number;
+	/** True if more data would change nothing, because they name their columns. */
+	readonly isDone?: boolean;
 	/** False for formats like JSON, in which the order of the columns says nothing. */
 	readonly hasFixedOrder: boolean;
 	read(input: ByteReader, maxRows: number): Header;
@@ -107,14 +109,14 @@ export abstract class RowSchemaReader implements SchemaReader {
 		);
 	}
 
-	protected finalType(type: FoundType, name: string): DataType {
+	protected finalType(type: FoundType, name: string, rows = this.rowsRead): DataType {
 		const finished = type && this.finish(type);
 		let result = finished;
 		if (!finished || !isCompleteType(finished)) {
 			if (!this.defaultType) {
 				throw new DbError(
 					"ONLY_NULLS_WHILE_READING_SCHEMA",
-					`Cannot determine type for column '${name}' by first ${this.rowsRead} rows of data, most likely this column contains only Nulls or empty Arrays/Maps. You can specify the type for this column using setting schema_inference_hints. If your data contains complex JSON objects, try enabling one of the settings allow_experimental_object_type/input_format_json_read_objects_as_strings`,
+					`Cannot determine type for column '${name}' by first ${rows} rows of data, most likely this column contains only Nulls or empty Arrays/Maps. You can specify the type for this column using setting schema_inference_hints. If your data contains complex JSON objects, try enabling one of the settings allow_experimental_object_type/input_format_json_read_objects_as_strings`,
 				);
 			}
 			result = this.defaultType;
@@ -123,12 +125,12 @@ export abstract class RowSchemaReader implements SchemaReader {
 	}
 }
 
-function splitNames(names: string): string[] {
+export function splitNames(names: string): string[] {
 	if (names === "") return [];
 	return names.split(",").map((name) => name.replace(/^[ \t\n\v\f\r]+|[ \t\n\v\f\r]+$/g, "") || name);
 }
 
-const noRows = (): DbError => new DbError("EMPTY_DATA_PASSED", "Cannot read rows from the data");
+export const noRows = (): DbError => new DbError("EMPTY_DATA_PASSED", "Cannot read rows from the data");
 
 /** Rows in which only the places of the fields say which column they belong to. */
 export abstract class OrderedSchemaReader extends RowSchemaReader {
@@ -214,6 +216,7 @@ export class FieldSchemaReader extends OrderedSchemaReader {
 	protected readonly rule: EscapingRule;
 	protected readonly info: JsonInference | undefined;
 	readonly #options: HeaderOptions;
+	isDone = false;
 	#waiting: FoundType[] | undefined;
 
 	constructor(settings: FormatSettings, reader: FieldReader, rule: EscapingRule, options: HeaderOptions, info?: JsonInference) {
@@ -244,6 +247,7 @@ export class FieldSchemaReader extends OrderedSchemaReader {
 					`The number of column names ${columnNames.length} differs with the number of types ${typeNames.length}`,
 				);
 			}
+			this.isDone = true;
 			return typeNames.map((name, i) => ({ name: columnNames[i]!, type: parseType(name) }));
 		}
 		if (columnNames.length > 0) this.names = columnNames;

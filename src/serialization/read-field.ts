@@ -71,7 +71,7 @@ export function skipJsonField(input: ByteReader, name: string, settings: JsonSet
 /** One value of JSON as text. */
 export function readJsonField(input: ByteReader, settings: JsonSettings, strict = true): Piece | undefined {
 	const start = input.position;
-	if (!skipJsonField(input, "", settings, strict)) return undefined;
+	if (!skipJsonField(input, "json_field", settings, strict)) return undefined;
 	return pieceOf(input.bytes, start, input.position);
 }
 

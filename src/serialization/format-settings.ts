@@ -75,6 +75,7 @@ const general = {
 	dateTimeInput: choice<"basic" | "best_effort" | "best_effort_us">("date_time_input_format"),
 	dateTimeOutput: choice<"simple" | "iso" | "unix_timestamp">("date_time_output_format"),
 	allowErrors: number("input_format_allow_errors_num"),
+	parallelParsing: flag("input_format_parallel_parsing"),
 	allowErrorsRatio: number("input_format_allow_errors_ratio"),
 	maxParserDepth: number("max_parser_depth"),
 	boolTrue: text("bool_true_representation"),

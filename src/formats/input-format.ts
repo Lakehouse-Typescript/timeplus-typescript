@@ -36,6 +36,8 @@ export interface InputParams {
 	readonly evaluate?: (cells: readonly Expression[], type: DataType, settings: FormatSettings) => Awaitable<EvaluatedCells>;
 	/** Where the data come from, for messages. */
 	readonly source?: string;
+	/** The format can be cut into pieces that are read at the same time; errors say less then. */
+	readonly isInPieces?: boolean;
 	/** Hears of the rows that `input_format_allow_errors_num` lets pass. */
 	readonly onSkipped?: (row: SkippedRow) => void;
 }
@@ -129,14 +131,28 @@ const textErrors: ReadonlySet<string> = new Set([
 	"CANNOT_PARSE_INPUT_ASSERTION_FAILED",
 	"CANNOT_PARSE_NUMBER",
 	"CANNOT_PARSE_UUID",
-	"CANNOT_READ_ARRAY_FROM_TEXT",
 	"CANNOT_PARSE_IPV4",
 	"CANNOT_PARSE_IPV6",
 ]);
 
 /** True for errors that name their place at the end of the text. */
 export function isTextError({ codeName, message }: DbError): boolean {
-	return textErrors.has(codeName) || (codeName === "CANNOT_READ_ALL_DATA" && /^Unexpected (end of stream|EOF)/.test(message));
+	switch (codeName) {
+		case "CANNOT_READ_ALL_DATA":
+			return /^(Unexpected (end of stream|EOF)|Cannot read all array|Input doesn't)/.test(message);
+		case "CANNOT_PARSE_QUOTED_STRING":
+			return message.startsWith("Cannot parse JSON string");
+		case "CANNOT_READ_ARRAY_FROM_TEXT":
+			return message.startsWith("Cannot read array");
+		default:
+			return textErrors.has(codeName);
+	}
+}
+
+/** Gives errors in the text of data the name that they have when nobody knows their place. */
+export function markTextError(error: unknown, place = ""): unknown {
+	if (error instanceof DbError && error.place === undefined && isTextError(error)) error.place = place;
+	return error;
 }
 
 /** Reads the values of one column of the header. */
@@ -206,13 +222,13 @@ export abstract class RowInput extends InputFormat {
 	}
 
 	read(): InputBlock | undefined {
+		if (!this.#prefixRead) {
+			if (this.isPartial && !this.isLastPiece) {
+				if (!this.#attempt(() => this.#outsideRows(() => this.readPrefix()))) return undefined;
+			} else this.#outsideRows(() => this.readPrefix());
+			this.#prefixRead = true;
+		}
 		try {
-			if (!this.#prefixRead) {
-				if (this.isPartial && !this.isLastPiece) {
-					if (!this.#attempt(() => this.readPrefix())) return undefined;
-				} else this.readPrefix();
-				this.#prefixRead = true;
-			}
 			while (this.rows < this.maxRows && this.#nextRow());
 			if (this.rows < this.maxRows && !this.isLastPiece) return undefined;
 			if (this.rows > 0) {
@@ -223,12 +239,27 @@ export abstract class RowInput extends InputFormat {
 					rows,
 				);
 			}
-			this.readSuffix();
-			return undefined;
 		} catch (error) {
 			this.dropBlock();
 			throw this.#withPlace(error);
 		}
+		this.#outsideRows(() => this.readSuffix());
+		return undefined;
+	}
+
+	/** Errors before and behind the rows have no diagnostics. */
+	#outsideRows(step: () => void): void {
+		try {
+			step();
+		} catch (error) {
+			const { source } = this.params;
+			throw markTextError(error, source && this.isInPieces ? `: (in file/uri ${source})\n` : "");
+		}
+	}
+
+	/** True if pieces of the data would be read at the same time, as Proton does it. */
+	protected get isInPieces(): boolean {
+		return this.params.isInPieces === true;
 	}
 
 	/** Forgets the rows of the block that is being read. */
@@ -310,11 +341,13 @@ export abstract class RowInput extends InputFormat {
 		const file = source ? `(in file/uri ${source})` : "";
 		const row = `(at row ${this.totalRows})\n`;
 		if (isTextError(error)) {
-			error.addMessage(explanation);
+			if (explanation) error.addMessage(explanation);
 			error.place = `${file && ": "}${file}: ${row}`;
 		} else {
-			if (file) error.addMessage(file);
-			error.addMessage(row).addMessage(explanation);
+			// Several threads read pieces that do not know the file they are from.
+			if (file && !this.isInPieces) error.addMessage(file);
+			error.addMessage(row);
+			if (explanation) error.addMessage(explanation);
 		}
 		return error;
 	}

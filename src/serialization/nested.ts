@@ -15,7 +15,6 @@ import type { ArrayType, MapType, TupleType } from "../types/index.ts";
 import { BaseSerialization, readFixed } from "./base.ts";
 import type { FormatSettings } from "./format-settings.ts";
 import { holdsNull, parseOrDefault } from "./nullable.ts";
-import { skipJsonField } from "./read-field.ts";
 import { nextBytes, notExpected, readCsvString, readQuotedBy, takeByte, tryByte } from "./read-text.ts";
 import type { BulkReadOptions, BulkWriteOptions, Substream, SubstreamPath, TextMode } from "./serialization.ts";
 import { writeStringText } from "./simple.ts";
@@ -471,15 +470,8 @@ export class TupleSerialization extends BaseSerialization {
 				input.skipWhitespace();
 				const position = this.#positions.get(name);
 				if (position === undefined) {
-					if (!json.ignoreUnknownInNamedTuple) {
-						return fail(
-							"NOT_FOUND_COLUMN_IN_BLOCK",
-							`Tuple doesn't have element with name '${name}', enable setting input_format_json_ignore_unknown_keys_in_named_tuple`,
-						);
-					}
-					if (!skipJsonField(input, name, json, strict)) return false;
-					input.skipWhitespace();
-					continue;
+					// Proton does this whatever input_format_json_ignore_unknown_keys_in_named_tuple says.
+					return fail("NOT_FOUND_COLUMN_IN_BLOCK", `Tuple doesn't have element with name '${name}'`);
 				}
 				seen[position] = true;
 				try {

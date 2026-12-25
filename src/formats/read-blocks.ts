@@ -37,8 +37,8 @@ export async function* readBlocks(
 	settings: FormatSettings,
 	options: ReadOptions = {},
 ): AsyncGenerator<InputBlock, void, undefined> {
-	const format = createInput(name, header, settings, options);
 	const { findRowsEnd } = findFormat(name);
+	const format = createInput(name, header, settings, { isInPieces: findRowsEnd !== undefined && settings.parallelParsing, ...options });
 	if (source instanceof Uint8Array) {
 		yield* readPiece(format, new ByteReader(source), true);
 		return;
@@ -87,7 +87,8 @@ export function* readBlocksSync(
 	settings: FormatSettings,
 	params: InputParams = {},
 ): Generator<InputBlock, void, undefined> {
-	const format = createInput(name, header, settings, params);
+	const isInPieces = findFormat(name).findRowsEnd !== undefined && settings.parallelParsing;
+	const format = createInput(name, header, settings, { isInPieces, ...params });
 	format.feed(new ByteReader(data));
 	for (;;) {
 		const block = format.read();

@@ -4,7 +4,7 @@ import { DbError } from "../common/errors.ts";
 import type { FormatSettings } from "../serialization/index.ts";
 import { matchText, nextBytes, skipByteOrderMark } from "../serialization/read-text.ts";
 import { type DataType, isTuple, parseType } from "../types/index.ts";
-import { type CellReader, type InputParams, RowInput } from "./input-format.ts";
+import { type CellReader, type InputParams, markTextError, RowInput } from "./input-format.ts";
 import { verboseText } from "./template-string.ts";
 import { holdsOnlyUtf8 } from "./utf8.ts";
 
@@ -62,6 +62,10 @@ export abstract class FieldReader {
 	}
 	/** Called before earlier rows are read again. */
 	beforeExplaining(): void {}
+	/** Called before a field is read again; throws if it is clear already what is wrong. */
+	beforeField(_cell: CellReader): void {}
+	/** True if it looks for more rows already at the end of a row. Then the first row cannot be read again if it was the only one. */
+	readonly looksBehindRow: boolean = false;
 	/** True if a value cannot end before this byte. */
 	isGarbage(_byte: number): boolean {
 		return false;
@@ -179,9 +183,15 @@ export abstract class ExplainingRowInput extends RowInput {
 		return { reason: this.#explain(false), data: nextBytes(new ByteReader(bytes, start, at), at - start) };
 	}
 
+	/** True if the start of the row is not at hand any more. */
+	protected get isGone(): boolean {
+		return false;
+	}
+
 	#explain(withPrevious: boolean): string {
 		if (this.input.atEnd) return "Buffer has gone, cannot extract information about what has been parsed.";
 		if (this.#current < 0) return "Could not print diagnostic info because parsing of data hasn't started.\n";
+		if (this.isGone) return "Could not print diagnostic info because two last rows aren't in buffer (rare case)\n";
 		const out: string[] = [];
 		for (const { builder } of this.cells) if (builder.size > 0) builder.finish();
 		this.beforeExplaining();
@@ -213,7 +223,7 @@ export abstract class ExplainingRowInput extends RowInput {
 		try {
 			this.reread(cell, position);
 		} catch (error) {
-			problem = error;
+			problem = markTextError(error);
 		}
 		const textFrom = (from: number, to: number): string => verboseText(nextBytes(new ByteReader(input.bytes, from, input.end), to - from));
 		const { position: end } = input;
@@ -245,6 +255,8 @@ export class FieldInput extends ExplainingRowInput {
 	#mapping: Mapping | undefined;
 	#hasHeader = false;
 	#ended = false;
+	/** The first row was all there is when names were looked for in it. */
+	#hadOneRow = false;
 
 	constructor(header: Header, settings: FormatSettings, params: InputParams, reader: FieldReader, options: HeaderOptions) {
 		super(header, settings, params);
@@ -283,6 +295,11 @@ export class FieldInput extends ExplainingRowInput {
 		if (typeNames.length > 0 && settings.withTypesUseHeader) this.#checkTypes(typeNames, this.#mapping.columns);
 	}
 
+	/** Says which columns the fields are for, if something else than lines with names tells that. */
+	protected useNames(names: readonly string[] | undefined): void {
+		this.#mapping = names ? mappingOfNames(names, this.header, this.settings) : mappingOfHeader(this.header);
+	}
+
 	#checkTypes(typeNames: readonly string[], columns: readonly number[]): void {
 		if (typeNames.length !== columns.length) {
 			throw new DbError("INCORRECT_DATA", "The number of data types differs from the number of column names in input data");
@@ -305,6 +322,7 @@ export class FieldInput extends ExplainingRowInput {
 		const first = reader.readPossibleHeader();
 		const names = this.header.map(({ name }) => name);
 		if (!isPartOf(first, names) && !isPartOf(names, first)) {
+			this.#hadOneRow = reader.looksBehindRow && input.atEnd;
 			input.position = start;
 			return [[], []];
 		}
@@ -366,8 +384,14 @@ export class FieldInput extends ExplainingRowInput {
 
 	protected override reread(cell: CellReader | undefined, position: number): void {
 		const isLast = position + 1 === this.#mapping!.columns.length;
-		if (cell) this.reader.readField(cell, isLast);
-		else this.reader.skipField(position, isLast);
+		if (cell) {
+			this.reader.beforeField(cell);
+			this.reader.readField(cell, isLast);
+		} else this.reader.skipField(position, isLast);
+	}
+
+	protected override get isGone(): boolean {
+		return this.#hadOneRow;
 	}
 
 	protected override isGarbage(byte: number): boolean {

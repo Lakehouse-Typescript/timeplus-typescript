@@ -500,13 +500,14 @@ export function readJsonString(input: ByteReader, settings: JsonSettings, strict
 	return undefined;
 }
 
-/** A JSON object or array as text; looks only at brackets and quotes. */
-export function readJsonBrackets(input: ByteReader, open: number, strict: boolean): Piece | undefined {
+/** A JSON object or array as text; looks only at brackets and quotes. `isDocument` is for values of the type json, whose errors have other texts. */
+export function readJsonBrackets(input: ByteReader, open: number, strict: boolean, isDocument = false): Piece | undefined {
 	const { bytes, end } = input;
 	const close = open + 2;
 	const start = input.position;
 	if (start >= end || bytes[start] !== open) {
-		if (strict) throw new DbError("INCORRECT_DATA", "JSON object/array should start with corresponding opening bracket");
+		const problem = isDocument ? "JSON object should start with '{{'" : "JSON object/array should start with corresponding opening bracket";
+		if (strict) throw new DbError("INCORRECT_DATA", problem);
 		return undefined;
 	}
 	let balance = 0;
@@ -524,6 +525,9 @@ export function readJsonBrackets(input: ByteReader, open: number, strict: boolea
 		}
 	}
 	input.position = end;
-	if (strict) throw new DbError("INCORRECT_DATA", "JSON object/array should have equal number of opening and closing brackets");
+	const problem = isDocument
+		? "Unexpected EOF while reading JSON object"
+		: "JSON object/array should have equal number of opening and closing brackets";
+	if (strict) throw new DbError("INCORRECT_DATA", problem);
 	return undefined;
 }

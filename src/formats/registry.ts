@@ -15,6 +15,8 @@ export interface Format {
 	/** Finds the end of the last whole row in the first `end` bytes, or 0 if there is none. Formats without it are read as a whole. */
 	readonly findRowsEnd?: (bytes: Uint8Array, end: number, settings: FormatSettings, isFirst: boolean) => number;
 	readonly createSchemaReader?: (settings: FormatSettings) => SchemaReader;
+	/** The columns do not depend on the data. */
+	readonly hasFixedColumns?: boolean;
 	/** True if the input can find columns by their names, so that it need not be asked for all of them. */
 	readonly canReadSomeColumns?: (settings: FormatSettings) => boolean;
 }
