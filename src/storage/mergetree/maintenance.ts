@@ -24,7 +24,14 @@ const spaceToReserve = 1.1;
 /** Milliseconds of work before others have their turn. */
 const turn = 10;
 
-const pools = new WeakMap<object, { busy: number; ttlMerges: number }>();
+interface Pool {
+	busy: number;
+	ttlMerges: number;
+	/** What runs in all tables. */
+	readonly works: Set<PartWork>;
+}
+
+const pools = new WeakMap<object, Pool>();
 
 /** Something that is done to parts now, as in `system.merges`. */
 export interface PartWork {
@@ -116,10 +123,10 @@ export class Maintenance {
 		};
 	}
 
-	get #pool(): { busy: number; ttlMerges: number } {
+	get #pool(): Pool {
 		const { engine } = this.#store;
 		let pool = pools.get(engine);
-		if (!pool) pools.set(engine, (pool = { busy: 0, ttlMerges: 0 }));
+		if (!pool) pools.set(engine, (pool = { busy: 0, ttlMerges: 0, works: new Set() }));
 		return pool;
 	}
 
@@ -331,7 +338,18 @@ export class Maintenance {
 		});
 	}
 
+	/** Why no merge can begin now, if those that run have too much memory. */
+	#memoryObstacle(): string | undefined {
+		const limit = this.#store.engine.memoryLimits?.merges ?? 0;
+		let used = 0;
+		for (const { progress } of this.#pool.works) used += progress.memory;
+		if (limit === 0 || used < limit) return undefined;
+		return `Current background tasks memory usage (${formatReadableSize(used)}) is more than the limit (${formatReadableSize(limit)})`;
+	}
+
 	#select(order: MergeOrder): Selected | NothingSelected {
+		const obstacle = this.#memoryObstacle();
+		if (obstacle) return { reason: obstacle };
 		return order.partition === undefined ? this.#selectAnywhere(order) : this.#selectPartition(order.partition, order);
 	}
 
@@ -461,6 +479,7 @@ export class Maintenance {
 		};
 		for (const part of work.parts) this.#busy.add(part);
 		this.#works.add(work);
+		pool.works.add(work);
 		pool.busy++;
 		record({ type: `${type}_start`, milliseconds: 0 });
 		try {
@@ -472,6 +491,7 @@ export class Maintenance {
 			pool.busy--;
 			work.reservation.release();
 			this.#works.delete(work);
+			pool.works.delete(work);
 			for (const part of work.parts) this.#busy.delete(part);
 			this.#notify();
 		}

@@ -29,6 +29,21 @@ it("gives Prometheus all numbers with their kinds and descriptions", async () =>
 	await server.stop();
 });
 
+it("gives answers to the end when it has to stop, except those without an end", async () => {
+	const server = await startServer({ shutdown_wait_unfinished: "3" });
+	const address = `http://127.0.0.1:${server.http}/?user=proton&password=proton%40t%2B`;
+	const ask = async (query: string): Promise<string> => (await fetch(address, { method: "POST", body: query })).text();
+	assert.equal(await ask("CREATE STREAM events (n int32)"), "");
+	const finite = ask("SELECT sleep(0.6), 7");
+	const endless = ask("SELECT n FROM events").catch(() => "closed");
+	while (server.server.engine.queries.size < 2) await setTimeout(5);
+	const start = Date.now();
+	await server.stop();
+	assert.ok(Date.now() - start < 2500);
+	assert.equal(await finite, "0\t7\n");
+	assert.match(await endless, /^$|closed|Server shutdown is called/);
+});
+
 it("opens ports for a database that is open already, and leaves it open", async () => {
 	const files = new MemoryFiles();
 	const engine = new LocalEngine({ files, access: new AccessControl({ files, timeZone: "UTC" }) });

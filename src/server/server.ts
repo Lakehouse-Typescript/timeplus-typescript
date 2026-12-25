@@ -6,6 +6,7 @@ import { encodeUtf8 } from "../common/bstr.ts";
 import { DbError, toDbError } from "../common/errors.ts";
 import type { EngineOptions, LocalEngine } from "../engine.ts";
 import type { ClientInfo, Session } from "../interpreter/context.ts";
+import { makeRoom } from "../processors/shared-memory.ts";
 import { Collector } from "../storage/system/collector.ts";
 import type { PythonRequirements } from "../udf/python/requirements.ts";
 import { Admission } from "./admission.ts";
@@ -17,6 +18,7 @@ import { FileWatch, filesOf } from "./config/watch.ts";
 import { parseXml } from "./config/xml.ts";
 import type { PortMode, ServerCore } from "./core.ts";
 import { openDatabase, readUsers, usersFile } from "./database.ts";
+import { HeapWatch } from "./heap-watch.ts";
 import { serveHttp } from "./http/connection.ts";
 import type { HttpRoute } from "./http/exchange.ts";
 import { addConfiguredHeaders, makeRoutes, metricsRoutes } from "./http/routes.ts";
@@ -113,6 +115,7 @@ export class Server implements ServerCore {
 	readonly #ownsEngine: boolean;
 	readonly #collector: Collector;
 	#requirements: PythonRequirements | undefined;
+	#heapWatch: HeapWatch | undefined;
 	#logs: Logs | undefined;
 	/** Whether a port that cannot be opened is an error. Otherwise the server does with those that it gets, as long as there is one. */
 	readonly #needsAllPorts: boolean;
@@ -123,6 +126,8 @@ export class Server implements ServerCore {
 	readonly #sessions = new NamedSessions();
 	readonly #listeners: NetServer[] = [];
 	readonly #sockets = new Set<Socket>();
+	/** How many answers are given now. */
+	#answers = 0;
 	readonly #admission: Admission;
 	/** Encrypts connections. Made when the first port needs it. */
 	#gate: TlsGate | undefined;
@@ -155,6 +160,7 @@ export class Server implements ServerCore {
 		this.engine.loggers.outputs = logs;
 		for (const source of messageSources) this.engine.loggers.isOn("trace", source);
 		this.#setLogLevels();
+		this.#logNotes();
 	}
 
 	#setLogLevels(): void {
@@ -169,6 +175,11 @@ export class Server implements ServerCore {
 		this.#logs?.setLevels(this.config);
 	}
 
+	/** Tells what has come of the configuration. */
+	#logNotes(): void {
+		for (const [level, text] of this.#live.notes) this.engine.log(level, "Application", text);
+	}
+
 	/** Reads the configuration again. What can change while the server runs takes effect; the rest does when it is started again. */
 	reload(): void {
 		const path = this.#configPath;
@@ -178,6 +189,7 @@ export class Server implements ServerCore {
 		try {
 			this.#live.read(this.config, path);
 			this.#setLogLevels();
+			this.#logNotes();
 		} catch (error) {
 			this.config.root = before;
 			this.#live.read(this.config, path);
@@ -256,6 +268,7 @@ export class Server implements ServerCore {
 	/** Loads the data and opens the ports. */
 	async start(): Promise<void> {
 		if (this.#ownsEngine) {
+			this.#heapWatch = new HeapWatch((used, limit) => makeRoom(this.engine, used, limit));
 			this.#followRequirements();
 			await this.engine.start();
 			this.#watch();
@@ -365,11 +378,40 @@ export class Server implements ServerCore {
 		this.engine.log("warning", "Application", text);
 	}
 
+	async answering<T>(answer: Promise<T>): Promise<T> {
+		this.#answers++;
+		try {
+			return await answer;
+		} finally {
+			this.#answers--;
+		}
+	}
+
+	/** Gives the answers some time that clients wait for, except those that never end. */
+	async #finishAnswers(): Promise<void> {
+		const { queries } = this.engine;
+		const end = Date.now() + this.config.number("shutdown_wait_unfinished", 5) * 1000;
+		const log = (text: string): void => this.engine.log("information", "Application", text);
+		const endless = (): number => [...queries.values()].filter((query) => query.isEndless && this.#clients.has(query.session)).length;
+		const left = (): number => this.#answers - endless();
+		if (left() <= 0) return log("Closed all listening sockets.");
+		log(`Closed all listening sockets. Waiting for ${left()} outstanding connections.`);
+		// The last bytes of an answer may still be on their way when it is ready.
+		const isBusy = (): boolean => left() > 0 || [...this.#sockets].some(({ writableLength }) => writableLength > 0);
+		do await new Promise((resolve) => setTimeout(resolve, 20));
+		while (isBusy() && Date.now() < end);
+		if (left() <= 0) return log("Closed connections.");
+		const advice = "To increase wait time add to config: <shutdown_wait_unfinished>60</shutdown_wait_unfinished>";
+		log(`Closed connections. But ${left()} remain. Tip: ${advice}`);
+	}
+
 	/** Ends the queries of clients and closes the ports; then also the database, if it is not somebody else's. */
 	async stop(): Promise<void> {
 		this.isStopping = true;
 		for (const watch of this.#watches) watch.stop();
 		for (const listener of this.#listeners) listener.close();
+		// As in Proton this setting does the opposite of what it says.
+		if (!this.config.bool("shutdown_wait_unfinished_queries")) await this.#finishAnswers();
 		// Queries that go on after a restart save where they are. Views would write their last rows again otherwise.
 		if (this.#ownsEngine) await this.engine.checkpoints.stop();
 		for (const { abort, session } of this.engine.queries.values()) {
@@ -378,6 +420,7 @@ export class Server implements ServerCore {
 		for (const socket of this.#sockets) socket.destroy();
 		this.#sessions.clear();
 		this.#collector.stop();
+		this.#heapWatch?.stop();
 		await this.#requirements?.stop();
 		if (this.#ownsEngine) await this.engine.stop();
 	}

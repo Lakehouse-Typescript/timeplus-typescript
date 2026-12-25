@@ -6,8 +6,8 @@ import type { QueryContext } from "../interpreter/context.ts";
 import type { Chunk } from "./chunk.ts";
 import { fixedBytes } from "./lanes.ts";
 import type { Operator } from "./operator.ts";
+import type { SharedMemory } from "./shared-memory.ts";
 import type { SortingSettings } from "./steps/sorting.ts";
-import type { UserMemory } from "./user-memory.ts";
 
 /** States of this many groups are looked at to estimate those of all. */
 const SAMPLE = 100;
@@ -28,7 +28,7 @@ export interface TooMuchMemory {
 	readonly operator: Operator;
 }
 
-/** Watches over `max_memory_usage` and `max_memory_usage_for_user`. Only what operators keep between chunks and the last chunk count, and both are known just roughly. */
+/** Watches over the memory of a query. Only what operators keep between chunks and the last chunk count, and both are known just roughly. */
 export class MemoryLimit {
 	readonly #limit: number;
 	readonly #operators: readonly Operator[];
@@ -37,16 +37,17 @@ export class MemoryLimit {
 	/** What each operator kept when it was looked at for the last time. */
 	readonly #known = new Map<Operator, number>();
 	readonly #context: QueryContext;
-	readonly #user: UserMemory | undefined;
-	/** What the user was told of. */
+	/** What it has a share of. */
+	readonly #shared: readonly SharedMemory[];
+	/** What {@link #shared} was told of. */
 	#told = 0;
 
 	/** With `withoutDisk`, what would be on a disk is in memory. */
-	constructor(context: QueryContext, operators: readonly Operator[], withoutDisk: boolean, user: UserMemory | undefined) {
+	constructor(context: QueryContext, operators: readonly Operator[], withoutDisk: boolean, shared: readonly SharedMemory[]) {
 		const { settings } = context;
 		this.#context = context;
-		this.#user = user;
-		this.#limit = settings.number("max_memory_usage");
+		this.#shared = shared;
+		this.#limit = settings.number("max_memory_usage") || context.engine.memoryLimits?.query || 0;
 		this.#withoutDisk = withoutDisk;
 		this.#settings = settings;
 		this.#operators = operators;
@@ -76,14 +77,17 @@ export class MemoryLimit {
 			operator = each;
 		}
 		let error = this.#limit > 0 ? memoryError(used, piece, this.#limit) : undefined;
-		error ??= this.#user?.add(this.#context, used - this.#told, piece);
+		for (const shared of this.#shared) {
+			const found = shared.add(this.#context, used - this.#told, piece);
+			error ??= found;
+		}
 		this.#told = used;
 		return error && { error, operator };
 	}
 
 	/** Must be called when the operators have ended. */
 	release(): void {
-		this.#user?.add(this.#context, -this.#told, 0);
+		for (const shared of this.#shared) shared.add(this.#context, -this.#told, 0);
 		this.#told = 0;
 	}
 }

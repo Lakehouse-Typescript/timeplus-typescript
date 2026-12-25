@@ -3,6 +3,7 @@ import { DbError } from "../../common/errors.ts";
 import { Regex } from "../../common/regex/index.ts";
 import { settingInfo } from "../../common/settings.ts";
 import { serverSettings } from "../../storage/system/lists.ts";
+import { type Note, readMemoryLimits } from "./memory.ts";
 import type { Configuration } from "./node.ts";
 
 /** Settings of queries have no effect outside of a profile, so one that is there is a mistake. */
@@ -21,6 +22,9 @@ export class LiveConfig {
 	readonly macros = new Map<string, string>();
 	/** By the names in `system.server_settings`. */
 	readonly serverSettings = new Map<string, string>();
+	readonly memoryLimits = { total: 0, query: 0, merges: 0 };
+	/** What the log is to tell of the last {@link read}. */
+	notes: readonly Note[] = [];
 	/** The hosts that queries may ask for data; all if it is left out. */
 	#hosts: { names: ReadonlySet<string>; patterns: readonly Regex[] } | undefined;
 
@@ -33,6 +37,9 @@ export class LiveConfig {
 		for (const name of [...serverSettings.map(([name]) => name), "max_stream_size_to_drop"]) {
 			if (config.has(name)) this.serverSettings.set(name, encodeUtf8(config.string(name)));
 		}
+		const { limits, notes } = readMemoryLimits(config);
+		Object.assign(this.memoryLimits, limits);
+		this.notes = notes;
 		const hosts = (name: string): string[] => config.list("remote_url_allow_hosts", name);
 		const patterns = hosts("host_regexp").map((pattern) => new Regex(`^(?:${encodeUtf8(pattern)})$`));
 		this.#hosts = config.has("remote_url_allow_hosts") ? { names: new Set(hosts("host")), patterns } : undefined;

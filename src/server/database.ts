@@ -177,6 +177,7 @@ export function openDatabase({ config, live, configPath, displayName, ports, log
 			streamSettings: readStreamSettings(config),
 			settings: globalSettings(config),
 			serverSettings: live.serverSettings,
+			memoryLimits: live.memoryLimits,
 			defaultDatabase: encodeUtf8(config.string("default_database", "default")),
 			timeZone,
 			facts: {

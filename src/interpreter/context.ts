@@ -5,6 +5,7 @@ import type { Block } from "../common/block.ts";
 import { type ErrorCounts, EventCounters } from "../common/counters.ts";
 import { DbError } from "../common/errors.ts";
 import type { Loggers } from "../common/loggers.ts";
+import type { MemoryLimits } from "../common/memory-limit.ts";
 import type { Settings } from "../common/settings.ts";
 import type { Host } from "../connectors/host.ts";
 import type { DictionaryLoader } from "../dictionaries/loader.ts";
@@ -107,6 +108,8 @@ export interface Engine {
 	readonly macros: ReadonlyMap<string, string>;
 	/** What the configuration says about the server, by the names in `system.server_settings`. Absent if there is no configuration. */
 	readonly serverSettings?: ReadonlyMap<string, string> | undefined;
+	/** What a server allows its queries and merges. Absent if they may take all memory. */
+	readonly memoryLimits?: MemoryLimits | undefined;
 	/** The database in which sessions begin. */
 	readonly defaultDatabase: string;
 	/** The folder with the schemas of formats. */
@@ -220,6 +223,8 @@ export class QueryContext implements FunctionContext {
 	readonly input: AsyncIterable<Uint8Array> | undefined;
 	readonly timeRange: TimeRange | undefined;
 	readonly stage: Stage | undefined;
+	/** The query reads a stream that does not end. */
+	isEndless = false;
 	/** The query reads from other servers, which compute parts of it. */
 	isDistributed = false;
 	/** Where the query comes from, for functions like `connection_id` and `current_roles`. */

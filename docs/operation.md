@@ -23,8 +23,9 @@ One server works on a folder at a time; a second one says so and ends. The
 configuration with its users, certificates, and disks in S3 are outside of the
 folder.
 
-`SIGTERM` or Ctrl+C stops the server. It saves the state of the views first, so
-that they go on from the same row.
+`SIGTERM` or Ctrl+C stops the server. Clients whose queries are about to end get
+their answers, for 5 seconds at most (`shutdown_wait_unfinished`). Then it saves
+the state of the views, so that they go on from the same row.
 
 ## Backup
 
@@ -216,14 +217,18 @@ Limits are settings of queries, best in the profiles of the users:
 |---|---|
 | `max_memory_usage` | Bytes that one query may take. One that wants more ends with the error 241. |
 | `max_memory_usage_for_user` | Bytes for all queries of a user together. |
-| `max_bytes_before_external_group_by`, `max_bytes_before_external_sort` | From so many bytes on, a `GROUP BY` or `ORDER BY` uses the disk. Half of `max_memory_usage` is a good value. |
+| `max_bytes_before_external_group_by`, `max_bytes_before_external_sort` | From so many bytes on, a `GROUP BY` or `ORDER BY` uses the disk. Memory stays level then, but this is no hard limit. Half of `max_memory_usage` is a good value. |
 | `max_execution_time` | Seconds that a query may take. Live queries count too, so set it for users without them. |
 
 In the configuration, `max_concurrent_queries` and `max_connections` limit how
-many queries and clients there are at a time.
+many queries and clients there are at a time. `max_server_memory_usage` is for
+all queries together: if they want more, the one that takes most ends with the
+error 241. Without it, that is 80 % of the memory of the machine or container
+(`max_server_memory_usage_to_ram_ratio`).
 
 Node.js itself has a limit for its objects, which large states of views can
-reach. This gives it 8 GB:
+reach. Shortly before, the server ends the query that takes most. This gives it
+8 GB:
 
 ```sh
 NODE_OPTIONS=--max-old-space-size=8192 npx timeplus-ts server

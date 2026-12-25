@@ -57,7 +57,7 @@ export async function serveHttp(core: ServerCore, socket: Socket, routes: readon
 				requestsLeft: left,
 			});
 			if (secureAge > 0) response.set("Strict-Transport-Security", `max-age=${secureAge}`);
-			await answer(request, response);
+			await core.answering(answer(request, response));
 			if (!response.hasEnded || !response.keepAlive || !output.isOpen) return;
 			// What was not read of the body would be taken for the next request.
 			await request.body.drain();

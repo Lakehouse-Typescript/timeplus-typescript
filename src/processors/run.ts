@@ -15,9 +15,9 @@ import { SortingTransform } from "./operators/sorting.ts";
 import { StreamingUnion } from "./operators/streaming-union.ts";
 import { countPipeline, type PipelineCounts, setPipelineCounts } from "./pipeline-counts.ts";
 import { buildPlan, type PlanStep } from "./plan.ts";
+import { type SharedMemory, sharedMemories } from "./shared-memory.ts";
 import { StreamingSource, streamingSourcesOf } from "./streaming-source.ts";
 import { isTurnOver, nextTurn, turnsSoFar } from "./turns.ts";
-import { UserMemory } from "./user-memory.ts";
 
 export { nextTurn } from "./turns.ts";
 
@@ -49,12 +49,12 @@ class QueryPace implements Pace {
 	/** The last turn of the query. */
 	#turn = -1;
 	readonly limitsMemory: boolean;
-	readonly userMemory: UserMemory | undefined;
+	readonly sharedMemories: readonly SharedMemory[];
 
 	constructor(context: QueryContext) {
 		const { settings } = context;
-		this.userMemory = UserMemory.of(context);
-		this.limitsMemory = settings.number("max_memory_usage") > 0 || this.userMemory !== undefined;
+		this.sharedMemories = sharedMemories(context);
+		this.limitsMemory = settings.number("max_memory_usage") > 0 || this.sharedMemories.length > 0;
 		this.#context = context;
 		this.#quota = context.root.quota;
 		this.#speed = new SpeedLimits(settings);
@@ -243,13 +243,14 @@ export class PlanRun implements AsyncIterable<Chunk> {
 		this.#root = buildPlan(step, context);
 		this.header = this.#root.header;
 		this.#operators = collect(this.#root, []);
+		if (this.#operators.some((operator) => operator instanceof StreamingSource)) context.root.isEndless = true;
 		this.#pace = new QueryPace(context);
 		const blamed = new WeakSet<object>();
 		const fail = (operator: Operator): void => {
 			this.#failed ??= operator;
 		};
-		const { limitsMemory, userMemory } = this.#pace;
-		this.#memory = limitsMemory ? new MemoryLimit(context, this.#operators, !context.engine.temporary, userMemory) : undefined;
+		const { limitsMemory, sharedMemories } = this.#pace;
+		this.#memory = limitsMemory ? new MemoryLimit(context, this.#operators, !context.engine.temporary, sharedMemories) : undefined;
 		for (const operator of this.#operators) prepare(operator, this.#pace, this.#memory, blamed, fail);
 		// Only these get a number, so that a query keeps its states when other parts of it change.
 		for (const [i, operator] of this.#stateful.entries()) operator.node = i;

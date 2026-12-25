@@ -47,6 +47,7 @@ import type { AccessControl } from "./access/access-control.ts";
 import { Alerts } from "./alerts/alerts.ts";
 import { ErrorCounts, EventCounters } from "./common/counters.ts";
 import { Loggers, type LogLevel } from "./common/loggers.ts";
+import type { MemoryLimits } from "./common/memory-limit.ts";
 import { Settings } from "./common/settings.ts";
 import type { Host } from "./connectors/host.ts";
 import { DictionaryDatabase } from "./dictionaries/database.ts";
@@ -156,6 +157,8 @@ export interface EngineOptions {
 	readonly settings?: Readonly<Record<string, string | number | boolean>>;
 	/** Settings of the server, by the names in `system.server_settings`. */
 	readonly serverSettings?: ReadonlyMap<string, string>;
+	/** What queries and merges may take; all if it is left out. */
+	readonly memoryLimits?: MemoryLimits;
 	/** Settings that all streams and tables with parts start with. */
 	readonly streamSettings?: readonly SettingChange[];
 	/** The database in which sessions begin. It is made if it is not there. */
@@ -205,6 +208,7 @@ export class LocalEngine implements Engine {
 	readonly startTime = Date.now();
 	readonly macros: ReadonlyMap<string, string>;
 	readonly serverSettings: ReadonlyMap<string, string> | undefined;
+	readonly memoryLimits: MemoryLimits | undefined;
 	readonly streamSettings: readonly SettingChange[] | undefined;
 	readonly loggers: Loggers;
 	readonly log: Engine["log"];
@@ -254,6 +258,7 @@ export class LocalEngine implements Engine {
 		}
 		this.macros = options.facts?.macros ?? new Map();
 		this.serverSettings = options.serverSettings;
+		this.memoryLimits = options.memoryLimits;
 		this.streamSettings = options.streamSettings;
 		this.services = {
 			server: { startTime: this.startTime, macros: this.macros, ...userFileFacts(this.userFiles), ...options.facts },

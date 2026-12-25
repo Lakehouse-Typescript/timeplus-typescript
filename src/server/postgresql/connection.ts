@@ -63,7 +63,7 @@ export class PostgresConnection {
 			if (!(await this.#start())) return;
 			do {
 				this.#send("Z", (body) => body.text("I"));
-			} while (!this.#core.isStopping && (await this.#input.wait(1)) && (await this.#answer()));
+			} while (!this.#core.isStopping && (await this.#input.wait(1)) && (await this.#core.answering(this.#answer())));
 		} catch (error) {
 			const known = toDbError(error);
 			if (known.codeName !== "ATTEMPT_TO_READ_AFTER_EOF") this.#log("error", known.display());

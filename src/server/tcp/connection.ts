@@ -111,7 +111,8 @@ export class TcpConnection {
 	async run(): Promise<void> {
 		try {
 			if (!(await this.#greet())) return;
-			while (!this.#core.isStopping && (await this.#input.wait(1, this.#limits.idleTime))) if (!(await this.#answer())) break;
+			while (!this.#core.isStopping && (await this.#input.wait(1, this.#limits.idleTime)))
+				if (!(await this.#core.answering(this.#answer()))) break;
 		} catch (error) {
 			const known = toDbError(error);
 			if (known.codeName !== "ATTEMPT_TO_READ_AFTER_EOF") this.#log("error", known.display());

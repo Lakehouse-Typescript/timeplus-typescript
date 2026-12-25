@@ -39,6 +39,27 @@ test("queries that need more than max_memory_usage_for_user", async () => {
 	assert.equal(await run("SELECT sum(number) FROM numbers(1000000)", limit), "499999500000");
 });
 
+test("queries that need more than the server allows", async () => {
+	const memoryLimits = { total: 5_000_000, query: 0, merges: 0 };
+	const engine = new LocalEngine({ memoryLimits });
+	const ask = async (sql: string, settings: Readonly<Record<string, string>> = {}): Promise<void> => {
+		const context = new QueryContext(new Session(engine, ""));
+		for (const [name, value] of Object.entries(settings)) context.settings.set(name, value);
+		const { rows } = await executeQuery(sql, context);
+		for await (const _ of rows!);
+		context.finish();
+	};
+	const refused = (more: string) => ({
+		message: new RegExp(`^\\(total\\) memory limit exceeded: would use .*, current RSS: .* MiB, maximum: 4\\.77 MiB\\.${more}`),
+	});
+	await assert.rejects(ask(groups(300_000)), refused(decision));
+	await assert.rejects(ask(groups(300_000), { memory_overcommit_ratio_denominator_for_user: "0" }), refused(": While"));
+	await ask(groups(30_000));
+	Object.assign(memoryLimits, { total: 0, query: 5_000_000 });
+	await assert.rejects(ask(groups(300_000)), { message: /^Query memory limit exceeded: .*maximum: 4\.77 MiB/ });
+	await ask(groups(300_000), { max_memory_usage: "100000000" });
+});
+
 test("the query that takes most of the memory of a user has to stop", async () => {
 	const engine = new LocalEngine();
 	const start = async (count: number, user: string) => {
