@@ -9,6 +9,7 @@ types, the same column names and the same errors.
 | | |
 |---|---|
 | Proton's SQL tests | 1,753 of 1,755 give the same output |
+| The same tests in Chromium | 1,746 of 1,755, see [In the browser](#in-the-browser) |
 | Proton's tests with shell scripts | 254 of 257, run with the real `proton client` |
 | Proton's streaming tests | 820 of 828: the same rows, rows in another order where the order is free, or the rows that the test expects |
 | Examples in the documentation of Timeplus | 1,285 of 1,291, not counting what differs by nature: random values, times, paths |
@@ -24,7 +25,8 @@ The programs that compare are in the folder `conformance` of the repository.
 
 Streams keep Proton's files: the log (`nativelog`), and columns in parts
 (`store`), byte for byte. A stream moves from one to the other with its folders.
-The list of tables is in `metadata` as `.sql` files, which you can read.
+The definitions of streams and tables are SQL in text files, which you can read:
+in `metadata/versions`, and for tables with an engine of their own in `store`.
 
 ## Where it goes a step further
 
@@ -41,6 +43,19 @@ The list of tables is in `metadata` as `.sql` files, which you can read.
   Proton only `python_requirements` takes it.
 - The library runs in browsers, on data in memory.
 
+## In the browser
+
+The library is the same there, with data in memory. `conformance/browser-tests.ts`
+runs Proton's SQL tests in pages of Chromium. Of the nine that differ, eight need
+what only a server has: files of its machine, ports, other servers, threads that
+wait or are watched, facts of the operating system. The result of the ninth
+depends on when parts are merged, as it does in Proton.
+
+Live queries, materialized views, `AbortSignal`, functions in JavaScript and all
+file formats are tried in a page, in a worker, and in a page whose policy
+forbids `eval`. Functions in JavaScript need `eval`; all else works without it.
+A page has 40 to 50 MiB in use after a hundred of these tests, and stays there.
+
 ## Numbers
 
 `sin`, `cos`, `tan`, `cbrt` and `tgamma` can differ in the last digit of a
@@ -50,5 +65,8 @@ The list of tables is in `metadata` as `.sql` files, which you can read.
 ## Good to know
 
 - One process works on a data folder at a time.
+- A copy of the data folder is a complete backup, and a server that starts with
+  it goes on from there. [Operation](operation.md) says how to make one;
+  `BACKUP` and `RESTORE` answer with that advice.
 - Int64 values come to JavaScript as `bigint` and decimals as strings, so that
   no digit is lost. [Options](api.md) turn them into numbers.
