@@ -275,7 +275,8 @@ export class StatementMaker {
 				"Memory",
 				"Null",
 				"Set",
-				`Join(any, left, ${quoted(columns[0]!.name)})`,
+				// With `any` the row that stays after a restart is the one of the file that the folder lists first.
+				`Join(all, left, ${quoted(columns[0]!.name)})`,
 				...(this.tables.length > 0
 					? [`Buffer(${DATABASE}, ${random.pick(this.tables).name}, 1, 1000, 1000, 10000, 10000, 10000000, 10000000)`]
 					: []),
@@ -317,8 +318,10 @@ export class StatementMaker {
 	#insert(): string {
 		const random = this.#random;
 		const { name, columns } = this.#table(({ engine }) => !/View|Dictionary/.test(engine));
-		const given = columns.filter(({ kind, name }) => (kind === "" || (kind === "DEFAULT" && random.once(2))) && !name.startsWith("_tp_"));
-		const chosen = random.once(4) ? given.filter(() => !random.once(3)) : given;
+		// Proton cannot compute a default for a row if it needs a column that the INSERT does not name.
+		const withDefaults = random.once(2);
+		const given = columns.filter(({ kind, name }) => (kind === "" || (kind === "DEFAULT" && withDefaults)) && !name.startsWith("_tp_"));
+		const chosen = random.once(4) ? given.filter(({ kind }) => kind === "" && !random.once(3)) : given;
 		if (chosen.length === 0) return `INSERT INTO ${name} VALUES (1)`;
 		const names = chosen.map((column) => quoted(column.name)).join(", ");
 		const from = random.below(100);
