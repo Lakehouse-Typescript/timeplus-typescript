@@ -352,12 +352,21 @@ function together(parts: readonly Texts[], quote: number): CellTexts {
 	};
 }
 
-/** Texts that the writer of the column makes one after the other. */
-function slowTexts(writer: CellWriter, mode: TextMode, column: Column, start: number, end: number, settings: FormatSettings): CellTexts {
+/** Texts that the writer of the column makes one after the other. With `indent`, parts of JSON values stand on lines of their own. */
+function slowTexts(
+	writer: CellWriter,
+	mode: TextMode,
+	column: Column,
+	start: number,
+	end: number,
+	settings: FormatSettings,
+	indent: number | undefined,
+): CellTexts {
 	const output = new ByteWriter(64 * (end - start));
 	const written = new Uint32Array(end - start);
 	for (let row = start; row < end; row++) {
-		writer.writeText(mode, column, row, output, settings);
+		if (indent === undefined) writer.writeText(mode, column, row, output, settings);
+		else writer.writeJsonPretty(column, row, output, settings, indent);
 		written[row - start] = output.length;
 	}
 	const texts = inOneRow(end - start, output.length, 0, (quick, _, endsAt, textsAt) => {
@@ -377,18 +386,20 @@ export function cellTexts(
 	start: number,
 	end: number,
 	settings: FormatSettings,
+	indent?: number,
 ): CellTexts {
 	const count = end - start;
 	const source = writer.sourceOf(mode, column, settings);
 	const { way, indexes, nulls, nullText } = source;
 	const quote = way === string ? (stringQuotes[mode] ?? 0) : source.quote;
-	const slow = (): CellTexts => slowTexts(writer, mode, column, start, end, settings);
+	const slow = (): CellTexts => slowTexts(writer, mode, column, start, end, settings, indent);
 
 	const at = indexes ? (row: number): number => indexes[start + row]! : (row: number): number => start + row;
 	const isNull = nulls ? (row: number): boolean => nulls[at(row)] !== 0 : (): boolean => false;
 	let hasNulls = false;
 	for (let row = 0; nulls !== undefined && row < count && !hasNulls; row++) hasNulls = isNull(row);
-	if (way === bool) {
+	// Proton writes 1 and 0 in JSON with indentation, which the serialization knows.
+	if (way === bool && indent === undefined) {
 		const { small, falseText, trueText } = source;
 		const texts = [falseText, trueText, nullText];
 		return together([chosen(count, texts, (row) => (isNull(row) ? 2 : small[at(row)] === 0 ? 0 : 1))], 0);

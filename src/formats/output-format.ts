@@ -2,10 +2,12 @@ import type { Column } from "../columns/index.ts";
 import { Block, type Header } from "../common/block.ts";
 import { ByteWriter } from "../common/bytes.ts";
 import type { DbError } from "../common/errors.ts";
-import { type CellSerialization, type CellWriter, type FormatSettings, newCellWriter, type TextMode } from "../serialization/index.ts";
+import { type CellSerialization, type CellWriter, type FormatSettings, newCellWriter } from "../serialization/index.ts";
 import type { DataType } from "../types/index.ts";
-import { type RowFrame, writeQuickly } from "./quick-rows.ts";
+import { type RowLayout, writeQuickly } from "./quick-rows.ts";
 import { fixUtf8, holdsOnlyUtf8 } from "./utf8.ts";
+
+export type { RowLayout };
 
 /** How far a query has come; all are numbers of rows and bytes. */
 export interface Progress {
@@ -165,18 +167,6 @@ export abstract class OutputFormat {
 	}
 }
 
-/** What stands around the values, for formats in which that is the same in every row. */
-export interface RowLayout {
-	/** How values are written; `binary` is the way of `RowBinary`. */
-	readonly mode: TextMode | "binary";
-	/** For JSON that puts parts of values on lines of their own. */
-	readonly indent?: number;
-	/** What stands in front of each value. */
-	readonly before: readonly Uint8Array[];
-	readonly rowEnd: Uint8Array;
-	readonly betweenRows: Uint8Array;
-}
-
 /**
  * Writes a row. There are many formats, and a loop that asks each of them for every step is several times slower than this one, for which
  * all are the same.
@@ -273,10 +263,7 @@ export abstract class RowOutputFormat extends OutputFormat {
 		let start = 0;
 		let row = 0;
 		try {
-			if (layout && layout.mode !== "binary" && layout.indent === undefined) {
-				const frame = layout as RowLayout & RowFrame;
-				row = writeQuickly(frame, serializations, columns, block.rows, this.hasRows, output, settings);
-			}
+			if (layout) row = writeQuickly(layout, serializations, columns, block.rows, this.hasRows, output, settings);
 			for (; row < block.rows; row++) {
 				start = output.length;
 				if (!layout) {

@@ -15,9 +15,12 @@ const LONGEST_TAIL = 16;
 /** Numbers for each cell in the memory of the kernel. */
 const CELL = 5;
 
-/** What stands around the values of each row. */
-export interface RowFrame {
-	readonly mode: TextMode;
+/** What stands around the values, for formats in which that is the same in every row. */
+export interface RowLayout {
+	/** How values are written; `binary` is the way of `RowBinary`. */
+	readonly mode: TextMode | "binary";
+	/** For JSON that puts parts of values on lines of their own. */
+	readonly indent?: number;
 	/** What stands in front of each value. */
 	readonly before: readonly Uint8Array[];
 	readonly rowEnd: Uint8Array;
@@ -44,7 +47,7 @@ function between(closing: number, bytes: readonly Uint8Array[], opening: number)
 function join(
 	quick: Kernels,
 	texts: readonly CellTexts[],
-	{ before, rowEnd, betweenRows }: RowFrame,
+	{ before, rowEnd, betweenRows }: RowLayout,
 	rows: number,
 	output: ByteWriter,
 ): void {
@@ -83,7 +86,7 @@ function join(
  * caller, who also finds the error if one of their values cannot be written.
  */
 export function writeQuickly(
-	frame: RowFrame,
+	layout: RowLayout,
 	writers: readonly CellWriter[],
 	columns: readonly Column[],
 	rows: number,
@@ -91,8 +94,8 @@ export function writeQuickly(
 	output: ByteWriter,
 	settings: FormatSettings,
 ): number {
-	const { mode, rowEnd, betweenRows } = frame;
-	if (rows < LEAST || columns.length === 0 || rowEnd.length + betweenRows.length >= LONGEST_TAIL) return 0;
+	const { mode, indent, rowEnd, betweenRows } = layout;
+	if (mode === "binary" || rows < LEAST || columns.length === 0 || rowEnd.length + betweenRows.length >= LONGEST_TAIL) return 0;
 	const quick = kernels();
 	if (!quick) return 0;
 	let row = 0;
@@ -101,12 +104,12 @@ export function writeQuickly(
 		if (columns.some((column) => isLarge(column, row, end))) return row;
 		let texts: CellTexts[];
 		try {
-			texts = columns.map((column, i) => cellTexts(writers[i]!, mode, column, row, end, settings));
+			texts = columns.map((column, i) => cellTexts(writers[i]!, mode, column, row, end, settings, indent));
 		} catch {
 			return row;
 		}
 		if (row > 0 || hasRows) output.append(betweenRows);
-		join(quick, texts, frame, end - row, output);
+		join(quick, texts, layout, end - row, output);
 		output.length -= betweenRows.length;
 		row = end;
 	}
