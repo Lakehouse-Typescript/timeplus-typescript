@@ -672,6 +672,83 @@ function* eventSequences(): Generator<Case> {
 	yield { name, parameters, args: [at, v("string"), a, v("int8")], settings };
 }
 
+function* topK(): Generator<Case> {
+	const small = [integers, floats, others, decimals, nested].flat();
+	const few = (type: string, count: number, salt = 0) =>
+		named(`cast(least(${hash(salt)} % ${count}, ${hash(salt + 50)} % ${count}), '${type}')`, `${type} below ${count}#${salt}`);
+	for (const type of small) {
+		for (const parameters of ["3", "2, 1, 2", "5, 0, 100"]) {
+			yield { name: "top_k", parameters, args: [v(type)], anyState: true };
+			yield { name: "top_k_exact", parameters: parameters.replace(", 2", ""), args: [v(type)], anyState: true };
+		}
+		yield { name: "approx_top_k", parameters: "4, 5", args: [v(type)] };
+		yield { name: "top_k_weighted", parameters: "4, 1, 2", args: [v(type), few("uint8", 9)] };
+		yield { name: "approx_top_k_sum", parameters: "4, 4", args: [v(type), few("uint16", 700)] };
+		yield { name: "top_k_exact_weighted", parameters: "10", args: [v(type), few("uint16", 700)] };
+	}
+	for (const type of [
+		"uint8",
+		"int16",
+		"uint32",
+		"int64",
+		"uint128",
+		"int256",
+		"float32",
+		"float64",
+		"string",
+		"date",
+		"nullable(int8)",
+		"low_cardinality(string)",
+	]) {
+		for (const parameters of ["3", "3, true", "2, 0, 1", "10, 1, 3", "20, 1, 1"]) {
+			for (const rows of [0, 30, 1000]) {
+				yield { name: "top_k", parameters, args: [few(type, 100)], rows };
+				yield { name: "top_k_weighted", parameters, args: [few(type, 60), few("uint8", 40, 1)], rows };
+			}
+		}
+		yield { name: "approx_top_k", parameters: "7, 16", args: [few(type, 100)], rows: 2000 };
+		yield { name: "approx_top_k_sum", parameters: "7, 20", args: [few(type, 100), few("uint16", 500, 1)], rows: 2000 };
+		yield { name: "top_k_exact", parameters: "7", args: [few(type, 100)], rows: 2000 };
+		yield { name: "top_k_exact", parameters: "7, 1, 200", args: [few(type, 100)], rows: 30 };
+		yield { name: "top_k_exact_weighted", parameters: "7, 0", args: [few(type, 100), few("uint16", 500, 1)], rows: 2000 };
+	}
+	for (const type of everything) {
+		yield { name: "top_k_weighted", parameters: "4, 1, 2", args: [few("uint8", 20), v(type)] };
+		yield { name: "top_k_exact_weighted", parameters: "10", args: [few("uint8", 20), v(type)] };
+	}
+	const value = few("uint16", 30);
+	for (const name of ["top_k", "approx_top_k", "top_k_exact"]) {
+		for (const parameters of [
+			"0",
+			"3, 0",
+			"3, 1, 0",
+			"3, 1, 100000000",
+			"3, 100000000",
+			"20000000",
+			"-1",
+			"'a'",
+			"3, 'a'",
+			"3, 1, 'a'",
+			"1, 1, 1, 1",
+			"3.7",
+			"nan",
+			"3, nan",
+			"3, 0.5",
+			"null",
+			"3, null",
+		]) {
+			yield { name, parameters, args: [value] };
+		}
+		yield { name, parameters: "3", args: [value, value] };
+	}
+	for (const name of ["top_k_weighted", "approx_top_k_sum", "top_k_exact_weighted"]) {
+		yield { name, parameters: "3", args: [value] };
+		yield { name: `${name}_if`, parameters: "3, 1, 2", args: [value, few("uint8", 5, 1), condition] };
+		yield { name: `${name}_distinct`, parameters: "3, 1, 2", args: [value, few("uint8", 5, 1)] };
+	}
+	yield { name: "top_k_array", parameters: "3, 1, 3", args: [v("array")] };
+}
+
 /** The order of values in tables of uuids shows whether their two halves are hashed in the order of Proton. */
 function* uuids(): Generator<Case> {
 	const key = "reinterpret_as_uuid(sip_hash128(number % 300, 9))";
@@ -729,6 +806,7 @@ export function* cases(): Generator<Case> {
 	yield* statisticalTests();
 	yield* crossTabs();
 	yield* eventSequences();
+	yield* topK();
 	yield* quantiles();
 	yield* uuids();
 	yield* unique();

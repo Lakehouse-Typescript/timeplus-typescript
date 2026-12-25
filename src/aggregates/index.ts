@@ -10,6 +10,7 @@ import { registerEventSequences } from "./event-sequences.ts";
 import { registerMoments } from "./moments.ts";
 import { registerQuantiles } from "./quantiles.ts";
 import { registerSequenceNextNode } from "./sequence-next-node.ts";
+import { registerTopK } from "./top-k.ts";
 import { registerStatisticalTests } from "./statistical-tests.ts";
 import { registerSums } from "./sums.ts";
 import { registerUnique } from "./unique.ts";
@@ -29,6 +30,7 @@ registerStatisticalTests();
 registerCrossTab();
 registerEventSequences();
 registerSequenceNextNode();
+registerTopK();
 
 export * from "./aggregate-function.ts";
 export {

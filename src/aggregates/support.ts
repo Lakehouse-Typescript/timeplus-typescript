@@ -266,18 +266,21 @@ export function isIntegerParameter(value: Value | undefined): value is number | 
 }
 
 /** A parameter as an unsigned integer with 64 bits (`FieldVisitorConvertToNumber<UInt64>`). Negative integers wrap around. */
-export function unsignedParameter(value: Value | undefined): number {
+export function wordParameter(value: Value | undefined): bigint {
 	const plain = plainParameter(value ?? null);
-	if (isIntegerParameter(plain) && !(value instanceof VariantValue))
-		return plain < 0 ? Number(BigInt.asUintN(64, BigInt(plain))) : Number(plain);
-	if (typeof plain === "boolean") return Number(plain);
+	if (isIntegerParameter(plain) && !(value instanceof VariantValue)) return BigInt.asUintN(64, BigInt(plain));
+	if (typeof plain === "boolean") return BigInt(plain);
 	if (typeof plain !== "number" && typeof plain !== "bigint") return noNumber(plain, "unsigned long");
 	const number = Number(plain);
 	if (!Number.isFinite(number)) return fail("CANNOT_CONVERT_TYPE", "Cannot convert infinite value to integer type");
-	if (number > 2 ** 64 || number < 0)
+	if (number > 2 ** 64 || number < 0) {
 		return fail("CANNOT_CONVERT_TYPE", "Cannot convert out of range floating point value to integer type");
-	return Math.trunc(number);
+	}
+	return BigInt.asUintN(64, BigInt(Math.trunc(number)));
 }
+
+/** The same as a number, which is rounded where it is above 2^53. */
+export const unsignedParameter = (value: Value | undefined): number => Number(wordParameter(value));
 
 /** The text of a parameter in the name of a type. */
 export function parameterText(value: Value): string {
