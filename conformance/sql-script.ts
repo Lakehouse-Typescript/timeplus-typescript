@@ -1,8 +1,8 @@
-import { clientFormatServices } from "../src/client/schema-files.ts";
 import { type Block, Block as BlockClass, type Header } from "../src/common/block.ts";
 import { stringToBytes } from "../src/common/bstr.ts";
 import { ErrorCodes } from "../src/common/error-codes.ts";
 import { DbError, toDbError } from "../src/common/errors.ts";
+import type { FormatServices } from "../src/common/format-services.ts";
 import { createOutput, formatSettingsFrom } from "../src/formats/index.ts";
 import { requireFormatOfFile } from "../src/formats/registry.ts";
 import { findValuesEnd } from "../src/formats/values-input.ts";
@@ -90,11 +90,11 @@ const blockOf = (header: Header, { columns, rows }: Chunk): Block =>
 		rows,
 	);
 
-async function writeRows({ rows, header, format }: QueryResult, context: QueryContext, write: (bytes: Uint8Array) => void): Promise<void> {
+async function writeRows({ rows, header, format }: QueryResult, context: QueryContext, { write, services }: ScriptOptions): Promise<void> {
 	if (!rows || header.length === 0) return;
 	// It is the client that writes the format, and it may read all files.
 	const settings = context.settings.clone();
-	settings.services = clientFormatServices(".");
+	if (services) settings.services = services;
 	const output = createOutput(format ?? "TabSeparated", header, formatSettingsFrom(settings));
 	try {
 		for await (const chunk of rows) {
@@ -120,6 +120,8 @@ export interface ScriptFailure {
 
 export interface ScriptOptions {
 	readonly write: (bytes: Uint8Array) => void;
+	/** What the client has for the formats that it writes; that of the engine if left out. */
+	readonly services?: FormatServices;
 	/** Hears of the context of each statement before it runs. */
 	readonly onStart?: (context: QueryContext) => void;
 }
@@ -128,7 +130,8 @@ export interface ScriptOptions {
 const roundTrip = (): Promise<void> => new Promise((resolve) => setTimeout(resolve, 10));
 
 /** Runs a script, a byte string. Ends with the first error that no hint asks for, and gives it back. */
-export async function runScript(text: string, session: Session, { write, onStart }: ScriptOptions): Promise<ScriptFailure | undefined> {
+export async function runScript(text: string, session: Session, options: ScriptOptions): Promise<ScriptFailure | undefined> {
+	const { write, onStart } = options;
 	let echo = false;
 	for (let begin = tagsLength(text); ; ) {
 		while (/\s/.test(text[begin] ?? "")) begin++;
@@ -185,7 +188,7 @@ export async function runScript(text: string, session: Session, { write, onStart
 				await result.insert.read(isNamed ? result.insert.format : requireFormatOfFile(infile), data ? [data] : []);
 				await result.insert.finish();
 				await roundTrip();
-			} else await writeRows(result, context, write);
+			} else await writeRows(result, context, options);
 		} catch (error) {
 			failure = error instanceof DbError ? error : toDbError(error);
 		}

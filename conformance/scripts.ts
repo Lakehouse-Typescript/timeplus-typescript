@@ -10,6 +10,7 @@ import { mkdtempSync, readFileSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { NativeRemotes } from "../src/client/remotes.ts";
+import { clientFormatServices } from "../src/client/schema-files.ts";
 import { bytesToString, encodeUtf8 } from "../src/common/bstr.ts";
 import { NodeHost } from "../src/connectors/node-host.ts";
 import { LocalEngine } from "../src/engine.ts";
@@ -75,7 +76,10 @@ for (const file of args.filter((arg) => !arg.startsWith("--"))) {
 		let code = 0;
 		if (!text.includes("-- only there")) {
 			const own = text.replaceAll("{user_files}", engine.userFiles.folder).replaceAll("{disks}", disks).replaceAll("{side}", "side_here");
-			const failure = await runScript(`${encodeUtf8(own)}\n;`, session, { write: (bytes) => parts.push(bytesToString(bytes)) });
+			const failure = await runScript(`${encodeUtf8(own)}\n;`, session, {
+				services: clientFormatServices("."),
+				write: (bytes) => parts.push(bytesToString(bytes)),
+			});
 			code = failure?.code ?? 0;
 			ours = (failure ? `Code ${code}. ${failure.message}` : parts.join("")).replaceAll(disks, "{disks}").replaceAll("side_here", "{side}");
 		}

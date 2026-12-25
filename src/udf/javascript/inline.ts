@@ -6,7 +6,8 @@ import { textCodec } from "./text-codec.ts";
 
 /**
  * Runs JavaScript functions in the thread and the realm of the engine, for browsers: there the page guards everything else already, and
- * the code can do no more than any other script of the page. It cannot wait for rows there, so it does not reach dictionaries. A page whose policy forbids `eval` cannot have such functions.
+ * the code can do no more than any other script of the page. It cannot wait for rows there, so it does not reach dictionaries. A page
+ * whose policy forbids `eval` cannot have such functions.
  */
 
 const kernelHost: KernelHost = {
