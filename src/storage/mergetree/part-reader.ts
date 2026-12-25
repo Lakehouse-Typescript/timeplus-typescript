@@ -332,7 +332,7 @@ export class PartReader {
 			if (!resolved) throw new DbError("NO_SUCH_COLUMN_IN_STREAM", `There is no physical column or subcolumn ${name} in stream`);
 			const { columnName, part: subcolumn } = resolved;
 			const whole = { name: columnName, type: resolved.column.type };
-			return this.#planPart(name, whole, subcolumn, inPart(columnName));
+			return this.#planPart(name, whole, subcolumn, inPart(columnName), nameInPart(columnName));
 		};
 		this.#planned = names.map(plan);
 		this.header = this.#planned.map(({ name, type }) => ({ name, type }));
@@ -362,9 +362,9 @@ export class PartReader {
 		return neighbor ? { ...column, sizes: makeSource(this.#files, neighbor, findSubcolumn(neighbor.type, "size0")) } : column;
 	}
 
-	#planPart(name: string, column: NameAndType, part: Subcolumn, inPart: NameAndType | undefined): PlannedColumn {
+	#planPart(name: string, column: NameAndType, part: Subcolumn, inPart: NameAndType | undefined, nameInPart: string): PlannedColumn {
 		const planned = { name, type: part.type, subcolumn: { column, part } };
-		if (!inPart) return planned;
+		if (!inPart) return { ...planned, sizes: this.#plan(column, undefined, nameInPart).sizes };
 		const theirs = findSubcolumn(inPart.type, part.name);
 		if (theirs) return { name, type: part.type, source: makeSource(this.#files, inPart, theirs) };
 		return planned;
@@ -396,13 +396,15 @@ export class PartReader {
 			return source.type.equals(type) ? column : castColumn(column, source.type, type, this.#context);
 		}
 		if (this.#description.get(subcolumn?.column.name ?? name)?.defaultExpression) return undefined;
-		if (sizes && isArray(type)) {
+		const whole = subcolumn?.column.type ?? type;
+		let column: Column;
+		if (sizes && isArray(whole)) {
 			const lengths = sizes.read(begin, end, rows) as ColumnVector;
 			const offsets = new Uint32Array(rows + 1);
 			for (let row = 0; row < rows; row++) offsets[row + 1] = offsets[row]! + Number(lengths.data[row]);
-			return new ColumnArray(offsets, type.nested.defaults(offsets[rows]!));
-		}
-		return subcolumn ? subcolumn.part.extract(subcolumn.column.type.defaults(rows)) : type.defaults(rows);
+			column = new ColumnArray(offsets, whole.nested.defaults(offsets[rows]!));
+		} else column = whole.defaults(rows);
+		return subcolumn ? subcolumn.part.extract(column) : column;
 	}
 
 	#fill(columns: readonly (Column | undefined)[], rows: number): Block {
