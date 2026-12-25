@@ -105,9 +105,12 @@ export class Parser {
 	/** For each description the last round it was added in; a new round starts when the parser gets further. */
 	#seen: number[] = [];
 	#round = 1;
-	#silent = 0;
+	/** Not 0 while no notes are taken. */
+	#silent: number;
 
-	constructor(sql: string, start = 0, options: ParserOptions = {}) {
+	/** Without notes it is quicker, but cannot tell what was expected. */
+	constructor(sql: string, start = 0, options: ParserOptions = {}, takesNotes = true) {
+		this.#silent = takesNotes ? 0 : 1;
 		this.sql = sql;
 		this.options = options;
 		this.#maxDepth = options.maxDepth ?? DEFAULT_MAX_DEPTH;
@@ -189,7 +192,7 @@ export class Parser {
 	// What was expected
 
 	/** Notes that something with this description could stand at the current token, or at another place. */
-	expect(id: number, at = this.begin): void {
+	expect(id: number, at = this.#begins[this.#index()]!): void {
 		if (this.#silent > 0) return;
 		if (at < this.#furthest) return;
 		if (at > this.#furthest) {

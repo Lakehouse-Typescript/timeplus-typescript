@@ -27,32 +27,47 @@ interface Parsed<T> {
 export const pipeDescription = "querypipe";
 const endOfQuery = describe("end of query");
 
-/** Reads one thing at a place of a text, up to its end or a semicolon. With `allowMore` other queries can follow. */
-function parseAt<T>(sql: string, start: number, parseRule: Rule<T>, options: ParseOptions, allowMore: boolean): Parsed<T> {
-	const parser = new Parser(sql, start, options);
+/**
+ * Reads one thing at a place of a text, up to its end or a semicolon. With `allowMore` other queries can follow.
+ * If the text is wrong it gives `undefined`, or with `takesNotes` it throws an error that tells what was expected.
+ */
+function tryParse<T>(
+	sql: string,
+	start: number,
+	parseRule: Rule<T>,
+	options: ParseOptions,
+	allowMore: boolean,
+	takesNotes: boolean,
+): Parsed<T> | undefined {
+	const parser = new Parser(sql, start, options, takesNotes);
 	const { description = "" } = options;
 	const place = { sql, start, description };
-	const fail = (message: string): never => {
-		throw new DbError("SYNTAX_ERROR", message);
+	const fail = (getMessage: () => string): undefined => {
+		if (takesNotes) throw new DbError("SYNTAX_ERROR", getMessage());
 	};
-	if (parser.isEnd() || parser.type === Token.Semicolon) fail("Empty query");
+	if (parser.isEnd() || parser.type === Token.Semicolon) return fail(() => "Empty query");
 	const node = parseRule(parser);
 	const last = parser.lastToken();
 	if (node !== undefined && (node as { dataStart?: number }).dataStart !== undefined) return { node, end: last.end };
-	if (last.type > Token.EndOfStream) fail(lexicalErrorMessage(place, last));
+	if (last.type > Token.EndOfStream) return fail(() => lexicalErrorMessage(place, last));
 	const brackets = unmatchedBracketsMessage(place, parser);
-	if (brackets !== undefined) fail(brackets);
-	if (node === undefined) return fail(syntaxErrorMessage(place, last, parser.expected()));
+	if (brackets !== undefined) return fail(() => brackets);
+	if (node === undefined) return fail(() => syntaxErrorMessage(place, last, parser.expected()));
 	if (!parser.isEnd() && parser.type !== Token.Semicolon) {
 		if (description !== pipeDescription) parser.expect(endOfQuery, last.begin);
-		fail(syntaxErrorMessage(place, last, parser.expected()));
+		return fail(() => syntaxErrorMessage(place, last, parser.expected()));
 	}
 	while (parser.type === Token.Semicolon) parser.pos++;
 	if (!allowMore && !parser.isEnd()) {
 		const reason = `${description === "" ? "" : ". "}Multi-statements are not allowed`;
-		fail(syntaxErrorMessage({ sql, start, description: reason }, last, []));
+		return fail(() => syntaxErrorMessage({ sql, start, description: reason }, last, []));
 	}
 	return { node, end: last.end };
+}
+
+/** Notes for messages take time, so there are none until a text turns out to be wrong. */
+function parseAt<T>(sql: string, start: number, parseRule: Rule<T>, options: ParseOptions, allowMore: boolean): Parsed<T> {
+	return tryParse(sql, start, parseRule, options, allowMore, false) ?? tryParse(sql, start, parseRule, options, allowMore, true)!;
 }
 
 /** Reads one statement. Throws `SYNTAX_ERROR` if there is something else behind it. */
