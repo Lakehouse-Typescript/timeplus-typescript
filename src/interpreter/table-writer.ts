@@ -103,6 +103,8 @@ export interface WriterOptions {
 	readonly fromQuery?: boolean;
 	/** The rows come from a query that does not end. */
 	readonly streaming?: boolean;
+	/** `PARTITION BY` of the statement. */
+	readonly partitionBy?: Expression | undefined;
 }
 
 /** Takes the rows of an `INSERT`: turns small blocks into larger ones, fills in the columns that are not there and writes all that. */
@@ -134,7 +136,7 @@ export class TableWriter implements Sink {
 			});
 		}
 		const names = required.map(({ name }) => name);
-		const sink = await table.write(context, names);
+		const sink = await table.write(context, names, options);
 		const filler = new DefaultsFiller(given, sink.header, columns, context, {
 			nullAsDefault: (options.fromQuery ?? false) && settings.bool("insert_null_as_default"),
 			streaming: features.streaming || (options.streaming ?? false),

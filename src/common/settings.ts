@@ -45,6 +45,9 @@ function normalize(info: SettingInfo, text: string): string {
 		if (text === "" || Number.isNaN(number)) throw new DbError("CANNOT_PARSE_TEXT", `Cannot parse uint64 from string '${text}'`);
 		return text;
 	}
+	if (info.type === "Char" && text.length > 1) {
+		throw new DbError("SIZE_OF_FIXED_STRING_DOESNT_MATCH", "A setting's value string has to be an exactly one character long.");
+	}
 	if (info.type === "Int64" && !/^[+-]?\d+(\.\d+)?$/.test(text))
 		throw new DbError("CANNOT_PARSE_TEXT", `Cannot parse int64 from string '${text}'`);
 	if (info.type === "Float" && Number.isNaN(Number(text)))

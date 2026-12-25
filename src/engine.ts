@@ -11,6 +11,7 @@ import "./formats/inputs.ts";
 import "./formats/outputs.ts";
 import "./interpreter/statements/index.ts";
 import "./storage/engines/buffer.ts";
+import "./storage/engines/file.ts";
 import "./storage/engines/join.ts";
 import "./storage/engines/join-get.ts";
 import "./storage/engines/memory.ts";
@@ -18,6 +19,7 @@ import "./storage/engines/merge-tree.ts";
 import "./storage/engines/null.ts";
 import "./storage/engines/set.ts";
 import "./storage/engines/view.ts";
+import "./storage/table-functions/file.ts";
 import "./storage/table-functions/simple.ts";
 import "./storage/table-functions/streaming.ts";
 import "./storage/view.ts";
@@ -35,6 +37,7 @@ import type { PartEvent } from "./storage/mergetree/part-log.ts";
 import { systemTables } from "./storage/system/index.ts";
 import { PartLog } from "./storage/system/part-log.ts";
 import { schemaViews, storedTables } from "./storage/system/stored.ts";
+import { defaultUserFiles, type UserFiles, userFileFacts } from "./storage/user-files.ts";
 
 class TimerBackground implements Background {
 	readonly #timers = new Set<ReturnType<typeof setTimeout>>();
@@ -72,6 +75,8 @@ class TimerBackground implements Background {
 export interface EngineOptions {
 	/** Where data is kept; in memory if it is left out. */
 	readonly files?: Files;
+	/** The files that queries may read and write; the folder `user_files` beside the data if it is left out. */
+	readonly userFiles?: UserFiles;
 	/** Settings that every session starts with. */
 	readonly settings?: Readonly<Record<string, string | number | boolean>>;
 	readonly timeZone?: string;
@@ -82,6 +87,7 @@ export interface EngineOptions {
 /** One database with its streams, settings and running queries. */
 export class LocalEngine implements Engine {
 	readonly files: Files;
+	readonly userFiles: UserFiles;
 	readonly catalog: LocalCatalog;
 	readonly settings: Settings;
 	readonly background: Background;
@@ -99,11 +105,12 @@ export class LocalEngine implements Engine {
 
 	constructor(options: EngineOptions = {}) {
 		this.files = options.files ?? new MemoryFiles();
+		this.userFiles = options.userFiles ?? defaultUserFiles(this.files);
 		this.settings = new Settings();
 		for (const [name, value] of Object.entries(options.settings ?? {})) {
 			this.settings.set(name, typeof value === "boolean" ? (value ? "1" : "0") : String(value));
 		}
-		this.services = { server: { startTime: this.startTime, macros: this.macros } };
+		this.services = { server: { startTime: this.startTime, macros: this.macros, ...userFileFacts(this.userFiles) } };
 		this.access = options.access;
 		this.timeZone = options.timeZone ?? "UTC";
 		const { log } = options;

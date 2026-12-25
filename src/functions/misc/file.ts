@@ -7,7 +7,7 @@ import { nodeModule } from "../../common/node.ts";
 import { isNullable, NullableType, types } from "../../types/index.ts";
 import { dataOf, register } from "../core/define.ts";
 import { TextWriter, wrongCount } from "../text/texts.ts";
-import { factsOf } from "./server.ts";
+import { factsOf, type ServerFacts } from "./server.ts";
 
 const USUAL_FOLDER = "/var/lib/proton/user_files";
 
@@ -29,12 +29,14 @@ const systemErrors: Readonly<Record<string, readonly [code: ErrorCodeName, faile
 	EISDIR: ["CANNOT_READ_FROM_FILE_DESCRIPTOR", "Cannot read from file: ", "errno: 21, strerror: Is a directory"],
 };
 
-function readFile(name: ByteString, folder: string): Uint8Array {
+function readFile(name: ByteString, folder: string, read: ServerFacts["readUserFile"]): Uint8Array {
 	const relative = decodeUtf8(name);
 	const path = normalPath(relative.startsWith("/") ? relative : `${folder}/${relative}`);
 	if (path !== folder && !path.startsWith(`${folder}/`)) throw new DbError("DATABASE_ACCESS_DENIED", `File is not inside ${folder}`);
+	const kept = read?.(path);
+	if (kept) return kept;
 	try {
-		const files = nodeModule("node:fs");
+		const files = read ? undefined : nodeModule("node:fs");
 		if (files) return files.readFileSync(path);
 	} catch (error) {
 		const known = systemErrors[(error as { code: string }).code];
@@ -62,13 +64,14 @@ register({
 	/** The second argument stands in place of files that cannot be read. */
 	execute([name, byDefault], type, rows, context) {
 		const names = name!.column.full() as ColumnString;
-		const folder = normalPath(factsOf(context).userFilesPath ?? USUAL_FOLDER);
+		const { userFilesPath, readUserFile } = factsOf(context);
+		const folder = normalPath(userFilesPath ?? USUAL_FOLDER);
 		const instead = byDefault && type.id === "string" ? stringToBytes(dataOf(byDefault.column).get(0) as string) : new Uint8Array(0);
 		const nulls = new Uint8Array(rows);
 		const texts = new TextWriter(rows, 0);
 		for (let row = 0; row < rows; row++) {
 			try {
-				texts.add(readFile(names.get(row), folder));
+				texts.add(readFile(names.get(row), folder, readUserFile));
 			} catch (error) {
 				if (!byDefault) throw error;
 				nulls[row] = 1;

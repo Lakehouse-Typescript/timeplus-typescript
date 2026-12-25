@@ -10,6 +10,7 @@ import type { Catalog } from "../storage/catalog.ts";
 import type { Files } from "../storage/files.ts";
 import type { PartEvent } from "../storage/mergetree/part-log.ts";
 import type { Table, TableId } from "../storage/table.ts";
+import type { UserFiles } from "../storage/user-files.ts";
 
 /** Counts what a query has done so far; sent to clients while it runs. */
 export class Progress {
@@ -41,6 +42,8 @@ export interface AccessControl {
 /** What one database server, or one embedded database, shares among all of its sessions. */
 export interface Engine {
 	readonly files: Files;
+	/** What the engine `File` and the function `file` may use. */
+	readonly userFiles: UserFiles;
 	readonly catalog: Catalog;
 	/** Settings that new sessions start with. */
 	readonly settings: Settings;

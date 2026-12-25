@@ -38,17 +38,20 @@ const plain = (columns: Iterable<NameAndType>): NameAndType[] => Array.from(colu
 export class JoinedTables {
 	readonly #context: QueryContext;
 	readonly #options: SelectOptions;
+	#select: SelectQuery;
 	#expressions: TableExpression[];
 	tables: TableColumns[] = [];
 
 	constructor(select: SelectQuery, context: QueryContext, options: SelectOptions) {
 		this.#context = context;
 		this.#options = options;
+		this.#select = select;
 		this.#expressions = tableExpressions(select);
 	}
 
 	/** Takes the tables anew after the query was rewritten. */
 	reset(select: SelectQuery): void {
+		this.#select = select;
 		this.#expressions = tableExpressions(select);
 	}
 
@@ -72,13 +75,13 @@ export class JoinedTables {
 	/** The first table, `system.one` if the query has no `FROM`; nothing if it is a subquery. */
 	async leftTable(): Promise<Table | undefined> {
 		if (this.leftSubquery) return undefined;
-		if (this.left?.func) return this.#runFunction(this.left.func);
+		if (this.left?.func) return this.#runFunction(this.left.func, this.#select);
 		return getTable(this.leftId, this.#context);
 	}
 
 	/** Functions that stand around a query, as in `table((SELECT …))`, only work if the query comes from `WITH` and has a name. */
-	async #runFunction(func: FunctionCall): Promise<Table> {
-		const table = await runTableFunction(func, this.#context);
+	async #runFunction(func: FunctionCall, select?: SelectQuery): Promise<Table> {
+		const table = await runTableFunction(func, this.#context, { select });
 		if (table.id.name === "") throw new DbError("UNKNOWN_STREAM", "Both stram name and UUID are empty");
 		return table;
 	}

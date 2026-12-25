@@ -6,7 +6,7 @@ import type { Settings } from "../common/settings.ts";
 import { columnName } from "../parser/index.ts";
 import { stateType } from "../processors/aggregation-params.ts";
 import { Chunk } from "../processors/chunk.ts";
-import type { SortDescription, WindowDescription } from "../processors/descriptions.ts";
+import type { AggregateDescription, SortDescription, WindowDescription } from "../processors/descriptions.ts";
 import { sizeLimits } from "../processors/limits.ts";
 import type { PlanStep } from "../processors/plan.ts";
 import {
@@ -165,16 +165,23 @@ class SelectPlanner {
 		this.#filter({ ...prewhere, remove: prewhere.removeColumn }, "PREWHERE");
 	}
 
-	/** Takes `count()` over a whole table from the table itself. */
-	#countAtOnce(): PlanStep | undefined {
-		const { resolved, streaming, table, reading, additionalFilter, select, sets } = this.#query;
+	/** The one aggregate of a query that only counts rows. */
+	get #count(): AggregateDescription | undefined {
+		const { resolved, streaming, table, reading, additionalFilter } = this.#query;
 		const [aggregate, ...others] = this.#analyzer.aggregates;
 		if (!resolved.onlyCounts || streaming || !table || reading.rowFilter || reading.prewhere?.rowFilter || additionalFilter)
 			return undefined;
 		// The number of rows of the parts can contain deleted ones.
 		if (table.features.trivialCount === false) return undefined;
 		if (this.#to === "fetch_columns" || this.#from !== "fetch_columns") return undefined;
-		if (others.length > 0 || !(aggregate?.function instanceof CountFunction)) return undefined;
+		return others.length === 0 && aggregate?.function instanceof CountFunction ? aggregate : undefined;
+	}
+
+	/** Takes `count()` over a whole table from the table itself. */
+	#countAtOnce(): PlanStep | undefined {
+		const { table, select, sets } = this.#query;
+		const aggregate = this.#count;
+		if (!aggregate || !table) return undefined;
 		const hasCondition = select.prewhere || select.where;
 		const rows = hasCondition ? table.totalRowsByPartition(select, sets, this.#context) : table.totalRows(this.#settings);
 		if (rows === undefined) return undefined;
@@ -244,6 +251,7 @@ class SelectPlanner {
 				prewhere: reading.prewhere,
 				limit,
 				limitAfterFilter,
+				onlyCount: !select.prewhere && !select.where && this.#count !== undefined,
 				maxBlockSize,
 				stage: this.#from,
 				singleStream,

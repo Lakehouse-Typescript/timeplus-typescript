@@ -1,10 +1,11 @@
 import { DbError } from "../common/errors.ts";
-import type { Expression, FunctionCall, Identifier, LiteralValue } from "../parser/ast.ts";
+import type { Expression, FunctionCall, Identifier, LiteralValue, SelectQuery } from "../parser/ast.ts";
 import { formatNode } from "../parser/index.ts";
 import type { Table, TableId } from "../storage/table.ts";
-import { getTableFunction } from "../storage/table-functions/registry.ts";
+import { getTableFunction, type TableFunctionPlace } from "../storage/table-functions/registry.ts";
 import { evaluateLiteral } from "./constant.ts";
 import type { QueryContext } from "./context.ts";
+import { columnsOfInsert } from "./insert-hints.ts";
 
 /** Which table a name means. Temporary tables come first if there is no database. */
 export function resolveTableId({ parts }: Identifier, context: QueryContext): TableId {
@@ -42,10 +43,14 @@ function parameterValues(call: FunctionCall, context: QueryContext): Map<string,
 	return values;
 }
 
-/** Runs a table function, once for all places of a query that call it in the same way. */
-export async function runTableFunction(call: FunctionCall, context: QueryContext): Promise<Table> {
+/** Runs a table function, once for all places of a query that call it in the same way. `select` is the query that reads from it. */
+export async function runTableFunction(
+	call: FunctionCall,
+	context: QueryContext,
+	{ select, ...place }: TableFunctionPlace & { select?: SelectQuery | undefined } = {},
+): Promise<Table> {
 	const key = formatNode(call);
-	const known = context.tableFunctions.get(key);
+	const known = place.isTarget ? undefined : context.tableFunctions.get(key);
 	if (known) return known;
 	const parts = call.name.split(".");
 	const view =
@@ -58,7 +63,8 @@ export async function runTableFunction(call: FunctionCall, context: QueryContext
 		if (error instanceof DbError && error.codeName === "UNKNOWN_FUNCTION") error.addMessage(" or incorrect parameterized view");
 		throw error;
 	}
-	const table = await definition.execute(call, context);
-	context.tableFunctions.set(key, table);
+	const hints = select && { columns: (readsSomeColumns: boolean) => columnsOfInsert(select, context, readsSomeColumns) };
+	const table = await definition.execute(call, context, { ...hints, ...place });
+	if (!place.isTarget) context.tableFunctions.set(key, table);
 	return table;
 }

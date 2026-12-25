@@ -2,7 +2,19 @@ import { DbError } from "../../common/errors.ts";
 import { findHints, hintsSuffix } from "../../common/hints.ts";
 import type { QueryContext } from "../../interpreter/context.ts";
 import type { FunctionCall } from "../../parser/ast.ts";
+import type { ColumnsDescription } from "../columns.ts";
 import type { Table } from "../table.ts";
+
+/** What is known about the place where a table function stands. */
+export interface TableFunctionPlace {
+	/** Rows are written to its table. */
+	readonly isTarget?: boolean;
+	/**
+	 * The columns that the statement around it asks for, for functions that would have to find them out from data. `readsSomeColumns` says
+	 * that the function can read columns without knowing the others.
+	 */
+	columns?(readsSomeColumns: boolean): ColumnsDescription | undefined | Promise<ColumnsDescription | undefined>;
+}
 
 /** Stands in `FROM` and makes a table out of its arguments. */
 export interface TableFunction {
@@ -13,7 +25,7 @@ export interface TableFunction {
 	/** Can be used with `readonly = 1`. */
 	readonly allowReadonly?: boolean;
 	readonly description?: string;
-	execute(call: FunctionCall, context: QueryContext): Table | Promise<Table>;
+	execute(call: FunctionCall, context: QueryContext, place: TableFunctionPlace): Table | Promise<Table>;
 }
 
 const byName = new Map<string, TableFunction>();

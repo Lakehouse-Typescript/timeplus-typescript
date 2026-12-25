@@ -90,6 +90,11 @@ export abstract class OutputFormat {
 		});
 	}
 
+	/** Leaves out what stands before the first row, since the output goes behind another one of the same format. */
+	skipPrefix(): void {
+		this.#prefixWritten = true;
+	}
+
 	/** Adds to what the query has read and written so far. */
 	addProgress(more: Partial<Progress>): void {
 		for (const name of Object.keys(more) as (keyof Progress)[]) this.progress[name] += more[name] ?? 0;

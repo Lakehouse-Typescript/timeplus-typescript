@@ -48,6 +48,8 @@ export interface ServerFacts {
 	disk?(name: string): DiskSpace | undefined;
 	/** The folder that the function `file` reads from, `user_files_path` in the configuration. */
 	readonly userFilesPath?: string;
+	/** Reads a file of the user, for a server that does not keep them on a disk. */
+	readonly readUserFile?: ((path: string) => Uint8Array | undefined) | undefined;
 	/** Writes a line with the level `trace`. */
 	log?(message: string): void;
 	/** Host names of an ip address. Absent unless the server allows to ask for them. */

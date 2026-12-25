@@ -1,12 +1,12 @@
 import type { Block, Header } from "../../common/block.ts";
 import { stringToBytes } from "../../common/bstr.ts";
 import { DbError } from "../../common/errors.ts";
-import { valuesEvaluator } from "../../formats/evaluate-values.ts";
-import type { InputParams } from "../../formats/input-format.ts";
 import { readBlocks } from "../../formats/read-blocks.ts";
-import type { InsertQuery, SelectUnion } from "../../parser/ast.ts";
+import type { Expression, InsertQuery, SelectUnion } from "../../parser/ast.ts";
+import { formatNode } from "../../parser/index.ts";
 import { Chunk } from "../../processors/chunk.ts";
 import { formatSettingsFrom } from "../../serialization/index.ts";
+import { ColumnsDescription } from "../../storage/columns.ts";
 import { CellDefaults } from "../../storage/defaults.ts";
 import type { Table } from "../../storage/table.ts";
 import { withNull } from "../../types/subcolumns.ts";
@@ -14,25 +14,20 @@ import { castColumn } from "../cast.ts";
 import type { QueryContext } from "../context.ts";
 import { registerStatement } from "../execute.ts";
 import { getTable, runTableFunction } from "../find-table.ts";
+import { inputParams } from "../input-params.ts";
 import { canBeNull } from "../literal.ts";
-import { interpretQuery } from "../query.ts";
+import { describeQuery, interpretQuery } from "../query.ts";
 import { startPlan } from "../run-query.ts";
 import { insertedColumns, TableWriter } from "../table-writer.ts";
 import { nothing, targetId } from "./common.ts";
 
 async function findTarget(query: InsertQuery, context: QueryContext): Promise<Table> {
-	const { tableFunction } = query;
+	const { tableFunction, select } = query;
 	if (!tableFunction) return getTable(targetId(query, context), context);
-	return runTableFunction(tableFunction, context);
-}
-
-/** What a format needs to know to read the rows of an `INSERT`. */
-export function inputParams(context: QueryContext): InputParams {
-	return {
-		maxRows: context.settings.number("max_insert_block_size"),
-		cast: (column, from, to) => castColumn(column, from, to, context),
-		evaluate: valuesEvaluator(context),
-	};
+	return runTableFunction(tableFunction, context, {
+		isTarget: true,
+		columns: select && (async () => ColumnsDescription.of((await describeQuery(select, formatNode(select), context.child(), {})).header)),
+	});
 }
 
 /** An `INSERT` that waits for its rows. */
@@ -97,7 +92,13 @@ const isTrivial = ({ queries, modes }: SelectUnion): boolean =>
 		return !(distinct || limitWithTies || prewhere || where || groupBy || having || orderBy || limitBy);
 	});
 
-async function insertFrom(select: SelectUnion, table: Table, given: Header, context: QueryContext): Promise<void> {
+async function insertFrom(
+	select: SelectUnion,
+	table: Table,
+	given: Header,
+	context: QueryContext,
+	partitionBy: Expression | undefined,
+): Promise<void> {
 	const { settings } = context;
 	const inner = context.child();
 	if (isTrivial(select) && settings.bool("optimize_trivial_insert_select") && (table.features.insertBlocks ?? "large") === "large") {
@@ -116,7 +117,7 @@ async function insertFrom(select: SelectUnion, table: Table, given: Header, cont
 		return { name, type: isNull ? withNull(type) : type };
 	});
 	const { streaming } = interpreter.facts;
-	const writer = await TableWriter.open(table, header, context, { fromQuery: true, streaming });
+	const writer = await TableWriter.open(table, header, context, { fromQuery: true, streaming, partitionBy });
 	try {
 		const run = await startPlan(plan, inner);
 		for await (const chunk of run) {
@@ -140,12 +141,17 @@ registerStatement("insert", async (query, context) => {
 	const given = insertedColumns(table, query.columns, context);
 	if (!query.tableFunction) context.insertTable = { id: table.id, columns: given.map(({ name }) => name) };
 	if (query.select) {
-		await insertFrom(query.select, table, given, context);
+		await insertFrom(query.select, table, given, context, query.partitionBy);
 		return nothing;
 	}
 	if (query.watch) throw new DbError("NOT_IMPLEMENTED", "INSERT with WATCH is not supported");
 	const { dataStart, format = "" } = query;
-	const insert = new RunningInsert(table, await TableWriter.open(table, given, context), format, context);
+	const insert = new RunningInsert(
+		table,
+		await TableWriter.open(table, given, context, { partitionBy: query.partitionBy }),
+		format,
+		context,
+	);
 	if (dataStart === undefined && !context.input) return { ...nothing, insert };
 	if (!format) throw new DbError("LOGICAL_ERROR", "INSERT query requires format to be set");
 	try {

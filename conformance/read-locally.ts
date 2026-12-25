@@ -6,7 +6,7 @@ import { Settings } from "../src/common/settings.ts";
 import { LocalEngine } from "../src/engine.ts";
 import { canInferSchema, createOutput, formatSettingsFrom, type InputParams, inferSchema, readBlocks } from "../src/formats/index.ts";
 import { QueryContext, Session } from "../src/interpreter/context.ts";
-import { inputParams } from "../src/interpreter/statements/insert.ts";
+import { inputParams } from "../src/interpreter/input-params.ts";
 import { parseColumns } from "../src/parser/index.ts";
 import { changeFormatSettings } from "../src/serialization/index.ts";
 import { makeType } from "../src/types/index.ts";
