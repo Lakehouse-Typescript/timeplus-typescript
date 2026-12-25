@@ -4,6 +4,7 @@ import { hostname } from "node:os";
 import { dirname, isAbsolute, join, resolve } from "node:path";
 import { AccessControl } from "../access/access-control.ts";
 import type { Credentials } from "../access/passwords.ts";
+import { NativeRemotes } from "../client/remotes.ts";
 import { encodeUtf8 } from "../common/bstr.ts";
 import { DbError, toDbError } from "../common/errors.ts";
 import { type LogLevel, logLevels } from "../common/loggers.ts";
@@ -101,6 +102,7 @@ export class Server implements ServerCore {
 			files,
 			userFiles: { files: new DiskFiles("/"), root: "", folder: userFiles },
 			web: { fetch, streamsBodies: true },
+			remotes: new NativeRemotes(),
 			host: new NodeHost(),
 			scripts: new NodeScripts(resolve(config.string("user_scripts_path", join(data, "user_scripts")))),
 			settings: this.#globalSettings(),

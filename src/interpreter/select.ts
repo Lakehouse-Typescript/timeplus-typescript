@@ -321,8 +321,10 @@ class SelectAnalysis {
 		if (rows) {
 			this.#subqueryHeader = rows.header;
 			this.#facts = { ...plainFacts, streaming: rows.streaming };
-		} else if (this.#table) this.#facts = await this.#table.facts(this.#context);
-		else await this.#describeSubquery();
+		} else if (this.#table) {
+			this.#facts = await this.#table.facts(this.#context);
+			this.#context.isDistributed = this.#table.features.remote ?? false;
+		} else await this.#describeSubquery();
 		this.#semantics = this.#findSemantics();
 	}
 

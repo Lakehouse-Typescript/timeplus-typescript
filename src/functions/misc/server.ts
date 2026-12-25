@@ -140,6 +140,9 @@ const exactConstants: typeof constants = {
 	connection_id: [types.uint64, (_, { origin }) => BigInt(origin?.connectionId ?? 0)],
 };
 
+/** Functions that answer for the query and not for the server. */
+const ofQuery = /^(current_|enabled_|default_|(initial_)?query_id|connection_id)/;
+
 const changing = { deterministic: false, cheap: true } as const;
 
 for (const [table, anyCase] of [
@@ -155,6 +158,7 @@ for (const [table, anyCase] of [
 			exactNames: ["node_uuid"],
 			arity: 0,
 			...changing,
+			ofServer: !ofQuery.test(name),
 			returnType: () => type,
 			execute: (_args, _type, rows, context) => type.constant(value(factsOf(context), context), rows),
 		});

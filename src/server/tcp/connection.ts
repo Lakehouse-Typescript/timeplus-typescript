@@ -7,6 +7,7 @@ import { randomUuid } from "../../common/uuid.ts";
 import { VERSION } from "../../common/version.ts";
 import { type ClientInfo, QueryContext, type Session } from "../../interpreter/context.ts";
 import { executeQuery, type QueryResult } from "../../interpreter/execute.ts";
+import { type Stage, stages } from "../../interpreter/query.ts";
 import type { RunningInsert } from "../../interpreter/statements/insert.ts";
 import type { Chunk } from "../../processors/chunk.ts";
 import { formatSettingsFrom } from "../../serialization/index.ts";
@@ -40,6 +41,8 @@ interface WireQuery {
 	readonly id: string;
 	readonly client: WireClientInfo;
 	readonly settings: readonly WireSetting[];
+	/** How far the query is to be run. */
+	readonly stage: Stage | undefined;
 	readonly isCompressed: boolean;
 	readonly text: string;
 	readonly parameters: readonly WireSetting[];
@@ -333,22 +336,26 @@ class TcpQuery {
 		}
 		const settings = await readSettings(input);
 		if (revision >= revisions.interserverSecret) await input.string(32);
-		// How far the query is to be run: always to its end.
-		await input.varUInt();
+		const stage = stages[await input.varUInt()];
 		const isCompressed = (await input.varUInt()) !== 0;
 		const text = await input.string();
 		const parameters = revision >= revisions.parameters ? await readSettings(input) : [];
-		return { id, client, settings, isCompressed, text, parameters };
+		return { id, client, settings, stage, isCompressed, text, parameters };
 	}
 
-	#prepare({ id, client, settings: passed, text, parameters: given }: WireQuery): void {
+	#prepare({ id, client, settings: passed, stage, text, parameters: given }: WireQuery): void {
 		const { session, revision, isProton, log } = this.#connection;
 		const settings = session.settings.clone();
 		passSettings(settings, passed, (message) => log("information", message));
 		if (this.#mode.isSnapshot) settings.set("query_mode", "snapshot");
 		const parameters = new Map(session.parameters);
 		for (const parameter of given) parameters.set(parameter.name, parameterText(parameter));
-		this.#context = new QueryContext(session, { queryId: id || randomUuid(), settings, parameters });
+		this.#context = new QueryContext(session, {
+			queryId: id || randomUuid(),
+			settings,
+			parameters,
+			...(stage !== "complete" && { stage }),
+		});
 		this.#context.text = text;
 		if (client.queryKind === 2) this.#context.origin = { initialQueryId: client.initialQueryId };
 		this.#ignoresCancel = settings.bool("partial_result_on_first_cancel");
@@ -416,6 +423,13 @@ class TcpQuery {
 		for (let next = await this.#readBlock(blocks); next; next = await this.#readBlock(blocks)) {
 			if (next.isScalar) this.#context.scalars.set(next.name, next.block);
 			else await tables.write(next.name, next.block);
+		}
+		// Which of several servers this is, for a query that another one splits among them.
+		const [shardNumber, shardCount] = ["_shard_num", "_shard_count"].map((name) =>
+			this.#context.scalars.get(name)?.columns[0]?.column.get(0),
+		);
+		if (shardNumber && shardCount) {
+			this.#context.origin = { ...this.#context.origin, shardNumber: Number(shardNumber), shardCount: Number(shardCount) };
 		}
 	}
 

@@ -29,6 +29,8 @@ export interface RemoteQueryOptions {
 	readonly stage?: Stage | undefined;
 	/** Which of several servers this is, counted from 1. */
 	readonly shard?: { readonly number: number; readonly count: number };
+	/** Ends the query when nobody wants more rows. */
+	readonly signal?: AbortSignal;
 	/** The query that this one is a part of. */
 	readonly initial?: { readonly user: string; readonly queryId: string };
 	/** Gets the row of `WITH TOTALS`. */

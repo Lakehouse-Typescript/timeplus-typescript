@@ -20,6 +20,7 @@ import {
 	ExtremesStep,
 	FillingStep,
 	FilterStep,
+	GROUPING_SET_COLUMN,
 	LimitByStep,
 	LimitStep,
 	MergingAggregatedStep,
@@ -142,7 +143,7 @@ class SelectPlanner {
 				if (this.#analyzer.hasAggregation) this.#mergeAggregated();
 			}
 			if (isFirst) this.#addFirstStage();
-			if (isAfter(this.#to, "with_mergeable_state")) await this.#addSecondStage(isFirst);
+			if (isAfter(this.#to, "with_mergeable_state") && this.#from !== "complete") await this.#addSecondStage(isFirst);
 		}
 		const subqueries = sets.subqueries;
 		return subqueries.length > 0 ? new DelayedCreatingSetsStep(this.#step, subqueries) : this.#step;
@@ -328,7 +329,7 @@ class SelectPlanner {
 		const { select } = this.#query;
 		const analysis = this.#analysis;
 		const { hasAggregation, hasWindows } = this.#analyzer;
-		const isAggregated = isAfter(this.#from, "with_mergeable_state") && this.#from !== "complete";
+		const isAggregated = isAfter(this.#from, "with_mergeable_state");
 		if (isAggregated) {
 			if (hasWindows) {
 				throw new DbError("NOT_IMPLEMENTED", "Window functions does not support processing from WithMergeableStateAfterAggregation");
@@ -535,8 +536,14 @@ class SelectPlanner {
 	}
 
 	#mergeAggregated(): void {
-		const options = { final: this.#isFinal, maxThreads: this.#settings.number("max_threads") };
-		this.#step = new MergingAggregatedStep(this.#step, this.#aggregationParams(), options);
+		const settings = this.#settings;
+		const { table, select } = this.#query;
+		const maxThreads = settings.number("max_threads");
+		const byBuckets = table?.features.remote && !select.groupingSets && settings.bool("distributed_aggregation_memory_efficient");
+		const bucketThreads = byBuckets ? settings.number("aggregation_memory_efficient_merge_threads") || maxThreads : 0;
+		const params = this.#aggregationParams();
+		const keys = select.groupingSets ? [GROUPING_SET_COLUMN, ...params.keys] : params.keys;
+		this.#step = new MergingAggregatedStep(this.#step, { ...params, keys }, { final: this.#isFinal, maxThreads, bucketThreads });
 	}
 
 	/** `WITH TOTALS`, `ROLLUP`, `CUBE` and `HAVING`. */

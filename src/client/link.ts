@@ -1,4 +1,5 @@
-import { connect, type Socket } from "node:net";
+import { connect, isIP, type Socket } from "node:net";
+import { connect as connectSecurely } from "node:tls";
 import { Block } from "../common/block.ts";
 import { ByteReader, ByteWriter } from "../common/bytes.ts";
 import { DbError, SystemError } from "../common/errors.ts";
@@ -39,10 +40,14 @@ export type Packet =
 export interface SentQuery {
 	/** Without the data of an `INSERT`, which follow in blocks. */
 	readonly text: string;
-	readonly statement: Statement;
+	readonly statement?: Statement;
 	readonly id: string;
 	readonly settings: Settings;
 	readonly parameters: ReadonlyMap<string, string>;
+	/** Set if the query is a part of one that another server runs. */
+	readonly initial?: { readonly user: string; readonly queryId: string };
+	/** How far the query is computed: a number of the protocol, 2 for its end. */
+	readonly stage?: number;
 }
 
 export interface ServerLink {
@@ -80,6 +85,7 @@ export interface TcpLinkOptions {
 	readonly isCompressed: boolean | undefined;
 	/** Milliseconds to wait for a connection. */
 	readonly connectTimeout: number;
+	readonly isSecure?: boolean;
 	/** Hears of addresses that do not answer while there are others. */
 	readonly onFailure?: (address: Address, error: DbError) => void;
 }
@@ -96,15 +102,21 @@ const networkErrors: Readonly<Record<string, string>> = {
 	EPIPE: "Broken pipe",
 };
 
-function openSocket({ host, port }: Address, timeout: number): Promise<Socket> {
+function openSocket({ host, port }: Address, timeout: number, isSecure: boolean): Promise<Socket> {
 	return new Promise((done, failed) => {
-		const socket = connect({ host, port, noDelay: true });
+		const place = { host: host.replace(/^\[(.*)\]$/, "$1"), port };
+		const socket: Socket = isSecure ? connectSecurely({ ...place, servername: isIP(place.host) ? "" : place.host }) : connect(place);
+		socket.setNoDelay(true);
 		const fail = (error: NodeJS.ErrnoException): void => {
 			socket.destroy();
 			const { code = "", errno = 0 } = "errors" in error ? ((error.errors as NodeJS.ErrnoException[])[0] ?? error) : error;
 			if (code === "ENOTFOUND" || code === "EAI_AGAIN") {
 				process.stderr.write(`Cannot resolve host (${host}), error 0: Host not found.\n`);
 				failed(new NetError("DNS_ERROR", `Not found address of host: ${host}`));
+			} else if (code.startsWith("ERR_SSL") || code.startsWith("ERR_TLS") || /CERT|SIGNATURE/.test(code)) {
+				const [, number, library, reason] = /error:(\w+):([^:]*):[^:]*:([^:]*)/.exec(error.message) ?? [];
+				const message = number ? `error:${number}:${library}::${reason}` : error.message;
+				failed(new NetError("NETWORK_ERROR", `SSL Exception: ${message} (${host}:${port})`));
 			} else
 				failed(new NetError("NETWORK_ERROR", `${networkErrors[code] ?? new SystemError(errno, error.message).message} (${host}:${port})`));
 		};
@@ -113,7 +125,7 @@ function openSocket({ host, port }: Address, timeout: number): Promise<Socket> {
 			socket.destroy();
 			failed(new NetError("SOCKET_TIMEOUT", `connect timed out: (${host}:${port})`));
 		});
-		socket.once("connect", () => {
+		socket.once(isSecure ? "secureConnect" : "connect", () => {
 			socket.setTimeout(0);
 			socket.off("error", fail);
 			socket.on("error", () => socket.destroy());
@@ -173,9 +185,9 @@ export class TcpLink implements ServerLink {
 	}
 
 	async #openTo(address: Address): Promise<void> {
-		const { user, password, quotaKey, connectTimeout, isCompressed } = this.#options;
+		const { user, password, quotaKey, connectTimeout, isCompressed, isSecure = false } = this.#options;
 		this.#address = address;
-		const socket = await openSocket(address, connectTimeout);
+		const socket = await openSocket(address, connectTimeout, isSecure);
 		this.#socket = socket;
 		this.#compresses = isCompressed ?? !isLocal(socket.remoteAddress);
 		const input = new ByteInput(socket);
@@ -245,7 +257,7 @@ export class TcpLink implements ServerLink {
 		}
 	}
 
-	async sendQuery({ text, id, settings, parameters }: SentQuery): Promise<void> {
+	async sendQuery({ text, id, settings, parameters, initial, stage = 2 }: SentQuery): Promise<void> {
 		const revision = this.#revision;
 		const isCompressed = this.#compresses;
 		const readOptions = { revision, settings: formatSettingsFrom(settings) };
@@ -262,7 +274,8 @@ export class TcpLink implements ServerLink {
 			output.string(id);
 			writeClientInfo(output, {
 				...emptyClientInfo(),
-				queryKind: 1,
+				queryKind: initial ? 2 : 1,
+				...(initial && { initialUser: initial.user, initialQueryId: initial.queryId, initialAddress: "0.0.0.0:0", distributedDepth: 1 }),
 				osUser: process.env.USER ?? "",
 				clientName: CLIENT_NAME,
 				version,
@@ -274,8 +287,7 @@ export class TcpLink implements ServerLink {
 				Array.from(settings.changes(), ([name, value]) => ({ name, value, isImportant: importantSettings.has(name) })),
 			);
 			if (revision >= revisions.interserverSecret) output.string("");
-			// To its end.
-			output.varUInt(2);
+			output.varUInt(stage);
 			output.varUInt(isCompressed ? 1 : 0);
 			output.string(text);
 			if (revision >= revisions.parameters) {
@@ -290,6 +302,11 @@ export class TcpLink implements ServerLink {
 
 	async sendBlock(block: Block | undefined, table = ""): Promise<void> {
 		await this.#output.send(this.#blocks.packet(ClientPacket.data, block ?? new Block([], 0), table));
+	}
+
+	/** Sends values that the query finds under a name. */
+	async sendScalar(name: string, block: Block): Promise<void> {
+		await this.#output.send(this.#blocks.packet(ClientPacket.scalar, block, name));
 	}
 
 	cancel(): void {

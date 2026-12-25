@@ -21,6 +21,7 @@ import type { Table, TableId } from "../storage/table.ts";
 import type { UserFiles } from "../storage/user-files.ts";
 import type { CheckpointCoordinator } from "../streaming/checkpoints/index.ts";
 import type { UserFunctionStore } from "../udf/store.ts";
+import type { Stage } from "./query.ts";
 import type { TimeRange } from "./time-range.ts";
 
 /** Counts what a query has done so far; sent to clients while it runs. */
@@ -151,6 +152,8 @@ export interface QueryOptions {
 	readonly input?: AsyncIterable<Uint8Array>;
 	/** `time_start` and `time_end` of a request. */
 	readonly timeRange?: TimeRange | undefined;
+	/** How far a `SELECT` is computed for another server that does the rest; to its end if it is left out. */
+	readonly stage?: Stage;
 }
 
 let counter = 0;
@@ -182,6 +185,9 @@ export class QueryContext implements FunctionContext {
 	text = "";
 	readonly input: AsyncIterable<Uint8Array> | undefined;
 	readonly timeRange: TimeRange | undefined;
+	readonly stage: Stage | undefined;
+	/** The query reads from other servers, which compute parts of it. */
+	isDistributed = false;
 	/** Where the query comes from, for functions like `connection_id` and `current_roles`. */
 	origin: QueryOrigin | undefined;
 	/** Counts what the query does for the quota of the user, if there is one. Only the context of the whole query has it. */
@@ -229,6 +235,7 @@ export class QueryContext implements FunctionContext {
 	}
 
 	/** The context of a subquery. Settings are copied, so the subquery can change them. */
+		this.stage = options.stage ?? parent?.stage;
 	child(settings?: Settings): QueryContext {
 		return new QueryContext(this.session, settings ? { settings } : {}, this);
 	}

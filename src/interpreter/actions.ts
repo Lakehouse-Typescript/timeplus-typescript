@@ -121,7 +121,8 @@ export class ActionsDag {
 		const infos = children.map((child) => ({ type: child.type, name: child.name, constant: child.constant }));
 		const type = resolveReturnType(definition, infos, this.context);
 		let constant: Column | undefined;
-		if (!definition.stateful && definition.deterministicInQuery !== false) {
+		const isElsewhere = definition.ofServer && this.context.isDistributed;
+		if (!definition.stateful && definition.deterministicInQuery !== false && !isElsewhere) {
 			if (isFoldable(definition, children) && children.every(isKnown)) {
 				const args = children.map(
 					(child): Argument => ({ type: child.type, name: child.name, column: new ColumnConst(child.constant!, 1) }),

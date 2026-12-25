@@ -24,6 +24,7 @@ import {
 import { runInteractive, showVersion } from "./interactive.ts";
 import { LocalLink } from "./local-link.ts";
 import { commonOptions, describeOptions, type GivenOptions, localOptions, readOptions, settingOptions } from "./options.ts";
+import { NativeRemotes } from "./remotes.ts";
 import { print, printError } from "./result-output.ts";
 import { QueryRunner } from "./runner.ts";
 import { StandardInput } from "./stdin.ts";
@@ -84,6 +85,7 @@ export async function runLocal(args: readonly string[], input: StandardInput = n
 			files: new DiskFiles(folder),
 			userFiles: { files: new DiskFiles("/"), root: "", folder: encodeUtf8(process.cwd()), anywhere: true },
 			web: { fetch, streamsBodies: true },
+			remotes: new NativeRemotes(),
 			scripts: new NodeScripts(join(folder, "user_scripts")),
 			timeZone,
 			...(level !== undefined && {

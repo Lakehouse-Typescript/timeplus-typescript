@@ -270,6 +270,8 @@ export interface TableFeatures {
 	readonly keyValue?: boolean;
 	/** Reads from another system. */
 	readonly external?: boolean;
+	/** Reads from other servers, which compute parts of the queries. */
+	readonly remote?: boolean;
 	/** Made by the engine, such as `system.one`. */
 	readonly system?: boolean;
 	/** A column can be `AUTO_INCREMENT`. */

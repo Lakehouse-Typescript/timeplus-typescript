@@ -160,11 +160,20 @@ export class MergingAggregatedStep extends TransformStep {
 	readonly final: boolean;
 	readonly maxThreads: number;
 
-	constructor(input: PlanStep, params: AggregationParams, options: { final: boolean; maxThreads: number }, description = "") {
+	/** Threads that put the parts of large results together which other servers give one after the other; 0 if they do not. */
+	readonly #bucketThreads: number;
+
+	constructor(
+		input: PlanStep,
+		params: AggregationParams,
+		options: { final: boolean; maxThreads: number; bucketThreads?: number },
+		description = "",
+	) {
 		super(input);
 		this.params = { ...params, onlyMerge: true };
 		this.final = options.final;
 		this.maxThreads = options.maxThreads;
+		this.#bucketThreads = options.bucketThreads ?? 0;
 		this.description = description;
 	}
 
@@ -190,7 +199,10 @@ export class MergingAggregatedStep extends TransformStep {
 	}
 
 	override modelPipeline([input]: readonly PipelineModel[]): PipelineModel {
-		return input!.resize(1).simple("MergingAggregatedTransform", this.header).resize(this.maxThreads);
+		const threads = this.#bucketThreads;
+		if (threads === 0) return input!.resize(1).simple("MergingAggregatedTransform", this.header).resize(this.maxThreads);
+		input!.transform("GroupingAggregatedTransform", 1).resize(threads).simple("MergingAggregatedBucketTransform", this.header);
+		return (threads > 1 ? input!.transform("SortingAggregatedTransform", 1) : input!).resize(this.maxThreads);
 	}
 }
 

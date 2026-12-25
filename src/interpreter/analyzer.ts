@@ -242,13 +242,16 @@ export class QueryAnalyzer {
 	#addKeys(list: Expression[], dag: ActionsDag): void {
 		const { select } = this.input;
 		const positions: number[] = [];
+		// A part of the query of another server keeps them, since that server counts on all keys.
+		const { stage, settings } = this.context;
+		const dropsConstants = stage === undefined || settings.number("distributed_group_by_no_merge") > 0;
 		for (let i = 0; i < list.length; i++) {
 			const node = list[i]!;
 			this.#visitOne(node, dag, this.#typesOnly);
 			const name = columnName(node);
 			const found = dag.find(name);
 			if (!found) throw new DbError("UNKNOWN_IDENTIFIER", `Unknown identifier (in GROUP BY): ${name}`);
-			if (found.constant) {
+			if (found.constant && dropsConstants) {
 				select.hasConstantKeys = true;
 				// Without a key and without aggregate functions there would be no aggregation.
 				if (this.aggregates.length > 0 || list.length > 1) {
