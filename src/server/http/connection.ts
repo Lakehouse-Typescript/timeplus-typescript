@@ -13,6 +13,7 @@ const MAX_KEEP_ALIVE_REQUESTS = 100;
 /** Answers the requests of one connection, one after the other. */
 export async function serveHttp(core: ServerCore, socket: Socket, routes: readonly HttpRoute[], sessions: NamedSessions): Promise<void> {
 	socket.setNoDelay(true);
+	socket.on("timeout", () => socket.destroy());
 	const input = new ByteInput(socket);
 	const output = new ByteOutput(socket);
 	const { remoteAddress: address = "", remotePort: port = 0 } = socket;
@@ -27,7 +28,7 @@ export async function serveHttp(core: ServerCore, socket: Socket, routes: readon
 	const log = (error: unknown): void => core.engine.log("error", "HTTPServerConnection", toDbError(error).display());
 	try {
 		for (let left = MAX_KEEP_ALIVE_REQUESTS - 1; !core.isStopping; left--) {
-			socket.setTimeout(keepAliveTimeout * 1000, () => socket.destroy());
+			socket.setTimeout(keepAliveTimeout * 1000);
 			let request: HttpRequest | undefined;
 			try {
 				request = await readRequest(input, limits, { address, port });
