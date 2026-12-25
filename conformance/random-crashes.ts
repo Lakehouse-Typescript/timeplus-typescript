@@ -276,12 +276,12 @@ let problems = 0;
 /** What was found, by the kind of the statement and of the moment. */
 const known = new Map<string, number>();
 
-function complain(done: readonly string[], what: readonly string[], place: string): void {
+function complain(database: string, done: readonly string[], what: readonly string[], place: string): void {
 	const kind = `${kindOf(done.at(-1)!)} | ${place.replace(/[0-9a-f]{8}-[-0-9a-f]+|\d+/g, "#")} | ${what[0]!.split("\n")[0]!.replace(/\d+/g, "#")}`;
 	const times = (known.get(kind) ?? 0) + 1;
 	known.set(kind, times);
 	problems++;
-	if (times === 1) console.log(`\n-- before ${place}\n${done.join("\n")}\n${what.map((line) => `   ${line}`).join("\n")}`);
+	if (times === 1) console.log(`\n-- ${database}, before ${place}\n${done.join("\n")}\n${what.map((line) => `   ${line}`).join("\n")}`);
 }
 
 interface Step {
@@ -320,6 +320,12 @@ async function check(
 	const notes = wrong.length;
 	const server = await EngineServer.start(used);
 	let now = await settled(server, database);
+	const [, failed] = /^CREATE MATERIALIZED VIEW (?:IF NOT EXISTS )?(\w+)/.exec(answer.startsWith("Code:") ? sql : "") ?? [];
+	if (failed !== undefined && !isAnswered && !before.view.has(`SHOW CREATE ${failed}`) && now.view.has(`SHOW CREATE ${failed}`)) {
+		// The view was made, and its first run had not failed yet.
+		await ask(server, `DROP VIEW ${failed}`, database);
+		now = await settled(server, database);
+	}
 	const fromBefore = isAnswered ? [] : compare(now, before);
 	const isBefore = !isAnswered && fromBefore.length === 0;
 	const found = isBefore ? [] : compare(now, after);
@@ -404,7 +410,12 @@ async function run(
 			files.onChange = undefined;
 			const answer = await ask(other, sql, database);
 			if (here !== answer) {
-				complain(done, [`the answer\n      is:        ${here.slice(0, 500)}\n      should be: ${answer.slice(0, 500)}`], "nothing");
+				complain(
+					database,
+					done,
+					[`the answer\n      is:        ${here.slice(0, 500)}\n      should be: ${answer.slice(0, 500)}`],
+					"nothing",
+				);
 				break;
 			}
 			const after = await settled(other, database);
@@ -414,7 +425,7 @@ async function run(
 			const checks = moments.map((moment, i) => async () => {
 				const isAnswered = i >= during;
 				const wrong = await check(moment, database, { sql, answer, before, after, isAnswered }, new Random(random.below(1e9)));
-				if (wrong.length > 0) complain(done, wrong, moment.what + (isAnswered ? ", after the answer" : ""));
+				if (wrong.length > 0) complain(database, done, wrong, moment.what + (isAnswered ? ", after the answer" : ""));
 			});
 			// Most of the time is spent waiting.
 			while (checks.length > 0) await Promise.all(checks.splice(0, 6).map((check) => check()));
