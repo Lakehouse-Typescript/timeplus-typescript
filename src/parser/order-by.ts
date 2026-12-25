@@ -35,6 +35,7 @@ export const orderByElementRule: Rule<OrderByElement> = rule("element of ORDER B
 		if (!isFirst && !parser.quietKeyword(LAST)) return undefined;
 		// Nulls that come first in descending order are the greatest values.
 		node.nullsLast = isFirst === descending;
+		node.nullsExplicit = true;
 	}
 	if (parser.quietKeyword(COLLATE)) {
 		const collation = stringRule(parser);
