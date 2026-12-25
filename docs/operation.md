@@ -178,6 +178,7 @@ ORDER BY _tp_time DESC LIMIT 10
 | `system.stream_metric_log` | Rows and bytes read and written, by stream |
 | `system.errors` | How often each error has occurred, and its last message |
 | `system.parts`, `system.part_log` | The parts of tables and streams, and what has become of them |
+| `system.query_log` | What each query has read, returned and used, how long it took and its error, if the configuration has the section below |
 | `system.mutations` | `ALTER … DELETE` and `UPDATE`, and whether they are done |
 | `system.metrics`, `system.events`, `system.asynchronous_metrics` | Numbers of now, sums since the start, and numbers of the machine |
 
@@ -190,6 +191,23 @@ stream_metric_log: { database: system, table: stream_metric_log, collect_interva
 introspection_state_log: { database: system, table: introspection_state_log, collect_interval_milliseconds: 5000 }
 prometheus: { endpoint: /metrics, port: 9363, metrics: true, events: true, asynchronous_metrics: true, materialized_view: true }
 ```
+
+The log of queries is there if the configuration has its section, as in Proton:
+
+```yaml
+query_log: { partition_by: to_YYYYMM(event_date), ttl: event_date + INTERVAL 30 DAY, flush_interval_milliseconds: 7500 }
+query_masking_rules: { rule: { name: cards, regexp: '[0-9]{16}', replace: '****' } }
+```
+
+```sql
+SELECT query, query_duration_ms, read_rows, exception FROM system.query_log
+WHERE type != 'QueryStart' ORDER BY query_duration_ms DESC LIMIT 10
+```
+
+It has no passwords and keys. The rules for masks hold for all messages of the
+server. `log_queries = 0` leaves a query out, `log_insert_query = 1` takes inserts
+in, `log_queries_min_query_duration_ms` asks only for slow ones, and
+`log_comment` puts a text of yours beside it.
 
 `KILL QUERY WHERE query_id = '…'` ends a query. A view with an error tries again
 by itself, after a longer time each time. `SYSTEM PAUSE MATERIALIZED VIEW v` and

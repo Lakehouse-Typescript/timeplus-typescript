@@ -21,6 +21,26 @@ types, the same column names and the same errors.
 
 The programs that compare are in the folder `conformance` of the repository.
 
+## Settings
+
+All names are accepted: the 1,021 settings of queries, the 174 of streams and
+tables and the 94 of the server, with the types, defaults and checks of Proton.
+Statements, profiles, drivers and configuration files work as they are. What
+changes rows, errors, texts, limits or stored data does the same as in Proton.
+
+Some settings are for things that this engine decides itself, so there is
+nothing to tune:
+
+| Settings for | What the engine does |
+|---|---|
+| Threads, caches, sizes of buffers, compiled code, ways to read files | It chooses them. The rows are the same with every value. |
+| Replicas, shards and clusters | One server has all data. `remote` reads from other servers. |
+| Profilers and traces of the program | The tools of Node.js look inside, for example `node --prof`. |
+| What the code of Proton has a name for, but no query reaches | The value is kept and shown in `system.settings`. |
+
+`test/settings/without-effect.ts` lists each of these names with its reason, and
+a test takes care that the list is right.
+
 ## Data folders
 
 Streams keep Proton's files: the log (`nativelog`), and columns in parts
@@ -54,6 +74,11 @@ of streams and tables are SQL in text files, which you can read: in
   Proton they get none if the key has 8 bits, as `bool` or `number % 3` have.
 - `role_arn` works for tables and disks in S3 and for databases of Iceberg. In
   Proton only `python_requirements` takes it.
+- Files for rows with errors (`input_format_record_errors_file_path`) stay inside
+  the folder for the files of users.
+- Passwords and keys in the settings of streams, tables, disks and named
+  collections stay out of the log of queries and of the list of those that run,
+  as those of functions and users do in Proton.
 - The library runs in browsers, on data in memory.
 
 ## In the browser
