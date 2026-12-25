@@ -24,8 +24,7 @@ const namesOf = (header: Header): string[] => header.map(({ name }) => name);
 
 /** Puts a filter in front of an input of a step. Its condition is the first output of the expressions. */
 function addFilterBelow(step: PlanStep, position: number, { actions, removesFilter }: SideFilter): void {
-	const filter = new FilterStep(step.inputs[position]!, actions, actions.outputs[0]!.name, removesFilter);
-	step.inputs = step.inputs.map((input, i) => (i === position ? filter : input));
+	step.replaceInput(position, new FilterStep(step.inputs[position]!, actions, actions.outputs[0]!.name, removesFilter));
 }
 
 /** What is left of a filter after parts of it have been moved: just an expression if that was all. */

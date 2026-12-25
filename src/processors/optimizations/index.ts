@@ -1,3 +1,4 @@
+import type { Header } from "../../common/block.ts";
 import { DbError } from "../../common/errors.ts";
 import type { Settings } from "../../common/settings.ts";
 import { ConcatStep, DelayStep } from "../../streaming/concat.ts";
@@ -17,6 +18,11 @@ import { aggregateInOrder, distinctInOrder, readInOrder, readInWindowOrder } fro
 import { pushDownFilter } from "./push-down-filter.ts";
 import { removeRedundantSorting } from "./redundant-sorting.ts";
 
+/** Tells if there are more columns than in `known`, but none with another name. */
+function repeatsColumns(header: Header, known: Header): boolean {
+	return header.length > known.length && header.every(({ name }) => known.some((column) => column.name === name));
+}
+
 /** Makes small changes to the tree from the leaves up, again and again until there is nothing left to do. */
 function makeChanges(root: PlanStep, changes: readonly Change[], most: number): PlanStep {
 	let count = 0;
@@ -25,8 +31,14 @@ function makeChanges(root: PlanStep, changes: readonly Change[], most: number): 
 		let step = start;
 		for (let left = levels; ; ) {
 			if (left !== 1) {
+				// What the inputs were cannot be told any more after they have changed.
+				const known = step instanceof SortingStep ? step.output : undefined;
 				const inputs = step.inputs.map((input) => visit(input, left > 0 ? left - 1 : 0));
-				if (inputs.some((input, i) => input !== step.inputs[i])) step.inputs = inputs;
+				if (inputs.some((input, i) => input !== step.inputs[i])) {
+					step.inputs = inputs;
+					// Two steps that became one can give a column twice. Proton does not look at that in the step above.
+					if (known && repeatsColumns(inputs[0]!.header, known.header)) step.keepOutput(known);
+				}
 			}
 			let depth = 0;
 			for (const change of changes) {

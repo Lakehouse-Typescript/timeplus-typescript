@@ -56,8 +56,14 @@ export abstract class PlanStep {
 	}
 
 	/** Leaves {@link output} as it is now, whatever becomes of the inputs. Proton does not look at them again after some optimizations. */
-	keepOutput(): void {
-		this.#known = { inputs: undefined, output: this.output };
+	keepOutput(output = this.output): void {
+		this.#known = { inputs: undefined, output };
+	}
+
+	/** Puts another step below this one. Ends what {@link keepOutput} does. */
+	replaceInput(position: number, input: PlanStep): void {
+		this.inputs = this.inputs.map((old, i) => (i === position ? input : old));
+		this.changed();
 	}
 
 	/** Must be called after a change of anything that {@link computeOutput} looks at, except the inputs. */

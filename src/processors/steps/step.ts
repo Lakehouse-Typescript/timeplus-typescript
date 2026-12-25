@@ -25,7 +25,7 @@ export abstract class TransformStep extends PlanStep {
 	}
 
 	set input(input: PlanStep) {
-		this.inputs = [input];
+		this.replaceInput(0, input);
 	}
 
 	abstract get traits(): StepTraits;
