@@ -1,5 +1,9 @@
 import "./bit-strings.ts";
 import "./bits.ts";
+import "./decimals.ts";
+import "./divisors.ts";
+import "./float-checks.ts";
+import "./least-greatest.ts";
 import "./math.ts";
 import "./round.ts";
 import "./unary.ts";

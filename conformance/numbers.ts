@@ -2,7 +2,7 @@
 import "../src/functions/core/index.ts";
 import "../src/functions/numbers/index.ts";
 import { type CompareOptions, column, constant, FunctionComparer, type Input, randomColumn } from "./functions.ts";
-import { random } from "./random-values.ts";
+import { pick, random } from "./random-values.ts";
 
 const comparer = new FunctionComparer();
 const compare = comparer.compare.bind(comparer);
@@ -38,8 +38,19 @@ async function everyType(name: string, more: readonly Input[] = [], options: Com
 
 const everything = [...numbers, "decimal(9, 2)", "decimal(38, 10)", ...wrapped, "date", "ipv4", "ipv6"];
 
-const fiveOf = (type: string) =>
-	constant(`${{ bool: "true", ipv4: "'0.0.0.5'", ipv6: "'::5'", date: "'1970-01-06'" }[type] ?? "5"}::${type}`);
+const fives: Record<string, string> = {
+	bool: "true",
+	ipv4: "'0.0.0.5'",
+	ipv6: "'::5'",
+	date: "'1970-01-06'",
+	uuid: "'00000000-0000-0000-0000-000000000005'",
+	"array(int8)": "[5]",
+	"fixed_string(3)": "'5'",
+	"decimal(9, 9)": "0.5",
+	"datetime('UTC')": "'1970-01-01 00:00:05'",
+	"datetime64(3)": "'2020-01-01 00:00:05.5'",
+};
+const fiveOf = (type: string) => constant(`${fives[type] ?? "5"}::${type}`);
 
 /** All pairs of types: two columns, and a column with a constant on each side. */
 async function everyPair(name: string, all: readonly string[], options: CompareOptions = {}): Promise<void> {
@@ -267,6 +278,94 @@ const groups: Record<string, () => Promise<void>> = {
 				await compare("bit_slice", [texts(), nearColumn(), constant(near())]);
 				await compare("bit_slice", [constant(`${randomText(length)}::${type}`), constant(near()), constant(near())]);
 			}
+		}
+	},
+
+	async least_greatest() {
+		const everyKind = [...everything, ...decimals, "string", "fixed_string(3)", "datetime('UTC')", "datetime64(3)", "uuid", "array(int8)"];
+		for (const name of ["least", "greatest"]) {
+			await everyPair(name, everyKind);
+			await compare(name, []);
+			for (const type of [...everyKind, ...strange]) {
+				await compare(name, [randomColumn(type, rows)]);
+				await compare(name, [randomColumn(type, rows), randomColumn(type, rows), randomColumn(type, rows)]);
+			}
+			for (let i = 0; i < 100 * share; i++) {
+				const picked = Array.from({ length: 3 + random(3) }, () => randomColumn(pick(random(2) ? numbers : everyKind), rows));
+				await compare(name, picked);
+			}
+			for (const type of [
+				"enum8('a' = 1, 'b' = -2)",
+				"low_cardinality(string)",
+				"tuple(int8, string)",
+
+				"nullable(string)",
+			]) {
+				await compare(name, [randomColumn(type, rows), randomColumn(type, rows)]);
+			}
+		}
+	},
+
+	async pairs() {
+		for (const name of ["gcd", "lcm", "max2", "min2"]) await everyPair(name, everything);
+		for (const name of ["gcd", "lcm"]) {
+			for (const [left, right] of [
+				["int64", "int64"],
+				["uint64", "uint32"],
+				["int32", "uint32"],
+				["int128", "int64"],
+				["int16", "uint8"],
+			] as const) {
+				const near = () =>
+					Array.from({ length: rows }, () => String((1 + random(300)) * 2 ** random(6) * (right.startsWith("u") ? 1 : -1)));
+				const small = near()
+					.map((value) => value.replace("-", ""))
+					.map((value) => String(Math.min(255, Number(value))));
+				await compare(name, [column(left, small), column(right, small.toReversed())]);
+				await compare(name, [
+					column(
+						left,
+						near().map((value) => value.replace("-", "")),
+					),
+					column(right, small),
+				]);
+			}
+			await compare(name, [constant("to_int8(-128)"), constant("to_int8(-1)")]);
+			await compare(name, [constant("to_int64(-1)"), constant("to_int64('-9223372036854775808')")]);
+		}
+	},
+
+	async float_checks() {
+		for (const name of ["is_nan", "is_finite", "is_infinite"]) {
+			await everyType(name);
+			await compare(name, []);
+		}
+		await everyPair("if_not_finite", [...everything, "string"]);
+		await compare("if_not_finite", [constant("1")]);
+	},
+
+	async decimal_arithmetic() {
+		for (const name of ["multiply_decimal", "divide_decimal"]) {
+			for (const left of decimals) {
+				for (const right of decimals) {
+					const scale = () => constant(String(random(77)));
+					await compare(name, [randomColumn(left, rows), randomColumn(right, rows)]);
+					await compare(name, [randomColumn(left, rows), randomColumn(right, rows), scale()]);
+					await compare(name, [randomColumn(left, rows), randomColumn(right, 1), scale()]);
+					await compare(name, [constant(`1.5::${left.replace("9, 9", "9, 1")}`), randomColumn(right, 10), scale()]);
+				}
+			}
+			const one = constant("7::decimal(9, 1)");
+			await compare(name, []);
+			await compare(name, [one]);
+			await compare(name, [one, one]);
+			await compare(name, [constant("7::decimal(9, 0)"), constant("2::decimal(9, 0)")]);
+			await compare(name, [one, constant("2")]);
+			for (const digits of ["77", "1.5", "-1", "null", "'1'", "300", "76"]) await compare(name, [one, one, constant(digits)]);
+			await compare(name, [one, one, randomColumn("uint8", 2)]);
+			await compare(name, [randomColumn("nullable(decimal(9, 2))", rows), one]);
+			await compare(name, [one, randomColumn("nullable(decimal(9, 2))", rows)]);
+			await compare(name, [one, one, one, one]);
 		}
 	},
 

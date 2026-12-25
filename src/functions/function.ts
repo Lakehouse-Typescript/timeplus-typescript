@@ -92,6 +92,8 @@ export interface FunctionDefinition {
 	/** Computes all rows at once. Arguments may be {@link ColumnConst}; use `column.full()` for a plain column. */
 	execute(args: readonly Argument[], resultType: DataType, rows: number, context: FunctionContext): Column;
 
+	/** Another definition that computes the result for some types, as they are before `nullable` and `low_cardinality` are taken off. */
+	specialize?(args: readonly Argument[]): FunctionDefinition | undefined;
 	/** By default a null argument makes the result null, and the function sees only the values. */
 	readonly ownNulls?: boolean;
 	/** What stands in place of null in the last argument, for functions that fail on the default value, such as division. */
@@ -392,6 +394,8 @@ export function executeFunction(
 ): Column {
 	const dynamic = dynamicPosition(definition, args);
 	if (dynamic >= 0) return runOnDynamic!(definition, args, dynamic, resultType, rows, context);
+	const special = definition.specialize?.(args);
+	if (special) return executeFunction(special, args, resultType, rows, context);
 	if (definition.ownLowCardinality || !args.some((arg) => plainType(arg.type) !== arg.type)) {
 		return executeOnConstants(definition, args, resultType, rows, context);
 	}

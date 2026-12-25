@@ -116,6 +116,10 @@ register(
 	binary("pow", libm.pow, { aliases: ["power"] }),
 	binary("atan2", libm.atan2),
 	binary("hypot", libm.hypot),
+	// biome-ignore lint/complexity/useMathMinMax: Math.max treats nan in another way
+	binary("max2", (a, b) => (a > b ? a : b)),
+	// biome-ignore lint/complexity/useMathMinMax: Math.min treats nan in another way
+	binary("min2", (a, b) => (a < b ? a : b)),
 	mathConstant("pi", Math.PI),
 	mathConstant("e", Math.E),
 );

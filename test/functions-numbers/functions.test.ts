@@ -141,6 +141,94 @@ const cases: Record<string, readonly (readonly [call: string, type: string, resu
 		["__bit_bool_mask_and(3, 2)", "uint8", "2"],
 		["__bit_bool_mask_or(3, 2::int8)", "BAD_ARGUMENTS", "It's a bug! Only uint8 type is supported by __bitBoolMaskOr"],
 	],
+	"least and greatest": [
+		["least(3, 1)", "uint8", "1"],
+		["greatest(3, -1)", "int16", "3"],
+		["greatest(1::int64, 1.5)", "ILLEGAL_TYPE_OF_ARGUMENT", "Illegal types int64 and float64 of arguments of function greatest"],
+		["greatest(true, false)", "uint8", "1"],
+		["greatest(18446744073709551615::uint64, -1::int64)", "uint64", "18446744073709551615"],
+		["least(18446744073709551615::uint64, -1::int64)", "int64", "-1"],
+		["least(1::uint256, 1::int8)", "ILLEGAL_TYPE_OF_ARGUMENT", "Illegal types uint256 and int8 of arguments of function least"],
+		["greatest(nan, 1)", "float64", "1"],
+		["greatest(1, nan)", "float64", "nan"],
+		["least(1, nan, 2)", "float64", "1"],
+		["greatest(1, nan, 2)", "float64", "nan"],
+		["least(1.5, nan::nullable(float64))", "nullable(float64)", "1.5"],
+		["greatest(1::decimal(9, 2), 1.5)", "float64", "1.5"],
+		["greatest(1::decimal(9, 2), 1.0001::decimal(18, 4))", "decimal(18, 4)", "1.0001"],
+		["least('b', 'a', 'c')", "string", "a"],
+		["least('b', null)", "nullable(nothing)", "\\N"],
+		["least([1, 2], [1])", "array(uint8)", "[1]"],
+		["least(to_date('2020-01-01'), to_datetime('2020-01-01 01:00:00', 'UTC'))", "datetime('UTC')", "2020-01-01 00:00:00"],
+		[
+			"greatest(1, 'a')",
+			"NO_COMMON_TYPE",
+			"There is no supertype for types uint8, string are incompatible, and a function or an expression cannot return those incompatible data types. because some of them are String/FixedString and some of them are not",
+		],
+		["greatest('a')", "string", "a"],
+		["least()", "NUMBER_OF_ARGUMENTS_DOESNT_MATCH", "Function least cannot be called without arguments"],
+		["max2(1, nan)", "float64", "nan"],
+		["min2(1, 2::float32)", "float64", "1"],
+		["max2(1::int128, 2)", "ILLEGAL_TYPE_OF_ARGUMENT", "Illegal type int128 of argument of function max2"],
+	],
+	divisors: [
+		["gcd(12, 18)", "uint16", "6"],
+		["gcd(-12, 18)", "int16", "6"],
+		["gcd(1::uint256, 3::int8)", "int256", "1"],
+		["gcd(12, 0)", "ILLEGAL_DIVISION", "Division by zero"],
+		["gcd(-128::int8, -1::int8)", "ILLEGAL_DIVISION", "Division of minimal signed number by minus one"],
+		[
+			"gcd(9223372036854775807::int64, 5::int64)",
+			"DECIMAL_OVERFLOW",
+			"Intermediate result overflow (signed a = 9223372036854775807, signed b = 5, min = -9223372036854775808, max = 9223372036854775807)",
+		],
+		["gcd(1.5, 3)", "ILLEGAL_TYPE_OF_ARGUMENT", "Illegal types float64 and uint8 of arguments of function gcd"],
+		["lcm(4, 6)", "uint16", "12"],
+		["lcm(-6, 4)", "int16", "12"],
+		["lcm(4294967295, 4294967294)", "uint64", "18446744060824649730"],
+		["lcm(-6::int128, 4)", "int128", "-12"],
+	],
+	"checks of floats": [
+		["is_nan(nan)", "bool", "true"],
+		["is_nan(1)", "bool", "false"],
+		["is_finite(1 / 0)", "bool", "false"],
+		["is_infinite(-1 / 0)", "bool", "true"],
+		["is_infinite(1::nullable(float32))", "nullable(bool)", "false"],
+		["is_nan(1::int128)", "ILLEGAL_TYPE_OF_ARGUMENT", "Argument for function is_nan must be a number"],
+		["is_finite('a')", "ILLEGAL_TYPE_OF_ARGUMENT", "Argument for function is_finite must be a number"],
+		["if_not_finite(1 / 0, 5)", "float64", "5"],
+		["if_not_finite(1::float32, 5)", "float32", "1"],
+		["if_not_finite(null, 5)", "uint8", "5"],
+		[
+			"if_not_finite(1, 'a')",
+			"NO_COMMON_TYPE",
+			"There is no supertype for types uint8, string are incompatible, and a function or an expression cannot return those incompatible data types. because some of them are String/FixedString and some of them are not",
+		],
+	],
+	decimals: [
+		["multiply_decimal(1.23::decimal(9, 2), -4.5::decimal(18, 1))", "decimal(76, 2)", "-5.53"],
+		["multiply_decimal(1.23::decimal(9, 2), -4.5::decimal(18, 1), 1)", "decimal(76, 1)", "-5.5"],
+		["divide_decimal(10::decimal(9, 1), 3::decimal(9, 0))", "decimal(76, 1)", "3.3"],
+		["divide_decimal(-10::decimal(9, 1), 3::decimal(9, 0), 10)", "decimal(76, 10)", "-3.3333333333"],
+		["divide_decimal(7::decimal(9, 0), 2::decimal(9, 0))", "decimal(76, 0)", "0"],
+		["divide_decimal(7::decimal(9, 0), 0::decimal(9, 0))", "ILLEGAL_DIVISION", "Division by zero"],
+		[
+			"multiply_decimal(1e30::decimal(38, 0), 1e30::decimal(38, 0), 76)",
+			"DECIMAL_OVERFLOW",
+			"Numeric overflow: result bigger that decimal256",
+		],
+		["multiply_decimal(1::decimal(9, 2), 1)", "ILLEGAL_TYPE_OF_ARGUMENT", "Arguments for multiply_decimal function must be decimal"],
+		[
+			"multiply_decimal(1::decimal(9, 2), 1::decimal(9, 2), 77)",
+			"ILLEGAL_TYPE_OF_ARGUMENT",
+			"Illegal value of third argument of function multiply_decimal: must be integer in range [0, 76]",
+		],
+		[
+			"multiply_decimal(1::decimal(9, 2))",
+			"NUMBER_OF_ARGUMENTS_DOESNT_MATCH",
+			"Number of arguments for function multiply_decimal does not match: 2 or 3 expected",
+		],
+	],
 };
 
 async function run(call: string): Promise<[string, string]> {
@@ -150,7 +238,7 @@ async function run(call: string): Promise<[string, string]> {
 		return [type, value];
 	} catch (error) {
 		if (!(error instanceof DbError)) throw error;
-		return [error.codeName, error.message.replace(/: While [\s\S]*$/, "")];
+		return [error.codeName, error.message.replace(/: While [\s\S]*$|\.$/g, "")];
 	}
 }
 
