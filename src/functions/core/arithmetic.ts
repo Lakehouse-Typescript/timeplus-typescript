@@ -675,18 +675,25 @@ function positiveModuloOperator(name: string, onError: "fail" | "null", aliases:
 	};
 }
 
-/** `x + c`, `x - c` and `x / c` keep the order of `x`, or turn it around. */
+/** `x + c`, `x - c`, `x / c` and `c / x` keep the order of `x`, or turn it around. A single value has no order to change. */
 function monotonicityOf(name: "plus" | "minus" | "divide" | "int_div"): FunctionDefinition["monotonicity"] {
 	return (type, left, right, args) => {
 		const constant = args.findIndex((arg) => arg.constant);
 		if (constant < 0) return undefined;
 		const value = Number(args[constant]!.constant!.get(0));
 		if (Number.isNaN(value)) return undefined;
-		if (name === "divide" || name === "int_div") {
-			if (constant !== 1 || value === 0) return undefined;
-			return { increasing: value > 0, always: true };
-		}
+		const isDivision = name === "divide" || name === "int_div";
+		const isPoint = left !== null && left === right;
+		if (isDivision && constant === 1 && (value !== 0 || isPoint)) return { increasing: isPoint || value > 0, always: value !== 0 };
 		if (left === null || right === null || !isAnyNumber(removeNullable(type))) return undefined;
+		if (isPoint) return { increasing: true };
+		if (isDivision) {
+			if (constant === 1) return undefined;
+			if (value === 0) return { increasing: true };
+			const [first, last] = [Number(left), Number(right)];
+			if (!((first < 0 && last < 0) || (first > 0 && last > 0))) return undefined;
+			return { increasing: value > 0 === first < 0 };
+		}
 		// Integers may wrap around; doubles tell well enough whether that can happen.
 		const shape = numberShape(removeNullable(type));
 		if (shape && !shape.float) {
