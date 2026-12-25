@@ -204,7 +204,9 @@ class TestRun {
 			await this.#until(async () => Number(await this.#server.run(sql)) >= streams.length, 5);
 		}
 		for (const id of listOf(depends_on)) {
-			await this.#until(async () => this.#done.has(id) || (await this.#server.isRunning(this.#ownId(id))));
+			// A query that has ended may be recovered later.
+			const isOver = (): boolean => this.#done.has(id) && this.#live.length === this.#starting.length;
+			await this.#until(async () => isOver() || (await this.#server.isRunning(this.#ownId(id))));
 			await pause(1);
 		}
 		for (const id of listOf(depends_on_done)) await this.#until(async () => this.#done.has(id));

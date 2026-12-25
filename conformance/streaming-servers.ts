@@ -41,6 +41,13 @@ class LineCollector {
 		for (const line of parts) this.say(line);
 	}
 
+	/** Adds a message behind the rows so far. */
+	end(message: string): void {
+		if (this.#rest) this.say(this.#rest);
+		this.#rest = "";
+		this.say(message);
+	}
+
 	/** Adds a whole line. An error comes right after the last row. */
 	say(line: string): void {
 		const error = /Code: (\d+)\. DB::\w+: /.exec(line);
@@ -96,13 +103,13 @@ export class RealServer implements StreamingServer {
 			const code = response.headers.get("x-timeplus-exception-code");
 			if (code) {
 				this.failures.push(`${(await response.text()).trim()} <- ${sql}`);
-				collector.say(errorLine(code));
+				collector.end(errorLine(code));
 				return;
 			}
 			for await (const bytes of response.body!) collector.add(bytes);
 		};
 		const ended = read().catch((error: unknown) => {
-			if (!abort.signal.aborted) collector.say(`${error}`);
+			if (!abort.signal.aborted) collector.end(`${error}`);
 		});
 		const stop = (): Promise<void> => {
 			abort.abort();
@@ -155,8 +162,8 @@ export class OwnServer implements StreamingServer {
 			output.finish();
 			collector.add(output.take());
 		} catch (error) {
-			if (!(error instanceof DbError)) collector.say(`${error instanceof Error ? error.stack : error}`);
-			else collector.say(errorLine(error.code));
+			if (!(error instanceof DbError)) collector.end(`${error instanceof Error ? error.stack : error}`);
+			else collector.end(errorLine(error.code));
 			this.failures.push(`${error instanceof DbError ? error.display() : error} <- ${sql}`);
 			if (process.env.SHOW_ERRORS) console.error(error);
 		}
@@ -177,12 +184,14 @@ export class OwnServer implements StreamingServer {
 		const collector = new LineCollector();
 		let close: (() => void) | undefined;
 		let isStopped = false;
+		// A query that goes on after a restart has its old id.
+		const id = /^\s*recover from '([^']+)'/i.exec(sql)?.[1] ?? queryId;
 		const ended = this.#prepared.then(() =>
 			this.#collect(sql, collector, queryId, (own) => {
-				if (queryId) this.#running.add(queryId);
+				if (id) this.#running.add(id);
 				close = own;
 				if (isStopped) own();
-			}).finally(() => queryId && this.#running.delete(queryId)),
+			}).finally(() => id && this.#running.delete(id)),
 		);
 		const stop = async (): Promise<void> => {
 			isStopped = true;
