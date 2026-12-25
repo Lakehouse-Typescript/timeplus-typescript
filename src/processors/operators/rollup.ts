@@ -22,6 +22,12 @@ abstract class SupergroupTransform extends GeneratorOperator {
 	/** Gives the chunks for all sets of keys but the first, which is that of the input. */
 	protected abstract supergroups(first: Chunk, keys: number): Generator<Chunk>;
 
+	/** The totals of the input, as rows of the first set. */
+	override totals(): Chunk | undefined {
+		const totals = this.#input.totals();
+		return totals?.with([groupingSetColumn(0, totals.rows), ...totals.columns]);
+	}
+
 	protected async *run(): AsyncGenerator<Chunk, void> {
 		const chunks: Chunk[] = [];
 		for await (const chunk of this.chunks(this.#input)) if (chunk.rows > 0) chunks.push(chunk);
