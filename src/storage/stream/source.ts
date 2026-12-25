@@ -2,7 +2,7 @@ import { type Column, ColumnVector } from "../../columns/index.ts";
 import { Block, type Header, type NameAndType } from "../../common/block.ts";
 import type { ByteReader, ByteWriter } from "../../common/bytes.ts";
 import { DbError } from "../../common/errors.ts";
-import { QueryContext, Session } from "../../interpreter/context.ts";
+import type { QueryContext } from "../../interpreter/context.ts";
 import { interpretQuery } from "../../interpreter/query.ts";
 import { startPlan } from "../../interpreter/run-query.ts";
 import { backQuote, parseStatement, type SelectUnion } from "../../parser/index.ts";
@@ -13,6 +13,7 @@ import { type SequenceRange, type SourceFacts, StreamingSource } from "../../pro
 import { types } from "../../types/index.ts";
 import { resolveSubcolumn } from "../../types/subcolumns.ts";
 import type { Traffic } from "../activity.ts";
+import { backgroundContext } from "../background-context.ts";
 import type { ColumnsDescription } from "../columns.ts";
 import { concatBlocks } from "../mergetree/blocks.ts";
 import type { LogEntry } from "../nativelog/entry.ts";
@@ -310,7 +311,8 @@ export class StreamSource extends StreamingSource {
 		const query = parseStatement(
 			`SELECT ${names} FROM table(${backQuote(database)}.${backQuote(name)}) WHERE _tp_sn > ${after} AND _tp_sn <= ${last} ORDER BY _tp_sn ASC`,
 		);
-		const own = new QueryContext(new Session(context.engine), { internal: true });
+		// Rows that are missing here would be missing in a view.
+		const own = backgroundContext(context.engine);
 		own.settings.set("shards", String(shard.shard));
 		own.begin();
 		try {

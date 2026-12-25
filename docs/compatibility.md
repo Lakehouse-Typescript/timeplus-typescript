@@ -69,6 +69,9 @@ of streams and tables are SQL in text files, which you can read: in
   `RENAME COLUMN` came just before it.
 - An `enum` column that an insert leaves out gets the first value of the type,
   so the row can be read.
+- Limits for queries in the configuration, such as `max_rows_to_read` or
+  `max_execution_time`, hold for queries only. In Proton they also end views and
+  changes of tables, and rows are missing then.
 - `DETACH DATABASE` works with views in the database.
 - Aggregate functions in Python get their rows for every key of `GROUP BY`. In
   Proton they get none if the key has 8 bits, as `bool` or `number % 3` have.

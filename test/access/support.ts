@@ -35,6 +35,15 @@ export class Server {
 		this.#engine = new LocalEngine({ ...options, access: new AccessControl({ config, files }) });
 	}
 
+	/** Loads the tables of an earlier server with the same files. */
+	start(): Promise<void> {
+		return this.#engine.start();
+	}
+
+	stop(): Promise<void> {
+		return this.#engine.stop();
+	}
+
 	/**
 	 * Runs statements one after the other and gives the rows of the last one, or its error. `user` can have a password and the name of a
 	 * session that lasts: `somebody:password@session`.

@@ -2,6 +2,7 @@ import { DbError, toDbError } from "../common/errors.ts";
 import { type Engine, QueryContext, Session } from "../interpreter/context.ts";
 import { executeQuery } from "../interpreter/execute.ts";
 import { backQuote, quoteString } from "../parser/index.ts";
+import { backgroundContext } from "../storage/background-context.ts";
 import { DefinitionStore, latest } from "../storage/definition-store.ts";
 import { logIdentity, logStates, type ObjectState } from "../storage/system/introspection.ts";
 import { SystemLog } from "../storage/system/system-log.ts";
@@ -178,7 +179,7 @@ export class Tasks {
 		let last = known?.version === version ? known.checkpoint : undefined;
 		if (!last) {
 			const sql = `SELECT checkpoint FROM table(system.task_execution_state) WHERE uuid = ${quoteString(uuid)} AND version = ${version}`;
-			const { rows } = await executeQuery(sql, new QueryContext(new Session(this.#engine), { internal: true }));
+			const { rows } = await executeQuery(sql, backgroundContext(this.#engine));
 			let text = "";
 			for await (const chunk of rows!) if (chunk.rows > 0) text = chunk.columns[0]!.get(chunk.rows - 1) as string;
 			last = parseCheckpoint(text);

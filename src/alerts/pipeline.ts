@@ -3,7 +3,7 @@ import type { NameAndType } from "../common/block.ts";
 import { DbError, toDbError } from "../common/errors.ts";
 import { ActionsDag } from "../interpreter/actions.ts";
 import { castColumn, castFunction } from "../interpreter/cast.ts";
-import { type Engine, QueryContext, Session } from "../interpreter/context.ts";
+import type { Engine, QueryContext } from "../interpreter/context.ts";
 import { executeQuery } from "../interpreter/execute.ts";
 import { QueryLife } from "../interpreter/query-life.ts";
 import { startPlan } from "../interpreter/run-query.ts";
@@ -13,6 +13,7 @@ import type { Chunk } from "../processors/chunk.ts";
 import type { PlanStep } from "../processors/plan.ts";
 import type { PlanRun } from "../processors/run.ts";
 import { ExpressionStep } from "../processors/steps/index.ts";
+import { backgroundContext, endlessContext } from "../storage/background-context.ts";
 import { latest } from "../storage/definition-store.ts";
 import { millisecondsOf } from "../tasks/definition.ts";
 import { type DataType, types } from "../types/index.ts";
@@ -102,9 +103,7 @@ export class AlertPipeline {
 	async #work(): Promise<void> {
 		while (!this.#isStopped) {
 			this.#change({ status: "initializing" });
-			const context = new QueryContext(new Session(this.#engine, "", { interface: "background" }), {
-				queryId: `.alert-${this.alert.uuid}`,
-			});
+			const context = endlessContext(this.#engine, `.alert-${this.alert.uuid}`);
 			this.#context = context;
 			const life = new QueryLife(context);
 			let error: DbError | undefined;
@@ -210,7 +209,7 @@ export class AlertPipeline {
 	async #readPositions(): Promise<Positions> {
 		const positions = new Map<number, number>();
 		const sql = `SELECT shard, sn FROM table(system.alert_ckpt_log) WHERE uuid = ${quoteString(this.alert.uuid)}`;
-		const { rows } = await executeQuery(sql, new QueryContext(new Session(this.#engine), { internal: true }));
+		const { rows } = await executeQuery(sql, backgroundContext(this.#engine));
 		for await (const { columns, rows: count } of rows!) {
 			const numberAt = (column: number, row: number): number => Number(columns[column]!.get(row) as bigint);
 			for (let row = 0; row < count; row++) positions.set(numberAt(0, row), numberAt(1, row));

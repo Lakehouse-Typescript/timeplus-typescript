@@ -50,10 +50,11 @@ async function rowsOf(engine: LocalEngine, sql: string): Promise<unknown[][]> {
 }
 
 /** An engine that collects what functions write to the console. */
-async function startEngine(files: MemoryFiles) {
+async function startEngine(files: MemoryFiles, settings: Record<string, string> = {}) {
 	const calls: string[] = [];
 	const engine = new LocalEngine({
 		files,
+		settings,
 		log: (_, source, message) => {
 			if (source.startsWith("JavaScriptUDF")) calls.push(message.trim());
 		},
@@ -91,9 +92,11 @@ test("alerts call a function with new rows, also after a restart", async () => {
 	await assert.rejects(run("CREATE STREAM high (v int)"), { codeName: "STREAM_ALREADY_EXISTS" });
 	await engine.stop();
 
-	({ engine, run, isReady, nextCalls } = await startEngine(files));
+	// Limits for queries are not meant for alerts.
+	({ engine, run, isReady, nextCalls } = await startEngine(files, { max_columns_to_read: "1", max_rows_to_read: "1" }));
 	await run("INSERT INTO readings (v, s) VALUES (8, 'd')");
 	assert.deepEqual(await nextCalls(), ['[[8],["d"],[""]]']);
+	for (const name of ["max_columns_to_read", "max_rows_to_read"]) engine.settings.reset(name);
 	const [[statement]] = (await run("SHOW CREATE ALERT high")) as [[string]];
 	assert.equal(statement, "CREATE ALERT default.high\nCALL tell\nAS SELECT\n  s, v, v + 1 AS w\nFROM\n  default.readings\nWHERE\n  v > 5");
 	await run("CREATE OR REPLACE ALERT high BATCH 2 EVENTS WITH TIMEOUT 1h CALL tell AS SELECT v FROM readings");

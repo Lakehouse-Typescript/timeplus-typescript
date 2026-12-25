@@ -68,9 +68,11 @@ test("tasks remember where they were, also after a restart", async () => {
 	assert.deepEqual(await run("counter"), [[["v", "7"]], "OK"]);
 	await engine.stop();
 
-	engine = new LocalEngine({ files });
+	// Limits for queries are not meant for the one that looks where the task was.
+	engine = new LocalEngine({ files, settings: { max_columns_to_read: "1" } });
 	await engine.start();
 	assert.deepEqual(await run("counter"), [[["v", "8"]], "OK"]);
+	engine.settings.reset("max_columns_to_read");
 	const [[statement]] = (await rowsOf(engine, "SHOW CREATE TASK counter")) as [[string]];
 	assert.match(
 		statement,

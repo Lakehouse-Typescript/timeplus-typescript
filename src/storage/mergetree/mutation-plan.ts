@@ -1,6 +1,7 @@
 import type { Header } from "../../common/block.ts";
 import { DbError } from "../../common/errors.ts";
 import type { QueryContext } from "../../interpreter/context.ts";
+import { dropLimits } from "../../interpreter/limits.ts";
 import { defaultOptions } from "../../interpreter/query.ts";
 import {
 	collectRequiredColumns,
@@ -453,39 +454,20 @@ export class MutationPlan {
 	}
 }
 
-/** Rows have to come in their order, and settings that would forbid the queries are not meant for them. */
+/** Rows have to come in their order and all of them: what limits a query or forbids it is not meant for a mutation. */
 export function contextFor(context: QueryContext, withDeleted = true): QueryContext {
 	const inner = context.child();
+	dropLimits(inner.settings);
 	const changes: Record<string, string> = {
 		max_threads: "1",
 		max_streams_to_max_threads_ratio: "1",
 		max_streams_for_merge_tree_reading: "0",
 		allow_asynchronous_read_from_io_pool_for_merge_tree: "0",
-		force_index_by_date: "0",
-		force_primary_key: "0",
 		use_index_for_in_with_subqueries_max_values: "100000",
 		apply_deleted_mask: withDeleted ? "0" : "1",
 		// New values are made of old ones, although they have the same names.
 		prefer_column_name_to_alias: "1",
 	};
 	for (const [name, value] of Object.entries(changes)) inner.settings.set(name, value);
-	return inner;
-}
-
-/** Limits that could end a query with only some of its rows. The others would be lost. */
-const limits = [
-	"max_rows_to_read",
-	"max_bytes_to_read",
-	"max_rows_to_read_leaf",
-	"max_bytes_to_read_leaf",
-	"max_execution_time",
-	"min_execution_speed",
-	"min_execution_speed_bytes",
-];
-
-/** For the run of a plan with {@link contextFor}. */
-export function runningContextFor(context: QueryContext, withDeleted = true): QueryContext {
-	const inner = contextFor(context, withDeleted);
-	for (const name of limits) inner.settings.set(name, "0");
 	return inner;
 }

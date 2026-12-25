@@ -1,7 +1,7 @@
 import type { Header, NameAndType } from "../../common/block.ts";
 import { DbError, toDbError } from "../../common/errors.ts";
 import { castColumn } from "../../interpreter/cast.ts";
-import { type Engine, QueryContext, Session } from "../../interpreter/context.ts";
+import type { Engine, QueryContext } from "../../interpreter/context.ts";
 import { prepareStatement } from "../../interpreter/execute.ts";
 import { interpretQuery, type QueryInterpreter } from "../../interpreter/query.ts";
 import { QueryLife } from "../../interpreter/query-life.ts";
@@ -16,6 +16,7 @@ import type { PlanRun } from "../../processors/run.ts";
 import type { SequenceRange, SourceFacts } from "../../processors/streaming-source.ts";
 import { type CheckpointFacts, type QueryCheckpoints, viewQueryId } from "../../streaming/checkpoints/index.ts";
 import { noTraffic, type Traffic } from "../activity.ts";
+import { endlessContext } from "../background-context.ts";
 import type { ColumnDescription } from "../columns.ts";
 import { nameOf, type Table, type TableId } from "../table.ts";
 import { DeadLetters } from "./dead-letters.ts";
@@ -209,7 +210,7 @@ export class ViewPipeline {
 	}
 
 	#newContext(): QueryContext {
-		return new QueryContext(new Session(this.#engine, "", { interface: "background" }), { queryId: this.#queryId });
+		return endlessContext(this.#engine, this.#queryId);
 	}
 
 	#open(): Attempt {

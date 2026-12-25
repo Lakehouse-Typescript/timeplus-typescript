@@ -1,9 +1,10 @@
 import { concatColumns } from "../../columns/index.ts";
 import { Block } from "../../common/block.ts";
+import { DbError } from "../../common/errors.ts";
 import type { QueryContext } from "../../interpreter/context.ts";
 import { startPlan } from "../../interpreter/run-query.ts";
 import { ordinaryMerging } from "../mergetree/merging-rules.ts";
-import { MutationPlan, type RowCommand, runningContextFor } from "../mergetree/mutation-plan.ts";
+import { contextFor, MutationPlan, type RowCommand } from "../mergetree/mutation-plan.ts";
 import { PartSchema } from "../mergetree/schema.ts";
 import { StorageSettings } from "../mergetree/settings.ts";
 import type { Table } from "../table.ts";
@@ -16,8 +17,11 @@ export async function mutateBlocks(
 	context: QueryContext,
 ): Promise<readonly Block[]> {
 	const schema = new PartSchema(table.metadata, new StorageSettings());
-	const plan = await MutationPlan.create(commands, { id: table.id, schema, rules: ordinaryMerging, context, partitionId: String });
-	const run = await startPlan(await plan.steps(table), runningContextFor(context));
+	const partitionId = (): never => {
+		throw new DbError("NOT_IMPLEMENTED", "ALTER UPDATE/DELETE ... IN PARTITION is not supported for non-MergeTree tables");
+	};
+	const plan = await MutationPlan.create(commands, { id: table.id, schema, rules: ordinaryMerging, context, partitionId });
+	const run = await startPlan(await plan.steps(table), contextFor(context));
 	const made: Block[] = [];
 	for await (const { columns, rows } of run) {
 		if (rows > 0)
