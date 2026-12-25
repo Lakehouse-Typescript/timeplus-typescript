@@ -239,3 +239,19 @@ test("hashes of integers are the same as without kernels", () => {
 		useKernels(true);
 	}
 });
+
+test("a large memory is given back when nothing needs it any more", (t) => {
+	t.mock.timers.enable({ apis: ["setInterval"] });
+	useKernels(true);
+	const large = 100 << 20;
+	const held = () => kernels()!.run.memory.buffer.byteLength;
+	kernels()!.bytes(large);
+	t.mock.timers.tick(2000);
+	kernels()!.bytes(large);
+	t.mock.timers.tick(2000);
+	assert.ok(held() >= large);
+	kernels()!.bytes(1000);
+	t.mock.timers.tick(2000);
+	assert.ok(held() < 1 << 24);
+	assert.ok(kernels()!.bytes(1 << 24).length >= 1 << 24);
+});

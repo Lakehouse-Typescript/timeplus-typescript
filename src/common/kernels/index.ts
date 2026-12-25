@@ -47,6 +47,7 @@ function makeKernels(): Kernels {
 	return {
 		run,
 		bytes(size) {
+			if (size > MOST_KEPT) freeLater();
 			if (memory.length < size) {
 				run.memory.grow(Math.ceil((size - memory.length) / PAGE));
 				memory = new Uint8Array(run.memory.buffer);
@@ -58,6 +59,28 @@ function makeKernels(): Kernels {
 
 let made: Kernels | undefined;
 let isTried = false;
+
+/** WebAssembly cannot give back a part of its memory, so more than this is given back as a whole when nothing has needed it for a while. */
+const MOST_KEPT = 1 << 26;
+const WHILE = 2000;
+let isNeeded = false;
+let watch: ReturnType<typeof setInterval> | undefined;
+
+function freeLater(): void {
+	isNeeded = true;
+	if (watch !== undefined) return;
+	watch = setInterval(() => {
+		if (isNeeded) {
+			isNeeded = false;
+			return;
+		}
+		clearInterval(watch);
+		watch = undefined;
+		if (made) made = makeKernels();
+	}, WHILE);
+	// Node.js may end meanwhile.
+	(watch as { unref?: () => void }).unref?.();
+}
 
 /** Undefined where WebAssembly cannot be used. */
 export function kernels(): Kernels | undefined {
