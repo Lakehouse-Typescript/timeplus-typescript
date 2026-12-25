@@ -66,7 +66,7 @@ const isUnsigned = ({ id }: DataType): boolean => /^(uint(8|16|32|64)|bool|date|
 /** How Proton calls the value of a constant. */
 function valueKind({ id }: DataType): string {
 	if (/^(int(8|16|32|64)|date32|enum8|enum16|interval)$/.test(id)) return "int64";
-	return id === "float32" ? "float64" : id === "fixed_string" ? "string" : id;
+	return { float32: "float64", fixed_string: "string", aggregate_function: "aggregate_function_state" }[id as string] ?? id;
 }
 
 const infoOf = ({ column, type, name }: { column: Column; type: DataType; name: string }): ArgumentInfo => ({

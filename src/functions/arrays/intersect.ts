@@ -285,6 +285,7 @@ function intersect(sides: readonly Side[], rows: number, type: DataType): { offs
 
 const arrayJaccardIndex: FunctionDefinition = {
 	name: "array_jaccard_index",
+	arity: 2,
 	returnType(args) {
 		checkArguments("array_jaccard_index", args, [
 			{ name: "array_1", expected: "Array", accepts: isArray },

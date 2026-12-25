@@ -4,7 +4,7 @@ import { ArrayType, type DataType, isInteger, type MapType, types } from "../../
 import { callFunction, register } from "../core/define.ts";
 import { convertIntegers } from "../core/numbers.ts";
 import type { Argument, FunctionContext } from "../function.ts";
-import { arraySource, type ArraySource, fixedRows, integerReader, textsOf } from "./support.ts";
+import { arraySource, type ArraySource, cannotCreate, fixedRows, integerReader, textsOf } from "./support.ts";
 
 /** `list[2]`, `map['key']` and `text[1]` for JSON arrays. */
 
@@ -117,7 +117,7 @@ register({
 		const array = type.id === "array" ? (type as ArrayType) : new ArrayType(types.string);
 		return index ? array.nested : array;
 	},
-	execute(args, _resultType, rows, context: FunctionContext) {
+	execute(args, resultType, rows, context: FunctionContext) {
 		const [list, index] = args as [Argument, Argument | undefined];
 		if (list.type.id === "map" && index) {
 			const { values, found } = findKeys(list, index, rows, "array_element");
@@ -125,6 +125,8 @@ register({
 		}
 		// Text is read as JSON.
 		const array = list.type.id === "string" ? callFunction("json_extract_array", [list], rows, context) : list;
-		return index ? elementOf(array, index, rows) : array.column;
+		if (!index) return array.column;
+		if (resultType.id === "nothing" && !args.every(({ column }) => column.isConst)) cannotCreate(resultType);
+		return elementOf(array, index, rows);
 	},
 });

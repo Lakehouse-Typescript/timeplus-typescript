@@ -80,8 +80,8 @@ function mapOfArrays(name: string, args: readonly ArgumentInfo[]): DataType {
 		throw new DbError("NUMBER_OF_ARGUMENTS_DOESNT_MATCH", `Function ${name} requires 2 arguments, but ${args.length} given`);
 	}
 	const [keys, values] = args.map(({ type }) => {
-		const array = isMap(type) ? type.nested : type;
-		if (isArray(array)) return array.nested;
+		if (isMap(type)) return new TupleType([type.key, type.value]);
+		if (isArray(type)) return type.nested;
 		throw new DbError("ILLEGAL_TYPE_OF_ARGUMENT", `Arguments of function ${name} must be Array or Map, but ${type.name} is given`);
 	}) as [DataType, DataType];
 	return new MapType(isLowCardinality(keys) ? new LowCardinalityType(removeNullable(keys.nested)) : removeNullable(keys), values);

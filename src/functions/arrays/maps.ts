@@ -26,6 +26,8 @@ interface MapFunction {
 	readonly part: Part;
 	/** The function of arrays. */
 	readonly inner: string | FunctionDefinition;
+	/** The name in errors, if it is another one. */
+	readonly errorName?: string;
 	/** The array that the inner function gives becomes a map again. */
 	readonly givesMap?: boolean;
 }
@@ -54,11 +56,11 @@ function toMapColumn(column: Column): Column {
 	return column instanceof ColumnConst ? new ColumnConst(toMapColumn(column.data), column.size) : new ColumnMap(column as ColumnArray);
 }
 
-function mapFunction({ name, part, inner, givesMap = false }: MapFunction): FunctionDefinition {
+function mapFunction({ name, part, inner, givesMap = false, errorName = name }: MapFunction): FunctionDefinition {
 	const find = (): FunctionDefinition => (typeof inner === "string" ? getFunction(inner) : inner);
 	const checkMaps = (list: readonly (DataType | undefined)[]): void => {
 		if (list.some((type) => type && isMap(type))) return;
-		throw new DbError("ILLEGAL_TYPE_OF_ARGUMENT", `Function ${name} requires at least one argument of type Map`);
+		throw new DbError("ILLEGAL_TYPE_OF_ARGUMENT", `Function ${errorName} requires at least one argument of type Map`);
 	};
 	const infos = (args: readonly ArgumentInfo[]): ArgumentInfo[] =>
 		args.map(({ type, constant, ...rest }) => ({
@@ -181,7 +183,12 @@ register(
 	mapFunction({ name: "map_exists", part: "pairs", inner: "array_exists" }),
 	mapFunction({ name: "map_all", part: "pairs", inner: "array_all" }),
 	{
-		...mapFunction({ name: "map_contains", part: "keys", inner: searchFunction({ name: "map_contains", goal: "first", isTest: true }) }),
+		...mapFunction({
+			name: "map_contains",
+			part: "keys",
+			inner: searchFunction({ name: "map_contains", goal: "first", isTest: true }),
+			errorName: "map_keys",
+		}),
 		arity: 2,
 	},
 	subcolumnFunction("map_keys", "keys"),

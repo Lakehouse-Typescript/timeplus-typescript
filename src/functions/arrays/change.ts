@@ -332,8 +332,14 @@ const arrayCompact: MappedFunction = {
 const arrayFlatten: FunctionDefinition = {
 	name: "array_flatten",
 	arity: 1,
-	returnType([list]) {
-		const { type } = list!;
+	returnType(args) {
+		if (args.length !== 1) {
+			throw new DbError(
+				"NUMBER_OF_ARGUMENTS_DOESNT_MATCH",
+				`Number of arguments for function array_flatten doesn't match: passed ${args.length}, should be 1`,
+			);
+		}
+		const { type } = args[0]!;
 		if (!isArray(type)) return wrongType(`Illegal type ${type.name} of argument of function array_flatten, expected array`);
 		let inner = type;
 		while (isArray(inner.nested)) inner = inner.nested;
@@ -394,7 +400,7 @@ register(
 	arrayReverse,
 	mappedFunction(arrayCompact),
 	arrayFlatten,
-	// Unlike other aliases, this one stays in the names of columns.
-	{ ...arrayFlatten, name: "flatten", anyCase: false },
+	// Unlike other aliases, this one stays in the names of columns, though not in errors.
+	{ ...arrayFlatten, name: "flatten", arity: undefined, anyCase: false },
 	arrayZip,
 );
