@@ -44,6 +44,19 @@ export function mapChildren<T extends object>(node: T, change: (node: AnyNode) =
 	return node;
 }
 
+/** Copy of a node with copies of all nodes inside of it. The values of literals and types are shared. */
+export function cloneNode<T extends object>(node: T): T {
+	return copyValue(node) as T;
+}
+
+function copyValue(value: unknown): unknown {
+	if (typeof value !== "object" || value === null) return value;
+	if (Array.isArray(value)) return value.map(copyValue);
+	const copy = { ...value } as Slots;
+	for (const key in copy) if (typeof copy[key] === "object" && !isValue(key, value)) copy[key] = copyValue(copy[key]);
+	return copy;
+}
+
 /** Calls `see` for a node and all nodes inside of it; does not go into a node for which it gives `false`. */
 export function walk(node: AnyNode, see: (node: AnyNode) => boolean | undefined): void {
 	const waiting = [node];

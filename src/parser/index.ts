@@ -1,5 +1,7 @@
 import { DbError } from "../common/errors.ts";
+import type { TypeNode } from "../types/type-text.ts";
 import type { Expression, SelectUnion, Statement } from "./ast.ts";
+import { typeRule } from "./data-type.ts";
 import { aliasedExpression } from "./identifiers.ts";
 import { Token } from "./lexer.ts";
 import { describe, Parser, type ParserOptions, type Rule } from "./parser.ts";
@@ -10,7 +12,7 @@ import { lexicalErrorMessage, syntaxErrorMessage, unmatchedBracketsMessage } fro
 /** Reading of queries into syntax trees, and what else has to do with their text. */
 
 export * from "./ast.ts";
-export { type AnyNode, children, mapChildren, walk } from "./children.ts";
+export { type AnyNode, children, cloneNode, mapChildren, walk } from "./children.ts";
 export { aliasOrColumnName, columnName, columnNameWithoutAlias } from "./column-name.ts";
 export { type FormatOptions, formatNode, type PrintableNode } from "./format.ts";
 export { toOneLineQuery } from "./lexer.ts";
@@ -66,6 +68,11 @@ export function parseStatement(sql: string, options: ParserOptions = {}): Statem
 /** Reads an expression, which can have an alias. */
 export function parseExpression(sql: string, options: ParserOptions = {}): Expression {
 	return parseAt(sql, 0, aliasedExpression, { description: "expression", ...options }, false).node;
+}
+
+/** Reads the text of a type. */
+export function parseDataType(text: string, options: ParserOptions = {}): TypeNode {
+	return parseAt(text, 0, typeRule, { description: "data type", ...options }, false).node;
 }
 
 /** Reads `SELECT` queries with `UNION`, `EXCEPT` or `INTERSECT` between them. */

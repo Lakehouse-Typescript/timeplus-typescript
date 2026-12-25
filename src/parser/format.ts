@@ -51,6 +51,7 @@ const topFrame: Frame = { indent: 0 };
 export class Printer {
 	text = "";
 	readonly multiline: boolean;
+	quotesAll = false;
 	/** Nodes with an alias that were printed so far. */
 	readonly #printed = new Map<string, { select: object | undefined; node: Expression }[]>();
 
@@ -75,6 +76,14 @@ export class Printer {
 
 	indent({ indent }: Frame): string {
 		return this.multiline ? "  ".repeat(indent) : "";
+	}
+
+	/** Writes with quotes around all identifiers, also where they are not needed. */
+	quoteAll(run: () => void): void {
+		const { quotesAll } = this;
+		this.quotesAll = true;
+		run();
+		this.quotesAll = quotesAll;
 	}
 
 	/** Tells if an equal node with the same alias was printed in the same query; notes the node if not. */
@@ -321,7 +330,8 @@ export function formatName(parts: readonly string[], parameters?: Readonly<Recor
 
 const formatParameter = ({ name, type }: QueryParameter): string => `{${backQuoteIfNeeded(name)}:${type}}`;
 
-function formatIdentifier({ parts, parameters, table }: Identifier): string {
+function formatIdentifier({ parts, parameters, table }: Identifier, quotesAll: boolean): string {
+	if (quotesAll && !parameters) return parts.map(backQuote).join(".");
 	const name = formatName(parts, parameters);
 	return table !== undefined && parts.length === 1 ? `${backQuoteIfNeeded(table)}.${name}` : name;
 }
@@ -389,7 +399,7 @@ function writeTransformer(out: Printer, node: ColumnsTransformer, frame: Frame):
 function writeWithoutAlias(out: Printer, node: Expression, frame: Frame): void {
 	switch (node.kind) {
 		case "identifier":
-			out.write(formatIdentifier(node));
+			out.write(formatIdentifier(node, out.quotesAll));
 			break;
 		case "literal":
 			out.write(formatLiteral(node.value));
