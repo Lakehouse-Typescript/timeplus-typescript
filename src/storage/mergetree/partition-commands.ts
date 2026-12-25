@@ -4,7 +4,8 @@ import type { QueryContext } from "../../interpreter/context.ts";
 import { convertValueOrThrow } from "../../interpreter/convert-value.ts";
 import type { Partition } from "../../parser/ast.ts";
 import { isTuple } from "../../types/index.ts";
-import { checkPartitionId } from "./part-name.ts";
+import type { PartitionCommand } from "../table.ts";
+import { checkPartitionId, PartName } from "./part-name.ts";
 import type { PartStore } from "./part-store.ts";
 import { type PartitionValues, partitionId } from "./partition.ts";
 
@@ -40,4 +41,18 @@ export function partitionIdOf({ value, id = "", all, fieldsCount = 0 }: Partitio
 		values = elements.map((element, i) => convertValueOrThrow(element, type.elements[i]!, types[i]!));
 	}
 	return partitionId(values, types);
+}
+
+/** Throws if one of the commands can be seen to fail before anything is done. */
+export function checkPartitionCommands(commands: readonly PartitionCommand[], store: PartStore, context: QueryContext): void {
+	const fixed = store.places.disks.find(({ hasLinks }) => !hasLinks);
+	if (fixed) throw new DbError("SUPPORT_IS_DISABLED", `ALTER TABLE PARTITION is not supported for immutable disk '${fixed.name}'`);
+	for (const { kind, partition } of commands) {
+		if (kind === "drop_detached_partition") {
+			if (context.settings.bool("allow_drop_detached")) continue;
+			throw new DbError("SUPPORT_IS_DISABLED", "Cannot execute query: DROP DETACHED PART is disabled (see allow_drop_detached setting)");
+		}
+		if (partition?.kind === "part") PartName.parse(partition.name, store.dateColumn !== undefined);
+		else if (partition) partitionIdOf(partition, store, context);
+	}
 }

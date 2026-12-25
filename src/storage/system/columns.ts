@@ -63,7 +63,7 @@ function* columns(context: QueryContext): Generator<ColumnItem, void> {
 
 const isDecimal = ({ id }: DataType): boolean => id.startsWith("decimal");
 /** Bits of an integer type. */
-const bitsOf = ({ id }: DataType): number | undefined => (/^u?int\d+$/.test(id) ? Number(/\d+/.exec(id)) : undefined);
+const bitsOf = ({ id }: DataType): number | undefined => (id === "bool" ? 8 : /^u?int\d+$/.test(id) ? Number(/\d+/.exec(id)) : undefined);
 
 function timeDigits(type: DataType): number | null {
 	if (type.id === "datetime64") return (type as DateTime64Type).scale;

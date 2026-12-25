@@ -37,7 +37,7 @@ export function mergeTreesOf(table: Table | undefined): readonly MergeTreeTable[
 	return isMergeTree(table) ? [table] : [];
 }
 
-/** The tables that keep parts, out of all that the user may see. */
-export function* mergeTrees(context: QueryContext, tables = visibleTables(context)): Generator<MergeTreeTable, void> {
-	for (const table of tables) yield* mergeTreesOf(table);
+/** The tables that keep parts, out of all that the user may see. Lists of parts leave out those of materialized views. */
+export function* mergeTrees(context: QueryContext, tables = visibleTables(context), withViews = false): Generator<MergeTreeTable, void> {
+	for (const table of tables) if (withViews || !(table instanceof MaterializedViewTable)) yield* mergeTreesOf(table);
 }

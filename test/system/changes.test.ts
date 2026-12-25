@@ -1,0 +1,99 @@
+import assert from "node:assert/strict";
+import { test } from "node:test";
+import { TestClient } from "./support.ts";
+
+// All expected values come from Proton 3.0.33.
+
+/** Runs statements in one engine; only those with a second entry have an answer, or an error, that matters. */
+async function follow(steps: readonly (readonly [sql: string, expected?: string])[]): Promise<void> {
+	const client = new TestClient();
+	for (const [sql, expected] of steps) {
+		const answer = (await client.run(sql)).replace(/[\da-f]{8}(-[\da-f]{4}){3}-[\da-f]{12}/g, "<uuid>");
+		assert.equal(answer, expected ?? "", sql);
+	}
+}
+
+test("RENAME STREAM of streams that are not there", async () => {
+	await follow([
+		["RENAME STREAM a TO b", "Code: 60. DB::Exception: Stream `default`.`a` doesn't exist. (UNKNOWN_STREAM)"],
+		["RENAME STREAM a TO a"],
+		["CREATE STREAM a (x int) ENGINE = Memory"],
+		["RENAME STREAM a TO a", "Code: 57. DB::Exception: Memory default.a already exists. (STREAM_ALREADY_EXISTS)"],
+	]);
+});
+
+test("streams know the views on them, also through table functions and IN", async () => {
+	await follow([
+		["CREATE STREAM s (a int)"],
+		["CREATE VIEW v AS SELECT a FROM table(s)"],
+		["CREATE VIEW w AS SELECT 1 AS b WHERE 1 IN s"],
+		["SELECT dependencies_table FROM system.tables WHERE name = 's' AND database = 'default'", "['v','w']"],
+		["DROP VIEW w"],
+		["DETACH VIEW v"],
+		["DROP STREAM s"],
+	]);
+});
+
+test("errors of ALTER", async () => {
+	await follow([
+		["CREATE STREAM m (a int, b string) ENGINE = MergeTree ORDER BY a"],
+		[
+			"ALTER STREAM m MATERIALIZE TTL",
+			"Code: 80. DB::Exception: Cannot MATERIALIZE TTL as there is no TTL set for stream default.m (<uuid>). (INCORRECT_QUERY)",
+		],
+		["CREATE STREAM g (a int CODEC(GCD)) ENGINE = Memory", "Code: 432. DB::Exception: Unknown codec family: GCD. (UNKNOWN_CODEC)"],
+		["CREATE STREAM e (a int) ENGINE = Memory"],
+		["ALTER STREAM e MODIFY SETTING foo = 1", "Code: 115. DB::Exception: Unknown setting foo. (UNKNOWN_SETTING)"],
+		["CREATE STREAM s (a int)"],
+		[
+			"ALTER STREAM s DROP PARTITION (1, 2)",
+			"Code: 248. DB::Exception: Wrong number of fields in the partition expression: 2, must be: 1. (INVALID_PARTITION_VALUE)",
+		],
+		["ALTER STREAM s DETACH PARTITION 'a'", "Code: 53. DB::Exception: Cannot convert string a to type uint32. (TYPE_MISMATCH)"],
+		["ALTER STREAM s DROP PART 'a'", "Code: 233. DB::Exception: Unexpected part name: a for format version: 1. (BAD_DATA_PART_NAME)"],
+		["DROP STREAM s"],
+	]);
+});
+
+test("INSERT finds types that do not fit without rows", async () => {
+	const illegal = "Code: 43. DB::Exception: Illegal type tuple(uint64, string) of argument of function to_int8";
+	await follow([
+		["CREATE STREAM d (a uint64, b array(int8) DEFAULT [(a, 'q')]) ENGINE = Memory"],
+		["INSERT INTO d (a) VALUES (1)", `${illegal}. (ILLEGAL_TYPE_OF_ARGUMENT)`],
+		[
+			"INSERT INTO d (a, b) SELECT 1, [(number, 'q')] FROM numbers(0)",
+			`${illegal}: while converting source column \`array_cast(tuple_cast(number, 'q'))\` to destination column b. (ILLEGAL_TYPE_OF_ARGUMENT)`,
+		],
+		[
+			"INSERT INTO d (a, b) SELECT 'a', 1 FROM numbers(0)",
+			"Code: 6. DB::Exception: Cannot parse string 'a' as uint64: parsing error at begin of string. Note: there are to_uint64_or_zero and to_uint64_or_null functions, which returns zero/null instead of throwing exception.: while converting source column `'a'` to destination column a. (CANNOT_PARSE_TEXT)",
+		],
+	]);
+});
+
+test("errors in expressions of VALUES", async () => {
+	const start = "Code: 36. DB::Exception: Unknown element";
+	const end = "While executing ValuesBlockInputFormat. (BAD_ARGUMENTS)";
+	await follow([
+		["CREATE STREAM e (a enum8('x' = 1), b int) ENGINE = Memory"],
+		["INSERT INTO e (a) VALUES ((5)::enum8('x' = 1))", `${start} '(5)' for enum : ${end}`],
+		["INSERT INTO e (a) VALUES (1::enum8('x' = 1)), (5::enum8('x' = 1))", `${start} '1' for enum , maybe you meant: ['x']: ${end}`],
+		[
+			"INSERT INTO e (b) VALUES (int_div(1, 0))",
+			"Code: 153. DB::Exception: Division by zero: while executing 'FUNCTION int_div(_dummy_0 : 0, _dummy_1 : 1) -> int_div(_dummy_0, _dummy_1) nullable(uint64) : 4': While executing ValuesBlockInputFormat. (ILLEGAL_DIVISION)",
+		],
+	]);
+});
+
+test("keys of dictionaries that are bool, and types that attributes cannot have", async () => {
+	const rest = "PRIMARY KEY k SOURCE(CLICKHOUSE(DB 'b' TABLE 't')) LAYOUT(HASHED()) LIFETIME(MIN 0 MAX 1000)";
+	await follow([
+		[`CREATE DICTIONARY d (k bool, v int32) ${rest}`],
+		["DESCRIBE d", "k\tuint64\t\t\t\t\t\nv\tint32"],
+		[
+			`CREATE DICTIONARY e (k int32, v low_cardinality(nullable(string))) ${rest}`,
+			"Code: 50. DB::Exception: Unknown type low_cardinality(nullable(string)) for dictionary attribute. (UNKNOWN_TYPE)",
+		],
+		["SELECT numeric_precision FROM system.columns WHERE database = 'system' AND type = 'bool' LIMIT 1", "8"],
+	]);
+});

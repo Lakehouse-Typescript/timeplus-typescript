@@ -23,7 +23,7 @@ import { type DataPart, loadPart } from "./part.ts";
 import type { PartMoves } from "./part-moves.ts";
 import { PartName, parseDetachedName } from "./part-name.ts";
 import { DETACHED, type DetachedFolder, type PartStore } from "./part-store.ts";
-import { partitionIdOf } from "./partition-commands.ts";
+import { checkPartitionCommands, partitionIdOf } from "./partition-commands.ts";
 
 type CommandOf<Kind extends PartitionCommand["kind"]> = Extract<PartitionCommand, { kind: Kind }>;
 type Result = Omit<PartitionResult, "command">;
@@ -125,27 +125,13 @@ export class PartitionWork {
 	}
 
 	async run(commands: readonly PartitionCommand[]): Promise<PartitionResult[]> {
-		const fixed = this.#store.places.disks.find(({ hasLinks }) => !hasLinks);
-		if (fixed) {
-			throw new DbError("SUPPORT_IS_DISABLED", `ALTER TABLE PARTITION is not supported for immutable disk '${fixed.name}'`);
-		}
-		for (const command of commands) this.#check(command);
+		checkPartitionCommands(commands, this.#store, this.#context);
 		const results: PartitionResult[] = [];
 		for (const command of commands) {
 			const name = partitionCommandName(command);
 			for (const result of await this.#runOne(command)) results.push({ ...result, command: name });
 		}
 		return results;
-	}
-
-	#check(command: PartitionCommand): void {
-		const { partition } = command;
-		if (command.kind === "drop_detached_partition") {
-			if (this.#context.settings.bool("allow_drop_detached")) return;
-			throw new DbError("SUPPORT_IS_DISABLED", "Cannot execute query: DROP DETACHED PART is disabled (see allow_drop_detached setting)");
-		}
-		if (partition?.kind === "part") PartName.parse(partition.name, this.#withDays);
-		else if (partition) this.#idOf(partition);
 	}
 
 	#runOne(command: PartitionCommand): readonly Result[] | Promise<readonly Result[]> {

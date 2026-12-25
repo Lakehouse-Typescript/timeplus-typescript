@@ -35,7 +35,7 @@ function metricValues(context: QueryContext): Partial<Record<Metric, number>> {
 	const parts: DataPart[] = [];
 	const works = { merges: 0, mutations: 0, memory: 0 };
 	const threads = new Set([1]);
-	for (const { store, maintenance } of mergeTrees(context, allTables(context))) {
+	for (const { store, maintenance } of mergeTrees(context, allTables(context), true)) {
 		parts.push(...store.parts.active, ...store.parts.outdated);
 		for (const { isMutation, progress } of maintenance.works) {
 			works[isMutation ? "mutations" : "merges"]++;

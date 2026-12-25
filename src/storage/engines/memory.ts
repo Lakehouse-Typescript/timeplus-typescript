@@ -151,6 +151,9 @@ export class MemoryTable extends Table {
 
 	override checkAlter(commands: readonly AlterCommand[]): void {
 		this.allowOnly(commands, ({ kind }) => alterable.has(kind));
+		for (const { name } of commands.flatMap((command) => (command.kind === "modify_setting" ? command.settings : []))) {
+			if (!Object.hasOwn(defaults, name)) throw new DbError("UNKNOWN_SETTING", `Unknown setting ${name}`);
+		}
 	}
 
 	override async alter(change: TableChange, context: QueryContext): Promise<void> {

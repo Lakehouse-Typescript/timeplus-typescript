@@ -53,7 +53,7 @@ async function detach(table: Table, permanently: boolean, context: QueryContext)
 	const { database, name } = table.id;
 	const changes = databaseOf(context.catalog.getDatabase(database), permanently ? "DETACH TABLE PERMANENTLY" : "DETACH TABLE");
 	await table.shutdown();
-	if (permanently) context.catalog.dependencies.remove(table.id);
+	if (permanently || isAnyView(table)) context.catalog.dependencies.remove(table.id);
 	await changes.detach(name, permanently);
 }
 

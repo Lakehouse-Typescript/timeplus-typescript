@@ -108,6 +108,7 @@ export class DefaultsFiller {
 		if (made.size > 0) {
 			this.actions = this.#build(made, input, context);
 			this.#actions = new CompiledActions(this.actions, input);
+			this.#actions.check(input);
 		}
 		const types = new Map((this.#actions?.header ?? input).map(({ name, type }) => [name, type]));
 		this.header = required.map(({ name }) => {

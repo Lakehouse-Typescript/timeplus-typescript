@@ -1,4 +1,4 @@
-import type { Column } from "../../columns/index.ts";
+import { type Column, ColumnConst } from "../../columns/index.ts";
 import type { Block, Header } from "../../common/block.ts";
 import { stringToBytes } from "../../common/bstr.ts";
 import { DbError } from "../../common/errors.ts";
@@ -238,6 +238,10 @@ function castTo({ name, type }: Header[number], column: Column, from: Header[num
 async function insertFrom({ plan, context, header, writer }: InsertedSelect): Promise<void> {
 	try {
 		const run = await startPlan(plan, context);
+		// Types that do not fit are an error without rows, too.
+		for (const [i, from] of run.header.entries()) {
+			castTo(header[i]!, from.constant ? new ColumnConst(from.constant, 0) : from.type.createColumn(), from, context);
+		}
 		run.follow({ idle: () => writer.idle() });
 		keepStates(run, context, { flush: () => writer.flush() });
 		for await (const chunk of run) {

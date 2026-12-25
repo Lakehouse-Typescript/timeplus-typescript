@@ -23,7 +23,7 @@ import { addDefaultDatabase } from "../default-database.ts";
 import { registerStatement } from "../execute.ts";
 import { applyWithSubquery, collectRequiredColumns, normalizeFunctionNames } from "../rewrite/index.ts";
 import { QueryRewriteContext } from "../rewrite-context.ts";
-import { checkWritable, databaseOf, isStreaming, nameOf, nothing, rowsOf } from "./common.ts";
+import { checkWritable, databaseOf, isStreaming, nameOf, nameWithUuid, nothing, rowsOf } from "./common.ts";
 import { declarationsOf } from "./create.ts";
 import { dependenciesOf } from "./dependencies.ts";
 
@@ -426,7 +426,7 @@ registerStatement("alter", async (query, context) => {
 	for (const command of commands) {
 		if (streaming) checkStreaming(table, command);
 		if (command.kind !== "materialize_ttl" || table.metadata.ttl?.definition.length || table.metadata.columnTtl?.size) continue;
-		throw new DbError("INCORRECT_QUERY", `Cannot MATERIALIZE TTL as there is no TTL set for stream ${nameOf(table.id)}`);
+		throw new DbError("INCORRECT_QUERY", `Cannot MATERIALIZE TTL as there is no TTL set for stream ${nameWithUuid(table.id)}`);
 	}
 	const rows = commands.filter(({ kind }) => forRows.has(kind)) as MutationCommand[];
 	const partitions = commands.filter(({ kind }) => forPartitions.has(kind)) as PartitionCommand[];

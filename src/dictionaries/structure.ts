@@ -10,6 +10,7 @@ import {
 	isEnum,
 	isFloat,
 	isInteger,
+	isLowCardinality,
 	isNullable,
 	makeNullable,
 	removeNullable,
@@ -98,7 +99,8 @@ function readAttributes(
 			throw new DbError("BAD_ARGUMENTS", `Dictionary attributes names must be unique. Attribute name ${name} is not unique`);
 		}
 		const plain = removeNullable(type);
-		if (!canBeAttribute(plain)) throw new DbError("UNKNOWN_TYPE", `Unknown type ${plain.name} for dictionary attribute`);
+		if (!canBeAttribute(plain))
+			throw new DbError("UNKNOWN_TYPE", `Unknown type ${(isLowCardinality(type) ? type : plain).name} for dictionary attribute`);
 		const nullValue = isKey ? type.defaults(1) : readNullValue(definition, dictionary);
 		if (hierarchical && attributes.some((other) => other.hierarchical)) {
 			throw new DbError("BAD_ARGUMENTS", "Only one hierarchical attribute supported");

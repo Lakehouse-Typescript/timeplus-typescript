@@ -210,10 +210,9 @@ export function normalizeFunctionNames(root: object, context: RewriteContext): v
 		const family = findAggregateFamily(node.name);
 		if (family?.anyCase) node.name = family.name;
 	}
-	const isStorage = (root as { kind?: string }).kind === "storage";
 	for (const [key, child] of Object.entries(root)) {
-		// Engines can have the names of functions.
-		if (child !== null && typeof child === "object" && !(isStorage && key === "engine")) normalizeFunctionNames(child, context);
+		// Engines and codecs can have the names of functions.
+		if (child !== null && typeof child === "object" && key !== "engine" && key !== "codec") normalizeFunctionNames(child, context);
 	}
 }
 

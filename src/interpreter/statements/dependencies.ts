@@ -15,6 +15,9 @@ function tableIn(argument: Expression | undefined, { currentDatabase }: QueryCon
 	return { database: parts.at(-2) ?? currentDatabase, name: parts.at(-1)! };
 }
 
+/** Views do not look for tables in texts. */
+const identifierOf = (argument: Expression | undefined): Expression | undefined => (argument?.kind === "identifier" ? argument : undefined);
+
 /** The argument of a function that names a table. */
 function namedTable({ name, args }: FunctionCall): Expression | undefined {
 	if (name === "join_get" || name === "dict_has" || name === "dict_is_in" || name.startsWith("dict_get")) return args[0];
@@ -47,7 +50,10 @@ export function dependenciesOf(query: CreateQuery, context: QueryContext): Table
 	}
 	if (select && query.object !== "stream") {
 		walk(select, (node: AnyNode) => {
-			if (node.kind === "table_expression") add(tableIn((node as TableExpression).table, context));
+			if (node.kind === "table_expression") {
+				const { table, func } = node as TableExpression;
+				add(tableIn(table ?? identifierOf(func?.args[0]), context));
+			} else if (node.kind === "function") add(tableIn(identifierOf(namedTable(node as FunctionCall)), context));
 			return undefined;
 		});
 	}

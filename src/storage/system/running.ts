@@ -151,7 +151,7 @@ export const runningTables = [
 			merge_algorithm: ["string", ({ work }) => (work.isMutation ? "" : capital(work.progress.algorithm))],
 		},
 		*items(context) {
-			for (const table of mergeTrees(context)) for (const work of table.maintenance.works) yield { table, work };
+			for (const table of mergeTrees(context, undefined, true)) for (const work of table.maintenance.works) yield { table, work };
 		},
 	}),
 	defineTable<MutationItem>({

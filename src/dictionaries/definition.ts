@@ -90,7 +90,7 @@ function layoutText(node: Expression): string {
 const settingsMap = (changes: readonly SettingChange[] = []): Map<string, string> =>
 	new Map(changes.map(({ name, value }) => [name, textOf(value)]));
 
-const isNumber = (type: DataType): boolean => isInteger(type) || isFloat(type) || isDecimal(type);
+const isNumber = (type: DataType): boolean => isInteger(type) || type.id === "bool" || isFloat(type) || isDecimal(type);
 
 /** Checks a `CREATE DICTIONARY` and takes from it what the dictionary needs. */
 export function readDefinition(query: CreateQuery, id: TableId, context: QueryContext): DictionaryConfig {

@@ -14,6 +14,7 @@ import { type Activity, noTraffic, trafficFor } from "../activity.ts";
 import { alterName } from "../alter-commands.ts";
 import { checkNoDependents } from "../dependent-views.ts";
 import type { StoragePolicy } from "../disks/policy.ts";
+import { checkPartitionCommands } from "../mergetree/partition-commands.ts";
 import type { StorageSettings } from "../mergetree/settings.ts";
 import type { MergeTreeTable } from "../mergetree/table.ts";
 import { ROW_EXISTS } from "../mergetree/virtuals.ts";
@@ -287,7 +288,9 @@ export class StreamTable extends Table {
 		await this.#command(alterRecord(this.id, command!), context.settings.number("mutations_sync") > 0);
 	}
 
-	override async alterPartitions(commands: readonly PartitionCommand[], _context: QueryContext): Promise<readonly PartitionResult[]> {
+	override async alterPartitions(commands: readonly PartitionCommand[], context: QueryContext): Promise<readonly PartitionResult[]> {
+		const store = this.shards[0]?.storage?.store;
+		if (store) checkPartitionCommands(commands, store, context);
 		for (const command of commands) {
 			if (command.kind === "drop_partition") continue;
 			throw unsupported(`Unsupported ${command.kind.toUpperCase()} type`);

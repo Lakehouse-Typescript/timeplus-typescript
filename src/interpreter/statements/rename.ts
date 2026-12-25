@@ -1,5 +1,6 @@
 import { DbError } from "../../common/errors.ts";
 import type { RenameQuery } from "../../parser/ast.ts";
+import { backQuote } from "../../parser/index.ts";
 import type { QueryContext } from "../context.ts";
 import { registerStatement } from "../execute.ts";
 import { checkDependents, databaseOf, nameOf, nothing } from "./common.ts";
@@ -14,7 +15,13 @@ async function renameTable({ from, to, ifExists }: Element, isDictionary: boolea
 	const target = { database: id.database, name: to.table };
 	const inTheWay = catalog.find(target);
 	if (inTheWay) throw new DbError("STREAM_ALREADY_EXISTS", `${inTheWay.engine} ${nameOf(target)} already exists.`);
-	const found = catalog.get(id);
+	const found = catalog.find(id);
+	if (!found) {
+		catalog.getDatabase(id.database);
+		// Proton is content with the name that a missing stream has.
+		if (to.table === from.table) return;
+		throw new DbError("UNKNOWN_STREAM", `Stream ${backQuote(id.database)}.${backQuote(id.name)} doesn't exist`);
+	}
 	if (isDictionary && found.engine !== "Dictionary") {
 		throw new DbError("INCORRECT_QUERY", "Use RENAME/EXCHANGE STREAM (instead of RENAME/EXCHANGE DICTIONARY) for tables");
 	}
