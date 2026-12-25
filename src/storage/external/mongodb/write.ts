@@ -3,10 +3,11 @@ import type { Header } from "../../../common/block.ts";
 import { DbError } from "../../../common/errors.ts";
 import { BsonWriter, binaryKinds, kinds, writeNewId } from "../../../connectors/mongodb/bson.ts";
 import type { MongoClient } from "../../../connectors/mongodb/client.ts";
+import { libraryError } from "../../../formats/arrow/errors.ts";
 import type { Chunk } from "../../../processors/chunk.ts";
 import { type DataType, isArray, isNullable, isTuple } from "../../../types/index.ts";
 import type { Sink } from "../../table.ts";
-import { MongoFailure, mongoFailure } from "./failure.ts";
+import { mongoFailure } from "./failure.ts";
 
 /** Writes a value of a column with its name. Null columns are taken apart before. */
 type ValueWriter = (output: BsonWriter, name: string, column: Column, row: number) => void;
@@ -31,7 +32,7 @@ function writeTime(output: BsonWriter, name: string, time: number): void {
 
 /** The bytes of an id that is given as 24 digits. */
 export function oidBytes(text: string): Uint8Array {
-	if (!/^[0-9a-f]{24}$/i.test(text)) throw new MongoFailure("bsoncxx::v_noabi::exception", "could not parse Object ID string");
+	if (!/^[0-9a-f]{24}$/i.test(text)) throw libraryError("bsoncxx::v_noabi::exception", "could not parse Object ID string");
 	return Uint8Array.from({ length: 12 }, (_, i) => Number.parseInt(text.slice(2 * i, 2 * i + 2), 16));
 }
 

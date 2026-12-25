@@ -13,6 +13,7 @@ import { daysFromCivil } from "../../../common/days.ts";
 import { DbError } from "../../../common/errors.ts";
 import { Settings } from "../../../common/settings.ts";
 import { TimeZone } from "../../../common/time-zone.ts";
+import { libraryError } from "../../../formats/arrow/errors.ts";
 import { Chunk } from "../../../processors/chunk.ts";
 import { formatSettingsFrom, serializationOf } from "../../../serialization/index.ts";
 import { type DataType, type DateTimeType, type EnumType, isNullable } from "../../../types/index.ts";
@@ -51,22 +52,17 @@ function readInteger(bytes: Uint8Array, start: number, end: number, output: Colu
 	}
 }
 
-/** The day number of `YYYY-MM-DD…` or `YYYYMMDD…`. What is no date that a column can have is the first day. */
+/**
+ * The day number of `YYYY-MM-DD…` or `YYYYMMDD…`. Like in Proton, a date that a column cannot have becomes the first day,
+ * and so does everything else that is long enough, such as `0000-00-00` and `infinity`.
+ */
 export function dayOf(bytes: Uint8Array, start: number, end: number): number {
 	const short = bytes[start + 4] === 45 ? 0 : 1;
-	if (end - start < 10 - 2 * short) return 0;
-	const digits = (at: number, count: number): number => {
-		let value = 0;
-		for (let i = at; i < at + count; i++) {
-			const digit = bytes[i]! - 48;
-			if (digit < 0 || digit > 9) return -1;
-			value = value * 10 + digit;
-		}
-		return value;
-	};
-	const year = digits(start, 4);
-	const month = digits(start + 5 - short, 2);
-	const day = digits(start + 8 - 2 * short, 2);
+	if (end - start < 10 - 2 * short) throw libraryError("std::runtime_error", `Cannot parse LocalDate: ${textOf(bytes, start, end)}`);
+	const pair = (at: number): number => (bytes[at]! - 48) * 10 + bytes[at + 1]! - 48;
+	const year = (pair(start) * 100 + pair(start + 2)) & 0xffff;
+	const month = pair(start + 5 - short) & 0xff;
+	const day = pair(start + 8 - 2 * short) & 0xff;
 	if (year < 1900 || month < 1 || month > 12 || day < 1 || day > 31) return 0;
 	return year > 2299 ? daysFromCivil(2299, 12, 31) : daysFromCivil(year, month, day);
 }

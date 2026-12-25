@@ -137,11 +137,11 @@ function fromNamedCollection(given: NamedCollection): Collection {
 	const text = (key: string): string => given.get(key) ?? "";
 	const place = { collection: text("collection"), oidColumns: oidColumnsOf(text("oid_columns")) };
 	if (given.get("uri") !== undefined) {
-		checkKeys(given, { required: ["uri", "collection"], optional: ["oid_columns"] });
+		checkKeys(given, { required: ["collection", "uri"], optional: ["oid_columns"] });
 		return { uri: readUri(text("uri")), ...place };
 	}
-	const required = ["host", "port", "user", "password", "database", "collection"];
-	checkKeys(given, { required, optional: ["options", "oid_columns"] });
+	const required = ["collection", "database", "host", "password", "port", "user"];
+	checkKeys(given, { required, optional: ["oid_columns", "options"] });
 	const [user, password, database, options] = [text("user"), text("password"), text("database"), text("options")];
 	return { uri: uriOf({ address: `${text("host")}:${text("port")}`, user, password, database, options }), ...place };
 }
