@@ -84,7 +84,8 @@ class ReadNumbersStep extends FilterableSource {
 		const isFiltered = this.filters.length > 0;
 		if (isFiltered) {
 			const key = new ActionsDag(context, header);
-			const condition = await KeyCondition.make(filterOf(this.filters, context), ["number"], key, new IndexSets(context), context);
+			const sets = new IndexSets(context, false);
+			const condition = await KeyCondition.make(filterOf(this.filters, context), ["number"], key, sets, context);
 			const wanted = plainRanges(condition.condition);
 			if (!wanted) return;
 			ranges = all.flatMap((range) => intersect(wanted, [range]));

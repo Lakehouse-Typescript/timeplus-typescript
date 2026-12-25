@@ -115,9 +115,9 @@ export function isRowSource(node: Expression): node is Extract<Expression, { kin
 	return node.kind === "subquery" || (node.kind === "identifier" && node.isTable === true);
 }
 
-/** Tells apart the right sides of `IN`: two that are written in the same way have the same set. */
+/** Tells apart the right sides of `IN`: two that are written in the same way have the same set, whatever names they were given. */
 export function setKey(node: Expression | SelectQuery | SelectUnion): string {
-	const hash = sipHash128(stringToBytes(formatNode(node)));
+	const hash = sipHash128(stringToBytes(formatNode("alias" in node ? { ...node, alias: undefined } : node)));
 	return `__set_${hash.toString(16)}`;
 }
 

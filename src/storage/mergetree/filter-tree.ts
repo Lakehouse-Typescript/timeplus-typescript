@@ -219,9 +219,12 @@ export class IndexSets {
 	readonly #context: QueryContext;
 	readonly #known = new Map<PreparedSet, PreparedSet | undefined>();
 	readonly #missing = new Set<PreparedSet>();
+	readonly #fills: boolean;
 
-	constructor(context: QueryContext) {
+	/** Without `fills` only sets are used that have their values already. */
+	constructor(context: QueryContext, fills = true) {
 		this.#context = context;
+		this.#fills = fills;
 	}
 
 	/** The set with its values in columns, if they can be had. */
@@ -237,6 +240,10 @@ export class IndexSets {
 			const result = make();
 			if (this.#missing.size === 0) return result;
 			for (const set of [...this.#missing]) {
+				if (!this.#fills && !set.ready) {
+					this.#known.set(set, undefined);
+					continue;
+				}
 				const filled = await set.forIndex(this.#context.settings, (step, target) => fillSet(step, target, this.#context));
 				this.#known.set(set, filled);
 			}

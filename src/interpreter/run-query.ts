@@ -23,7 +23,7 @@ async function addSets(step: PlanStep, context: QueryContext): Promise<PlanStep>
 		if (plan.streaming) throw new DbError("NOT_IMPLEMENTED", "Building set for subquery in streaming mode is not supported");
 		steps.push(new CreatingSetStep(await completePlan(plan, context), set.target));
 	}
-	return steps.length > 0 ? new CreatingSetsStep([inputs[0]!, ...steps]) : inputs[0]!;
+	return new CreatingSetsStep([inputs[0]!, ...steps]);
 }
 
 /** Makes a plan ready to run, or to be shown by `EXPLAIN PIPELINE`. */
