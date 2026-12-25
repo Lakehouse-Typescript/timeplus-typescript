@@ -55,64 +55,129 @@ export function radixKeys(column: Column, nullsDirection: number, both = false):
 	return { low, high: undefined };
 }
 
+/** Up to this many rows are sorted by comparing. */
+const FEW = 32;
+/** The most bits of a digit. */
 const DIGIT = 11;
-const BUCKETS = 1 << DIGIT;
+/** So many bits more than rows need are looked at, so that few rows are the same in them. */
+const SPARE_BITS = 4;
 
-/** Moves rows by one digit of `keys`, taking `extra` along. Returns false if all rows have the same digit, and moves nothing then. */
-function pass(
-	from: { order: Uint32Array; keys: Uint32Array; extra: Uint32Array | undefined },
-	to: { order: Uint32Array; keys: Uint32Array; extra: Uint32Array | undefined },
-	size: number,
-	shift: number,
-): boolean {
-	const { keys, order, extra } = from;
-	const places = new Uint32Array(BUCKETS);
-	for (let i = 0; i < size; i++) places[(keys[i]! >>> shift) & (BUCKETS - 1)]!++;
-	if (places[(keys[0]! >>> shift) & (BUCKETS - 1)] === size) return false;
-	for (let digit = 0, sum = 0; digit < BUCKETS; digit++) {
-		const count = places[digit]!;
-		places[digit] = sum;
-		sum += count;
-	}
-	const { keys: newKeys, order: newOrder, extra: newExtra } = to;
-	if (extra && newExtra) {
-		for (let i = 0; i < size; i++) {
-			const key = keys[i]!;
-			const place = places[(key >>> shift) & (BUCKETS - 1)]!++;
-			newKeys[place] = key;
-			newExtra[place] = extra[i]!;
-			newOrder[place] = order[i]!;
-		}
-	} else {
-		for (let i = 0; i < size; i++) {
-			const key = keys[i]!;
-			const place = places[(key >>> shift) & (BUCKETS - 1)]!++;
-			newKeys[place] = key;
-			newOrder[place] = order[i]!;
-		}
-	}
-	return true;
+/** Rows and what they are sorted by. Smaller ranges share one, since new arrays cost time. */
+interface Lane {
+	readonly keys: Uint32Array;
+	readonly rows: Uint32Array;
 }
 
-/** Sorts the rows at the places `[begin, end)` of `order` upwards. Rows with equal keys stay in their order. */
-export function radixSort(order: Uint32Array, begin: number, end: number, { low, high }: RadixKeys): void {
-	const size = end - begin;
-	if (size < 2) return;
-	const rows = order.subarray(begin, end);
-	const take = (source: Uint32Array): Uint32Array<ArrayBuffer> => {
-		const keys = new Uint32Array(size);
-		for (let i = 0; i < size; i++) keys[i] = source[rows[i]!]!;
-		return keys;
-	};
-	let from = { order: rows.slice(), keys: take(low), extra: high && take(high) };
-	let to = { order: new Uint32Array(size), keys: new Uint32Array(size), extra: high && new Uint32Array(size) };
-	for (const half of high ? [0, 1] : [0]) {
-		if (half === 1) {
-			// the lower halves are done and not needed any more
-			from = { order: from.order, keys: from.extra!, extra: undefined };
-			to = { order: to.order, keys: to.extra!, extra: undefined };
+const KEPT = 1 << 17;
+const makeLane = (size: number): Lane => ({ keys: new Uint32Array(size), rows: new Uint32Array(size) });
+let kept: readonly [Lane, Lane] | undefined;
+
+function lanesFor(size: number): readonly [Lane, Lane] {
+	if (size > KEPT) return [makeLane(size), makeLane(size)];
+	kept ??= [makeLane(KEPT), makeLane(KEPT)];
+	return kept;
+}
+
+/** Sorts rows by the lowest `bits` of their keys, and gives the lane that has the result. */
+function sortLane([first, second]: readonly [Lane, Lane], size: number, bits: number): Lane {
+	const passes = Math.ceil(bits / DIGIT);
+	const digit = Math.ceil(bits / passes);
+	const mask = (1 << digit) - 1;
+	let [from, to] = [first, second];
+	for (let shift = 0; shift < bits; shift += digit) {
+		const { keys, rows } = from;
+		const places = new Uint32Array(mask + 1);
+		for (let i = 0; i < size; i++) places[(keys[i]! >>> shift) & mask]!++;
+		for (let value = 0, sum = 0; value <= mask; value++) {
+			const count = places[value]!;
+			places[value] = sum;
+			sum += count;
 		}
-		for (let shift = 0; shift < 32; shift += DIGIT) if (pass(from, to, size, shift)) [from, to] = [to, from];
+		const { keys: newKeys, rows: newRows } = to;
+		for (let i = 0; i < size; i++) {
+			const key = keys[i]!;
+			const place = places[(key >>> shift) & mask]!++;
+			newKeys[place] = key;
+			newRows[place] = rows[i]!;
+		}
+		[from, to] = [to, from];
 	}
-	rows.set(from.order);
+	return from;
+}
+
+/** A number whose lowest `bits` are set. */
+const lowest = (bits: number): number => (bits === 32 ? -1 : (1 << bits) - 1);
+
+/** The range from the lowest to the highest bit that is set. */
+function differing(word: number): { readonly shift: number; readonly bits: number } {
+	if (word === 0) return { shift: 0, bits: 0 };
+	const shift = 31 - Math.clz32(word & -word);
+	return { shift, bits: 32 - Math.clz32(word) - shift };
+}
+
+function insertionSort(order: Uint32Array, begin: number, end: number, { low, high }: RadixKeys): void {
+	for (let i = begin + 1; i < end; i++) {
+		const row = order[i]!;
+		const [bottom, top] = [low[row]!, high ? high[row]! : 0];
+		let place = i;
+		for (; place > begin; place--) {
+			const other = order[place - 1]!;
+			const above = high ? high[other]! : 0;
+			if (above < top || (above === top && low[other]! <= bottom)) break;
+			order[place] = other;
+		}
+		order[place] = row;
+	}
+}
+
+/**
+ * Sorts the rows at the places `[begin, end)` of `order` upwards. Rows with equal keys stay in their order. Only the highest bits that
+ * differ are sorted digit by digit; the few rows that are the same in them are looked at once more.
+ */
+export function radixSort(order: Uint32Array, begin: number, end: number, keys: RadixKeys): void {
+	const size = end - begin;
+	if (size <= FEW) {
+		insertionSort(order, begin, end, keys);
+		return;
+	}
+	const { low, high } = keys;
+	const first = order[begin]!;
+	let bottom = 0;
+	let top = 0;
+	for (let i = begin; i < end; i++) bottom |= low[order[i]!]! ^ low[first]!;
+	if (high) for (let i = begin; i < end; i++) top |= high[order[i]!]! ^ high[first]!;
+	const below = differing(bottom);
+	const above = differing(top);
+	const width = above.bits + below.bits;
+	if (width === 0) return;
+	const passes = Math.ceil((32 - Math.clz32(size) + SPARE_BITS) / DIGIT);
+	const bits = Math.min(32, width, passes * DIGIT);
+	const dropped = width - bits;
+
+	const lanes = lanesFor(size);
+	const { keys: tops, rows } = lanes[0];
+	for (let i = 0; i < size; i++) rows[i] = order[begin + i]!;
+	if (dropped >= below.bits) {
+		const shift = above.shift + dropped - below.bits;
+		const mask = lowest(bits);
+		for (let i = 0; i < size; i++) tops[i] = (high![rows[i]!]! >>> shift) & mask;
+	} else {
+		const shift = below.shift + dropped;
+		const kept = below.bits - dropped;
+		const mask = lowest(kept);
+		for (let i = 0; i < size; i++) tops[i] = (low[rows[i]!]! >>> shift) & mask;
+		const highMask = lowest(above.bits);
+		if (above.bits > 0) for (let i = 0; i < size; i++) tops[i]! |= ((high![rows[i]!]! >>> above.shift) & highMask) << kept;
+	}
+
+	const sorted = sortLane(lanes, size, bits);
+	for (let i = 0; i < size; i++) order[begin + i] = sorted.rows[i]!;
+	if (dropped === 0) return;
+	const same: number[] = [];
+	for (let i = 1, start = 0; i <= size; i++) {
+		if (i < size && sorted.keys[i] === sorted.keys[start]) continue;
+		if (i - start > 1) same.push(begin + start, begin + i);
+		start = i;
+	}
+	for (let i = 0; i < same.length; i += 2) radixSort(order, same[i]!, same[i + 1]!, keys);
 }
