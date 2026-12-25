@@ -1,5 +1,6 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
+import { decodeUtf8 } from "../../src/common/bstr.ts";
 import { TestClient } from "./support.ts";
 
 test("EXPLAIN ESTIMATE adds up what is read of each table, also as a table", async () => {
@@ -124,13 +125,18 @@ test("EXPLAIN looks into the parts only if it tells about them", async () => {
 
 test("only dictionaries in memory are read by many threads", async () => {
 	const client = new TestClient();
-	const end = "PRIMARY KEY id SOURCE(NULL())";
+	const end = "PRIMARY KEY id SOURCE(TIMEPLUS(QUERY 'SELECT 1, \\'x\\''))";
 	await client.run(
 		`CREATE DICTIONARY kept (id uint64, v string) ${end} LAYOUT(FLAT()) LIFETIME(0)`,
 		`CREATE DICTIONARY asked (id uint64, v string) ${end} LAYOUT(DIRECT())`,
 	);
-	const pipeline = (name: string): Promise<string> =>
-		client.run(`EXPLAIN PIPELINE SELECT number, v FROM numbers(3) JOIN ${name} ON number = id SETTINGS max_threads = 4 FORMAT TSVRaw`);
-	assert.match(await pipeline("kept"), /ExpressionTransform × 4\n +\(ReadFromStorage\)\n +DictionarySource × 4 0 → 1$/);
-	assert.match(await pipeline("asked"), /ExpressionTransform\n +\(ReadFromStorage\)\n +SourceFromQueryPipeline 0 → 1$/);
+	const readers = async (name: string): Promise<string[]> => {
+		const query = `SELECT number, v FROM numbers(3) AS n JOIN ${name} AS d ON number = id SETTINGS max_threads = 4`;
+		return decodeUtf8(await client.run(`EXPLAIN PIPELINE ${query} FORMAT TSVRaw`))
+			.split("\n")
+			.slice(-3)
+			.map((line) => line.trim());
+	};
+	assert.deepEqual(await readers("kept"), ["ExpressionTransform × 4", "(ReadFromStorage)", "DictionarySource × 4 0 → 1"]);
+	assert.deepEqual(await readers("asked"), ["ExpressionTransform", "(ReadFromStorage)", "SourceFromQueryPipeline 0 → 1"]);
 });
