@@ -1,14 +1,12 @@
 import type { AggregateFunction, GroupedStates } from "../aggregates/aggregate-function.ts";
-import { DbError } from "../common/errors.ts";
-import { formatReadableSize } from "../common/readable.ts";
+import type { DbError } from "../common/errors.ts";
+import { memoryError } from "../common/memory-limit.ts";
 import type { Settings } from "../common/settings.ts";
 import type { Chunk } from "./chunk.ts";
 import { fixedBytes } from "./lanes.ts";
 import type { Operator } from "./operator.ts";
 import type { SortingSettings } from "./steps/sorting.ts";
 
-/** Proton takes notice of memory in steps of this size, so a query that needs less never fails. */
-const NOTICED = 4 << 20;
 /** States of this many groups are looked at to estimate those of all. */
 const SAMPLE = 100;
 /** Bytes of an entry of a map in states of `sum_map`, about. */
@@ -65,10 +63,8 @@ export class MemoryLimit {
 			most = bytes;
 			operator = each;
 		}
-		if (used <= this.#limit || used < NOTICED) return undefined;
-		const [now, maximum] = [used, this.#limit].map(formatReadableSize);
-		const text = `would use ${now} (attempt to allocate chunk of ${Math.ceil(piece)} bytes), maximum: ${maximum}.`;
-		return { error: new DbError("MEMORY_LIMIT_EXCEEDED", `Query memory limit exceeded: ${text}`), operator };
+		const error = memoryError(used, piece, this.#limit);
+		return error && { error, operator };
 	}
 }
 

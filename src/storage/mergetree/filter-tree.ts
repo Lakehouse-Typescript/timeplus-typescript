@@ -3,10 +3,10 @@ import { type FunctionDefinition, findFunction } from "../../functions/function.
 import type { ActionNode } from "../../interpreter/actions.ts";
 import type { QueryContext } from "../../interpreter/context.ts";
 import { isIndexHint } from "../../interpreter/expression.ts";
-import { completePlan } from "../../interpreter/run-query.ts";
+import { startPlan } from "../../interpreter/run-query.ts";
 import { type PreparedSet, setOf } from "../../interpreter/set.ts";
 import type { PlanStep } from "../../processors/plan.ts";
-import { buildPlan } from "../../processors/plan.ts";
+import { CreatingSetStep } from "../../processors/steps/index.ts";
 import { type DataType, isDecimal, isFloat, isInteger, removeNullable } from "../../types/index.ts";
 import { printValue } from "./fields.ts";
 
@@ -210,15 +210,8 @@ export function atomsOf<Atom>(condition: Condition<Atom>): Atom[] {
 
 /** Runs the subquery behind an `IN` now. */
 export async function fillSet(step: PlanStep, target: PreparedSet, context: QueryContext): Promise<void> {
-	const source = buildPlan(await completePlan(step, context), context);
-	try {
-		for (let chunk = await source.next(); chunk; chunk = await source.next()) {
-			if (chunk.rows > 0 && !target.insert(chunk.columns, chunk.rows)) break;
-		}
-	} finally {
-		source.close();
-	}
-	target.finish();
+	const run = await startPlan(new CreatingSetStep(step, target), context);
+	while (await run.next());
 }
 
 /** Sets of a query whose values indexes look at. They may have to be filled first. */

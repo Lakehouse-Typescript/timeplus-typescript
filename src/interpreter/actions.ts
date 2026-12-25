@@ -1,6 +1,7 @@
 import { type Column, type ColumnArray, ColumnConst, ColumnMap } from "../columns/index.ts";
 import type { Header, NameAndType } from "../common/block.ts";
 import { DbError } from "../common/errors.ts";
+import { checkMemory } from "../common/memory-limit.ts";
 import { dumpStructure } from "../functions/core/structure.ts";
 import {
 	type Argument,
@@ -128,6 +129,7 @@ export class ActionsDag {
 					(child): Argument => ({ type: child.type, name: child.name, column: new ColumnConst(child.constant!, 1) }),
 				);
 				constant = executeFunction(definition, args, type, 1, this.context).full();
+				checkMemory(constant.byteSize(), this.context.settings);
 			} else constant = definition.constantResult?.(infos, type, this.context);
 		}
 		return this.#add({
@@ -529,6 +531,7 @@ export class CompiledActions {
 	readonly header: Header;
 	readonly #steps: readonly Step[];
 	readonly #places: number;
+	readonly #limitsMemory: boolean;
 	readonly #outputs: readonly number[];
 	readonly #rest: readonly number[];
 	readonly #expands: boolean;
@@ -608,6 +611,7 @@ export class CompiledActions {
 		});
 		this.#stateful = this.#steps.flatMap(({ node, context }) => (node.memory ? [context as StatefulContext] : []));
 		this.#places = ordered.length;
+		this.#limitsMemory = dag.context.settings.number("max_memory_usage") > 0;
 		this.#outputs = dag.outputs.map((node) => place.get(node)!);
 		this.#rest = dag.projectsInput ? [] : input.map((_, i) => i).filter((i) => !taken.has(i));
 		const constants = new Map<ActionNode, Column | undefined>();
@@ -675,7 +679,9 @@ export class CompiledActions {
 					}
 					const signals = paused?.step === step ? paused.signals : [];
 					try {
-						places[target] = executeFunction(node.function!, values, node.type, count, context);
+						const result = executeFunction(node.function!, values, node.type, count, context);
+						if (this.#limitsMemory) checkMemory(result.byteSize(), context.settings);
+						places[target] = result;
 					} catch (error) {
 						if (error instanceof NotReady) {
 							this.#paused = { columns, step, places, rest, inputs, count, signals: [...signals, error] };
