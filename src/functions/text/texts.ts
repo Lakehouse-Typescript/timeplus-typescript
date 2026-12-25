@@ -46,12 +46,15 @@ export function copyBytes(source: Uint8Array, start: number, end: number, target
 export class TextWriter {
 	chars: Uint8Array;
 	length = 0;
+	/** The same memory as `chars`. */
+	#view: DataView;
 	readonly #offsets: Uint32Array;
 	#row = 0;
 
 	/** `bytes` is a guess. */
 	constructor(rows: number, bytes: number) {
 		this.chars = new Uint8Array(Math.max(bytes, 32));
+		this.#view = new DataView(this.chars.buffer);
 		this.#offsets = new Uint32Array(rows + 1);
 	}
 
@@ -61,12 +64,24 @@ export class TextWriter {
 		const grown = new Uint8Array(Math.max(this.length + bytes, this.chars.length * 2));
 		grown.set(this.chars.subarray(0, this.length));
 		this.chars = grown;
+		this.#view = new DataView(grown.buffer);
 	}
 
 	add(source: Uint8Array, start = 0, end: number = source.length): void {
 		this.reserve(end - start);
 		copyBytes(source, start, end, this.chars, this.length);
 		this.length += end - start;
+	}
+
+	/** Does the same as {@link add} in less time, for many short texts out of the same bytes. */
+	addFrom(source: DataView, start: number, end: number): void {
+		this.reserve(end - start);
+		const target = this.#view;
+		let from = start;
+		let to = this.length;
+		for (; from + 4 <= end; from += 4, to += 4) target.setInt32(to, source.getInt32(from));
+		for (; from < end; from++) this.chars[to++] = source.getUint8(from);
+		this.length = to;
 	}
 
 	addByte(byte: number): void {

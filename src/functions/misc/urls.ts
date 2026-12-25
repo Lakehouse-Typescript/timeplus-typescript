@@ -2,6 +2,7 @@
 import { type Column, type ColumnString, ColumnVector } from "../../columns/index.ts";
 import { type ByteString, bytesToString } from "../../common/bstr.ts";
 import { DbError } from "../../common/errors.ts";
+import { viewOf } from "../../common/hash/index.ts";
 import { type DataType, types } from "../../types/index.ts";
 import { dataOf, register } from "../core/define.ts";
 import type { FunctionDefinition } from "../function.ts";
@@ -13,6 +14,8 @@ import { factsOf } from "./server.ts";
 interface Span {
 	start: number;
 	end: number;
+	/** Every text that begins with the same so many bytes has its part at the same place; 0 if that is not known. */
+	depends: number;
 }
 
 /** Finds a part of the text in `[start, end)`. If there is none, `part` stays empty. */
@@ -45,10 +48,13 @@ export function findEither(chars: Uint8Array, from: number, end: number, a: numb
 	return Math.min(at, end);
 }
 
+/** The most bytes of a scheme with what follows it. */
+const SCHEME = 16;
+
 /** Where the host begins behind `scheme://` or `//`; -1 if the text cannot be a link. */
 function skipScheme(chars: Uint8Array, start: number, end: number): number {
 	if (start + 1 < end && chars[start] === SLASH && chars[start + 1] === SLASH) return start + 2;
-	const limit = Math.min(end, start + 16);
+	const limit = Math.min(end, start + SCHEME);
 	let at = start + 1;
 	while (at < limit && inScheme[chars[at]!] === 1) at++;
 	if (at < limit && inHost[chars[at]!] === FORBIDDEN) return -1;
@@ -66,6 +72,7 @@ function setHost(chars: Uint8Array, start: number, end: number, dot: number, par
 
 const findHost: Finder = (chars, start, end, part) => {
 	const first = skipScheme(chars, start, end);
+	part.depends = SCHEME;
 	if (first < 0) return;
 	let host = first;
 	let at = first;
@@ -74,6 +81,8 @@ const findHost: Finder = (chars, start, end, part) => {
 		if (at === end || chars[at] !== AT) break;
 		host = ++at;
 	}
+	// If this is a colon, two more bytes tell if it belongs to a scheme.
+	part.depends = Math.max(at + 3 - start, SCHEME);
 	if (at < end && inHost[chars[at]!] === FORBIDDEN) return;
 	let dot = at - 1;
 	while (dot >= first && chars[dot] !== DOT) dot--;
@@ -309,30 +318,51 @@ const significantRest =
 		part.end = part.start === label - 1 ? part.start : hostEnd;
 	};
 
-/** Calls `add` for the part that `find` finds in every row. */
-function eachPart(column: Column, find: Finder, add: (out: TextWriter, chars: Uint8Array, start: number, end: number, part: Span) => void) {
+function areSame(view: DataView, a: number, b: number, size: number): boolean {
+	let i = 0;
+	for (; i + 4 <= size; i += 4) if (view.getInt32(a + i) !== view.getInt32(b + i)) return false;
+	for (; i < size; i++) if (view.getUint8(a + i) !== view.getUint8(b + i)) return false;
+	return true;
+}
+
+/** Calls `add` for the part that `find` finds in every row. Links often begin like the one before. */
+function eachPart(column: Column, find: Finder, add: (out: TextWriter, chars: DataView, start: number, end: number, part: Span) => void) {
 	const { chars, offsets, size } = dataOf(column) as ColumnString;
 	const out = new TextWriter(size, offsets[size]! - offsets[0]!);
-	const part = { start: 0, end: 0 };
+	const part = { start: 0, end: 0, depends: 0 };
+	const view = viewOf(chars);
+	/** How many bytes have to be the same as in the row before to know the part without a search, and how often they were. */
+	let known = 0;
+	let same = 0;
 	for (let row = 0; row < size; row++) {
 		const start = offsets[row]!;
 		const end = offsets[row + 1]!;
-		part.start = start;
-		part.end = start;
-		find(chars, start, end, part);
-		add(out, chars, start, end, part);
+		const isWorthIt = known > 0 && end - start >= known && (row < 256 || 4 * same > row);
+		if (isWorthIt && areSame(view, offsets[row - 1]!, start, known)) {
+			same++;
+			const step = start - offsets[row - 1]!;
+			part.start += step;
+			part.end += step;
+		} else {
+			part.start = start;
+			part.end = start;
+			part.depends = 0;
+			find(chars, start, end, part);
+			known = part.depends <= end - start ? part.depends : 0;
+		}
+		add(out, view, start, end, part);
 		out.endRow();
 	}
 	return out.finish();
 }
 
 const parts = (column: Column, find: Finder) =>
-	eachPart(column, find, (out, chars, _start, _end, part) => out.add(chars, part.start, part.end));
+	eachPart(column, find, (out, chars, _start, _end, part) => out.addFrom(chars, part.start, part.end));
 
 const withoutParts = (column: Column, find: Finder) =>
 	eachPart(column, find, (out, chars, start, end, part) => {
-		out.add(chars, start, part.start);
-		out.add(chars, part.end, end);
+		out.addFrom(chars, start, part.start);
+		out.addFrom(chars, part.end, end);
 	});
 
 /** A function from a link to a text. */
@@ -454,7 +484,7 @@ function portFunction(name: string, find: Finder): FunctionDefinition {
 			const usual = byDefault ? Number(dataOf(byDefault.column).get(0)) : 0;
 			const { chars, offsets, step } = textsOf(link!.column);
 			const ports = new Uint16Array(rows);
-			const host = { start: 0, end: 0 };
+			const host = { start: 0, end: 0, depends: 0 };
 			for (let row = 0; row < rows; row++) {
 				const start = offsets[row * step]!;
 				const end = offsets[row * step + 1]!;
