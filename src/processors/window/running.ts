@@ -7,12 +7,13 @@ import type { Chunk } from "../chunk.ts";
 import type { WindowDescription, WindowFrame, WindowFunctionDescription } from "../descriptions.ts";
 import { plainColumn } from "../plain-column.ts";
 import { markChanges } from "./changes.ts";
-import { type Count, WindowFunction } from "./functions.ts";
+import { WindowFunction } from "./functions.ts";
 
 /** Where partitions start, and rows with another place in the order. */
 interface Marks {
 	readonly rows: number;
 	readonly partitions: Uint8Array;
+	/** Empty if no function needs them. */
 	readonly peers: Uint8Array;
 	/** Where the frame of an aggregate function ends before the row, so that the rows between two of them share a value. */
 	readonly frames: Uint8Array;
@@ -25,7 +26,22 @@ type Runner = (columns: readonly Column[], marks: Marks) => Int32Array;
 const LANES = 16;
 const LIMIT = 2 ** 32;
 
-function countRunner(which: Count): Runner {
+const NONE = new Uint8Array(0);
+
+/** The numbers of rows in their partitions. */
+function numberRunner(): Runner {
+	let last = 0;
+	return (_, { rows, partitions }) => {
+		const words = new Int32Array(2 * rows);
+		for (let row = 0; row < rows; row++) {
+			last = partitions[row] === 0 ? last + 1 : 1;
+			words[2 * row] = last;
+		}
+		return words;
+	};
+}
+
+function rankRunner(isDense: boolean): Runner {
 	let rowNumber = 0;
 	let rank = 0;
 	let denseRank = 0;
@@ -38,7 +54,7 @@ function countRunner(which: Count): Runner {
 				rank = rowNumber;
 				denseRank++;
 			}
-			words[2 * row] = which === "rowNumber" ? rowNumber : which === "rank" ? rank : denseRank;
+			words[2 * row] = isDense ? denseRank : rank;
 		}
 		return words;
 	};
@@ -109,23 +125,29 @@ interface Call {
 	readonly run: Runner;
 	/** `u64`, `i64` or `f64`. */
 	readonly kind: string;
+	/** Needs to know which rows are equal. */
+	readonly usesPeers: boolean;
 	/** All rows of a frame that ends with the last of them have the same value. */
 	readonly isShared: boolean;
 }
 
 /** Finds out how to go on with a function, if there is a way. */
 function callOf({ function: called, arguments: names }: WindowFunctionDescription, header: Header, isFromStart: boolean): Call | undefined {
-	if (called instanceof WindowFunction) return called.counts && { run: countRunner(called.counts), kind: "u64", isShared: false };
+	if (called instanceof WindowFunction) {
+		const { counts } = called;
+		if (counts === "rowNumber") return { run: numberRunner(), kind: "u64", usesPeers: false, isShared: false };
+		return counts && { run: rankRunner(counts === "denseRank"), kind: "u64", usesPeers: true, isShared: false };
+	}
 	if (!isFromStart) return undefined;
 	if (called instanceof CountFunction)
-		return called.countsNulls ? { run: countRunner("rowNumber"), kind: "u64", isShared: true } : undefined;
+		return called.countsNulls ? { run: numberRunner(), kind: "u64", usesPeers: false, isShared: true } : undefined;
 	const { kind } = called.resultType as IntegerType;
 	const position = header.findIndex(({ name }) => name === names[0]);
 	const argument = (called.argumentTypes[0] as IntegerType | undefined)?.kind ?? "";
 	if (position < 0 || !/^([ui](8|16|32|64)|f32|f64)$/.test(argument)) return undefined;
-	if (called instanceof FloatSumFunction && kind === "f64") return { run: floatRunner(position), kind, isShared: true };
+	if (called instanceof FloatSumFunction && kind === "f64") return { run: floatRunner(position), kind, usesPeers: true, isShared: true };
 	const isInteger = called instanceof IntegerSumFunction && (kind === "u64" || kind === "i64");
-	return isInteger ? { run: integerRunner(position), kind, isShared: true } : undefined;
+	return isInteger ? { run: integerRunner(position), kind, usesPeers: false, isShared: true } : undefined;
 }
 
 /** A block whose last rows get their values only when the end of their frame is known. */
@@ -150,6 +172,7 @@ export class RunningCalculation {
 	readonly #isRows: boolean;
 	/** Frames end with the partition. */
 	readonly #isWhole: boolean;
+	readonly #usesPeers: boolean;
 	readonly #partitionBy: readonly number[];
 	readonly #orderBy: readonly number[];
 	#last: readonly Column[] | undefined;
@@ -170,6 +193,7 @@ export class RunningCalculation {
 		this.#isWhole = end === "unbounded";
 		const sharesNothing = this.#isRows && !this.#isWhole;
 		this.#calls = sharesNothing ? calls.map((call) => ({ ...call, isShared: false })) : calls;
+		this.#usesPeers = this.#calls.some(({ usesPeers, isShared }) => usesPeers || (isShared && !this.#isWhole));
 		this.#partitionBy = partitionBy;
 		this.#orderBy = orderBy;
 	}
@@ -187,6 +211,7 @@ export class RunningCalculation {
 		};
 		const partitions = mark(this.#partitionBy);
 		if (!last) partitions[0] = 1;
+		if (!this.#usesPeers) return { rows, partitions, peers: NONE, frames: partitions };
 		const peers = this.#isRows ? new Uint8Array(rows).fill(1) : mark(this.#orderBy);
 		if (this.#isWhole) return { rows, partitions, peers, frames: partitions };
 		const frames = peers.slice();
