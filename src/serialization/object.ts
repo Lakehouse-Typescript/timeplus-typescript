@@ -445,11 +445,16 @@ export class ObjectSerialization extends BaseSerialization {
 		}
 		this.#insert ??= jsonInserter(this.type, "JSON serialization", this.#lookup);
 		const problem = { text: "" };
-		if (this.#insert(output, document, 0, defaultInsertOptions, settings, problem)) return true;
+		const isInserted = this.#insert(output, document, 0, defaultInsertOptions, settings, problem);
+		// The type and its document stay, the texts do not.
+		document.bytesOfTexts = nothing;
+		if (isInserted) return true;
 		if (!strict) return false;
 		throw new DbError("INCORRECT_DATA", `Cannot insert data into JSON column: ${problem.text}`);
 	}
 }
+
+const nothing = new Uint8Array(0);
 
 /** The bytes of a string with its length in front of it. */
 function stringPiece(input: ByteReader): PieceOfBytes {

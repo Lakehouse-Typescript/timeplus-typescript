@@ -34,8 +34,28 @@ export class Piece {
 	}
 }
 
+/** Bytes from this many on are not kept longer than they are needed. */
+const LARGE = 1 << 20;
+const nothing = new Uint8Array(0);
+
+/** The piece that was read last. It lets go of a large block when the work that runs now has ended. */
+class LastPiece extends Piece {
+	#letsGo = false;
+
+	override set(bytes: Uint8Array, start: number, end: number): this {
+		if (bytes.length >= LARGE && !this.#letsGo) {
+			this.#letsGo = true;
+			setTimeout(() => {
+				this.#letsGo = false;
+				this.set(nothing, 0, 0);
+			}, 0);
+		}
+		return super.set(bytes, start, end);
+	}
+}
+
 /** What the functions below give back. Its content is valid until the next call. */
-const piece = new Piece();
+const piece = new LastPiece();
 
 export function pieceOf(bytes: Uint8Array, start: number, end: number): Piece {
 	return piece.set(bytes, start, end);
