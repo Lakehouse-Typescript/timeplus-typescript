@@ -75,6 +75,9 @@ const literals = (type: string) => edges[type]!.map(literal);
 
 const castTo = (value: string, type: string) => constant(`CAST(${literal(value)}, '${type.replaceAll("'", "\\'")}')`);
 
+/** Proton dies when it turns low_cardinality into ipv6, which the common type of such a pair makes it do. */
+const kills = (left: string, right: string) => [left, right].includes("ipv6") && [left, right].some((type) => type.startsWith("low_"));
+
 /** All pairs of the values of two types. */
 function pairs(left: string, right: string): Input[] {
 	const a = literals(left);
@@ -97,6 +100,7 @@ async function allPairs(names: readonly string[], lefts: readonly string[], righ
 		for (const left of lefts) {
 			await Promise.all(
 				rights.map(async (right) => {
+					if (kills(left, right)) return;
 					await comparer.compare(name, pairs(left, right));
 					if (!constants) return;
 					const some = edges[right]!.slice(0, 5).map((value) => castTo(value, right));
@@ -149,7 +153,7 @@ const groups: Record<string, () => Promise<void>> = {
 	},
 	async conditions() {
 		for (const left of allTypes) {
-			await Promise.all(allTypes.map((right) => conditions(left, right)));
+			await Promise.all(allTypes.map((right) => (kills(left, right) ? undefined : conditions(left, right))));
 		}
 		for (const type of allTypes) {
 			const results = [constant("1"), constant("0")];

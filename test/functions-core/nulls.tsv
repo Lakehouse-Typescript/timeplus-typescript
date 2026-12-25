@@ -24,3 +24,5 @@ assume_not_null(materialize(null))	43	Cannot create column of type nothing
 assume_not_null(null_if(5, 5))	uint8	5
 coalesce(null_if('a', 'a'), cast('ab', 'fixed_string(4)'))	string	ab
 null_if(number::dynamic, 1)	43	Nested type dynamic cannot be inside Nullable type
+assume_not_null(if(number % 2, null, number > 1))	bool	false	false	true	true
+assume_not_null(divide_or_null(number + 1, number))	float64	inf	2	1.5	1.3333333333333333

@@ -152,6 +152,8 @@ export const expressions: Readonly<Record<string, readonly string[]>> = {
 		"assume_not_null(null_if(5, 5))",
 		"coalesce(null_if('a', 'a'), cast('ab', 'fixed_string(4)'))",
 		"null_if(number::dynamic, 1)",
+		"assume_not_null(if(number % 2, null, number > 1))",
+		"assume_not_null(divide_or_null(number + 1, number))",
 	],
 	conversions: [
 		"cast(number, 'int8')",
@@ -234,5 +236,7 @@ export const expressions: Readonly<Record<string, readonly string[]>> = {
 		"accurate_cast_or_null('1', 'json')",
 		"[1, 2]::array(string)",
 		"'5'::int8",
+		"[1]::array(bool)",
+		"assume_not_null(if(number % 2, null, to_date(number)))",
 	],
 };

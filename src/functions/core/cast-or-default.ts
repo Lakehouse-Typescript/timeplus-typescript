@@ -71,6 +71,7 @@ function toTypeOrDefault(id: string, needsScale: boolean, takesZone: boolean, ma
 	return {
 		name,
 		ownNulls: true,
+		cheap: true,
 		returnType(args, context) {
 			checkArguments(name, args, needed, optional);
 			const scale = args[1];
@@ -95,6 +96,7 @@ register(
 	{
 		name: "accurate_cast_or_default",
 		ownNulls: true,
+		cheap: true,
 		constantArguments: [1],
 		returnType(args, context) {
 			const [, text, other] = args;

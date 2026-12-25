@@ -480,6 +480,7 @@ function comparisonFunction(comparison: Comparison): FunctionDefinition {
 	const definition: FunctionDefinition = {
 		name: comparison.name,
 		arity: 2,
+		cheap: true,
 		dynamicResult: types.uint8,
 		returnType(args, context) {
 			const [left, right] = args as [ArgumentInfo, ArgumentInfo];

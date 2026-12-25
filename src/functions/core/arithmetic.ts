@@ -173,6 +173,7 @@ export function binaryFunction(operator: BinaryOperator): FunctionDefinition {
 	return {
 		...base,
 		ownNulls: true,
+		cheap: true,
 		returnType(args, context) {
 			if (args.some(({ type }) => isNullable(type) && type.onlyNull)) return makeNullable(types.nothing);
 			const plain = args.map((arg) => ({ ...arg, type: removeNullable(arg.type) }));
@@ -194,11 +195,14 @@ export function binaryFunction(operator: BinaryOperator): FunctionDefinition {
 			const divisor = plain[1]!.column.full();
 			for (let row = 0; row < rows; row++) if (divisor.isDefaultAt(row)) nulls[row] = 1;
 			const [left, right] = plain as [Argument, Argument];
-			// Where the result is null anyway, 0 / 1 cannot fail.
-			const safe = [
-				{ ...left, column: replaceWhere(left.column.full(), nulls, 0) },
-				{ ...right, column: replaceWhere(divisor, nulls, 1) },
-			];
+			// Where the result is null anyway, 0 / 1 cannot fail. Floats never do.
+			const isFloat = name === "divide_or_null" && inner.id === "float64";
+			const safe = isFloat
+				? plain
+				: [
+						{ ...left, column: replaceWhere(left.column.full(), nulls, 0) },
+						{ ...right, column: replaceWhere(divisor, nulls, 1) },
+					];
 			return new ColumnNullable(runBinary(operator, safe, inner, rows, context).full(), nulls);
 		},
 	};

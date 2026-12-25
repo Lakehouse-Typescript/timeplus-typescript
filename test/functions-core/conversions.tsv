@@ -78,3 +78,5 @@ cast('{\'k\': 9007199254740993}', 'map(string, int64)')::json	53	Unsupported typ
 accurate_cast_or_null('1', 'json')	117	Cannot insert data into JSON column: Cannot read JSON object from JSON element: 1
 [1, 2]::array(string)	26	Cannot parse quoted string: expected opening quote ''', got '1'
 '5'::int8	int8	5
+[1]::array(bool)	130	Cannot read array from text, expected comma or end of array, found '1'
+assume_not_null(if(number % 2, null, to_date(number)))	date	1970-01-01	1970-01-02	1970-01-03	1970-01-04

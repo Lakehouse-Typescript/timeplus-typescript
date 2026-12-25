@@ -11,6 +11,7 @@ import {
 	intervalUnits,
 	isDateTime,
 	isDateTime64,
+	isDecimal,
 	isInteger,
 	isLowCardinality,
 	isNullable,
@@ -150,6 +151,10 @@ function converting(name: string, target: Target): FunctionDefinition {
 		ownNulls: true,
 		constantArguments: target === "datetime64" ? [2] : name === "to_string" ? [] : [1],
 		injective: name === "to_string",
+		// Numbers become dates and times without errors.
+		cheap: ([value]) =>
+			(target === "datetime" || target === types.date || target === types.date32) &&
+			(value!.type.isNumber || value!.type.id === "bool" || isDecimal(value!.type)),
 		monotonicity: monotonicityFor(target)!,
 		returnType(args) {
 			if (args.some(({ type }) => isOnlyNull(type))) return new NullableType(types.nothing);
@@ -325,6 +330,7 @@ register(
 	{
 		name: "to_bool",
 		arity: 1,
+		cheap: true,
 		ownNulls: true,
 		ownLowCardinality: true,
 		returnType([value]) {
