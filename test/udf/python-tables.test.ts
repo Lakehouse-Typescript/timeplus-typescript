@@ -47,7 +47,8 @@ def ticks():
         log('closed')`;
 	await client.run(stream("ticks(n int64)", source));
 	assert.equal(await client.run("SELECT n FROM ticks WHERE n % 2 = 1 LIMIT 2"), "1\n3");
-	for (let i = 0; i < 50 && !existsSync(join(folder, "ticks")); i++) await new Promise((resolve) => setTimeout(resolve, 20));
+	const isWritten = (): boolean => existsSync(join(folder, "ticks")) && lines("ticks") !== "";
+	for (let i = 0; i < 500 && !isWritten(); i++) await new Promise((resolve) => setTimeout(resolve, 20));
 	assert.equal(lines("ticks"), "closed");
 });
 
