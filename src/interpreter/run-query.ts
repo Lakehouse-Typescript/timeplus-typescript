@@ -5,7 +5,8 @@ import { type PlanRun, runPlan } from "../processors/run.ts";
 import { CreatingSetStep, CreatingSetsStep, DelayedCreatingSetsStep } from "../processors/steps/index.ts";
 import type { QueryContext } from "./context.ts";
 
-async function prepareSteps(step: PlanStep, context: QueryContext): Promise<void> {
+/** Lets the steps find out what they have to read. */
+export async function prepareSteps(step: PlanStep, context: QueryContext): Promise<void> {
 	for (const input of step.inputs) await prepareSteps(input, context);
 	await step.prepare?.(context);
 }

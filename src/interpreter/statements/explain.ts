@@ -12,7 +12,7 @@ import { types } from "../../types/index.ts";
 import type { QueryContext } from "../context.ts";
 import { applySettingsOf, registerStatement } from "../execute.ts";
 import { interpretQuery } from "../query.ts";
-import { completePlan } from "../run-query.ts";
+import { completePlan, prepareSteps } from "../run-query.ts";
 import { type SelectInterpreter, showView } from "../select.ts";
 import { rowsOf } from "./common.ts";
 import { explainInsert } from "./insert.ts";
@@ -81,7 +81,8 @@ async function explainSyntax(query: Statement, context: QueryContext): Promise<s
 		const options = { stage: "fetch_columns", onlyAnalyze: true, modifyInPlace: true } as const;
 		const interpreter = await interpretQuery(select, context.child(), options);
 		const { table, viewQuery } = (interpreter as SelectInterpreter).prepared;
-		if (table?.inlineQuery && viewQuery) showView(select, viewQuery);
+		const isShownAsCall = select.from?.some((element) => element.kind === "table" && element.table.func?.name === "view");
+		if (table?.inlineQuery && viewQuery && !isShownAsCall) showView(select, viewQuery);
 	}
 	return formatNode(query, { multiline: true });
 }
@@ -127,6 +128,7 @@ async function explain(explained: ExplainQuery, context: QueryContext): Promise<
 			const { optimize, json, ...options } = readSettings(settings, "PLAN", planSettings);
 			let plan = await (await interpretQuery(query, context, { isExplain: true })).plan();
 			if (optimize) plan = await completePlan(plan, context);
+			else if (options.actions || options.indexes) await prepareSteps(plan, context);
 			return json ? [explainPlanJson(plan, options)] : explainPlan(plan, options);
 		}
 		case "pipeline": {

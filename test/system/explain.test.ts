@@ -64,3 +64,37 @@ test("subqueries on the right of IN", async () => {
 		"SELECT number IN (SELECT x FROM (SELECT 1 AS x, 2 AS y)), number IN (SELECT x FROM (SELECT 1 AS y, 2 AS x)) FROM numbers(3)";
 	assert.equal(await client.run(swapped), "false\tfalse\ntrue\tfalse\nfalse\ttrue");
 });
+
+test("each condition is once in the indexes, DISTINCT", async () => {
+	const client = new TestClient();
+	const lines = async (query: string, wanted: RegExp): Promise<string[]> => {
+		const text = await client.run(`EXPLAIN ${query} FORMAT TSVRaw`);
+		return Array.from(text.matchAll(wanted), (match) => match[1] ?? match[0]);
+	};
+	await client.run(
+		"CREATE STREAM t (x int, y int, z int) ENGINE = MergeTree ORDER BY (x, y) PARTITION BY (y, bit_and(z, 3))",
+		"INSERT INTO t SELECT number, number % 3, number FROM numbers(100)",
+	);
+	const indexes = /(?:Condition|Parts): (.*)/g;
+	const where = "SELECT x FROM t WHERE bit_and(z, 3) != 1 AND y > 0";
+	const partition = ["(y in [1, +inf))", "8/12", "and((y in [1, +inf)), (bit_and(z, 3) not in [1, 1]))", "6/8"];
+	assert.deepEqual(await lines(`indexes = 1 ${where}`, indexes), [...partition, "(y in [1, +inf))", "6/6"]);
+	assert.deepEqual(await lines(`indexes = 1 ${where} AND x > 5 SETTINGS query_plan_optimize_primary_key = 1`, indexes), [
+		...partition,
+		"and((x in [6, +inf)), (y in [1, +inf)))",
+		"6/6",
+	]);
+	assert.deepEqual(await lines("optimize = 0, indexes = 1 SELECT x FROM t", indexes), ["true", "12/12", "true", "12/12", "true", "12/12"]);
+
+	const names = /Distinct\w+/g;
+	const settings = "SETTINGS max_threads = 1";
+	assert.deepEqual(await lines(`PIPELINE SELECT DISTINCT y, 1 AS c FROM t ORDER BY c ${settings}`, names), [
+		"DistinctTransform",
+		"DistinctTransform",
+	]);
+	assert.deepEqual(await lines(`PIPELINE SELECT DISTINCT y, 1 AS c FROM t ORDER BY c, y ${settings}`, names), [
+		"DistinctSortedStreamTransform",
+		"DistinctTransform",
+	]);
+	assert.deepEqual(await lines("actions = 1 SELECT DISTINCT x, y, z, 1 AS c FROM t", /Columns: (.*)/g), ["1, z, y, x", "1, z, y, x"]);
+});

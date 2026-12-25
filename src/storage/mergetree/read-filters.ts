@@ -7,14 +7,17 @@ import type { ReadFilter } from "./part-stream.ts";
 /** Puts conditions of a query together, to choose with them what has to be read. */
 class FilterBuilder {
 	readonly #dag: ActionsDag;
-	/** Columns of the table, and all that the filters so far have made. */
+	/** Columns of the table, and with `#expands` also all that the filters so far have made. */
 	readonly #known = new Map<string, ActionNode>();
+	readonly #expands: boolean;
 
-	constructor(context: QueryContext) {
+	/** With `expands` columns that a filter before has computed stand for what they are, else they are columns like others. */
+	constructor(context: QueryContext, expands: boolean) {
 		this.#dag = new ActionsDag(context);
+		this.#expands = expands;
 	}
 
-	/** Adds a filter. It can use columns that the filters before it have computed. Returns its condition. */
+	/** Adds a filter. Returns its condition. */
 	add({ actions, column }: ReadFilter): ActionNode {
 		const dag = this.#dag;
 		const copies = new Map<ActionNode, ActionNode>();
@@ -33,7 +36,7 @@ class FilterBuilder {
 			return made;
 		};
 		const condition = copy(actions.get(column));
-		for (const output of actions.outputs) this.#known.set(output.name, copy(output));
+		if (this.#expands) for (const output of actions.outputs) this.#known.set(output.name, copy(output));
 		return condition;
 	}
 
@@ -91,10 +94,13 @@ export function conditionsOf(
 	usesAll: boolean,
 	context: QueryContext,
 ): ReadConditions {
-	const builder = new FilterBuilder(context);
+	const plain = new FilterBuilder(context, false);
+	const all = plain.build([...before, ...after].map((filter) => plain.add(filter)));
+	if (usesAll) return { all, own: all };
+	const builder = new FilterBuilder(context, true);
 	const early = before.map((filter) => builder.add(filter));
 	const late = after.map((filter) => builder.add(filter));
-	const isOwn = usesAll || ownFilters(after, where);
-	const own = late.filter((_, i) => isOwn === true || isOwn.has(after[i]!));
-	return { all: builder.build([...early, ...late]), own: builder.build([...own, ...early.toReversed()]) };
+	const isOwn = ownFilters(after, where);
+	const own = late.filter((_, i) => isOwn.has(after[i]!));
+	return { all, own: builder.build([...own, ...early.toReversed()]) };
 }

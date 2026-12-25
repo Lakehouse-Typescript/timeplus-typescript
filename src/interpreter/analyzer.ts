@@ -335,7 +335,10 @@ export class QueryAnalyzer {
 		}
 		this.#appendSelect(chain);
 		if (this.hasWindows) this.#appendWindows(chain, result, finalize);
-		result.selected = [...chain.last.requiredOutput.keys()];
+		// The order is that of a hash map.
+		const selected = new LibcxxMap<true>();
+		for (const name of chain.last.requiredOutput.keys()) selected.add(name, true);
+		result.selected = Array.from(selected.entries(), ([name]) => name as string);
 		this.#appendOrderBy(chain, result);
 		this.#appendLimitBy(chain, result);
 		result.projection = this.#appendProjection(chain);

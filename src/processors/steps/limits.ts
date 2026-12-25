@@ -213,7 +213,9 @@ export class DistinctStep extends TransformStep {
 		if (prefix.length > 0) {
 			if (this.preliminary) name = "DistinctSortedChunkTransform";
 			else if (output.sorted?.scope === "global") {
-				name = prefix.length < this.columns.length ? "DistinctSortedTransform" : "DistinctSortedStreamTransform";
+				const varies = prefix.some(({ name: sorted }) => !output.header.find((column) => column.name === sorted)?.constant);
+				if (prefix.length === this.columns.length) name = "DistinctSortedStreamTransform";
+				else if (varies) name = "DistinctSortedTransform";
 			}
 		}
 		return input!.simple(name, this.header, { totals: false, extremes: false });
