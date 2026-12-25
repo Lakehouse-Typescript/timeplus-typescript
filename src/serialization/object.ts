@@ -6,6 +6,7 @@ import {
 	type ColumnVariant,
 	comparePaths,
 	emptyDynamic,
+	NameCounts,
 	type ObjectBuilder,
 	type VariantBuilder,
 } from "../columns/index.ts";
@@ -51,7 +52,7 @@ interface State {
 
 interface WriteState extends State {
 	readonly counts?: number[] | undefined;
-	readonly shared?: Map<ByteString, number>;
+	readonly shared?: NameCounts;
 }
 
 interface ReadState extends State {
@@ -65,12 +66,9 @@ const writers: Partial<Record<TextMode, typeof writeEscaped>> = {
 	xml: writeXmlText,
 };
 
-function countShared({ sharedData, sharedPaths }: ColumnObject, start: number, end: number, counts: Map<ByteString, number>): void {
+function countShared({ sharedData, sharedPaths }: ColumnObject, start: number, end: number, counts: NameCounts): void {
 	for (let i = sharedData.offsets[start]!; i < sharedData.offsets[end]!; i++) {
-		const path = sharedPaths.get(i);
-		const known = counts.get(path);
-		if (known !== undefined) counts.set(path, known + 1);
-		else if (counts.size < sharedStatisticsLimit) counts.set(path, 1);
+		counts.add(sharedPaths.get(i), 1, sharedStatisticsLimit);
 	}
 }
 
@@ -151,7 +149,7 @@ export class ObjectSerialization extends BaseSerialization {
 					statistics.shared,
 				);
 			} else {
-				const shared = new Map<ByteString, number>();
+				const shared = new NameCounts();
 				countShared(column, 0, column.size, shared);
 				writeStatistics(
 					output,
@@ -169,7 +167,7 @@ export class ObjectSerialization extends BaseSerialization {
 			paths,
 			states,
 			counts: options.statistics === "prefix" ? undefined : paths.map(() => 0),
-			shared: new Map(),
+			shared: new NameCounts(),
 		} satisfies WriteState;
 	}
 
@@ -234,7 +232,7 @@ export class ObjectSerialization extends BaseSerialization {
 		let statistics: ColumnStatistics | undefined;
 		if (options.readStatistics) {
 			const values = new Map(paths.map((name) => [name, input.varUInt()]));
-			const shared = new Map(Array.from({ length: input.varUInt() }, () => [input.string(), input.varUInt()]));
+			const shared = Array.from({ length: input.varUInt() }, (): [string, number] => [input.string(), input.varUInt()]);
 			statistics = { source: "read", values, shared };
 		}
 		const states: unknown[] = [];

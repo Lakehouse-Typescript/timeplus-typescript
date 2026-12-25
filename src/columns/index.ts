@@ -1,4 +1,5 @@
 export * from "./column.ts";
+export * from "./name-counts.ts";
 export * from "./nested.ts";
 export * from "./object.ts";
 export * from "./special.ts";

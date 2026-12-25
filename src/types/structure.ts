@@ -7,6 +7,7 @@ import {
 	type ColumnStatistics,
 	ColumnTuple,
 	ColumnVariant,
+	NameCounts,
 	NULL_DISCRIMINATOR,
 	sharedTypesName,
 } from "../columns/index.ts";
@@ -39,10 +40,10 @@ export function hasDynamicStructure(type: DataType): boolean {
 
 /** Adds up numbers of values by type or path. */
 class Totals {
-	readonly #totals = new Map<string, number>();
+	readonly #totals = new NameCounts();
 
 	add(name: string, count: number): void {
-		this.#totals.set(name, (this.#totals.get(name) ?? 0) + count);
+		this.#totals.add(name, count);
 	}
 
 	addShared(statistics: ColumnStatistics | undefined): void {
@@ -54,7 +55,7 @@ class Totals {
 		const all = [...this.#totals];
 		if (all.length > most) all.sort((a, b) => b[1] - a[1] || (a[0] < b[0] ? 1 : -1));
 		const values = new Map(all.slice(0, most));
-		return { names: [...values.keys()], statistics: { source: "merge", values, shared: new Map(all.slice(most, most + sharedLimit)) } };
+		return { names: [...values.keys()], statistics: { source: "merge", values, shared: all.slice(most, most + sharedLimit) } };
 	}
 }
 

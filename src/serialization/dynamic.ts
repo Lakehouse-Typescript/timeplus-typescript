@@ -4,6 +4,7 @@ import {
 	type ColumnStatistics,
 	ColumnString,
 	ColumnVariant,
+	NameCounts,
 	NULL_DISCRIMINATOR,
 	type SharedValueCodec,
 	StringBuilder,
@@ -204,7 +205,7 @@ interface WriteState {
 	last: ColumnVariant;
 	inStreams: ColumnVariant;
 	readonly counts: VariantCounts | undefined;
-	readonly shared: Map<string, number>;
+	readonly shared: NameCounts;
 }
 
 interface ReadState {
@@ -214,20 +215,13 @@ interface ReadState {
 }
 
 /** Counts the types in the shared data of some rows. */
-function countShared(
-	{ types: names, shared, discriminators }: ColumnVariant,
-	start: number,
-	end: number,
-	counts: Map<string, number>,
-): void {
+function countShared({ types: names, shared, discriminators }: ColumnVariant, start: number, end: number, counts: NameCounts): void {
 	if (shared.size === 0) return;
 	for (let row = start; row < end; row++) {
 		const discriminator = discriminators[row]!;
 		if (!shared.has(discriminator)) continue;
 		const name = names[discriminator]!;
-		const known = counts.get(name);
-		if (known !== undefined) counts.set(name, known + 1);
-		else if (counts.size < sharedStatisticsLimit) counts.set(name, 1);
+		counts.add(name, 1, sharedStatisticsLimit);
 	}
 }
 
@@ -283,7 +277,7 @@ export class DynamicSerialization extends BaseSerialization {
 			} else {
 				const counts = names.map(() => 0);
 				for (const discriminator of inStreams.discriminators) if (discriminator !== NULL_DISCRIMINATOR) counts[discriminator]!++;
-				const shared = new Map<string, number>();
+				const shared = new NameCounts();
 				countShared(column, 0, column.size, shared);
 				writeStatistics(output, counts, shared);
 			}
@@ -296,7 +290,7 @@ export class DynamicSerialization extends BaseSerialization {
 			last: column,
 			inStreams,
 			counts: options.statistics === "prefix" ? undefined : names.map(() => 0),
-			shared: new Map(),
+			shared: new NameCounts(),
 		} satisfies WriteState;
 	}
 
@@ -336,7 +330,7 @@ export class DynamicSerialization extends BaseSerialization {
 		let statistics: ColumnStatistics | undefined;
 		if (options.readStatistics) {
 			const values = new Map(names.map((name) => [name, input.varUInt()]));
-			const shared = new Map(Array.from({ length: input.varUInt() }, () => [input.string(), input.varUInt()]));
+			const shared = Array.from({ length: input.varUInt() }, (): [string, number] => [input.string(), input.varUInt()]);
 			statistics = { source: "read", values, shared };
 		}
 		const variant = this.#variantOf(names);

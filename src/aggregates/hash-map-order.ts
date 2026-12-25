@@ -27,7 +27,9 @@ interface Node<V> {
  * Keys are byte strings or integers.
  */
 export class LibcxxMap<V> {
-	readonly #index = new Map<string | number | bigint, Node<V>>();
+	/** Made when somebody looks for a key. */
+	#index: Map<string | number | bigint, Node<V>> | undefined;
+	#size = 0;
 	readonly #head = { next: undefined as Node<V> | undefined };
 	/** For each bucket the node before its first one. */
 	#buckets: ({ next: Node<V> | undefined } | undefined)[] = [];
@@ -41,10 +43,14 @@ export class LibcxxMap<V> {
 	}
 
 	get size(): number {
-		return this.#index.size;
+		return this.#size;
 	}
 
 	get(key: string | number | bigint): V | undefined {
+		if (!this.#index) {
+			this.#index = new Map();
+			for (let node = this.#head.next; node; node = node.next) this.#index.set(node.key, node);
+		}
 		return this.#index.get(key)?.value;
 	}
 
@@ -57,13 +63,13 @@ export class LibcxxMap<V> {
 	add(key: string | number | bigint, value: V): void {
 		const hash = this.#hash(key);
 		const count = this.#buckets.length;
-		const needed = this.#index.size + 1;
+		const needed = ++this.#size;
 		if (needed > count) {
 			const isPowerOfTwo = count > 2 && (count & (count - 1)) === 0;
 			this.#rehash(Math.max(2 * count + (isPowerOfTwo ? 0 : 1), needed));
 		}
 		const node: Node<V> = { hash, key, value, next: undefined };
-		this.#index.set(key, node);
+		this.#index?.set(key, node);
 		const bucket = this.#bucket(hash);
 		const before = this.#buckets[bucket];
 		if (before) {
@@ -119,7 +125,7 @@ export class LibcxxMap<V> {
 		for (let node = this.#head.next; node; node = node.next) {
 			const same: Node<V> = { hash: node.hash, key: node.key, value: copyValue(node.value), next: undefined };
 			nodes.set(node, same);
-			copy.#index.set(node.key, same);
+			copy.#size++;
 			last.next = same;
 			last = same;
 		}

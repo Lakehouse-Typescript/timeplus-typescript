@@ -18,7 +18,7 @@ export interface ColumnStatistics {
 	/** Values by name of the type, or by path. */
 	readonly values: ReadonlyMap<string, number>;
 	/** The same for what has no column of its own. */
-	readonly shared: ReadonlyMap<string, number>;
+	readonly shared: Iterable<readonly [string, number]>;
 }
 
 export interface DynamicOptions {

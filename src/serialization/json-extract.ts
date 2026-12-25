@@ -606,8 +606,9 @@ interface PathNode {
 	readonly members: Map<ByteString, PathNode>;
 }
 
-/** Objects with more names than this do not have them all kept. */
+/** Objects with more or longer names than this do not have them all kept. */
 const maxKnownMembers = 10_000;
+const longestKnownMember = 1000;
 
 const duplicate = (path: ByteString): string =>
 	`Duplicate path found during parsing JSON object: ${path}. You can enable setting type_json_skip_duplicated_paths to skip duplicated paths during insert`;
@@ -648,11 +649,12 @@ function objectInserter(type: JsonType, source: string, lookup: Lookup): JsonIns
 		if (kind === JsonKind.object && !node.insert) {
 			for (let i = index + 1, end = document.next(index); i < end; i = document.next(i + 1)) {
 				const name = document.string(i);
-				let member = node.members.get(name);
+				const canKeep = name.length <= longestKnownMember;
+				let member = canKeep ? node.members.get(name) : undefined;
 				if (!member) {
 					member = nodeOf(node === root ? name : `${node.path}.${name}`);
 					if (node.members.size >= maxKnownMembers) node.members.clear();
-					node.members.set(name, member);
+					if (canKeep) node.members.set(name, member);
 				}
 				if (!insertAt(member, output, document, i + 1, options, settings, problem, shared)) return false;
 			}
