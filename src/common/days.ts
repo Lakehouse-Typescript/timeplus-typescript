@@ -104,8 +104,9 @@ export function yearStart(year: number): number {
 	return monthStart[(year - minYear) * 12]!;
 }
 
+/** 1 for January 1. As in Proton, the last day of the calendar has the number of the day before. */
 export function dayOfYear(index: number): number {
-	return index + 1 - yearStart(yearOf[index]!);
+	return shiftIndex(index, 1) - yearStart(yearOf[index]!);
 }
 
 export function quarterOf(index: number): number {
@@ -160,8 +161,19 @@ function daysInYear(year: number): number {
 	return isLeapYear(year) ? 366 : 365;
 }
 
-/** The year and the week of `to_year_week` as `year * 100 + week`. `to_week` gives the week alone. */
+/** The year and the week as `year * 100 + week`. */
 export function yearWeek(index: number, weekMode: number): number {
+	const both = yearAndWeek(index, weekMode);
+	return (both >> 8) * 100 + (both & 0xff);
+}
+
+/** The week alone. */
+export function weekOfMode(index: number, weekMode: number): number {
+	return yearAndWeek(index, weekMode) & 0xff;
+}
+
+/** The year in the bits from 8 on, and the week below. */
+function yearAndWeek(index: number, weekMode: number): number {
 	let mode = weekMode & 7;
 	if (!(mode & mondayFirst)) mode ^= firstWeekday;
 	const monday = (mode & mondayFirst) !== 0;
@@ -175,7 +187,7 @@ export function yearWeek(index: number, weekMode: number): number {
 	// 0 for the first day of a week
 	let weekday = monday ? first % 7 : (first + 1) % 7;
 	if (monthOf[index] === 1 && dayOfMonthOf[index]! <= 7 - weekday) {
-		if (!withYear && (byWeekday ? weekday !== 0 : weekday >= 4)) return year * 100;
+		if (!withYear && (byWeekday ? weekday !== 0 : weekday >= 4)) return year << 8;
 		withYear = true;
 		year--;
 		const days = daysInYear(year);
@@ -186,17 +198,17 @@ export function yearWeek(index: number, weekMode: number): number {
 	const days = (index - (skipsFirst ? first + 7 - weekday : first - weekday)) & 0xffff;
 	if (withYear && days >= 52 * 7) {
 		const next = (weekday + daysInYear(year)) % 7;
-		if (byWeekday ? next === 0 : next < 4) return (year + 1) * 100 + 1;
+		if (byWeekday ? next === 0 : next < 4) return ((year + 1) << 8) | 1;
 	}
-	return year * 100 + Math.trunc(days / 7) + 1;
+	return (year << 8) | ((Math.trunc(days / 7) + 1) & 0xff);
 }
 
 /** Week 1 is the one that has January 1. */
 function yearWeekFromNewYear(index: number, monday: boolean): number {
 	const offset = monday ? 0 : 1;
 	const year = yearOf[shiftIndex(index, 7 - dayOfWeek(shiftIndex(index, offset)))]!;
-	const start = (day: number) => (monday ? startOfWeek(day) : day - (dayOfWeek(day) % 7));
-	return year * 100 + ((Math.trunc((start(index) - start(yearStart(year))) / 7) + 1) & 0xff);
+	const start = (day: number) => (monday ? startOfWeek(day) : shiftIndex(day, -(dayOfWeek(day) % 7)));
+	return (year << 8) | ((Math.trunc(shiftIndex(start(index), -start(yearStart(year))) / 7) + 1) & 0xff);
 }
 
 /** Years of dates have 16 bits in Proton. */
