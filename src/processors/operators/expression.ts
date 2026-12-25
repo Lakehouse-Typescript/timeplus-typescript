@@ -89,7 +89,7 @@ export class FilterTransform extends ComputingTransform {
 	override next(): Next {
 		if (!this.#started) {
 			this.#started = true;
-			if (!this.#streaming && (this.#condition === false || (this.#set?.set.ready && this.#set.set.size === 0))) this.stop();
+			if (!this.#streaming && (this.#condition === false || (this.#set?.set.ready && this.#set.set.size === 0))) this.stopAtStart();
 		}
 		return super.next();
 	}

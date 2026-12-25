@@ -324,3 +324,8 @@ test("types and sides of conditions of ON", async () => {
 	);
 	assert.equal(await joined("1 IN (SELECT number FROM numbers(2))"), "Code: 457. DB::Exception: Bad range join. (BAD_QUERY_PARAMETER)");
 });
+
+test("totals of the right side when no row fulfils the condition", async () => {
+	const right = "(SELECT 1 AS b, count() AS c FROM numbers(3) GROUP BY b WITH TOTALS)";
+	assert.equal(await run(`SELECT a, c FROM (SELECT 1 AS a) AS l LEFT JOIN ${right} AS r ON a = b WHERE 1 = 2`), "\n0\t3");
+});

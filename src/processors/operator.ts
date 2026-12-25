@@ -88,11 +88,21 @@ export abstract class Operator {
 	restore(_states: CheckpointStates): void {}
 }
 
+const hasTotals = ({ name, inputs }: Operator): boolean => name === "TotalsHavingTransform" || inputs.some(hasTotals);
+
+/** Tells whether there is a join below with totals on its right side, which it reads before it gives the first row. */
+function joinsTotals(operator: Operator | undefined): boolean {
+	if (!operator) return false;
+	const [left, right] = operator.inputs;
+	return (operator.name === "FillingRightJoinSide" && !!right && hasTotals(right)) || joinsTotals(left);
+}
+
 /** An operator that makes at most one chunk out of each chunk. */
 export abstract class Transform extends Operator {
 	override readonly isNamedInErrors: boolean = false;
 	readonly input: Operator;
 	#done = false;
+	#readsOnce = false;
 
 	constructor(header: Header, input: Operator) {
 		super(header, [input]);
@@ -112,7 +122,18 @@ export abstract class Transform extends Operator {
 		this.#done = true;
 	}
 
+	/** The same before anything was read. Totals that a join takes from its right side are read all the same. */
+	protected stopAtStart(): void {
+		this.#done = true;
+		this.#readsOnce = joinsTotals(this.input);
+	}
+
 	next(): Next {
+		if (this.#readsOnce) {
+			this.#readsOnce = false;
+			const first = this.input.next();
+			if (first instanceof Promise) return first.then(() => undefined);
+		}
 		while (!this.#done) {
 			if (this.pace?.due()) return this.#later(this.#rested());
 			const chunk = this.input.next();

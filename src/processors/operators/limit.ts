@@ -31,7 +31,7 @@ export class LimitTransform extends StatefulTransform {
 		this.#offset = offset;
 		this.#readAll = alwaysReadTillEnd;
 		if (withTies) this.#ties = order.map(({ name }) => input.header.findIndex((column) => column.name === name));
-		if (limit === 0 && !alwaysReadTillEnd) this.stop();
+		if (limit === 0 && !alwaysReadTillEnd) this.stopAtStart();
 	}
 
 	/** Rows that came in, for `rows_before_limit_at_least`. */
