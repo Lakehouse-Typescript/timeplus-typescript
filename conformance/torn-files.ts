@@ -2,6 +2,7 @@
  * Damages files of a server that has ended, starts it again and tells what is left.
  *
  * node conformance/torn-files.ts --folder=/tmp/torn [--program=…] [--seed=1] [--port=27100] [--times=3] [--only=log]
+ * With `--wait=11` most rows are older than the last `committed_sn.txt`, which is not written more often.
  * With `--program=/usr/local/bin/proton` it is a real Proton, to compare the answers.
  */
 
@@ -19,6 +20,7 @@ const { values: options } = parseArgs({
 		port: { type: "string", default: "27100" },
 		times: { type: "string", default: "3" },
 		only: { type: "string", default: "" },
+		wait: { type: "string", default: "0" },
 	},
 });
 const random = new Random(Number(options.seed));
@@ -94,7 +96,10 @@ const cases: Readonly<Record<string, { files: () => string[]; damages: readonly 
 	index: { files: () => filesOf(logOf("s")).filter((path) => /(sn-pos|ts-sn)\.idx$/.test(path)), damages: ["cut", "zeros", "empty"] },
 	part: { files: () => filesOf(partOf("s")), damages: ["cut", "empty"] },
 	"merge-tree-part": { files: () => filesOf(partOf("m")), damages: ["cut", "empty"] },
-	committed: { files: () => [join(server.data, "store", uuids.get("s")!, "0/committed_sn.txt")], damages: ["cut", "empty", "remove"] },
+	committed: {
+		files: () => [join(server.data, "store", uuids.get("s")!, "0/committed_sn.txt")].filter((path) => existsSync(path)),
+		damages: ["cut", "empty", "remove"],
+	},
 	checkpoint: { files: () => filesOf(lastCheckpoint()), damages: ["cut", "empty", "garble", "remove"] },
 	"checkpoint-head": {
 		files: () => filesOf(checkpointsOf("v")).filter((path) => join(path, "..") === checkpointsOf("v")),
@@ -148,6 +153,7 @@ async function main(): Promise<void> {
 		await server.run(sql);
 	}
 	for (let i = 0; i < 12; i++) {
+		if (i === 9) await sleep(Number(options.wait) * 1000);
 		await insert("s", 1 + i * 10, 10);
 		await insert("m", 1 + i * 10, 10);
 		await sleep(300);
