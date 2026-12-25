@@ -1,7 +1,8 @@
 /** Finds where the border of a polygon meets itself. The parts of the border are compared in the same order as in Boost.Geometry. */
 import { type Box, type Boxed, boxAroundPoints, boxesMeet, forEachPair } from "./boxes.ts";
-import { nextDifferent, type Point, type Polygon, type Ring, samePoint } from "./plane.ts";
+import { DOUBLE, nextDifferent, type Point, type Polygon, type Ring, samePoint } from "./plane.ts";
 import { type Corner, type Turn, turnsOf } from "./turns.ts";
+import { gridFor } from "./whole-numbers.ts";
 
 /** A turn between two segments. The outer ring has the number -1, the holes count from 0. */
 export interface SelfTurn extends Turn {
@@ -73,25 +74,10 @@ function eachNear(section: Section, box: Box, visit: (segment: number, distinct:
 	return true;
 }
 
-const WIDTH = 10_000_000;
-
-/** Puts the polygon on a grid of whole numbers, so that all further questions have exact answers. */
-function toGrid({ outer, holes }: Polygon): Ring[] {
-	const [left, right, bottom, top] = boxAroundPoints(outer);
-	const size = Math.max(right - left, top - bottom);
-	const scale = size === 0 || size >= WIDTH || !Number.isFinite(size) ? 1 : Math.trunc(0.5 + WIDTH / size);
-	const round = (value: number) => Math.trunc(value < 0 ? value - 0.5 : value + 0.5);
-	const place = (point: Point): Point => ({
-		x: round((point.x - left) * scale - WIDTH / 2),
-		y: round((point.y - bottom) * scale - WIDTH / 2),
-		real: point,
-	});
-	return [outer, ...holes].map((ring) => ring.map(place));
-}
-
 /** All turns, up to the first one that is not wanted. */
 export function selfTurns(polygon: Polygon, isWanted: (turn: SelfTurn) => boolean): { turns: SelfTurn[]; isComplete: boolean } {
-	const sections = toGrid(polygon).flatMap((ring, i) => sectionsOf(ring, i - 1));
+	const place = gridFor(boxAroundPoints(polygon.outer), DOUBLE);
+	const sections = [polygon.outer, ...polygon.holes].flatMap((ring, i) => sectionsOf(ring.map(place), i - 1));
 	const turns: SelfTurn[] = [];
 	const cornerAt = (ring: Ring, segment: number): Corner => [ring[segment] as Point, ring[segment + 1] as Point, pointAfter(ring, segment)];
 	const visit = (a: Section, b: Section) => {

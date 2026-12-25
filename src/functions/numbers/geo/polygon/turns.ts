@@ -1,5 +1,5 @@
 /** Where two borders meet and how they go on from there: a port of `get_turn_info` of Boost.Geometry. */
-import { type Point, sideOf } from "./plane.ts";
+import { DOUBLE, type Point, sideOf } from "./plane.ts";
 import { type Meeting, meet } from "./segments.ts";
 
 /** cross, touch, touch in the middle of one, collinear, equal, and one that cannot be. */
@@ -111,8 +111,8 @@ function goAlong(p: Corner, q: Corner, arrival: number): Operations {
 }
 
 /** The turns of two segments, none for points where nothing changes. */
-export function turnsOf(p: Corner, q: Corner): Turn[] {
-	const meeting = meet(p[0], p[1], q[0], q[1]);
+export function turnsOf(p: Corner, q: Corner, precision = DOUBLE): Turn[] {
+	const meeting = meet(p[0], p[1], q[0], q[1], precision);
 	if (!meeting) return [];
 	const { kind, opposite, arrival, startSides, points, later } = meeting;
 	const first = points[0] as Point;

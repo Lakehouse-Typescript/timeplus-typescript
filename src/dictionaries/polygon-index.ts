@@ -1,6 +1,6 @@
 import { type Box, boxAroundPoints, boxesMeet } from "../functions/numbers/geo/polygon/boxes.ts";
-import { clip } from "../functions/numbers/geo/polygon/clip.ts";
-import type { Point, Polygon, Ring } from "../functions/numbers/geo/polygon/plane.ts";
+import { clipOnGrid } from "../functions/numbers/geo/polygon/clip.ts";
+import { type Point, type Polygon, type Ring, SINGLE } from "../functions/numbers/geo/polygon/plane.ts";
 
 /** Finds the first of many polygons that a point is in. All numbers have 32 bits, and each step is rounded to them as Proton does it. */
 
@@ -222,8 +222,8 @@ export class PolygonGrid {
 		const box: Box = [fround(left - MARGIN), fround(right + MARGIN), fround(bottom - MARGIN), fround(top + MARGIN)];
 		const slabs = new SlabIndex(
 			ids.map((id) => {
-				const { outers = [], holes = [] } = clip(this.#shapes[id]!.polygon, box) ?? {};
-				return [...outers, ...holes].map((ring) => ring.map(({ x, y }) => ({ x: fround(x), y: fround(y) })));
+				const { outers = [], holes = [] } = clipOnGrid(this.#shapes[id]!.polygon, box, SINGLE) ?? {};
+				return [...outers, ...holes];
 			}),
 		);
 		return (x, y) => ids[slabs.find(x, y)] ?? -1;

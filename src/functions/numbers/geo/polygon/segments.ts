@@ -1,5 +1,5 @@
 /** How two segments meet: a port of the strategy `cartesian_segments` of Boost.Geometry, with the same rounding. */
-import { isTiny, nearly, type Point, samePoint, sideOf } from "./plane.ts";
+import { DOUBLE, isTiny, nearly, type Point, type Precision, real, samePoint, sideOf } from "./plane.ts";
 
 /**
  * - cross: in the middle of both
@@ -51,15 +51,14 @@ class Ratio {
 const START = new Ratio(0, 1);
 const END = new Ratio(1, 1);
 
-const real = (point: Point) => point.real ?? point;
 const isBelow = (a: number, b: number) => a < b && !nearly(a, b);
 
 function areApart(p1: number, p2: number, q1: number, q2: number): boolean {
 	return isBelow(Math.max(p1, p2), Math.min(q1, q2)) || isBelow(Math.max(q1, q2), Math.min(p1, p2));
 }
 
-/** Undefined if the segments have no common point, or if one of them is a point. */
-export function meet(p1: Point, p2: Point, q1: Point, q2: Point): Meeting | undefined {
+/** Undefined if the segments have no common point, or if one of them is a point. The precision is that of the points not on a grid. */
+export function meet(p1: Point, p2: Point, q1: Point, q2: Point, precision = DOUBLE): Meeting | undefined {
 	if (samePoint(p1, p2) || samePoint(q1, q2)) return undefined;
 	if (areApart(p1.x, p2.x, q1.x, q2.x) || areApart(p1.y, p2.y, q1.y, q2.y)) return undefined;
 	const p1Side = sideOf(q1, q2, p1);
@@ -77,7 +76,7 @@ export function meet(p1: Point, p2: Point, q1: Point, q2: Point): Meeting | unde
 		const alongP = new Ratio(qx * (p1.y - q1.y) - qy * (p1.x - q1.x), px * qy - py * qx);
 		const alongQ = new Ratio(px * (q1.y - p1.y) - py * (q1.x - p1.x), qx * py - qy * px);
 		if (!isTiny(alongP.denominator, px, py, qx, qy) && !isTiny(alongQ.denominator, px, py, qx, qy)) {
-			return cross(p1Side, p2Side, q1Side, q2Side, crossingPoint(p1, p2, q1, q2, alongP, alongQ));
+			return cross(p1Side, p2Side, q1Side, q2Side, crossingPoint(p1, p2, q1, q2, alongP, alongQ, precision));
 		}
 	}
 
@@ -88,19 +87,19 @@ export function meet(p1: Point, p2: Point, q1: Point, q2: Point): Meeting | unde
 }
 
 /** The point is computed along the segment that it divides better. */
-function crossingPoint(p1: Point, p2: Point, q1: Point, q2: Point, alongP: Ratio, alongQ: Ratio): Point {
+function crossingPoint(p1: Point, p2: Point, q1: Point, q2: Point, alongP: Ratio, alongQ: Ratio, { round }: Precision): Point {
 	const [a1, a2, b1, b2] = [real(p1), real(p2), real(q1), real(q2)];
-	const px = a2.x - a1.x;
-	const py = a2.y - a1.y;
-	const qx = b2.x - b1.x;
-	const qy = b2.y - b1.y;
-	const lengthP = px * px + py * py;
-	const lengthQ = qx * qx + qy * qy;
+	const px = round(a2.x - a1.x);
+	const py = round(a2.y - a1.y);
+	const qx = round(b2.x - b1.x);
+	const qy = round(b2.y - b1.y);
+	const lengthP = round(round(px * px) + round(py * py));
+	const lengthQ = round(round(qx * qx) + round(qy * qy));
 	const longest = Math.max(lengthP, lengthQ);
 	const useP = longest <= 0 || 5 * alongP.closenessToEnds + (1 - lengthP / longest) > 5 * alongQ.closenessToEnds + (1 - lengthQ / longest);
-	return useP
-		? { x: a1.x + (alongP.numerator * px) / alongP.denominator, y: a1.y + (alongP.numerator * py) / alongP.denominator }
-		: { x: b1.x + (alongQ.numerator * qx) / alongQ.denominator, y: b1.y + (alongQ.numerator * qy) / alongQ.denominator };
+	const along = (start: number, { numerator, denominator }: Ratio, length: number) =>
+		round(start + round(round(round(numerator) * length) / round(denominator)));
+	return useP ? { x: along(a1.x, alongP, px), y: along(a1.y, alongP, py) } : { x: along(b1.x, alongQ, qx), y: along(b1.y, alongQ, qy) };
 }
 
 function cross(p1Side: number, p2Side: number, q1Side: number, q2Side: number, point: Point): Meeting {

@@ -11,16 +11,31 @@ export type Ring = Point[];
 /** A closed outer ring that runs counter-clockwise and closed holes that run clockwise. */
 export type Polygon = { outer: Ring; readonly holes: Ring[] };
 
-/** Equal but for the last digits: numbers up to 1 are compared absolutely, larger ones relatively. */
-export function nearly(a: number, b: number): boolean {
-	return a === b || Math.abs(a - b) <= Number.EPSILON * Math.max(Math.abs(a), Math.abs(b), 1);
+/** The numbers that points have. */
+export interface Precision {
+	/** The nearest number that there is. */
+	readonly round: (value: number) => number;
+	/** The distance of two numbers near 1. */
+	readonly step: number;
 }
 
-export const samePoint = (a: Point, b: Point) => nearly(a.x, b.x) && nearly(a.y, b.y);
+export const DOUBLE: Precision = { round: (value) => value, step: Number.EPSILON };
+/** The polygons of dictionaries have numbers of 32 bits. */
+export const SINGLE: Precision = { round: Math.fround, step: 2 ** -23 };
 
-export function isBefore(a: Point, b: Point): boolean {
-	if (!nearly(a.x, b.x)) return a.x < b.x;
-	return !nearly(a.y, b.y) && a.y < b.y;
+/** The point itself, if it stands for a place on a grid. */
+export const real = (point: Point): Point => point.real ?? point;
+
+/** Equal but for the last digits: numbers up to 1 are compared absolutely, larger ones relatively. */
+export function nearly(a: number, b: number, { round, step } = DOUBLE): boolean {
+	return a === b || Math.abs(round(a - b)) <= step * Math.max(Math.abs(a), Math.abs(b), 1);
+}
+
+export const samePoint = (a: Point, b: Point, precision = DOUBLE) => nearly(a.x, b.x, precision) && nearly(a.y, b.y, precision);
+
+export function isBefore(a: Point, b: Point, precision = DOUBLE): boolean {
+	if (!nearly(a.x, b.x, precision)) return a.x < b.x;
+	return !nearly(a.y, b.y, precision) && a.y < b.y;
 }
 
 /** Zero but for the last digits, for a product of the four lengths. */
@@ -28,30 +43,33 @@ export function isTiny(value: number, a: number, b: number, c: number, d: number
 	return Math.abs(value) <= Number.EPSILON * Math.max(Math.abs(a), Math.abs(b), Math.abs(c), Math.abs(d), 1);
 }
 
-function turn(a: Point, b: Point, c: Point): number {
-	const dx = b.x - a.x;
-	const dy = b.y - a.y;
-	const px = c.x - a.x;
-	const py = c.y - a.y;
+function turn(a: Point, b: Point, c: Point, { round }: Precision): number {
+	const dx = round(b.x - a.x);
+	const dy = round(b.y - a.y);
+	const px = round(c.x - a.x);
+	const py = round(c.y - a.y);
+	// The products always have 64 bits.
 	const value = dx * py - dy * px;
 	return isTiny(value, dx, dy, px, py) ? 0 : value > 0 ? 1 : -1;
 }
 
 /** 1 if the point is left of the line from a to b, -1 if it is right of it, 0 on it. The order of the three does not change the rounding. */
-export function sideOf(a: Point, b: Point, point: Point): number {
-	if (samePoint(a, b) || samePoint(a, point) || samePoint(b, point)) return 0;
-	if (isBefore(point, a)) return isBefore(point, b) ? turn(point, a, b) : turn(b, point, a);
-	return isBefore(a, b) ? turn(a, b, point) : turn(b, point, a);
+export function sideOf(a: Point, b: Point, point: Point, precision = DOUBLE): number {
+	if (samePoint(a, b, precision) || samePoint(a, point, precision) || samePoint(b, point, precision)) return 0;
+	if (isBefore(point, a, precision)) return isBefore(point, b, precision) ? turn(point, a, b, precision) : turn(b, point, a, precision);
+	return isBefore(a, b, precision) ? turn(a, b, point, precision) : turn(b, point, a, precision);
 }
 
 /** Three points in a row of which the last goes back or stays, or lies on the second. */
-export function isSpike(previous: Point, tip: Point, next: Point): boolean {
-	if (sideOf(previous, tip, next) !== 0) return false;
+export function isSpike(previous: Point, tip: Point, next: Point, precision = DOUBLE): boolean {
+	if (sideOf(previous, tip, next, precision) !== 0) return false;
+	const { round } = precision;
 	// Which side of the line that crosses the segment at its tip?
-	const a = tip.x - previous.x;
-	const b = -(previous.y - tip.y);
-	if (nearly(a, 0) && nearly(b, 0)) return true;
-	return a * next.x + b * next.y + (-a * tip.x - b * tip.y) <= 0;
+	const a = round(tip.x - previous.x);
+	const b = round(tip.y - previous.y);
+	if (nearly(a, 0, precision) && nearly(b, 0, precision)) return true;
+	const c = round(round(-a * tip.x) - round(b * tip.y));
+	return round(round(round(a * next.x) + round(b * next.y)) + c) <= 0;
 }
 
 /** Positive for a closed ring that runs counter-clockwise. */
