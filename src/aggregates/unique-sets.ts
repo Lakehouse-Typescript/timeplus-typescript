@@ -2,7 +2,7 @@
 import type { ByteReader, ByteWriter } from "../common/bytes.ts";
 import { DbError, fail } from "../common/errors.ts";
 import { crc32cWords } from "../common/hash/index.ts";
-import { degreeFor } from "./hash-tables.ts";
+import { degreeFor, loaded } from "./hash-tables.ts";
 import { grown } from "./support.ts";
 import { estimateBiases, rawEstimates, uniqueBiasThreshold } from "./unique-bias.ts";
 
@@ -396,6 +396,9 @@ function biasOf(raw: number): number {
 	return bias + slope * (raw - estimate);
 }
 
+/** So many keys are looked at together. */
+const BATCH = 256;
+
 /** The table of keys with 128 bits that are hashes themselves. A key of zeros is kept apart. */
 export class HashKeyTable {
 	#degree = 3;
@@ -417,6 +420,21 @@ export class HashKeyTable {
 		cells[at + 2] = c;
 		cells[at + 3] = d;
 		if (++this.size > 1 << (this.#degree - 1)) this.#grow(this.#degree + (this.#degree >= 23 ? 1 : 2));
+	}
+
+	/** Adds the keys of rows `[start, end)`, which are given as four words for each row. */
+	addRows(keys: Int32Array, start: number, end: number): void {
+		for (let row = start; row < end; row += BATCH) this.#addBatch(keys, 4 * row, 4 * Math.min(row + BATCH, end));
+	}
+
+	#addBatch(keys: Int32Array, start: number, end: number): void {
+		// The processor loads many places at the same time if nothing depends on what they have.
+		const cells = this.#cells;
+		const last = cells.length - 4;
+		let seen = 0;
+		for (let i = start; i < end; i += 4) seen |= cells[(keys[i]! << 2) & last]!;
+		loaded.word = seen;
+		for (let i = start; i < end; i += 4) this.add(keys[i]!, keys[i + 1]!, keys[i + 2]!, keys[i + 3]!);
 	}
 
 	#find(a: number, b: number, c: number, d: number): number {

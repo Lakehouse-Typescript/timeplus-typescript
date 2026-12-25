@@ -503,15 +503,16 @@ class ExactFunction extends HashedFunction<ExactSet> {
 	}
 
 	override createGroups(): GroupedStates<ExactSet> {
-		return this.width > 0 && this.width <= 8 ? new ExactGroups(this) : super.createGroups();
+		return this.width <= 8 ? new ExactGroups(this) : super.createGroups();
 	}
 }
 
-/** Sets of numbers with up to 64 bits. */
+/** Sets of hashes and of numbers with up to 64 bits. */
 class ExactGroups extends BoundStates<ExactSet> {
-	override addToOne(group: number, args: readonly Column[], start: number, end: number): void {
-		if (start >= end) return;
-		(this.states[group] as WordTable).addRows((this.aggregate as ExactFunction).keys(args), start, end);
+	override addToOne(group: number, args: readonly Column[], start: number, end: number, delta?: Int8Array): void {
+		if (delta) super.addToOne(group, args, start, end, delta);
+		else if (start < end)
+			(this.states[group] as WordTable | HashKeyTable).addRows((this.aggregate as ExactFunction).keys(args), start, end);
 	}
 }
 

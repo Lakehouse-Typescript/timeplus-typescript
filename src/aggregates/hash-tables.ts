@@ -18,6 +18,34 @@ export function degreeFor(count: number, initial: number): number {
 /** `self` takes the key as its own hash. `none` is for keys that are hashes themselves; such tables only double when they grow. */
 export type WordHash = "intHash64" | "crc32" | "self" | "none";
 
+/** So many rows are looked at together. */
+const BATCH = 256;
+const batch = { lows: new Int32Array(BATCH), tops: new Int32Array(BATCH), hashes: new Int32Array(BATCH) };
+
+/** Keeps words that were only looked at to have them near, so that this is not left out as useless. */
+export const loaded = { word: 0 };
+
+/** Takes the keys of rows and their hashes into {@link batch}, without those that are the same as the one before. Gives how many there are. */
+function takeBatch(words: Int32Array, start: number, end: number, kind: WordHash): number {
+	const { lows, tops, hashes } = batch;
+	let count = 0;
+	let lastLow = 0;
+	let lastTop = 0;
+	for (let row = start; row < end; row++) {
+		const low = words[2 * row]!;
+		const top = words[2 * row + 1]!;
+		if (low === lastLow && top === lastTop && row > start) continue;
+		lows[count] = low;
+		tops[count++] = top;
+		lastLow = low;
+		lastTop = top;
+	}
+	if (kind === "crc32") for (let i = 0; i < count; i++) hashes[i] = crc32cWords(-1, lows[i]!, tops[i]!);
+	else if (kind === "intHash64") for (let i = 0; i < count; i++) hashes[i] = intHash64Words(lows[i]!, tops[i]!);
+	else hashes.set(lows.subarray(0, count));
+	return count;
+}
+
 /** The table of numbers with up to 64 bits, given as words. Numbers with fewer bits are filled up with zeros. */
 export class WordTable {
 	readonly #initial: number;
@@ -72,24 +100,48 @@ export class WordTable {
 		cells[2 * place] = low;
 		cells[2 * place + 1] = top;
 		if (this.#numbers) this.#numbers[place] = this.size;
-		if (++this.size > 1 << (this.#degree - 1)) {
-			this.#grow(this.#degree + (this.#degree >= FAST_GROWTH_DEGREE || this.#hashKind === "none" ? 1 : 2));
-		}
+		if (++this.size > 1 << (this.#degree - 1)) this.#growOnce();
 		return true;
 	}
 
 	/** Adds the keys of rows `[start, end)`, which are given as two words for each row. */
 	addRows(words: Int32Array, start: number, end: number): void {
-		let lastLow = 0;
-		let lastTop = 0;
-		for (let row = start; row < end; row++) {
-			const low = words[2 * row]!;
-			const top = words[2 * row + 1]!;
-			// the same value often comes several times in a row
-			if (low === lastLow && top === lastTop && row > start) continue;
-			this.add(low, top);
-			lastLow = low;
-			lastTop = top;
+		for (let row = start; row < end; row += BATCH) this.#addBatch(takeBatch(words, row, Math.min(row + BATCH, end), this.#hashKind));
+	}
+
+	#addBatch(count: number): void {
+		const { lows, tops, hashes } = batch;
+		let cells = this.#cells;
+		let mask = (1 << this.#degree) - 1;
+		// The processor loads many places at the same time if nothing depends on what they have.
+		let seen = 0;
+		for (let i = 0; i < count; i++) seen |= cells[2 * (hashes[i]! & mask)]!;
+		loaded.word = seen;
+		for (let i = 0; i < count; i++) {
+			const low = lows[i]!;
+			const top = tops[i]!;
+			if ((low | top) === 0) {
+				this.add(low, top);
+				continue;
+			}
+			let place = hashes[i]! & mask;
+			for (;;) {
+				const l = cells[2 * place]!;
+				const h = cells[2 * place + 1]!;
+				if (l === low && h === top) break;
+				if ((l | h) === 0) {
+					cells[2 * place] = low;
+					cells[2 * place + 1] = top;
+					if (this.#numbers) this.#numbers[place] = this.size;
+					if (2 * ++this.size > mask + 1) {
+						this.#growOnce();
+						cells = this.#cells;
+						mask = (1 << this.#degree) - 1;
+					}
+					break;
+				}
+				place = (place + 1) & mask;
+			}
 		}
 	}
 
@@ -109,6 +161,10 @@ export class WordTable {
 	/** The number of a key, which is added if it is new. */
 	number(low: number, top: number): number {
 		return this.add(low, top) ? this.size - 1 : this.numberOf(low, top);
+	}
+
+	#growOnce(): void {
+		this.#grow(this.#degree + (this.#degree >= FAST_GROWTH_DEGREE || this.#hashKind === "none" ? 1 : 2));
 	}
 
 	#grow(degree: number): void {
