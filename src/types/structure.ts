@@ -3,6 +3,7 @@ import {
 	type Column,
 	ColumnArray,
 	ColumnMap,
+	ColumnNullable,
 	ColumnObject,
 	type ColumnStatistics,
 	ColumnTuple,
@@ -130,6 +131,13 @@ export function commonStructure(type: DataType, columns: readonly Column[]): Col
 		);
 		return new ColumnArray(new Uint32Array(1), inner);
 	}
+	if (isNullable(type)) {
+		const inner = commonStructure(
+			type.nested,
+			(columns as ColumnNullable[]).map(({ nested }) => nested),
+		);
+		return new ColumnNullable(inner, new Uint8Array(0));
+	}
 	if (isMap(type)) {
 		const maps = columns as ColumnMap[];
 		const keys = maps.map((column) => column.keys);
@@ -167,6 +175,10 @@ function adopt(column: Column, structure: Column): Column | undefined {
 	if (column instanceof ColumnArray) {
 		const data = adopt(column.data, (structure as ColumnArray).data);
 		return data && new ColumnArray(column.offsets, data);
+	}
+	if (column instanceof ColumnNullable) {
+		const nested = adopt(column.nested, (structure as ColumnNullable).nested);
+		return nested && new ColumnNullable(nested, column.nulls);
 	}
 	if (column instanceof ColumnMap) {
 		const { keys, values } = structure as ColumnMap;
