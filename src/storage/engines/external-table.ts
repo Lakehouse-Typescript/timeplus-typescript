@@ -2,6 +2,7 @@ import { DbError } from "../../common/errors.ts";
 import { backgroundContext } from "../background-context.ts";
 import { TableDescriber } from "../describe.ts";
 import { tableSettings } from "../external/settings.ts";
+import "../external/mysql/table.ts";
 import { externalTableType } from "../external/table.ts";
 import { plainMetadata } from "./plain-metadata.ts";
 import { registerTableEngine } from "./registry.ts";

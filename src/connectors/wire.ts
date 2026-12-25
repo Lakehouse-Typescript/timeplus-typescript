@@ -43,6 +43,13 @@ export class Wire {
 		return true;
 	}
 
+	/** The next bytes, if all of them have come already. */
+	takeNow(length: number): Uint8Array | undefined {
+		if (this.#chunk.length - this.#at < length) return undefined;
+		this.#at += length;
+		return this.#chunk.subarray(this.#at - length, this.#at);
+	}
+
 	/** The next bytes. They stay as they are. */
 	async take(length: number): Promise<Uint8Array> {
 		const { length: size } = this.#chunk;
