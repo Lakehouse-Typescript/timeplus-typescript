@@ -11,6 +11,7 @@ import "./formats/inputs.ts";
 import "./formats/outputs.ts";
 import "./interpreter/statements/index.ts";
 import "./storage/engines/buffer.ts";
+import "./storage/engines/distributed.ts";
 import "./storage/engines/executable.ts";
 import "./storage/engines/file.ts";
 import "./storage/engines/join.ts";
