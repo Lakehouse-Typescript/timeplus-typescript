@@ -230,12 +230,12 @@ export class QueryContext implements FunctionContext {
 		this.origin = parent?.origin;
 		this.input = options.input;
 		this.timeRange = options.timeRange;
+		this.stage = options.stage ?? parent?.stage;
 		this.depth = parent ? parent.depth + 1 : 0;
 		this.#parent = parent;
 	}
 
 	/** The context of a subquery. Settings are copied, so the subquery can change them. */
-		this.stage = options.stage ?? parent?.stage;
 	child(settings?: Settings): QueryContext {
 		return new QueryContext(this.session, settings ? { settings } : {}, this);
 	}
