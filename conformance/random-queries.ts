@@ -144,22 +144,32 @@ function keysFrom(sql: string, start: number): string[] {
 	}
 }
 
+/** Whether Proton gives the same rows as were found here if it is asked in another way. */
+async function givesToo({ sql, settings }: RandomQuery, more: Record<string, string>, ours: string): Promise<boolean> {
+	const { code, text } = await reference(sql, "TSV", { max_execution_time: "20", ...settings, ...more });
+	return code === 0 && inAnyOrder(text) === inAnyOrder(ours);
+}
+
+/** Proton reads constants as if they had a value for each row. That goes well for blocks of one row. */
+const combinesConstants = async (query: RandomQuery, ours: string): Promise<boolean> =>
+	/ (INTERSECT|EXCEPT) /.test(query.sql) && (await givesToo(query, { max_block_size: "1" }, ours));
+
 /**
  * If a block has one key besides null, Proton takes the rows with null for rows with that key as well. With blocks of one row, or with a
  * second key, it cannot happen, and the answer has to be the one from here.
  */
 async function mixesNulls({ sql, settings }: RandomQuery, ours: string): Promise<boolean> {
 	if (!/ GROUP BY /.test(sql)) return false;
-	const isOurs = async (query: string, more: Record<string, string>): Promise<boolean> => {
-		const { code, text } = await reference(query, "TSV", { max_execution_time: "20", ...settings, ...more });
-		return code === 0 && inAnyOrder(text) === inAnyOrder(ours);
-	};
-	if (await isOurs(sql, { max_block_size: "1" })) return true;
+	if (await givesToo({ sql, settings }, { max_block_size: "1" }, ours)) return true;
 	const withTwoKeys = sql.replaceAll(/ GROUP BY (?!CUBE|ROLLUP|GROUPING)/g, (text, at: number) => {
 		const columns = new Set(keysFrom(sql, at + text.length).filter((key) => /^[\w.]+$/.test(key)));
 		return `${text}${[...columns].map((key) => `is_null(${key}), `).join("")}`;
 	});
-	return withTwoKeys !== sql && isOurs(withTwoKeys, { optimize_group_by_function_keys: "0" });
+	if (withTwoKeys === sql) return false;
+	const more = { optimize_group_by_function_keys: "0" };
+	if (await givesToo({ sql: withTwoKeys, settings }, more, ours)) return true;
+	// The groups come in another order then, which windows without an order show.
+	return / OVER \(/.test(sql) && (await compareOnce({ sql: withTwoKeys, settings: { ...settings, ...more } })).isSame;
 }
 
 /** Whether the rows of a `LIMIT` over a union are some of those that there are without it: which input comes first is a matter of time. */
@@ -279,6 +289,7 @@ export async function compareAll(queries: Iterable<RandomQuery>, prepare?: () =>
 		if (code === 0 && theirs.code === 0) {
 			try {
 				if (/\brar (NOT )?IN \([\s\S]* GROUP BY /.test(sql)) name = IN_DICTIONARY;
+				else if (await combinesConstants({ sql, settings }, ours)) name = "INTERSECT or EXCEPT of constants";
 				else if (await mixesNulls({ sql, settings }, ours)) name = "GROUP BY of nulls and one other key";
 				else if (await cutsUnion({ sql, settings }, ours, theirs.text)) name = "a LIMIT over inputs of a union that come in another order";
 			} catch {
