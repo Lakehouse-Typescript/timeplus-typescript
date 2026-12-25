@@ -6,6 +6,7 @@ import { AccessControl } from "../access/access-control.ts";
 import type { Credentials } from "../access/passwords.ts";
 import { encodeUtf8 } from "../common/bstr.ts";
 import { DbError, toDbError } from "../common/errors.ts";
+import { type LogLevel, logLevels } from "../common/loggers.ts";
 import { settingInfo } from "../common/settings.ts";
 import { randomUuid } from "../common/uuid.ts";
 import { NodeHost } from "../connectors/node-host.ts";
@@ -21,10 +22,10 @@ import { Configuration } from "./config/node.ts";
 import type { PortMode, ServerCore } from "./core.ts";
 import { serveHttp } from "./http/connection.ts";
 import type { HttpRoute } from "./http/exchange.ts";
-import { answerPing } from "./http/ping.ts";
 import { addConfiguredHeaders, makeRoutes } from "./http/routes.ts";
 import { NamedSessions } from "./http/sessions.ts";
 import { nodeNetwork } from "./network.ts";
+import { restHandler } from "./rest/handler.ts";
 import { TcpConnection } from "./tcp/connection.ts";
 
 const live: PortMode = { isSnapshot: false, isClickhouseCompatible: false };
@@ -105,8 +106,16 @@ export class Server implements ServerCore {
 			timeZone,
 			facts: this.#facts(data),
 			access: this.access,
+			logLevel: this.#logLevel(),
 			...(log && { log }),
 		});
+	}
+
+	#logLevel(): LogLevel {
+		const level = this.config.string("logger.level", "information").toLowerCase();
+		const known = logLevels.find((name) => name === level);
+		if (known) return known;
+		throw new DbError("INVALID_CONFIG_PARAMETER", `Not a valid log level: ${level}`);
 	}
 
 	#globalSettings(): Record<string, string> {
@@ -171,7 +180,7 @@ export class Server implements ServerCore {
 			config: this.config,
 			mode,
 			userFiles: this.#userFiles,
-			more: [{ matches: ({ path }) => path === "/proton/ping" || path === "/timeplusd/ping", handle: answerPing }],
+			more: [{ matches: ({ path }) => /^\/(proton|timeplusd)/.test(path), handle: restHandler(mode) }],
 			metrics: ({ response }) => response.refuse(501),
 		});
 		return (socket) => void serveHttp(this, socket, routes, this.#sessions);

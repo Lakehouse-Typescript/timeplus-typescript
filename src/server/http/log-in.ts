@@ -14,7 +14,7 @@ const refuse = (reason: string): never => {
  * The name and the password of a request: from the header `Authorization`, from the parameters, or else those of `default`. Proton does not
  * look at the headers `X-Timeplus-User` and `X-Timeplus-Key`, so neither do we.
  */
-function credentialsOf({ headers }: HttpRequest, form: Form): { user: string; credentials: Credentials } {
+export function authorizationOf({ headers }: HttpRequest, form: Form): { user: string; credentials: Credentials } {
 	const authorization = headers.get("authorization");
 	if (authorization === undefined) {
 		const user = form.get("user") ?? "default";
@@ -44,9 +44,8 @@ function credentialsOf({ headers }: HttpRequest, form: Form): { user: string; cr
 
 /** Checks who sent a request and gives a new session for it. */
 export function logInOverHttp(core: ServerCore, request: HttpRequest, form: Form): Promise<Session> {
-	const { headers, method, address, port } = request;
-	const { user, credentials } = credentialsOf(request, form);
-	let quotaKey = headers.first("x-timeplus-quota", "x-proton-quota");
+	const { user, credentials } = authorizationOf(request, form);
+	let quotaKey = request.headers.first("x-timeplus-quota", "x-proton-quota");
 	if (form.has("quota_key")) {
 		if (quotaKey !== "") {
 			throw new DbError(
@@ -56,6 +55,18 @@ export function logInOverHttp(core: ServerCore, request: HttpRequest, form: Form
 		}
 		quotaKey = form.get("quota_key")!;
 	}
+	return logInWith(core, request, user, credentials, quotaKey);
+}
+
+/** Checks a user, and gives a new session that knows who the client is. */
+export function logInWith(
+	core: ServerCore,
+	request: HttpRequest,
+	user: string,
+	credentials: Credentials,
+	quotaKey: string,
+): Promise<Session> {
+	const { headers, method, address, port } = request;
 	const client: ClientInfo = {
 		interface: "http",
 		address,

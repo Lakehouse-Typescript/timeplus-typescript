@@ -24,13 +24,10 @@ function readArguments(args: readonly string[]): { configFile: string | undefine
 export async function runServer(args: readonly string[]): Promise<void> {
 	const { configFile, overrides } = readArguments(args);
 	const config = readServerConfig(configFile, overrides);
-	const levels = ["none", "fatal", "critical", "error", "warning", "notice", "information", "debug", "trace"];
-	const level = levels.indexOf(config.string("logger.level", "information"));
 	const server = new Server({
 		config,
 		...(configFile !== undefined && { configPath: configFile }),
 		log: (kind, source, message) => {
-			if (levels.indexOf(kind) > level) return;
 			const time = new Date().toISOString().replace("T", " ").replace("Z", "").replaceAll("-", ".");
 			process.stderr.write(`${time} [ ${process.pid} ] {} <${kind[0]!.toUpperCase()}${kind.slice(1)}> ${source}: ${message}\n`);
 		},

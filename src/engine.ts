@@ -39,7 +39,7 @@ import "./storage/table-functions/url.ts";
 import "./storage/view.ts";
 import type { AccessControl } from "./access/access-control.ts";
 import { ErrorCounts, EventCounters } from "./common/counters.ts";
-import { Loggers } from "./common/loggers.ts";
+import { type LogLevel, Loggers } from "./common/loggers.ts";
 import { Settings } from "./common/settings.ts";
 import type { Host } from "./connectors/host.ts";
 import { DictionaryLoader } from "./dictionaries/loader.ts";
@@ -123,6 +123,8 @@ export interface EngineOptions {
 	/** What functions can tell about the server around the engine. */
 	readonly facts?: ServerFacts;
 	readonly log?: Engine["log"];
+	/** The least important messages that `log` gets; all if absent. */
+	readonly logLevel?: LogLevel;
 }
 
 /** One database with its streams, settings and running queries. */
@@ -150,7 +152,7 @@ export class LocalEngine implements Engine {
 	readonly errors = new ErrorCounts();
 	readonly startTime = Date.now();
 	readonly macros: ReadonlyMap<string, string>;
-	readonly loggers = new Loggers();
+	readonly loggers: Loggers;
 	readonly log: Engine["log"];
 	readonly #partLog = new PartLog(this);
 	readonly #deadLetters = new SystemLog(this, "mat_view_dlq", 5000);
@@ -184,7 +186,8 @@ export class LocalEngine implements Engine {
 			access &&
 			((user, password) => access.logIn(this, user, { kind: "password", password }, { interface: "embedded", address: "127.0.0.1" }));
 		this.timeZone = options.timeZone ?? "UTC";
-		const { log } = options;
+		const { log, logLevel } = options;
+		this.loggers = new Loggers(logLevel);
 		this.log = (level, source, message) => {
 			if (this.loggers.isOn(level, source)) log?.(level, source, message);
 		};

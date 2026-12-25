@@ -1,5 +1,7 @@
 import { DbError } from "../../common/errors.ts";
 import type { Session } from "../../interpreter/context.ts";
+import type { HttpExchange } from "./exchange.ts";
+import type { Form } from "./form.ts";
 
 interface NamedSession {
 	readonly session: Session;
@@ -40,4 +42,27 @@ export class NamedSessions {
 		for (const { timer } of this.#sessions.values()) clearTimeout(timer);
 		this.#sessions.clear();
 	}
+}
+
+function timeoutOf(form: Form, option: (key: string) => string | undefined): number {
+	const given = form.get("session_timeout");
+	if (given === undefined) return Number(option("default_session_timeout") ?? 60);
+	if (!/^\+?\d+$/.test(given)) throw new DbError("INVALID_SESSION_TIMEOUT", `Invalid session timeout: '${given}'`);
+	const most = Number(option("max_session_timeout") ?? 3600);
+	if (Number(given) <= most) return Number(given);
+	throw new DbError(
+		"INVALID_SESSION_TIMEOUT",
+		`Session timeout '${given}' is larger than max_session_timeout: ${most}. Maximum session timeout could be modified in configuration file.`,
+	);
+}
+
+/** The session that a request goes on with if it names one, or else the new one. */
+export function sessionOf({ core, sessions }: HttpExchange, form: Form, fresh: Session): { session: Session; release(): void } {
+	const id = form.get("session_id");
+	if (id === undefined) {
+		fresh.isPassing = true;
+		return { session: fresh, release: () => undefined };
+	}
+	const seconds = timeoutOf(form, (key) => core.option(key));
+	return sessions.take(id, fresh, seconds, form.get("session_check") === "1");
 }

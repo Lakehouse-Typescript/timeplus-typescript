@@ -26,6 +26,7 @@ import { Form, partText, readParts } from "./form.ts";
 import { logInOverHttp } from "./log-in.ts";
 import { ResultOutput } from "./output.ts";
 import type { HttpRequest } from "./request.ts";
+import { sessionOf } from "./sessions.ts";
 import { statusOfError } from "./status.ts";
 
 /** Answers requests that carry a query. */
@@ -34,7 +35,7 @@ import { statusOfError } from "./status.ts";
 const USUAL_BUFFER = 1 << 20;
 
 /** Parameters that say how to answer and are no settings. */
-const ownParameters: ReadonlySet<string> = new Set([
+export const ownParameters: ReadonlySet<string> = new Set([
 	"",
 	"compress",
 	"decompress",
@@ -108,18 +109,6 @@ export function formOf(request: HttpRequest, settings: Settings): Form {
 	});
 }
 
-function timeoutOf(form: Form, option: (key: string) => string | undefined): number {
-	const given = form.get("session_timeout");
-	if (given === undefined) return Number(option("default_session_timeout") ?? 60);
-	if (!/^\+?\d+$/.test(given)) throw new DbError("INVALID_SESSION_TIMEOUT", `Invalid session timeout: '${given}'`);
-	const most = Number(option("max_session_timeout") ?? 3600);
-	if (Number(given) <= most) return Number(given);
-	throw new DbError(
-		"INVALID_SESSION_TIMEOUT",
-		`Session timeout '${given}' is larger than max_session_timeout: ${most}. Maximum session timeout could be modified in configuration file.`,
-	);
-}
-
 /** One query that came over HTTP. */
 export class HttpQuery {
 	readonly #exchange: HttpExchange;
@@ -158,28 +147,10 @@ export class HttpQuery {
 		}
 	}
 
-	/** Makes the session of the request, which can be an old one. */
-	async #openSession(form: Form): Promise<Session> {
-		const { request, core, sessions } = this.#exchange;
-		const session = await logInOverHttp(core, request, form);
-		const id = form.get("session_id");
-		if (id === undefined) {
-			session.isPassing = true;
-			return session;
-		}
-		const named = sessions.take(
-			id,
-			session,
-			timeoutOf(form, (key) => core.option(key)),
-			form.get("session_check") === "1",
-		);
-		this.#releases.push(named.release);
-		return named.session;
-	}
-
 	async #process(form: Form): Promise<void> {
 		const { request, response, core } = this.#exchange;
-		const session = await this.#openSession(form);
+		const { session, release } = sessionOf(this.#exchange, form, await logInOverHttp(core, request, form));
+		this.#releases.push(release);
 		const settings = session.settings.clone();
 		this.#output = this.#openOutput(form, settings);
 		if (request.method === "GET" && settings.number("readonly") === 0) settings.set("readonly", "2");
