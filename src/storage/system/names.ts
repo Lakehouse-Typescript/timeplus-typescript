@@ -4,6 +4,8 @@ import { timeZoneNames } from "../../common/time-zone.ts";
 import { EDITION, REVISION, VERSION } from "../../common/version.ts";
 import { allFormats, type Format } from "../../formats/registry.ts";
 import { findFunction, functionNames } from "../../functions/function.ts";
+import type { QueryContext } from "../../interpreter/context.ts";
+import { isAggregate, type UserFunction } from "../../udf/definition.ts";
 import { type TableEngine, tableEngines } from "../engines/registry.ts";
 import { getTableFunction, tableFunctionNames } from "../table-functions/registry.ts";
 import { functionDocs } from "./function-docs.ts";
@@ -17,6 +19,7 @@ interface FunctionItem {
 	readonly isAggregate: boolean;
 	readonly anyCase: boolean;
 	readonly aliasOf: string;
+	readonly origin?: string;
 }
 
 const special: readonly FunctionItem[] = [
@@ -30,8 +33,20 @@ const special: readonly FunctionItem[] = [
 /** Names that start with two underscores are for the engine only. */
 const isPublic = (name: string): boolean => !name.startsWith("__");
 
-function functions(): FunctionItem[] {
+const origins: Readonly<Record<UserFunction["language"], string>> = {
+	sql: "SQLUserDefined",
+	executable: "ExecutableUserDefined",
+	remote: "RemoteUserDefined",
+	javascript: "JavaScriptUserDefined",
+	python: "PythonUserDefined",
+};
+
+function functions({ engine }: QueryContext): FunctionItem[] {
 	const list: FunctionItem[] = [...special];
+	for (const definition of engine.userFunctions.all) {
+		const { name, language } = definition;
+		list.push({ name, isAggregate: isAggregate(definition), anyCase: false, aliasOf: "", origin: origins[language] });
+	}
 	for (const name of functionNames()) {
 		if (special.some((item) => item.name === name)) continue;
 		const { name: main, anyCase = false, exactNames } = findFunction(name)!;
@@ -93,7 +108,7 @@ export const nameTables = [
 			create_query: ["string"],
 			origin: [
 				"enum8('System' = 0, 'SQLUserDefined' = 1, 'ExecutableUserDefined' = 2, 'RemoteUserDefined' = 3, 'JavaScriptUserDefined' = 4, 'PythonUserDefined' = 5)",
-				() => "System",
+				({ origin = "System" }) => origin,
 			],
 			description: ["string", (item) => docsOf(item, "description")],
 			syntax: ["string", (item) => docsOf(item, "syntax")],

@@ -1,6 +1,7 @@
+import type { AccessControl } from "../access/access-control.ts";
 import { DbError, toDbError } from "../common/errors.ts";
 import type { Statement } from "../parser/ast.ts";
-import { type QueryContext, now } from "./context.ts";
+import { now, type QueryContext } from "./context.ts";
 
 /** Whether a query may run however many there are already: one that shows what runs, or that ends it. */
 function isUnlimited(statement: Statement): boolean {
@@ -56,6 +57,15 @@ const overflows: ReadonlySet<string> = new Set([
 	"TIMEOUT_EXCEEDED",
 ]);
 
+/** Every query that fails counts for the quota, also one that does not get as far as to have a user. */
+function countError(access: AccessControl, context: QueryContext): void {
+	try {
+		(context.quota ?? access.quotaOf(context))?.countError();
+	} catch {
+		// A user that is gone has no quota.
+	}
+}
+
 /** Follows a query: it is in the list of those that run until it ends, and then it is counted what it did. */
 export class QueryLife {
 	readonly #context: QueryContext;
@@ -78,6 +88,7 @@ export class QueryLife {
 	end(error?: unknown): void {
 		if (this.#hasEnded) return;
 		this.#hasEnded = true;
+		this.#context.end(error);
 		const { engine, queryId, counters, progress, queryStart } = this.#context;
 		if (engine.queries.get(queryId) === this.#context) engine.queries.delete(queryId);
 		counters.add("SelectedRows", progress.readRows);
@@ -92,6 +103,7 @@ export class QueryLife {
 		engine.errors.add(known);
 		if (overflows.has(known.codeName)) counters.add("OverflowThrow");
 		counters.add("FailedQuery");
+		if (engine.access) countError(engine.access, this.#context);
 		if (this.#kind === "union") counters.add("FailedSelectQuery");
 		else if (this.#kind === "insert") counters.add("FailedInsertQuery");
 	}

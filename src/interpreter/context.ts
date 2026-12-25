@@ -1,14 +1,15 @@
+import type { AccessControl, QueryQuota } from "../access/access-control.ts";
 import type { Value } from "../columns/index.ts";
 import type { Block } from "../common/block.ts";
 import { type ErrorCounts, EventCounters } from "../common/counters.ts";
 import { DbError } from "../common/errors.ts";
 import type { Loggers } from "../common/loggers.ts";
 import type { Settings } from "../common/settings.ts";
+import type { Host } from "../connectors/host.ts";
 import type { DictionaryLoader } from "../dictionaries/loader.ts";
 import type { RemoteDatabases } from "../dictionaries/sources/remote.ts";
 import type { FunctionContext, FunctionServices } from "../functions/function.ts";
 import type { QueryOrigin } from "../functions/misc/server.ts";
-import type { Expression, Statement } from "../parser/ast.ts";
 import type { Catalog } from "../storage/catalog.ts";
 import type { Files } from "../storage/files.ts";
 import type { WebAccess } from "../storage/http.ts";
@@ -19,6 +20,7 @@ import type { Scripts } from "../storage/scripts.ts";
 import type { Table, TableId } from "../storage/table.ts";
 import type { UserFiles } from "../storage/user-files.ts";
 import type { CheckpointCoordinator } from "../streaming/checkpoints/index.ts";
+import type { UserFunctionStore } from "../udf/store.ts";
 import type { TimeRange } from "./time-range.ts";
 
 /** Counts what a query has done so far; sent to clients while it runs. */
@@ -40,20 +42,6 @@ export interface Background {
 	stop(): Promise<void>;
 }
 
-/** Decides who may do what. */
-export interface AccessControl {
-	/** Throws unless the user may read the columns. If there are none, one readable column of the table is enough. */
-	checkSelect(table: Table, columns: readonly string[], context: QueryContext): void;
-	/** The condition of the row policies for the user. */
-	rowFilter(id: TableId, context: QueryContext): Expression | undefined;
-	/** Throws unless the user may run the statement. Asked before anything of it is done. */
-	checkStatement?(statement: Statement, context: QueryContext): void;
-	/** Throws unless the user may look values up in a dictionary. */
-	checkDictionary?(id: TableId, context: QueryContext): void;
-	/** Throws unless a setting may get this value on top of the others. */
-	checkSetting?(settings: Settings, name: string, value: string): void;
-}
-
 /** What one database server, or one embedded database, shares among all of its sessions. */
 export interface Engine {
 	readonly files: Files;
@@ -61,11 +49,15 @@ export interface Engine {
 	readonly userFiles: UserFiles;
 	/** What the engine `URL` and the function `url` may use. Absent if queries must not ask other servers. */
 	readonly web?: WebAccess | undefined;
+	/** What external streams and tables use. Absent if there is no network and no disk. */
+	readonly host?: Host | undefined;
 	/** Lets dictionaries read other databases. Absent if they must not. */
 	readonly remotes?: RemoteDatabases | undefined;
 	/** The dictionaries of the catalog, by the uuid of their tables. */
 	readonly dictionaries: DictionaryLoader;
 	readonly namedCollections: NamedCollections;
+	/** What `CREATE FUNCTION` has made. */
+	readonly userFunctions: UserFunctionStore;
 	/** What the engine `Executable` may run. Absent if queries must not run programs. */
 	readonly scripts?: Scripts | undefined;
 	readonly catalog: Catalog;
@@ -128,7 +120,8 @@ export class Session {
 	settings: Settings;
 	user: string;
 	currentDatabase: string;
-	currentRoles: string[] | undefined;
+	/** The session ends with its query. */
+	isPassing = false;
 	/** `CREATE TEMPORARY TABLE` and data that came along with a query, by name. */
 	readonly temporaryTables = new Map<string, Table>();
 	/** `SET param_name = …` */
@@ -140,6 +133,11 @@ export class Session {
 		this.user = user;
 		this.settings = engine.settings.clone();
 		this.currentDatabase = "default";
+	}
+
+	/** Throws if there will be no later queries for which something could be kept. */
+	checkKept(): void {
+		if (this.isPassing) throw new DbError("THERE_IS_NO_SESSION", "There is no session or session context has expired");
 	}
 }
 
@@ -186,6 +184,8 @@ export class QueryContext implements FunctionContext {
 	readonly timeRange: TimeRange | undefined;
 	/** Where the query comes from, for functions like `connection_id` and `current_roles`. */
 	origin: QueryOrigin | undefined;
+	/** Counts what the query does for the quota of the user, if there is one. Only the context of the whole query has it. */
+	quota: QueryQuota | undefined;
 	/** Milliseconds that functions like `sleep` want the query to rest. */
 	restTime = 0;
 	/** Makes the query rest once the running block is done. */
@@ -195,6 +195,15 @@ export class QueryContext implements FunctionContext {
 	/** 0 for the query itself. */
 	readonly depth: number;
 	readonly #parent: QueryContext | undefined;
+	readonly #closers: ((reason?: unknown) => void)[] = [];
+	/** Has something closed when the query ends or is cancelled. */
+	readonly onEnd = (close: (reason?: unknown) => void): void => {
+		const { root } = this;
+		if (root.#closers.push(close) > 1) return;
+		const { signal } = root.abort;
+		if (signal.aborted) root.end(signal.reason);
+		else signal.addEventListener("abort", () => root.end(signal.reason), { once: true });
+	};
 
 	constructor(session: Session, options: QueryOptions = {}, parent?: QueryContext) {
 		this.engine = session.engine;
@@ -257,8 +266,18 @@ export class QueryContext implements FunctionContext {
 		return this.settings.string("session_timezone") || this.engine.timeZone;
 	}
 
+	/** Closes what {@link onEnd} was told of. */
+	end(reason?: unknown): void {
+		for (const close of this.root.#closers.splice(0)) close(reason);
+	}
+
 	get cancelled(): boolean {
 		return this.abort.signal.aborted;
+	}
+
+	/** Throws unless the user has a right such as `demangle` on the whole server. */
+	checkRight(name: string): void {
+		this.engine.access?.check(this, { rights: name });
 	}
 
 	/** Throws if the query was cancelled or ran out of time. */

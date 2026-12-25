@@ -3,6 +3,8 @@
  * waits for {@link ready} and calls it again. That is not an error, and nobody gets to see it.
  */
 export class NotReady extends Error {
+	/** How many there have been. If it changes between two calls of a function, the second one starts anew. */
+	static count = 0;
 	/** Never fails: what went wrong shows when the function is called again. */
 	readonly ready: Promise<unknown>;
 	readonly #release: (() => void) | undefined;
@@ -10,6 +12,7 @@ export class NotReady extends Error {
 	/** `release` forgets what was fetched for the call. */
 	constructor(what: string, ready: Promise<unknown>, release?: () => void) {
 		super(`${what} is not there yet`);
+		NotReady.count++;
 		this.ready = ready;
 		this.#release = release;
 	}

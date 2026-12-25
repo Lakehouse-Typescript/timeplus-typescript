@@ -14,6 +14,7 @@ import "./interpreter/statements/index.ts";
 import "./storage/engines/buffer.ts";
 import "./storage/engines/distributed.ts";
 import "./storage/engines/executable.ts";
+import "./storage/engines/external-stream.ts";
 import "./storage/engines/file.ts";
 import "./storage/engines/generate-random.ts";
 import "./storage/engines/join.ts";
@@ -35,14 +36,16 @@ import "./storage/table-functions/simple.ts";
 import "./storage/table-functions/streaming.ts";
 import "./storage/table-functions/url.ts";
 import "./storage/view.ts";
+import type { AccessControl } from "./access/access-control.ts";
 import { ErrorCounts, EventCounters } from "./common/counters.ts";
 import { Loggers } from "./common/loggers.ts";
 import { Settings } from "./common/settings.ts";
+import type { Host } from "./connectors/host.ts";
 import { DictionaryLoader } from "./dictionaries/loader.ts";
 import type { RemoteDatabases } from "./dictionaries/sources/remote.ts";
 import type { FunctionServices } from "./functions/function.ts";
 import type { ServerFacts } from "./functions/misc/server.ts";
-import { type AccessControl, type Background, type Engine, QueryContext, Session } from "./interpreter/context.ts";
+import { type Background, type Engine, QueryContext, Session } from "./interpreter/context.ts";
 import { loadTables } from "./interpreter/statements/load.ts";
 import { databaseDefinition } from "./storage/catalog.ts";
 import type { Files } from "./storage/files.ts";
@@ -59,6 +62,8 @@ import { schemaViews, storedTables } from "./storage/system/stored.ts";
 import { type LogRow, SystemLog } from "./storage/system/system-log.ts";
 import { defaultUserFiles, type UserFiles, userFileFacts } from "./storage/user-files.ts";
 import { CheckpointCoordinator } from "./streaming/checkpoints/index.ts";
+import type { CodeOptions } from "./udf/code.ts";
+import { UserFunctionStore } from "./udf/store.ts";
 
 class TimerBackground implements Background {
 	readonly #timers = new Set<ReturnType<typeof setTimeout>>();
@@ -100,15 +105,18 @@ export interface EngineOptions {
 	readonly userFiles?: UserFiles;
 	/** Lets queries ask other servers. */
 	readonly web?: WebAccess;
+	/** Lets external streams and tables use the network and the files of the machine. */
+	readonly host?: Host;
 	/** Lets queries run programs. */
 	readonly scripts?: Scripts;
+	/** Which languages functions may be written in. */
+	readonly userFunctions?: Pick<CodeOptions, "enabled">;
 	/** Lets dictionaries read from other databases. */
 	readonly remotes?: RemoteDatabases;
-	/** Checks a password where users are known. Sources of dictionaries that read from this engine name their user. */
-	readonly logIn?: Engine["logIn"];
 	/** Settings that every session starts with. */
 	readonly settings?: Readonly<Record<string, string | number | boolean>>;
 	readonly timeZone?: string;
+	/** Knows users and what they may do. Without it everybody may do everything. */
 	readonly access?: AccessControl;
 	/** What functions can tell about the server around the engine. */
 	readonly facts?: ServerFacts;
@@ -120,11 +128,13 @@ export class LocalEngine implements Engine {
 	readonly files: Files;
 	readonly userFiles: UserFiles;
 	readonly web: WebAccess | undefined;
+	readonly host: Host | undefined;
 	readonly scripts: Scripts | undefined;
 	readonly remotes: RemoteDatabases | undefined;
 	readonly logIn: Engine["logIn"];
 	readonly dictionaries = new DictionaryLoader(this);
 	readonly namedCollections: NamedCollections;
+	readonly userFunctions: UserFunctionStore;
 	readonly catalog: LocalCatalog;
 	readonly logs: LogStore;
 	readonly checkpoints: CheckpointCoordinator;
@@ -148,10 +158,14 @@ export class LocalEngine implements Engine {
 		this.files = options.files ?? new MemoryFiles();
 		this.userFiles = options.userFiles ?? defaultUserFiles(this.files);
 		this.web = options.web;
+		this.host = options.host;
 		this.scripts = options.scripts;
 		this.remotes = options.remotes;
-		this.logIn = options.logIn;
 		this.namedCollections = new NamedCollections(this.files);
+		this.userFunctions = new UserFunctionStore(this.files, {
+			...options.userFunctions,
+			log: (source, message) => this.log("information", source, message),
+		});
 		this.settings = new Settings();
 		for (const [name, value] of Object.entries(options.settings ?? {})) {
 			this.settings.set(name, typeof value === "boolean" ? (value ? "1" : "0") : String(value));
@@ -159,8 +173,13 @@ export class LocalEngine implements Engine {
 		this.macros = options.facts?.macros ?? new Map();
 		this.services = {
 			server: { startTime: this.startTime, macros: this.macros, ...userFileFacts(this.userFiles), ...options.facts },
+			userFunctions: this.userFunctions,
 		};
-		this.access = options.access;
+		const { access } = options;
+		this.access = access;
+		this.logIn =
+			access &&
+			((user, password) => access.logIn(this, user, { kind: "password", password }, { interface: "embedded", address: "127.0.0.1" }));
 		this.timeZone = options.timeZone ?? "UTC";
 		const { log } = options;
 		this.log = (level, source, message) => {

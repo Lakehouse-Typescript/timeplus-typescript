@@ -48,6 +48,10 @@ export interface FunctionContext {
 	readonly memory?: FunctionMemory;
 	/** Lets the query rest for so many milliseconds once the running block is done. Without it functions block the thread. */
 	pause?(milliseconds: number): void;
+	/** Throws unless the user has a right such as `demangle`. Absent if everybody may do everything. */
+	checkRight?(name: string): void;
+	/** Has something closed when the query ends or is cancelled. */
+	onEnd?(close: (reason?: unknown) => void): void;
 	/** Things of the server that some functions reach for, such as dictionaries. Absent in the plain engine. */
 	readonly services?: FunctionServices;
 }

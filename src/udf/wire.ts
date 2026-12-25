@@ -1,0 +1,57 @@
+import type { VectorArray, VectorKind } from "../columns/index.ts";
+
+/** Columns and requests in plain objects and typed arrays, which can be sent to other threads. */
+
+/** A column. Offsets start with 0 and are one more than there are rows. */
+export type Wire =
+	| { readonly kind: "number"; readonly data: VectorArray }
+	| { readonly kind: "bool"; readonly data: Uint8Array }
+	/** Milliseconds since 1970. */
+	| { readonly kind: "date"; readonly data: Float64Array }
+	/** Strings in UTF-8. */
+	| { readonly kind: "text"; readonly offsets: Uint32Array; readonly chars: Uint8Array }
+	| { readonly kind: "array"; readonly offsets: Uint32Array; readonly data: Wire }
+	| { readonly kind: "nullable"; readonly nulls: Uint8Array; readonly data: Wire }
+	| { readonly kind: "tuple"; readonly elements: readonly Wire[]; readonly size: number }
+	/** Default values, whatever the function has returned. */
+	| { readonly kind: "none"; readonly size: number };
+
+/** What the values that a function returns are made into. */
+export type Shape =
+	| { readonly kind: "number"; readonly as: VectorKind }
+	| { readonly kind: "text" }
+	/** `name` is for messages. */
+	| { readonly kind: "date"; readonly name: string }
+	| { readonly kind: "array"; readonly of: Shape }
+	| { readonly kind: "nullable"; readonly of: Shape }
+	| { readonly kind: "tuple"; readonly names: readonly string[]; readonly of: readonly Shape[] }
+	| { readonly kind: "none" };
+
+/** Asks something of the code of one function. States of aggregate functions have numbers that the asker chooses. */
+export type CodeRequest =
+	/** Must come first. */
+	| { readonly do: "load"; readonly name: string; readonly source: string; readonly isAggregate: boolean; readonly result: Shape }
+	/** Only looks at the code. */
+	| { readonly do: "check"; readonly name: string; readonly source: string; readonly isAggregate: boolean }
+	| { readonly do: "call"; readonly args: readonly Wire[] }
+	| { readonly do: "create"; readonly states: Uint32Array }
+	/** Rows come in the order of the states; those of state `i` end at `ends[i]`. */
+	| { readonly do: "process"; readonly states: Uint32Array; readonly ends: Uint32Array; readonly args: readonly Wire[] }
+	| { readonly do: "finalize"; readonly states: Uint32Array }
+	| { readonly do: "serialize"; readonly states: Uint32Array }
+	| { readonly do: "deserialize"; readonly states: Uint32Array; readonly data: Wire }
+	/** Adds each state of `from` to the one of `states` at the same place. */
+	| { readonly do: "merge"; readonly states: Uint32Array; readonly from: Uint32Array }
+	| { readonly do: "drop"; readonly states: Uint32Array };
+
+export interface CodeResponse {
+	readonly error?: { readonly code: string; readonly message: string };
+	/** Rows that a function has returned, or states as strings. */
+	readonly data?: Wire;
+	/** Of `process`: how many results each state has ready. Of `finalize`: how many rows each state has given. */
+	readonly counts?: Uint32Array;
+	/** Of `load`: the function says itself when it has results. */
+	readonly ownEmit?: boolean;
+	/** What the code has written with `console.log`. */
+	readonly log?: readonly string[];
+}
