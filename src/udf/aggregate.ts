@@ -1,6 +1,6 @@
 import type { AggregateFunction, GroupedStates } from "../aggregates/aggregate-function.ts";
 import { BoundAggregate, BoundStates, type RowStep } from "../aggregates/support.ts";
-import { type Column, type ColumnBuilder, ColumnString, ColumnVector, type Value } from "../columns/index.ts";
+import { type Column, type ColumnBuilder, ColumnVector, type Value } from "../columns/index.ts";
 import type { ByteReader, ByteWriter } from "../common/bytes.ts";
 import { DbError } from "../common/errors.ts";
 import type { FunctionContext } from "../functions/function.ts";
@@ -9,7 +9,6 @@ import { type DataType, parseType, types } from "../types/index.ts";
 import type { CodeRunner, UserCode } from "./code.ts";
 import type { Answer, AnyRequest, AnyResponse, AnyWire } from "./code-host.ts";
 import type { CodeFunction } from "./definition.ts";
-import type { Wire } from "./wire.ts";
 
 /** The type of the last argument, which tells whether a row is new or taken back. */
 const DELTA = types.int8;
@@ -115,7 +114,10 @@ class CodeStates {
 		const states = numbers(changes.states);
 		if (kind === "create") this.#send({ do: kind, states });
 		else if (kind === "merge") this.#send({ do: kind, states, from: numbers(from), program: giver && giver.#place!.program });
-		else this.#send({ do: kind, states, data: textsOf(saved) });
+		else {
+			this.#runner ??= this.#open();
+			this.#send({ do: kind, states, data: this.#runner.toWire(types.string.columnOf(saved), types.string) });
+		}
 	}
 
 	get #place(): CodeRunner["place"] {
@@ -205,8 +207,7 @@ class CodeStates {
 			const { owner, place } = state;
 			const others = owner && !isForMerge ? owner.from(place, MOST_AT_ONCE) : [state];
 			const data = this.#ask({ do: "serialize", states: numbers(others), isForMerge });
-			const { offsets, chars } = data as Extract<Wire, { kind: "text" }>;
-			const texts = new ColumnString(offsets, chars);
+			const texts = this.#runner!.toTexts(data);
 			for (const [i, other] of others.entries()) other.saved = texts.get(i);
 		}
 		const saved = state.saved!;
@@ -229,11 +230,6 @@ class CodeStates {
 			this.#change("merge", state, other);
 		} else this.#change("mergeSaved", state, undefined, other.states.save(other, true));
 	}
-}
-
-function textsOf(strings: readonly string[]): AnyWire {
-	const { offsets, chars } = types.string.columnOf(strings) as ColumnString;
-	return { kind: "text", offsets, chars };
 }
 
 /** An aggregate function in the language of a user. */

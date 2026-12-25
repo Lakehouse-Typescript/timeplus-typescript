@@ -65,6 +65,18 @@ function fromZero(offsets: Uint32Array): { offsets: Uint32Array; start: number; 
 	return { offsets: start === 0 ? offsets : offsets.map((offset) => offset - start), start, end };
 }
 
+function lengthsOf(offsets: Uint32Array): Uint32Array {
+	const lengths = new Uint32Array(offsets.length - 1);
+	for (let row = 0; row < lengths.length; row++) lengths[row] = offsets[row + 1]! - offsets[row]!;
+	return lengths;
+}
+
+function offsetsOf(lengths: Uint32Array): Uint32Array {
+	const offsets = new Uint32Array(lengths.length + 1);
+	for (let row = 0, end = 0; row < lengths.length; row++) offsets[row + 1] = end += lengths[row]!;
+	return offsets;
+}
+
 /** Times as the clock shows them. */
 function clockTimes(column: ColumnVector, type: DateTimeType | DateTime64Type): PythonWire {
 	const zone = TimeZone.get(type.timeZone);
@@ -106,13 +118,12 @@ export function toPython(column: Column, type: DataType): PythonWire {
 		case "datetime64":
 			return clockTimes(column as ColumnVector, type as DateTimeType | DateTime64Type);
 		case "string": {
-			const { chars, offsets: given } = column as ColumnString;
-			const { offsets, start, end } = fromZero(given);
-			return { kind: "text", offsets, chars: chars.subarray(start, end) };
+			const { chars, offsets } = column as ColumnString;
+			return { kind: "text", lengths: lengthsOf(offsets), chars: chars.subarray(offsets[0], offsets[offsets.length - 1]) };
 		}
 		case "fixed_string": {
 			const { chars, width, size } = column as ColumnFixedString;
-			return { kind: "text", offsets: Uint32Array.from({ length: size + 1 }, (_, row) => row * width), chars };
+			return { kind: "text", lengths: new Uint32Array(size).fill(width), chars };
 		}
 		case "array": {
 			const { offsets: given, data } = column as ColumnArray;
@@ -208,6 +219,7 @@ function timeColumn(column: Extract<PythonWire, { kind: "time" }>, type: DataTyp
 function sizeOf(column: PythonWire): number {
 	if ("size" in column) return column.size;
 	if (column.kind === "nullable") return column.nulls.length;
+	if (column.kind === "text") return column.lengths.length;
 	return "offsets" in column && column.kind !== "time" ? column.offsets!.length - 1 : (column.data as Uint8Array).length;
 }
 
@@ -226,7 +238,7 @@ export function fromPython(column: PythonWire, type: DataType): Column {
 		case "time":
 			return timeColumn(column, type);
 		case "text": {
-			const strings = new ColumnString(column.offsets, column.chars);
+			const strings = new ColumnString(offsetsOf(column.lengths), column.chars);
 			return type.id === "fixed_string" ? paddedStrings(strings, type as FixedStringType) : strings;
 		}
 		case "array":

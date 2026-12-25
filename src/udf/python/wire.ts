@@ -22,7 +22,7 @@ export type PythonWire =
 			readonly zoneOffset?: number;
 			readonly offsets?: Int32Array;
 	  }
-	| { readonly kind: "text"; readonly offsets: Uint32Array; readonly chars: Uint8Array }
+	| { readonly kind: "text"; readonly lengths: Uint32Array; readonly chars: Uint8Array }
 	| { readonly kind: "array"; readonly offsets: Uint32Array; readonly data: PythonWire }
 	| { readonly kind: "map"; readonly offsets: Uint32Array; readonly keys: PythonWire; readonly values: PythonWire }
 	| { readonly kind: "nullable"; readonly nulls: Uint8Array; readonly data: PythonWire }

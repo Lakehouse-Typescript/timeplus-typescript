@@ -1,9 +1,9 @@
-import type { Column } from "../columns/index.ts";
+import type { Column, ColumnString } from "../columns/index.ts";
 import { decodeUtf8, encodeUtf8, stringToBytes } from "../common/bstr.ts";
 import type { ErrorCodeName } from "../common/error-codes.ts";
 import { DbError } from "../common/errors.ts";
 import type { FunctionContext } from "../functions/function.ts";
-import type { DataType } from "../types/index.ts";
+import { type DataType, types } from "../types/index.ts";
 import type { Answer, AnyRequest, AnyResponse, AnyWire, CodeHost, CodeHostFactory, CodeHostOptions, CodeProgram } from "./code-host.ts";
 import type { CodeFunction } from "./definition.ts";
 import { fromJavaScript, shapeOf, toJavaScript } from "./javascript/convert.ts";
@@ -42,6 +42,8 @@ export interface CodeRunner extends Pick<CodeProgram, "place"> {
 	toWire(column: Column, type: DataType): AnyWire;
 	/** Results as a column. */
 	toColumn(wire: AnyWire): Column;
+	/** The texts of states. */
+	toTexts(wire: AnyWire): ColumnString;
 }
 
 /** A function whose code is to be looked at. */
@@ -161,12 +163,15 @@ export class UserCode {
 		const isPython = language === "python";
 		const program = this.#open(language, context);
 		const result = isPython ? pythonShapeOf(resultType) : shapeOf(resultType);
+		const toColumn = (wire: AnyWire, type: DataType): Column =>
+			isPython ? fromPython(wire as PythonWire, type) : fromJavaScript(wire as Wire, type);
 		program.send({ do: "load", ...this.#codeOf(definition), result });
 		return {
 			...program,
 			read: (answer, canRepeat) => this.#read(answer, language, name, canRepeat),
 			toWire: isPython ? toPython : (column, type) => toJavaScript(column, type, context),
-			toColumn: (wire) => (isPython ? fromPython(wire as PythonWire, resultType) : fromJavaScript(wire as Wire, resultType)),
+			toColumn: (wire) => toColumn(wire, resultType),
+			toTexts: (wire) => toColumn(wire, types.string) as ColumnString,
 		};
 	}
 

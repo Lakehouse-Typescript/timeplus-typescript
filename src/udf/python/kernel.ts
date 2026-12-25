@@ -10,6 +10,7 @@ def serve():
     import builtins, gc, json, os, signal, struct, sys, threading, time, types, uuid
     from array import array
     from datetime import date, datetime, timedelta, timezone
+    from io import BytesIO
     from itertools import accumulate, chain
     from operator import index
 
@@ -70,9 +71,7 @@ def serve():
         if kind == "bool":
             return list(map(bool, column["data"]))
         if kind == "text":
-            chars = bytes(column["chars"])
-            offsets = column["offsets"].tolist()
-            return [chars[start:end] for start, end in zip(offsets, offsets[1:])]
+            return list(map(BytesIO(column["chars"]).read, column["lengths"].tolist()))
         if kind == "days":
             return [date.fromordinal(day + EPOCH_DAY) for day in column["data"].tolist()]
         if kind == "time":
@@ -130,6 +129,23 @@ def serve():
         """Proton takes a str as text that ends at a zero, and bytes as they are."""
         return text.encode().partition(b"\0")[0]
 
+    def texts_of(values):
+        """The bytes of texts, all of them at once if possible."""
+        kinds = kinds_of(values)
+        if kinds == {str}:
+            whole = "".join(values)
+            if "\0" in whole:
+                values = list(map(encoded, values))
+            elif whole.isascii():
+                return {"kind": "text", "lengths": array("I", map(len, values)), "chars": whole.encode()}
+            else:
+                values = list(map(str.encode, values))
+        elif not kinds <= {bytes}:
+            if not kinds <= {bytes, str}:
+                raise Doubt
+            values = [encoded(value) if type(value) is str else value for value in values]
+        return {"kind": "text", "lengths": array("I", map(len, values)), "chars": b"".join(values)}
+
     def offsets_of(values):
         return array("I", accumulate(map(len, values), initial=0))
 
@@ -144,12 +160,7 @@ def serve():
             expect(values, bool)
             return {"kind": "bool", "data": bytes(values)}
         if kind == "text":
-            kinds = kinds_of(values)
-            if not kinds <= {bytes}:
-                if not kinds <= {bytes, str}:
-                    raise Doubt
-                values = [encoded(value) if type(value) is str else value for value in values]
-            return {"kind": "text", "offsets": offsets_of(values), "chars": b"".join(values)}
+            return texts_of(values)
         if kind == "days":
             expect(values, date, datetime)
             return {"kind": "days", "data": array("i", [value.toordinal() - EPOCH_DAY for value in values])}
@@ -768,7 +779,7 @@ def serve():
             os._exit(0)
         head, size = struct.unpack("<II", lengths)
         text = requests.read(head)
-        memory = memoryview(bytearray(requests.read(size)))
+        memory = memoryview(requests.read(size))
 
         def fill(value):
             if "$" not in value:

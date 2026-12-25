@@ -1,5 +1,6 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
+import { encodeUtf8 } from "../../src/common/bstr.ts";
 import { programPath } from "../../src/storage/node-scripts.ts";
 import { packFrame, unpackFrame } from "../../src/udf/python/frames.ts";
 import { TestClient } from "../system/support.ts";
@@ -58,6 +59,32 @@ test("a function gets lists, and gives one", options, async () => {
 		await client.run(fails, "SELECT fails(0::int64)"),
 		/^Code: 2624\. .*by zero: \nFile "", line 5, in fails\nFile "", line 3, in deep\n/s,
 	);
+});
+
+test("texts go in as bytes, and come back from str and bytes", options, async () => {
+	const client = start();
+	await client.run(made("FUNCTION", "same(x string)", "string", "def same(xs):\n    return xs"));
+	const texts = "['', 'a', 'é😀', 'a\\0b', '\\xff\\xfe', repeat('q', 300)]";
+	const count = "SELECT count_if(same(x) = x) FROM (SELECT array_join(";
+	assert.equal(await client.run(encodeUtf8(`${count}${texts}) AS x)`)), "6");
+	assert.equal(await client.run(encodeUtf8(`${count}${texts}) AS x) WHERE length(x) > 1`)), "4");
+	// a str ends at a zero, bytes do not
+	const cases = {
+		"['a', '', 'xyz']": "6178797A",
+		"['a\\0b', 'c', '\\0']": "6163",
+		"['é', 'a', 'ü\\0x']": "C3A961C3BC",
+		"['a', b'b\\0c', 'd\\0e']": "6162006364",
+	};
+	for (const [list, hex] of Object.entries(cases)) {
+		const source = `def listed(xs):\n    return ${list}`;
+		const result = await client.run(
+			encodeUtf8(made("FUNCTION", "listed(x int32)", "string", source)),
+			"SELECT hex(array_string_concat(group_array(listed(number::int32)))) FROM numbers(3)",
+		);
+		assert.equal(result, hex, list);
+	}
+	const half = made("FUNCTION", "half_pair(x int32)", "string", "def half_pair(xs):\n    return ['\\ud800' for x in xs]");
+	assert.match(await client.run(half, "SELECT half_pair(1::int32)"), /^Code: /);
 });
 
 test("a hook runs once before everything else", options, async () => {
