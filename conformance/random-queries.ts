@@ -96,6 +96,7 @@ const mistakes: readonly (readonly [error: RegExp, name: string, query?: RegExp]
 		"grouping() in a query of WITH, looked at for a table with parts",
 		/^WITH [\s\S]*FROM random_(sorted|tree)/,
 	],
+	[/Argument of GROUPING function in\(NULL, /, "grouping() of `null in …`"],
 	[/must be a constant/, "a constant that a key of a join and the order of a window have", /JOIN[\s\S]*OVER|OVER[\s\S]*JOIN/],
 	[/columns with identical name must have identical structure/, "a filter on a union whose parts have other types", / UNION /],
 	[/Cannot convert null value to non-nullable type/, "the value of a subquery is null while types are looked for", /JOIN[\s\S]*\(SELECT /],
@@ -104,6 +105,18 @@ const mistakes: readonly (readonly [error: RegExp, name: string, query?: RegExp]
 /** A query of `WITH` that nobody reads. For a table with parts Proton computes the constants in it all the same, and fails if one is wrong. */
 const hasIdleQuery = (sql: string): boolean =>
 	Array.from(sql.matchAll(/\b(q\d+) AS \(/g), ([, name]) => name).some((name) => sql.match(new RegExp(`\\b${name}\\b`, "g"))!.length === 1);
+
+const inAnyOrder = (text: string): string => text.split("\n").sort().join("\n");
+
+/**
+ * If a block has one key besides null, Proton takes the rows with null for rows with that key as well. With blocks of one row it cannot
+ * happen, and the answer has to be the one from here.
+ */
+async function mixesNulls({ sql, settings }: RandomQuery, ours: string): Promise<boolean> {
+	if (!/null[\s\S]* GROUP BY /i.test(sql)) return false;
+	const { code, text } = await reference(sql, "TSV", { max_execution_time: "20", ...settings, max_block_size: "1" });
+	return code === 0 && inAnyOrder(text) === inAnyOrder(ours);
+}
 
 /** Settings that write states to a disk or split the table of keys, after which the groups come in another order. */
 const changesOrder = (settings: Readonly<Record<string, string>>): boolean =>
@@ -200,14 +213,14 @@ export async function compareAll(queries: Iterable<RandomQuery>, prepare?: () =>
 			if (code !== 0 && process.env.ERRORS) console.log(`= ${message(ours).slice(0, 200)}`);
 			continue;
 		}
-		const lines = (text: string): string => text.split("\n").sort().join("\n");
 		const mayTurn = / UNION | EXCEPT | INTERSECT | GROUPING SETS /.test(sql) || changesOrder(settings);
-		if (code === 0 && theirs.code === 0 && mayTurn && lines(ours) === lines(theirs.text)) {
+		if (code === 0 && theirs.code === 0 && mayTurn && inAnyOrder(ours) === inAnyOrder(theirs.text)) {
 			turns++;
 			continue;
 		}
 		let name = mistakes.find(([error, , query]) => error.test(theirs.text) && (!query || query.test(sql)))?.[1];
 		if (code === 0 && theirs.code !== 0 && hasIdleQuery(sql)) name ??= "a constant in a query of WITH that nobody reads";
+		if (code === 0 && theirs.code === 0 && (await mixesNulls({ sql, settings }, ours))) name = "GROUP BY of nulls and one other key";
 		if (name) {
 			known.set(name, (known.get(name) ?? 0) + 1);
 			continue;
@@ -236,6 +249,6 @@ export async function compareAll(queries: Iterable<RandomQuery>, prepare?: () =>
 	}
 	console.log(`${same} are the same (${errors} of them errors), ${different} differ, ${crashes} end the server`);
 	console.log(`${turns} have the same rows, but the inputs of a union, the grouping sets or the groups came in another order`);
-	for (const [name, times] of known) console.log(`${times} fail only in Proton, a mistake of its own: ${name}`);
+	for (const [name, times] of known) console.log(`${times} are a mistake of Proton: ${name}`);
 	console.log(`of those that differ ${failsHere} fail only here, ${failsThere} only in Proton`);
 }

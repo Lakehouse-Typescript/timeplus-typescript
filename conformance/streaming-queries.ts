@@ -89,7 +89,11 @@ function rowsOf(random: Random, feed: Feed): string {
 }
 
 /** Groups of the rows of a stream, with a name for each column, for queries around it. */
-function groupsOf(random: Random, feed: Feed): { readonly sql: string; readonly isWindowed: boolean; readonly changes: boolean } {
+function groupsOf(
+	random: Random,
+	feed: Feed,
+	perEvent = true,
+): { readonly sql: string; readonly isWindowed: boolean; readonly changes: boolean } {
 	const isWindowed = feed.mode === "append" && !random.once(3);
 	const { sql, takesBack } = isWindowed ? { sql: feed.name, takesBack: false } : sourceOf(random, feed);
 	const usable = takesBack ? numbers : ofAppend;
@@ -107,7 +111,12 @@ function groupsOf(random: Random, feed: Feed): { readonly sql: string; readonly 
 			changes: emit.includes("changelog"),
 		};
 	}
-	const emit = random.pick([" emit on update", " emit on update", " emit changelog on update", " emit per event"]);
+	const emit = random.pick([
+		" emit on update",
+		" emit on update",
+		" emit changelog on update",
+		perEvent ? " emit per event" : " emit on update",
+	]);
 	return {
 		sql:
 			`select k, ${a} as a, ${b} as b${emit.includes("changelog") ? ", _tp_delta" : ""} from ${sql}${whereOf(random)}` +
@@ -121,7 +130,8 @@ function groupsOf(random: Random, feed: Feed): { readonly sql: string; readonly 
 function nestedOf(random: Random, feed: Feed): string {
 	const inner = groupsOf(random, feed);
 	// A window can only be over a query that has a name.
-	const isOverWindow = inner.isWindowed && !random.once(3);
+	// Substreams end their windows in no certain order, and so it is chance which rows come too late for another window.
+	const isOverWindow = inner.isWindowed && !random.once(3) && !inner.sql.includes(" partition by ");
 	const isNamed = isOverWindow || random.once(2);
 	const from = isNamed ? "x" : `(${inner.sql})`;
 	const start = isNamed ? `with x as (${inner.sql}) ` : "";
@@ -265,14 +275,15 @@ function viewsOf(random: Random, feed: Feed): { creates: string[]; queries: stri
 		finals.push(`select ${columns} from table(${name}) order by ${columns}`);
 	};
 	for (let i = 0; i < 2; i++) {
-		const { sql, isWindowed, changes } = groupsOf(random, feed);
+		// A view that fails before its first checkpoint goes on with the newest rows in Proton, and with the ones from its start here.
+		// `EMIT PER EVENT` fails as soon as a row is taken back.
+		const { sql, isWindowed, changes } = groupsOf(random, feed, feed.mode === "append");
 		const columns = `${isWindowed ? "ws, " : ""}k, a${changes ? ", _tp_delta" : ""}`;
 		creates.push(`create materialized view m${i} as ${sql}`);
 		read(`m${i}`, columns);
 	}
 	const { sql: source, takesBack } = sourceOf(random, feed);
-	// Proton cannot leave out repeated keys of these types. A view that has failed before its first checkpoint goes on with the
-	// newest rows there, and with the ones from its start here.
+	// Proton cannot leave out repeated keys of these types, and so the view would fail.
 	const rows = source.startsWith("dedup") && /nullable|tuple|array/.test(feed.keyType) ? `dedup(${feed.name}, id, v)` : source;
 	const delta = takesBack ? ", _tp_delta" : "";
 	creates.push(
@@ -339,9 +350,9 @@ async function round(seed: number, engine: LocalEngine): Promise<void> {
 			pace: 200,
 		},
 		(sql, real, own) => {
-			// How often an answer comes again is a matter of time.
-			const once = (answer: Answer): Answer =>
-				/ repeat| emit last /.test(sql) ? { ...answer, lines: [...new Set(answer.lines)] } : answer;
+			// How often an answer comes again is a matter of time. So is with two shards which one gives a window the last time.
+			const isRepeated = / repeat| emit last /.test(sql) || (s.shards > 1 && /from (hop|tumble).* emit periodic/.test(sql));
+			const once = (answer: Answer): Answer => (isRepeated ? { ...answer, lines: [...new Set(answer.lines)] } : answer);
 			const verdict = compareAnswers(once(real), once(own));
 			// Real Proton goes through substreams in the order of a hash table that depends on addresses when a moment is due for all of them.
 			const isDue = isTimed || !/ emit (changelog )?(on update|per event|after window close)/.test(sql);
