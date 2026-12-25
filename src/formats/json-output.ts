@@ -342,7 +342,6 @@ export function objectNameColumn(header: Header, settings: FormatSettings): numb
 
 /** `JSONObjectEachRow`: one object with a member for each row. */
 export class JsonObjectEachRowOutput extends JsonEachRowOutput {
-	override readonly contentType: string = "application/json; charset=UTF-8";
 	readonly #nameColumn: number;
 	#name = "";
 	#rows = 0;
@@ -354,6 +353,11 @@ export class JsonObjectEachRowOutput extends JsonEachRowOutput {
 
 	protected override writeField(serialization: Serialization, column: Column, row: number): void {
 		if (this.field !== this.#nameColumn) super.writeField(serialization, column, row);
+	}
+
+	override reset(): void {
+		super.reset();
+		this.#rows = 0;
 	}
 
 	protected override writeRow(columns: readonly Column[], row: number): void {
@@ -479,7 +483,7 @@ abstract class JsonByColumnOutput extends OutputFormat {
 
 	/** Writes the columns of all blocks and gives the number of rows. */
 	protected writeBlocks(): number {
-		const block = joinBlocks(this.#blocks);
+		const block = joinBlocks(this.#blocks.splice(0));
 		if (block) this.writeColumns(fullColumns(block), block.rows);
 		return block?.rows ?? 0;
 	}
@@ -535,7 +539,6 @@ export class JsonCompactColumnsOutput extends JsonByColumnOutput {
 
 /** `JSONColumnsWithMetadata`: like `JSON`, with an array for each column as data. */
 export class JsonColumnsWithMetadataOutput extends JsonByColumnOutput {
-	override readonly contentType: string = "application/json; charset=UTF-8";
 	readonly #names: readonly string[];
 	#rows = 0;
 

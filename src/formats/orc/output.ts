@@ -28,7 +28,6 @@ const SOFTWARE_VERSION = "";
 
 /** Files of the columnar format of Apache ORC. */
 export class OrcOutput extends OutputFormat {
-	override readonly contentType = "application/octet-stream";
 	override readonly processor = "ORCBlockOutputFormat";
 	#table: StructWriter | undefined;
 	#stripes: StripeInformation[] = [];

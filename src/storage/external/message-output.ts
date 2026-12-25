@@ -12,20 +12,26 @@ export interface MessageLimits {
 	readonly rows: number;
 	/** 0 if there is no limit. */
 	readonly bytes: number;
+	/** Rows of several blocks can be in one message, whose end is a limit or {@link MessageOutput.flush}. Does not count for all formats. */
+	readonly gathers?: boolean;
 }
 
 export class MessageOutput {
 	readonly #header: Header;
 	readonly #output: OutputFormat;
 	readonly #limits: MessageLimits;
+	/** The rows of the message that is not sent yet. */
+	#rows = 0;
+	/** Its size at the end of each block, added up: that is how it is held against the limit. */
+	#sizes = 0;
 
 	constructor(header: Header, format: string, settings: FormatSettings, limits: MessageLimits) {
 		this.#header = header;
 		this.#output = createOutput(format, header, changeFormatSettings(settings, { protobuf: { allowsManyRows: true } }));
-		this.#limits = { rows: Math.max(1, limits.rows), bytes: limits.bytes || Number.POSITIVE_INFINITY };
+		this.#limits = { ...limits, rows: Math.max(1, limits.rows), bytes: limits.bytes || Number.POSITIVE_INFINITY };
 	}
 
-	/** Sends all rows of a block, of which only the columns for messages are used. No message has rows of several blocks. */
+	/** Sends the rows of a block, of which only the columns for messages are used. */
 	async write(block: Block, send: SendMessage): Promise<void> {
 		const output = this.#output;
 		if (this.#header.length === 0) return;
@@ -33,7 +39,7 @@ export class MessageOutput {
 			this.#header.map(({ name }) => block.find(name)!),
 			block.rows,
 		);
-		if (output instanceof RowOutputFormat) await this.#writeRows(output, content, send);
+		if (output instanceof RowOutputFormat) await (this.#limits.gathers ? this.#gather : this.#writeRows).call(this, output, content, send);
 		else await this.#writeBlocks(output, content, send);
 	}
 
@@ -54,6 +60,28 @@ export class MessageOutput {
 			if (full) await full;
 		}
 		output.reset();
+	}
+
+	async #gather(output: RowOutputFormat, block: Block, send: SendMessage): Promise<void> {
+		const { rows: mostRows, bytes: mostBytes } = this.#limits;
+		const columns = block.columns.map(({ column }) => column.full());
+		for (let row = 0; row < block.rows; ) {
+			const isFull = (): boolean => this.#rows >= mostRows || this.#sizes + output.output.length >= mostBytes;
+			for (; row < block.rows && !isFull(); this.#rows++) output.writeNext(columns, row++);
+			if (isFull()) await this.flush(send);
+			else this.#sizes += output.output.length;
+		}
+	}
+
+	/** Sends the rows that wait for more. */
+	async flush(send: SendMessage): Promise<void> {
+		if (this.#rows === 0) return;
+		const output = this.#output;
+		output.finish();
+		await send(output.output.bytes.subarray(0, output.output.length), this.#rows);
+		output.reset();
+		this.#rows = 0;
+		this.#sizes = 0;
 	}
 
 	/** For formats that need all rows of a message at once. */

@@ -236,7 +236,6 @@ const codecs: Readonly<Partial<Record<string, { name: AvroCodec; compress: (byte
 
 /** Formats of Avro write the values of all columns behind one another. */
 export abstract class AvroOutput extends RowOutputFormat {
-	override readonly contentType = "application/octet-stream";
 	override readonly processor = "AvroRowOutputFormat";
 
 	protected override writeField(_serialization: Serialization, _column: Column, _row: number): void {}

@@ -274,7 +274,7 @@ export class PrettyCompactOutput extends PrettyOutput {
 	}
 
 	protected override writeSuffix(): void {
-		const block = joinBlocks(this.#blocks);
+		const block = joinBlocks(this.#blocks.splice(0));
 		if (block) this.writeBlock(block);
 		super.writeSuffix();
 	}

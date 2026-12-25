@@ -1,5 +1,6 @@
 import { encodeUtf8 } from "../common/bstr.ts";
 import { DbError, SystemError, toDbError } from "../common/errors.ts";
+import { NetError } from "../common/remote-errors.ts";
 import type { Settings } from "../common/settings.ts";
 import { VERSION } from "../common/version.ts";
 
@@ -95,7 +96,15 @@ const systemErrors: Readonly<Record<string, readonly [number: number, text: stri
 	ENETUNREACH: [101, "Net Exception: Network is unreachable"],
 	EHOSTUNREACH: [113, "No route to host"],
 	ETIMEDOUT: [110, "Timeout"],
+	UND_ERR_CONNECT_TIMEOUT: [0, "Timeout"],
+	HPE_INVALID_CONSTANT: [0, "No message received"],
+	ERR_SSL_WRONG_VERSION_NUMBER: [0, "SSL Exception: error:0A00010B:SSL routines::wrong version number"],
+	ERR_SSL_PACKET_LENGTH_TOO_LONG: [0, "SSL Exception: error:0A0000C6:SSL routines::packet length too long"],
+	ERR_SSL_TLSV13_ALERT_CERTIFICATE_REQUIRED: [0, "SSL Exception: error:0A00045C:SSL routines::tlsv13 alert certificate required"],
 };
+
+const certificateErrors =
+	/^(UNABLE_TO_|CERT_(?!ALTNAME)|SELF_SIGNED|DEPTH_ZERO|INVALID_(CA|PURPOSE)|PATH_LENGTH|HOSTNAME_MISMATCH|ERROR_IN_|CRL_)/;
 
 /** Says in the words of the server why there was no answer. */
 export function networkError(error: unknown, url: string): DbError {
@@ -103,7 +112,10 @@ export function networkError(error: unknown, url: string): DbError {
 	const cause = (error as { cause?: { code?: string; errors?: { code?: string }[] } }).cause;
 	const code = cause?.code ?? cause?.errors?.[0]?.code ?? "";
 	if (code === "ENOTFOUND" || code === "EAI_AGAIN") {
-		return new DbError("DNS_ERROR", `Not found address of host: ${new URL(url).hostname}`, { cause: error });
+		return new NetError("DNS_ERROR", `Not found address of host: ${new URL(url).hostname}`, { cause: error });
+	}
+	if (certificateErrors.test(code)) {
+		return new SystemError(0, "SSL Exception: error:0A000086:SSL routines::certificate verify failed", { cause: error });
 	}
 	const [number, text] = systemErrors[code] ?? [0, (error as Error).name === "TimeoutError" ? "Timeout" : String((error as Error).message)];
 	return new SystemError(number, text, { cause: error });
@@ -307,6 +319,44 @@ export interface UploadOptions {
 	readonly method: string;
 	readonly contentType: string;
 	readonly contentEncoding: string;
+}
+
+export interface SendOptions {
+	readonly web: WebAccess | undefined;
+	readonly method: string;
+	readonly headers: Headers;
+	/** The length of the body is not told before, if the engine can do that. */
+	readonly isChunked: boolean;
+	/** Seconds to wait for the answer. */
+	readonly timeout: number;
+}
+
+/** Sends a body that is there as a whole. Gives that of the answer. */
+export async function send(url: string, body: Uint8Array, options: SendOptions): Promise<Uint8Array> {
+	const web = checkUrl(options.web, url);
+	if (!/^https?:\/\//i.test(url)) throw new DbError("UNSUPPORTED_URI_SCHEME", `Unsupported scheme in URI '${url}'`);
+	const { method, headers, isChunked, timeout } = options;
+	const { url: to, pathAndQuery } = urlParts(url);
+	const bytes = body as Uint8Array<ArrayBuffer>;
+	const abort = new AbortController();
+	const request = async (): Promise<Uint8Array> => {
+		const response = await web.fetch(to, {
+			method,
+			headers,
+			body: isChunked && web.streamsBodies ? new Blob([bytes]).stream() : bytes,
+			redirect: "manual",
+			signal: abort.signal,
+			duplex: "half",
+		} as RequestInit);
+		const answer = new Uint8Array(await response.arrayBuffer());
+		if (!fine.has(response.status)) throw new HttpError(encodeUtf8(pathAndQuery), response, answer);
+		return answer;
+	};
+	try {
+		return await limited(request(), timeout, () => abort.abort());
+	} catch (error) {
+		throw networkError(error, url);
+	}
 }
 
 /** Sends what is written to it as the body of one request. */

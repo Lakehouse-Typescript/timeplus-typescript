@@ -4,6 +4,7 @@ import type { Expression } from "../../parser/ast.ts";
 import type { ColumnsDescription } from "../columns.ts";
 import { TableDescriber } from "../describe.ts";
 import "../external/python/stream.ts";
+import "../external/http/table.ts";
 import "../external/kafka/table.ts";
 import "../external/log.ts";
 import "../external/nats/table.ts";

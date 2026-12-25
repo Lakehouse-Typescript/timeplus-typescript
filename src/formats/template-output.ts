@@ -105,6 +105,13 @@ export class TemplateOutput extends OutputFormat {
 		this.output.text(delimiters[indexes.length]!);
 	}
 
+	override reset(): void {
+		super.reset();
+		this.#rows = 0;
+		this.#totals = undefined;
+		this.#extremes = undefined;
+	}
+
 	protected override writePrefix(): void {
 		this.output.text(this.#result.delimiters[0]!);
 	}
