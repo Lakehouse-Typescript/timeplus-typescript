@@ -359,3 +359,29 @@ test("ALIAS and DEFAULT over parts of columns", async () => {
 		],
 	]);
 });
+
+test("errors of values that do not fit a column name the column", async () => {
+	const parse = "Cannot parse string 'x' as int32: parsing error at begin of string. Note: there are to_int32_or_zero";
+	const error = `Code: 6. DB::Exception: ${parse} and to_int32_or_null functions, which returns zero/null instead of throwing exception.`;
+	const cast = (name: string) => `while executing 'FUNCTION _cast(${name} :: 0, int32 :: 1) -> _cast(${name}, int32) int32 : 2'`;
+	await follow([
+		["CREATE STREAM m (a string, b fixed_string(3)) ENGINE = Memory"],
+		["INSERT INTO m VALUES ('x', 'y')"],
+		["CREATE VIEW v (a int, b fixed_string(3)) AS SELECT a, b FROM m"],
+		["SELECT a FROM v", `${error}: while converting source column a to destination column a: ${cast("a")}. (CANNOT_PARSE_TEXT)`],
+		["CREATE STREAM k (a int) ENGINE = Null"],
+		[
+			"INSERT INTO k SELECT a AS `x y` FROM m",
+			`${error}: while converting source column \`x y\` to destination column a: ${cast("x y")}. (CANNOT_PARSE_TEXT)`,
+		],
+		[
+			"INSERT INTO k SELECT [a] FROM m LIMIT 0",
+			"Code: 43. DB::Exception: Illegal type array(string) of argument of function to_int32: " +
+				"while converting source column `array_cast(a)` to destination column a. (ILLEGAL_TYPE_OF_ARGUMENT)",
+		],
+		[
+			"ALTER STREAM k MODIFY COLUMN a string CODEC(Delta, Default)",
+			"Code: 36. DB::Exception: Codec Delta is not applicable for string because the data type is not of fixed size. (BAD_ARGUMENTS)",
+		],
+	]);
+});

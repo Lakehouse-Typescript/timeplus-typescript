@@ -16,6 +16,7 @@ import {
 	resolveReturnType,
 } from "../functions/function.ts";
 import { NotReady } from "../functions/not-ready.ts";
+import { backQuoteIfNeeded } from "../parser/index.ts";
 import { describeAction } from "../processors/explain-actions.ts";
 import { ColumnSet } from "../processors/sets.ts";
 import { type DataType, isArray, isLowCardinality, isMap, isNullable, isTuple } from "../types/index.ts";
@@ -31,6 +32,8 @@ export interface ActionNode {
 	/** One row, if the value is known ahead: for constants and for functions of constants. */
 	readonly constant?: Column | undefined;
 	readonly function?: FunctionDefinition | undefined;
+	/** What errors of the function say behind their own text. */
+	readonly purpose?: string | undefined;
 	/** What a stateful function remembers. Copies of the node share it, so a call stays one also if it is computed at several places. */
 	readonly memory?: FunctionMemory | undefined;
 	/** False if the value can be another one in the next query, as for `now()`, also when it has become a constant. */
@@ -50,6 +53,15 @@ export function arrayJoinElement(type: DataType): DataType | undefined {
 function toArray(column: Column): ColumnArray {
 	const full = column.full();
 	return full instanceof ColumnMap ? full.nested : (full as ColumnArray);
+}
+
+function withPurpose<T>(purpose: string | undefined, compute: () => T): T {
+	try {
+		return compute();
+	} catch (error) {
+		if (purpose && error instanceof DbError) error.addMessage(purpose);
+		throw error;
+	}
 }
 
 /** The result of a function if it is the same for all rows, given the values of the arguments that are known. */
@@ -149,7 +161,7 @@ export class ActionsDag {
 	}
 
 	/** Adds a call. If all arguments are known, so is the result. */
-	addFunction(definition: FunctionDefinition, children: readonly ActionNode[], name?: string): ActionNode {
+	addFunction(definition: FunctionDefinition, children: readonly ActionNode[], name?: string, purpose?: string): ActionNode {
 		const infos = children.map((child) => ({ type: child.type, name: child.name, constant: isKnown(child) ? child.constant : undefined }));
 		const type = resolveReturnType(definition, infos, this.context);
 		let constant: Column | undefined;
@@ -161,7 +173,7 @@ export class ActionsDag {
 					(child): Argument => ({ type: child.type, name: child.name, column: new ColumnConst(child.constant!, 1) }),
 				);
 				// Random values are thrown away, but wrong arguments come up before the query runs.
-				const result = executeFunction(definition, args, type, 1, this.context).full();
+				const result = withPurpose(purpose, () => executeFunction(definition, args, type, 1, this.context).full());
 				checkMemory(result.byteSize(), this.context.settings);
 				if (isFixed) constant = result;
 			} else if (isFixed) constant = definition.constantResult?.(infos, type, this.context);
@@ -173,6 +185,7 @@ export class ActionsDag {
 			children: [...children],
 			constant,
 			function: definition,
+			purpose,
 			memory: definition.stateful ? new Map() : undefined,
 			deterministic: definition.deterministic !== false && (!constant || children.every((child) => child.deterministic)),
 		});
@@ -511,7 +524,8 @@ export class ActionsDag {
 			}
 			if (!node.type.equals(wanted.type)) {
 				const { name } = wanted.type;
-				node = dag.addFunction(cast, [node, dag.addConstant(name, stringType, stringType.columnOf([name]))]);
+				const purpose = `while converting source column ${backQuoteIfNeeded(node.name)} to destination column ${backQuoteIfNeeded(wanted.name)}`;
+				node = dag.addFunction(cast, [node, dag.addConstant(name, stringType, stringType.columnOf([name]))], undefined, purpose);
 			} else if (node.type.name !== wanted.type.name) node = { ...dag.addAlias(node, node.name), type: wanted.type };
 			if (isKnown(node) && !wanted.constant) node = dag.addFunction(findFunction("materialize")!, [node]);
 			if (node.name === wanted.name) outputs.push(node);
@@ -744,8 +758,9 @@ export class CompiledActions {
 					} catch (error) {
 						if (error instanceof NotReady) {
 							this.#paused = { columns, step, places, rest, inputs, count, signals: [...signals, error] };
-						} else if (error instanceof DbError && count > 0) {
-							error.addMessage(`while executing '${describeAction(this.#dag, node)}'`);
+						} else if (error instanceof DbError) {
+							if (node.purpose) error.addMessage(node.purpose);
+							if (count > 0) error.addMessage(`while executing '${describeAction(this.#dag, node)}'`);
 						}
 						throw error;
 					}

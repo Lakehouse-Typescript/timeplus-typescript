@@ -1,4 +1,3 @@
-import { type Column, ColumnConst } from "../../columns/index.ts";
 import type { Block, Header } from "../../common/block.ts";
 import { stringToBytes } from "../../common/bstr.ts";
 import { DbError } from "../../common/errors.ts";
@@ -6,7 +5,7 @@ import type { MissingValues } from "../../formats/missing-values.ts";
 import { readBlocks } from "../../formats/read-blocks.ts";
 import { whenReady } from "../../functions/not-ready.ts";
 import type { Expression, FunctionCall, InsertQuery, SelectUnion } from "../../parser/ast.ts";
-import { backQuoteIfNeeded, formatNode, walk } from "../../parser/index.ts";
+import { formatNode, walk } from "../../parser/index.ts";
 import { Chunk } from "../../processors/chunk.ts";
 import { PipelineGraph } from "../../processors/pipeline-graph.ts";
 import type { PlanStep } from "../../processors/plan.ts";
@@ -16,8 +15,10 @@ import { ColumnsDescription } from "../../storage/columns.ts";
 import { CellDefaults } from "../../storage/defaults.ts";
 import type { Table } from "../../storage/table.ts";
 import { ChunkQueue, type InputTable } from "../../storage/table-functions/input.ts";
+import { types } from "../../types/index.ts";
 import { withNull } from "../../types/subcolumns.ts";
-import { castColumn } from "../cast.ts";
+import { ActionsDag, CompiledActions } from "../actions.ts";
+import { castFunction } from "../cast.ts";
 import type { QueryContext } from "../context.ts";
 import { registerStatement } from "../execute.ts";
 import { getTable, runTableFunction } from "../find-table.ts";
@@ -225,30 +226,19 @@ async function openSelect(
 	return { plan, context: inner, header, writer };
 }
 
-/** Changes a column of a query to the type of the one in the table. */
-function castTo({ name, type }: Header[number], column: Column, from: Header[number], context: QueryContext): Column {
-	try {
-		return castColumn(column, from.type, type, context).full();
-	} catch (error) {
-		if (error instanceof DbError) {
-			error.addMessage(`while converting source column ${backQuoteIfNeeded(from.name)} to destination column ${backQuoteIfNeeded(name)}`);
-		}
-		throw error;
-	}
-}
-
 async function insertFrom({ plan, context, header, writer }: InsertedSelect): Promise<void> {
 	try {
 		const run = await startPlan(plan, context);
+		const converting = ActionsDag.converting(context, run.header, header, "position", castFunction(), types.string);
+		const actions = new CompiledActions(converting, run.header);
 		// Types that do not fit are an error without rows, too.
-		for (const [i, from] of run.header.entries()) {
-			castTo(header[i]!, from.constant ? new ColumnConst(from.constant, 0) : from.type.createColumn(), from, context);
-		}
+		actions.check(run.header);
 		run.follow({ idle: () => writer.idle() });
 		keepStates(run, context, { flush: () => writer.flush() });
 		for await (const chunk of run) {
 			if (chunk.rows === 0) continue;
-			await writer.write(chunk.with(chunk.columns.map((column, i) => castTo(header[i]!, column, run.header[i]!, context))));
+			const { columns } = actions.run(chunk.columns, chunk.rows);
+			await writer.write(chunk.with(columns.map((column) => column.full())));
 		}
 	} catch (error) {
 		writer.abort(error);
