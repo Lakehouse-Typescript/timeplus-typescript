@@ -1,6 +1,6 @@
 import { DbError } from "../../common/errors.ts";
 import type { ColumnDeclaration, CreateQuery, Expression, FunctionCall, IndexDeclaration, LiteralValue } from "../../parser/ast.ts";
-import { parseCall } from "../../parser/index.ts";
+import { parseCall, parseExpression } from "../../parser/index.ts";
 import { parseTypeNode } from "../../types/index.ts";
 import { call, identifier } from "../tree.ts";
 
@@ -108,7 +108,7 @@ export function addReservedColumns(query: CreateQuery): void {
 			kind: "column",
 			name: EVENT_TIME,
 			type: parseTypeNode("datetime64(3, 'UTC')"),
-			...(text && { default: { type: "default", expression: parseCall(text) } }),
+			...(text && { default: { type: "default", expression: parseExpression(text) } }),
 			...codec("DoubleDelta", "ZSTD"),
 		});
 	}

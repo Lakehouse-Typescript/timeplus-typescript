@@ -19,8 +19,10 @@ export interface LiveQuery {
 
 export interface StreamingServer {
 	/** Runs a statement to its end. Gives the rows as `TabSeparated`, or `error_code:…`. */
-	run(sql: string): Promise<string>;
-	start(sql: string): LiveQuery;
+	run(sql: string, queryId?: string): Promise<string>;
+	start(sql: string, queryId?: string): LiveQuery;
+	/** Whether a query with this id goes on. */
+	isRunning(queryId: string): Promise<boolean>;
 }
 
 const errorLine = (code: number | string): string => `error_code:${code}`;
@@ -37,14 +39,15 @@ class LineCollector {
 		for (const line of parts) this.say(line);
 	}
 
-	/** Adds a whole line. */
+	/** Adds a whole line. An error comes right after the last row. */
 	say(line: string): void {
-		const error = /^Code: (\d+)\. DB::/.exec(line);
-		this.#lines.push(error ? errorLine(error[1]!) : line);
+		const error = /Code: (\d+)\. DB::\w+: /.exec(line);
+		if (error?.index !== 0) this.#lines.push(error ? line.slice(0, error.index) : line);
+		if (error) this.#lines.push(errorLine(error[1]!));
 	}
 
 	get lines(): string[] {
-		return this.#rest ? [...this.#lines, this.#rest] : [...this.#lines];
+		return this.#rest && !this.#rest.includes("DB::Exception") ? [...this.#lines, this.#rest] : [...this.#lines];
 	}
 }
 
@@ -60,8 +63,8 @@ export class RealServer implements StreamingServer {
 		this.#database = database;
 	}
 
-	#request(sql: string, signal?: AbortSignal): Promise<Response> {
-		const query = new URLSearchParams({ default_format: "TabSeparated", database: this.#database });
+	#request(sql: string, queryId?: string, signal?: AbortSignal): Promise<Response> {
+		const query = new URLSearchParams({ default_format: "TabSeparated", database: this.#database, ...(queryId && { query_id: queryId }) });
 		return fetch(`${url}/?${query}`, {
 			method: "POST",
 			body: sql,
@@ -70,18 +73,22 @@ export class RealServer implements StreamingServer {
 		});
 	}
 
-	async run(sql: string): Promise<string> {
-		const response = await this.#request(sql);
+	async isRunning(queryId: string): Promise<boolean> {
+		return (await this.run(`select count() from system.processes where query_id = '${queryId}'`)) !== "0";
+	}
+
+	async run(sql: string, queryId?: string): Promise<string> {
+		const response = await this.#request(sql, queryId);
 		const text = await response.text();
 		const code = response.headers.get("x-timeplus-exception-code");
 		return code ? errorLine(code) : text.trimEnd();
 	}
 
-	start(sql: string): LiveQuery {
+	start(sql: string, queryId?: string): LiveQuery {
 		const collector = new LineCollector();
 		const abort = new AbortController();
 		const read = async (): Promise<void> => {
-			const response = await this.#request(sql, abort.signal);
+			const response = await this.#request(sql, queryId, abort.signal);
 			const code = response.headers.get("x-timeplus-exception-code");
 			if (code) {
 				await response.text();
@@ -111,6 +118,7 @@ export class RealServer implements StreamingServer {
 export class OwnServer implements StreamingServer {
 	readonly #session: Session;
 	readonly #prepared: Promise<unknown>;
+	readonly #running = new Set<string>();
 
 	constructor(engine: LocalEngine, database: string) {
 		this.#session = new Session(engine, "proton");
@@ -122,8 +130,8 @@ export class OwnServer implements StreamingServer {
 		return new OwnServer(engine, database);
 	}
 
-	async #collect(sql: string, collector: LineCollector, opened?: (close: () => void) => void): Promise<void> {
-		const context = new QueryContext(this.#session, {});
+	async #collect(sql: string, collector: LineCollector, queryId?: string, opened?: (close: () => void) => void): Promise<void> {
+		const context = new QueryContext(this.#session, { ...(queryId && { queryId }) });
 		try {
 			const { header, rows, format = "TabSeparated" } = await executeQuery(encodeUtf8(sql), context);
 			if (!rows) return;
@@ -148,22 +156,27 @@ export class OwnServer implements StreamingServer {
 		}
 	}
 
-	async run(sql: string): Promise<string> {
+	async isRunning(queryId: string): Promise<boolean> {
+		return this.#running.has(queryId);
+	}
+
+	async run(sql: string, queryId?: string): Promise<string> {
 		await this.#prepared;
 		const collector = new LineCollector();
-		await this.#collect(sql, collector);
+		await this.#collect(sql, collector, queryId);
 		return collector.lines.join("\n");
 	}
 
-	start(sql: string): LiveQuery {
+	start(sql: string, queryId?: string): LiveQuery {
 		const collector = new LineCollector();
 		let close: (() => void) | undefined;
 		let isStopped = false;
 		const ended = this.#prepared.then(() =>
-			this.#collect(sql, collector, (own) => {
+			this.#collect(sql, collector, queryId, (own) => {
+				if (queryId) this.#running.add(queryId);
 				close = own;
 				if (isStopped) own();
-			}),
+			}).finally(() => queryId && this.#running.delete(queryId)),
 		);
 		const stop = async (): Promise<void> => {
 			isStopped = true;
