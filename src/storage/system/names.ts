@@ -46,6 +46,33 @@ function functions(): FunctionItem[] {
 
 const docsOf = ({ name }: FunctionItem, what: keyof (typeof functionDocs)[string]): string => encodeUtf8(functionDocs[name]?.[what] ?? "");
 
+/** Descriptions of table functions have the line breaks and the spaces of the C++ source. */
+const inSource = (...lines: readonly string[]): string => ["", ...lines, ""].join(`\n${" ".repeat(16)}`);
+
+const zerosDescription = (other: string, threads: string, manner: string): string =>
+	inSource(
+		"Generates a stream of zeros (a table with one column 'zero' of type 'UInt8') of specified size.",
+		"This table function is used in performance tests, where you want to spend as little time as possible to data generation while testing some other parts of queries.",
+		`In contrast to the \`${other}\`, this table function is using ${threads}.`,
+		"Example:",
+		"[example:1]",
+		`This query will test the speed of \`randomPrintableASCII\` function using ${manner}.`,
+		"See also the `system.zeros` table.",
+	);
+
+const tableFunctionDescriptions: Readonly<Record<string, string>> = {
+	viewExplain: inSource(
+		"Returns result of EXPLAIN query.",
+		"The function should not be called directly but can be invoked via `SELECT * FROM (EXPLAIN <query>)`.",
+		"You can use this query to process the result of EXPLAIN further using SQL (e.g., in tests).",
+		"Example:",
+		"[example:1]",
+	),
+	// Each of these two has the text of the other.
+	zeros: zerosDescription("zeros", "multiple threads for data generation, according to the `max_threads` setting", "multiple threads"),
+	zeros_mt: zerosDescription("zeros_mt", "single thread for data generation", "single thread").trimEnd(),
+};
+
 const options: Readonly<Record<string, string>> = {
 	VERSION_FULL: `proton ${VERSION}`,
 	VERSION_DESCRIBE: `v${VERSION}`,
@@ -105,7 +132,7 @@ export const nameTables = [
 		name: "table_functions",
 		columns: {
 			name: ["string", (name) => name],
-			description: ["string", (name) => getTableFunction(name).description ?? ""],
+			description: ["string", (name) => getTableFunction(name).description ?? tableFunctionDescriptions[name] ?? ""],
 			allow_readonly: ["uint8", (name) => getTableFunction(name).allowReadonly],
 		},
 		items: () => tableFunctionNames().filter(isPublic).sort(),
