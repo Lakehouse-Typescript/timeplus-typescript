@@ -27,6 +27,14 @@ export function normalPath(path: string): string {
 	return `/${parts.join("/")}`;
 }
 
+/** The way from one folder to a path; both are absolute. */
+export function relativeTo(folder: string, path: string): string {
+	const [from, to] = [folder, path].map((one) => one.split("/").filter((part) => part !== "")) as [string[], string[]];
+	let same = 0;
+	while (same < from.length && from[same] === to[same]) same++;
+	return [...from.slice(same).map(() => ".."), ...to.slice(same)].join("/");
+}
+
 /** The files of the user folder that is part of the engine's own data, if nothing else is set up. */
 export function defaultUserFiles(files: Files): UserFiles {
 	const root = files.root === undefined ? "" : normalPath(files.root);

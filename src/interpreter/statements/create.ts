@@ -9,9 +9,10 @@ import { ColumnsDescription } from "../../storage/columns.ts";
 import { findTableEngine, createTable as makeTable } from "../../storage/engines/registry.ts";
 import { makeColumns } from "../../storage/make-columns.ts";
 import type { Table, TableId } from "../../storage/table.ts";
+import { normalPath, relativePath, relativeTo } from "../../storage/user-files.ts";
 import { type DataType, parseTypeNode } from "../../types/index.ts";
 import { hasDynamicSubcolumns } from "../../types/subcolumns.ts";
-import type { QueryContext } from "../context.ts";
+import type { Engine, QueryContext } from "../context.ts";
 import { addDefaultDatabase } from "../default-database.ts";
 import { executeStatement, registerStatement } from "../execute.ts";
 import { runTableFunction } from "../find-table.ts";
@@ -237,6 +238,16 @@ function chooseUuid(query: CreateQuery, { name }: Database, { hasUuids }: Databa
 	return query.uuid ?? randomUuid();
 }
 
+/** The folder that `ATTACH … FROM` names, as the files of the engine know it. */
+function attachedFolder(path: string, { files, userFiles }: Engine): string {
+	const { folder } = userFiles;
+	const full = normalPath(path.startsWith("/") ? path : `${folder}/${path}`);
+	if (!full.startsWith(`${folder}/`)) {
+		throw new DbError("PATH_ACCESS_DENIED", `Data directory ${full} must be inside ${folder}/ to attach it`);
+	}
+	return files.root === undefined ? relativePath(userFiles, full) : relativeTo(normalPath(files.root), full);
+}
+
 /** Gives false if there was a table already and that is fine. */
 async function addTable(query: CreateQuery, columns: ColumnsDescription, context: QueryContext): Promise<boolean> {
 	const name = query.table!;
@@ -277,14 +288,27 @@ async function addTable(query: CreateQuery, columns: ColumnsDescription, context
 	const path = changes.dataPath(id);
 	const { files } = context.engine;
 	if (!query.attach && files.exists(path)) throw new DbError(exists, `Directory for ${what.toLowerCase()} data ${path}/ already exists`);
-	const table = await buildTable(query, id, path, columns, context);
+	const { attachFrom } = query;
+	const bringsData = attachFrom !== undefined && files.exists(attachFrom);
+	if (bringsData) files.rename(attachFrom, path);
+	let table: Table | undefined;
+	let isAdded = false;
 	try {
+		table = await buildTable(query, id, path, columns, context);
+		if (attachFrom !== undefined && table.dataPath === undefined) {
+			const reason = "because such streams do not store any data on disk. Use CREATE instead.";
+			throw new DbError("NOT_IMPLEMENTED", `ATTACH ... FROM ... query is not supported for ${table.engine} engine, ${reason}`);
+		}
 		checkTable(table);
 		changes.add(table, context.session.user);
+		isAdded = true;
 		await table.startup();
 	} catch (error) {
-		changes.remove(name);
-		if (!query.attach) await table.drop();
+		// The definition that a detached table was attached from stays.
+		if (isAdded && query.attachShort) changes.detach(name, false);
+		else if (isAdded) changes.remove(name);
+		if (bringsData) files.rename(path, attachFrom);
+		else if (!query.attach) await table?.drop();
 		throw error;
 	}
 	catalog.dependencies.set(id, dependenciesOf(table.definition!, context));
@@ -323,6 +347,7 @@ async function createTable(statement: CreateQuery, context: QueryContext): Promi
 		addReservedColumns(query);
 	}
 	if (query.attach && !query.storage && !query.columns) query = readSavedQuery(query, context);
+	if (query.attachFrom !== undefined) query.attachFrom = attachedFolder(query.attachFrom, context.engine);
 	if (!query.temporary) query.database ??= currentDatabase;
 	if (query.to) query.to.database ??= currentDatabase;
 	if (query.select && isAnyView(query)) {

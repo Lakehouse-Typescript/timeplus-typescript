@@ -48,6 +48,27 @@ test("DETACH, TRUNCATE and ALTER take a view for a stream if its query never end
 	);
 });
 
+test("ATTACH … FROM takes the folder of the data out of the user files", async () => {
+	const client = new TestClient();
+	const { engine } = client;
+	await client.run("CREATE STREAM a (x int32) ENGINE = MergeTree ORDER BY x", "INSERT INTO a VALUES (1), (2)");
+	const { dataPath } = engine.catalog.get({ database: "default", name: "a" });
+	for (const file of engine.files.list(dataPath!)) {
+		if (file.startsWith("all_")) engine.files.rename(`${dataPath}/${file}`, `user_files/moved/${file}`);
+	}
+	const attach = (path: string, engineName = "MergeTree ORDER BY x") => `ATTACH STREAM b FROM '${path}' (x int32) ENGINE = ${engineName}`;
+	assert.match(
+		await client.run(attach("../moved")),
+		/^Code: 481\. DB::Exception: Data directory .* must be inside .* to attach it\. \(PATH_ACCESS_DENIED\)$/,
+	);
+	assert.equal(
+		await client.run(attach("other", "Memory")),
+		"Code: 48. DB::Exception: ATTACH ... FROM ... query is not supported for Memory engine, because such streams do not store any data on disk. Use CREATE instead. (NOT_IMPLEMENTED)",
+	);
+	assert.equal(await client.run(attach("moved"), "SELECT x FROM b ORDER BY x"), "1\n2");
+	assert.equal(engine.files.exists("user_files/moved"), false);
+});
+
 test("Settings of the server limit what one statement may drop", async () => {
 	const limits = { max_table_size_to_drop: "100", max_partition_size_to_drop: "200" };
 	const client = new TestClient({ serverSettings: new Map(Object.entries(limits)) });
