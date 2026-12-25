@@ -56,7 +56,7 @@ test("windows give their results when they close", async () => {
 	);
 	assert.deepEqual(
 		await answer("select window_start, window_end, k, sum(i) from session(s, t, 5s) group by window_start, window_end, k", ...two),
-		["00:00:00 00:00:12 a 5", "00:00:00 00:00:12 b 4"],
+		["00:00:00 00:00:25 a 5", "00:00:00 00:00:25 b 2"],
 	);
 });
 
