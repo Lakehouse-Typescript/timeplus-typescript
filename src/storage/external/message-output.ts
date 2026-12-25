@@ -1,7 +1,7 @@
 import { Block, type Header } from "../../common/block.ts";
 import { type OutputFormat, RowOutputFormat } from "../../formats/output-format.ts";
 import { createOutput } from "../../formats/registry.ts";
-import type { FormatSettings } from "../../serialization/index.ts";
+import { changeFormatSettings, type FormatSettings } from "../../serialization/index.ts";
 
 /** Writes rows as messages. */
 
@@ -21,7 +21,7 @@ export class MessageOutput {
 
 	constructor(header: Header, format: string, settings: FormatSettings, limits: MessageLimits) {
 		this.#header = header;
-		this.#output = createOutput(format, header, settings);
+		this.#output = createOutput(format, header, changeFormatSettings(settings, { protobuf: { allowsManyRows: true } }));
 		this.#limits = { rows: Math.max(1, limits.rows), bytes: limits.bytes || Number.POSITIVE_INFINITY };
 	}
 

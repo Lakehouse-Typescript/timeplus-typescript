@@ -307,6 +307,8 @@ const protobuf = {
 	collapsesMapEntries: flag("input_format_protobuf_collapse_schema_registry_map_entry"),
 	flattensWrappers: flag("input_format_protobuf_flatten_google_wrappers"),
 	writesWrappers: flag("output_format_protobuf_nullables_with_google_wrappers"),
+	/** ProtobufSingle puts rows behind one another with nothing in between; external streams and tables set it. */
+	allowsManyRows: fixed<boolean>(false),
 };
 
 const registry = {

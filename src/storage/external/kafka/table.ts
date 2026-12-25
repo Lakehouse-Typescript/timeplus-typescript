@@ -7,9 +7,10 @@ import { KafkaClient } from "../../../connectors/kafka/client.ts";
 import type { KafkaConfig } from "../../../connectors/kafka/config.ts";
 import type { KafkaConsumer } from "../../../connectors/kafka/consumer.ts";
 import { errorText, type KafkaError } from "../../../connectors/kafka/errors.ts";
+import { prepareOutput } from "../../../formats/index.ts";
 import type { QueryContext } from "../../../interpreter/context.ts";
-import { columnsOf } from "../../../interpreter/table-reading.ts";
 import { parseSeekTo } from "../../../interpreter/rewrite/seek.ts";
+import { columnsOf } from "../../../interpreter/table-reading.ts";
 import type { Expression } from "../../../parser/ast.ts";
 import type { PlanStep } from "../../../processors/plan.ts";
 import { type DataType, isMap, isNullable } from "../../../types/index.ts";
@@ -261,12 +262,14 @@ class KafkaStream extends ExternalStream {
 		const partitions = await this.#partitionCount();
 		const client = this.#facts;
 		const isLasting = context.session.client.interface === "background";
+		const formatSettings = this.formatSettings(context);
+		await prepareOutput(dataFormat, formatSettings);
 		return new KafkaSink({
 			header: this.metadata.columns.physical.map(({ name, type }) => ({ name, type })),
 			producer: client.producer(topic),
 			isStopped: () => client.isClosed,
 			format: dataFormat,
-			settings: this.formatSettings(context),
+			settings: formatSettings,
 			context,
 			oneMessagePerRow: this.hasOneMessagePerRow,
 			partitions,

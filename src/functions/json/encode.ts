@@ -68,7 +68,8 @@ function formatRow(name: string, keepsLineEnd: boolean): FunctionDefinition {
 			for (let row = 0; row < rows; row++) {
 				format.writeOnly(columns, row);
 				const { bytes, length } = format.output;
-				output.appendBytes(bytes, 0, !keepsLineEnd && bytes[length - 1] === 10 ? length - 1 : length);
+				// The last byte goes away even if it is no line end.
+				output.appendBytes(bytes, 0, keepsLineEnd ? length : Math.max(length - 1, 0));
 			}
 			return output.finish();
 		},

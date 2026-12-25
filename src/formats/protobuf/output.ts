@@ -41,10 +41,14 @@ abstract class ProtobufOutput extends RowOutputFormat {
 class ProtobufRowOutput extends ProtobufOutput {
 	override readonly processor = "ProtobufRowOutputFormat";
 	readonly #hasLengths: boolean;
+	/** Only one row may be written, even if the format starts anew. */
+	readonly #isAlone: boolean;
+	#hasWritten = false;
 
 	constructor(header: Header, settings: FormatSettings, hasLengths: boolean) {
 		super(header, settings, false);
 		this.#hasLengths = hasLengths;
+		this.#isAlone = !hasLengths && !settings.protobuf.allowsManyRows;
 	}
 
 	protected override writeRow(columns: readonly Column[], row: number): void {
@@ -55,12 +59,13 @@ class ProtobufRowOutput extends ProtobufOutput {
 			encoder.endSized(start);
 			return;
 		}
-		if (this.hasRows) {
+		if (this.#isAlone && this.#hasWritten) {
 			throw new DbError(
 				"NO_ROW_DELIMITER",
 				"The ProtobufSingle format can't be used to write multiple rows because this format doesn't have any row delimiter.",
 			);
 		}
+		this.#hasWritten = true;
 		this.writeFields(columns, row);
 	}
 }
