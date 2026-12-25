@@ -58,6 +58,11 @@ export abstract class Operator {
 		return this.inputs[0]?.totals();
 	}
 
+	/** Reads only what {@link totals} needs of the right sides of joins, for a query that has its rows without reading any. */
+	async readTotals(): Promise<void> {
+		await this.inputs[0]?.readTotals();
+	}
+
 	/** The rows with the least and the greatest values, for the setting `extremes`; there after the end. */
 	extremes(): Chunk | undefined {
 		return this.inputs[0]?.extremes();
@@ -88,7 +93,8 @@ export abstract class Operator {
 	restore(_states: CheckpointStates): void {}
 }
 
-const hasTotals = ({ name, inputs }: Operator): boolean => name === "TotalsHavingTransform" || inputs.some(hasTotals);
+/** Tells whether the rows of an operator are followed by totals. */
+export const hasTotals = ({ name, inputs }: Operator): boolean => name === "TotalsHavingTransform" || inputs.some(hasTotals);
 
 /** Tells whether there is a join below with totals on its right side, which it reads before it gives the first row. */
 function joinsTotals(operator: Operator | undefined): boolean {
@@ -102,7 +108,7 @@ export abstract class Transform extends Operator {
 	override readonly isNamedInErrors: boolean = false;
 	readonly input: Operator;
 	#done = false;
-	#readsOnce = false;
+	#readsTotals = false;
 
 	constructor(header: Header, input: Operator) {
 		super(header, [input]);
@@ -125,14 +131,13 @@ export abstract class Transform extends Operator {
 	/** The same before anything was read. Totals that a join takes from its right side are read all the same. */
 	protected stopAtStart(): void {
 		this.#done = true;
-		this.#readsOnce = joinsTotals(this.input);
+		this.#readsTotals = joinsTotals(this.input);
 	}
 
 	next(): Next {
-		if (this.#readsOnce) {
-			this.#readsOnce = false;
-			const first = this.input.next();
-			if (first instanceof Promise) return first.then(() => undefined);
+		if (this.#readsTotals) {
+			this.#readsTotals = false;
+			return this.input.readTotals().then(() => undefined);
 		}
 		while (!this.#done) {
 			if (this.pace?.due()) return this.#later(this.#rested());

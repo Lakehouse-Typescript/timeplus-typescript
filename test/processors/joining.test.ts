@@ -329,3 +329,14 @@ test("totals of the right side when no row fulfils the condition", async () => {
 	const right = "(SELECT 1 AS b, count() AS c FROM numbers(3) GROUP BY b WITH TOTALS)";
 	assert.equal(await run(`SELECT a, c FROM (SELECT 1 AS a) AS l LEFT JOIN ${right} AS r ON a = b WHERE 1 = 2`), "\n0\t3");
 });
+
+test("a query that needs no rows reads only the sides of joins that have totals", async () => {
+	const bad = "(SELECT throw_if(number = 0) AS a FROM numbers(1))";
+	const right = "(SELECT 1 AS b, count() AS c FROM numbers(3) GROUP BY b WITH TOTALS)";
+	assert.equal(await run(`SELECT a, c FROM ${bad} AS l LEFT JOIN ${right} AS r ON a = b LIMIT 0`), "\n0\t3");
+	assert.equal(
+		await run(`SELECT l.a, s.c FROM ${bad} AS l JOIN ${bad} AS r ON l.a = r.a LEFT JOIN ${right} AS s ON l.a = s.b LIMIT 0`),
+		"\n0\t3",
+	);
+	assert.match(await run(`SELECT l.b, r.a FROM ${right} AS l JOIN ${bad} AS r ON l.b = r.a LIMIT 1`), /^Code: 395/);
+});

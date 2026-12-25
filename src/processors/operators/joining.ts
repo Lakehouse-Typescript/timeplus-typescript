@@ -10,7 +10,7 @@ import type { JoinProbe, JoinSide } from "../join/join.ts";
 import { adaptColumn } from "../join/keys.ts";
 import { joinedLeftHeader, mergeSorted, PartialMergeSide } from "../join/merge-join.ts";
 import { RightRows } from "../join/right-rows.ts";
-import { GeneratorOperator, type Operator } from "../operator.ts";
+import { GeneratorOperator, hasTotals, type Operator } from "../operator.ts";
 import type { JoinAlgorithm } from "../steps/join.ts";
 
 /** Joins an input with a right side whose rows are all there. */
@@ -18,6 +18,11 @@ abstract class JoiningOperator extends GeneratorOperator {
 	readonly name: string = "JoiningTransform";
 	readonly join: JoinDescription;
 	#side: JoinSide | undefined;
+
+	/** Takes the right side for {@link totals}. */
+	protected takeSide(side: JoinSide): void {
+		this.#side = side;
+	}
 
 	constructor(header: Header, inputs: readonly Operator[], join: JoinDescription) {
 		super(header, inputs);
@@ -106,11 +111,21 @@ export class JoinOperator extends JoiningOperator {
 	}
 
 	protected async *run(): AsyncGenerator<Chunk, void> {
-		const [, right] = this.inputs;
-		const side = await (this.#algorithm === "JoinSwitcher" ? this.#switching(right!) : this.#filled(right!));
-		side.totals = right!.totals();
+		const side = await this.#read(this.inputs[1]!);
 		this.name = "JoiningTransform";
 		yield* this.probe(side);
+	}
+
+	async #read(right: Operator): Promise<HashJoin | PartialMergeSide> {
+		const side = await (this.#algorithm === "JoinSwitcher" ? this.#switching(right) : this.#filled(right));
+		side.totals = right.totals();
+		return side;
+	}
+
+	override async readTotals(): Promise<void> {
+		const [left, right] = this.inputs;
+		await left!.readTotals();
+		if (hasTotals(right!)) this.takeSide(await this.#read(right!));
 	}
 
 	async #filled(right: Operator): Promise<HashJoin | PartialMergeSide> {
