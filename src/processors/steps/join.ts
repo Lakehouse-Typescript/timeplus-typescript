@@ -49,10 +49,9 @@ export interface JoinOptions {
 	readonly maxThreads: number;
 	/** The rows of the left side come out in their order, for reading in the order of the sorting key. */
 	readonly keepLeftOrder?: boolean;
-	/** For `GraceHashJoin`: `grace_hash_join_initial_buckets` and so on. */
-	readonly initialBuckets?: number;
-	readonly maxBuckets?: number;
 }
+
+const refusesTotals = (algorithm: JoinAlgorithm): boolean => algorithm === "FullSortingMergeJoin" || algorithm === "GraceHashJoin";
 
 /** Joins two inputs. The first is the left side. */
 export class JoinStep extends PlanStep {
@@ -91,13 +90,19 @@ export class JoinStep extends PlanStep {
 
 	build([left, right]: readonly Operator[], context: QueryContext): Operator {
 		const { algorithm } = this.options;
+		// Refuses totals.
+		if (refusesTotals(algorithm)) modelOf(this, context);
 		if (algorithm === "FullSortingMergeJoin") {
-			// Refuses totals.
-			modelOf(this, context);
 			return new MergeJoinOperator(left!, right!, this.header, this.#join, context.settings.number("max_block_size"));
 		}
-		const mostBytes = context.settings.number("default_max_bytes_in_join");
-		return new JoinOperator(left!, right!, this.header, this.#join, algorithm, mostBytes);
+		return new JoinOperator(left!, right!, this.header, this.#join, {
+			algorithm,
+			mostBytes: context.settings.number("default_max_bytes_in_join"),
+			buckets: {
+				initial: context.settings.number("grace_hash_join_initial_buckets"),
+				max: context.settings.number("grace_hash_join_max_buckets"),
+			},
+		});
 	}
 
 	override describeActions(): string[] {
@@ -113,10 +118,10 @@ export class JoinStep extends PlanStep {
 		const { header } = this;
 		left!.dropExtremes();
 		right!.dropExtremes();
+		if (refusesTotals(algorithm) && (left!.totals || right!.totals)) {
+			throw new DbError("NOT_IMPLEMENTED", "Current join algorithm is supported only for pipelines without totals");
+		}
 		if (algorithm === "FullSortingMergeJoin") {
-			if (left!.totals || right!.totals) {
-				throw new DbError("NOT_IMPLEMENTED", "Current join algorithm is supported only for pipelines without totals");
-			}
 			left!.transform("MergeJoinTransform", 1, header, { inputs: 2 });
 			// Proton does not show the processor that makes these.
 			left!.streams = maxThreads;

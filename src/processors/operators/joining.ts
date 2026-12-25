@@ -4,13 +4,16 @@ import { DbError } from "../../common/errors.ts";
 import { whenReady } from "../../functions/not-ready.ts";
 import { makeNullableSafe } from "../../types/index.ts";
 import { Chunk, emptyChunk } from "../chunk.ts";
+import { fits, noLimits } from "../limits.ts";
 import type { JoinDescription, SizeLimits } from "../descriptions.ts";
+import { type BucketSettings, GraceHashJoin } from "../join/grace-hash-join.ts";
 import { HashJoin } from "../join/hash-join.ts";
 import type { JoinProbe, JoinSide } from "../join/join.ts";
 import { adaptColumn } from "../join/keys.ts";
 import { PartialMergeSide } from "../join/merge-join.ts";
 import { RightRows } from "../join/right-rows.ts";
 import { joinedLeftHeader, mergeSorted } from "../join/sorted-merge.ts";
+import type { TemporaryData } from "../../storage/temporary-data.ts";
 import { GeneratorOperator, hasTotals, type Operator } from "../operator.ts";
 import type { JoinAlgorithm } from "../steps/join.ts";
 
@@ -42,8 +45,12 @@ abstract class JoiningOperator extends GeneratorOperator {
 			for await (const _ of this.chunks(left!)) break;
 			return;
 		}
-		const probe: JoinProbe = side.probe(this.join, left!.header);
-		for await (const chunk of this.chunks(left!)) {
+		yield* this.joinAll(side.probe(this.join, left!.header), this.chunks(left!));
+	}
+
+	/** Joins all these chunks, and gives the rows of the right side that are left. */
+	protected async *joinAll(probe: JoinProbe, chunks: AsyncIterable<Chunk> | Iterable<Chunk>): AsyncGenerator<Chunk, void> {
+		for await (const chunk of chunks) {
 			const { context } = chunk;
 			let last: Chunk | undefined;
 			for (const joined of await whenReady(() => probe.join(chunk))) {
@@ -99,32 +106,66 @@ abstract class JoiningOperator extends GeneratorOperator {
 	}
 }
 
+export interface JoinRunOptions {
+	readonly algorithm: JoinAlgorithm;
+	/** How large the right side may get in memory if the join itself has no limits; for joins that can put it on disk. */
+	readonly mostBytes: number;
+	readonly buckets: BucketSettings;
+}
+
 /** Reads the right side first and then joins the left one with it. */
 export class JoinOperator extends JoiningOperator {
 	/** The part that is at work now. */
 	override name = "FillingRightJoinSide";
-	readonly #algorithm: JoinAlgorithm;
+	readonly #options: JoinRunOptions;
 	protected override readonly passesEmpty: boolean;
 	/** The largest right side for which a hash table is made, or that is kept in memory for `partial_merge`. */
 	readonly #largest: SizeLimits;
+	/** Files for rows that do not stay in memory. */
+	#data: TemporaryData | undefined;
 
-	/** `mostBytes` is how large the right side may get in memory if the join itself has no limits; for joins that can put it on disk. */
-	constructor(left: Operator, right: Operator, header: Header, join: JoinDescription, algorithm: JoinAlgorithm, mostBytes = 0) {
+	constructor(left: Operator, right: Operator, header: Header, join: JoinDescription, options: JoinRunOptions) {
 		super(header, [left, right], join);
-		this.#algorithm = algorithm;
-		this.passesEmpty = algorithm !== "GraceHashJoin";
+		this.#options = options;
+		this.passesEmpty = options.algorithm !== "GraceHashJoin";
 		const { limits } = join;
-		this.#largest = limits.maxRows > 0 || limits.maxBytes > 0 ? limits : { ...limits, maxBytes: mostBytes };
+		this.#largest = limits.maxRows > 0 || limits.maxBytes > 0 ? limits : { ...limits, maxBytes: options.mostBytes };
+	}
+
+	override close(): void {
+		this.#data?.close();
+		super.close();
 	}
 
 	protected async *run(): AsyncGenerator<Chunk, void> {
+		if (this.#options.algorithm === "GraceHashJoin") {
+			yield* this.#joinBuckets();
+			return;
+		}
 		const side = await this.#read(this.inputs[1]!);
 		this.name = "JoiningTransform";
 		yield* this.probe(side);
 	}
 
+	/** Joins one part of the keys after the other. */
+	async *#joinBuckets(): AsyncGenerator<Chunk, void> {
+		const [left, right] = this.inputs as [Operator, Operator];
+		this.#data = this.pace?.temporaryData?.("Join");
+		const side = new GraceHashJoin(this.join, left.header, right.header, this.#options.buckets, this.#data);
+		this.heldBytes = () => side.byteSize;
+		for await (const { columns, rows } of this.chunks(right)) side.add(columns, rows);
+		this.name = "JoiningTransform";
+		yield* this.probe(side);
+		for (;;) {
+			this.name = "DelayedJoinedBlocksTransform";
+			if (!(await side.advance(() => this.breathe()))) return;
+			this.name = "DelayedJoinedBlocksWorkerTransform";
+			yield* this.joinAll(side.probe(this.join, left.header), side.waiting());
+		}
+	}
+
 	async #read(right: Operator): Promise<HashJoin | PartialMergeSide> {
-		const side = await (this.#algorithm === "JoinSwitcher" ? this.#switching(right) : this.#filled(right));
+		const side = await (this.#options.algorithm === "JoinSwitcher" ? this.#switching(right) : this.#filled(right));
 		side.totals = right.totals();
 		return side;
 	}
@@ -137,7 +178,7 @@ export class JoinOperator extends JoiningOperator {
 
 	async #filled(right: Operator): Promise<HashJoin | PartialMergeSide> {
 		const side =
-			this.#algorithm === "PartialMergeJoin"
+			this.#options.algorithm === "PartialMergeJoin"
 				? new PartialMergeSide(this.join, right.header, this.#largest)
 				: new HashJoin(this.join, right.header);
 		this.heldBytes = () => side.byteSize;
@@ -147,8 +188,7 @@ export class JoinOperator extends JoiningOperator {
 
 	/** Starts with a hash table, and sorts the right side instead when it gets too large. */
 	async #switching(right: Operator): Promise<HashJoin | PartialMergeSide> {
-		const { maxRows, maxBytes } = this.#largest;
-		const hash = new HashJoin({ ...this.join, limits: { maxRows: 0, maxBytes: 0, overflow: "throw" } }, right.header);
+		const hash = new HashJoin({ ...this.join, limits: noLimits }, right.header, { counts: true, keepsKeys: true });
 		let sorted: PartialMergeSide | undefined;
 		this.heldBytes = () => (sorted ?? hash).byteSize;
 		for await (const { columns, rows } of this.chunks(right)) {
@@ -157,7 +197,7 @@ export class JoinOperator extends JoiningOperator {
 				continue;
 			}
 			hash.add(columns, rows);
-			if ((maxRows === 0 || hash.size <= maxRows) && (maxBytes === 0 || hash.byteSize <= maxBytes)) continue;
+			if (fits(this.#largest, hash.size, hash.countedBytes)) continue;
 			sorted = new PartialMergeSide(this.join, right.header, this.#largest);
 			for (const block of hash.rows.take()) sorted.add(block.columns, block.columns[0]!.size);
 		}

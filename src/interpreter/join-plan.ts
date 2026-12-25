@@ -212,7 +212,9 @@ export class JoinPlan {
 		}
 		const algorithm = chooseAlgorithm(join, askForKeys);
 		if (algorithm === "PartialMergeJoin") checkMergeLimits(join, settings);
-		else if (algorithm === "HashJoin" || algorithm === "ConcurrentHashJoin") {
+		else if (algorithm === "GraceHashJoin") {
+			if (settings.number("grace_hash_join_max_buckets") === 0) throw new DbError("LOGICAL_ERROR", "No buckets created");
+		} else if (algorithm === "HashJoin" || algorithm === "ConcurrentHashJoin") {
 			const isHybrid = this.#streaming && settings.string("default_hash_join") === "hybrid" && join.clauses.length === 1;
 			if (isHybrid) {
 				checkStreamJoin(join, appendFacts, appendFacts);
@@ -291,8 +293,6 @@ export class JoinPlan {
 		return new JoinStep(sorted, right, description, {
 			algorithm: this.#algorithm,
 			maxThreads: settings.number("max_threads"),
-			initialBuckets: settings.number("grace_hash_join_initial_buckets"),
-			maxBuckets: settings.number("grace_hash_join_max_buckets"),
 		});
 	}
 }
