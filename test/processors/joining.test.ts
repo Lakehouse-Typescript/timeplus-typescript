@@ -249,3 +249,10 @@ test("a condition that never holds", async () => {
 	assert.equal(await joined("ANY LEFT", "'a' = 'b'"), "0\t0\n1\t0");
 	assert.equal(await joined("RIGHT ANTI", "null"), "0\t0\n0\t1");
 });
+
+test("totals of a side without them", async () => {
+	const left = "(SELECT number AS n, count() FROM numbers(2) GROUP BY n WITH TOTALS) AS a";
+	const right = "(SELECT 5 AS c, number + 1 AS d, number AS k FROM numbers(3)) AS b";
+	assert.equal(await run(`SELECT n, c, d FROM ${left} LEFT JOIN ${right} ON n = k`), "0\t5\t1\n1\t5\t2\n\n0\t5\t0");
+	assert.equal(await run(`SELECT n, c, d FROM ${left} JOIN (SELECT 5 AS c, 1 AS d, 1 AS k WHERE 0) AS b ON n = k`), "\n0\t5\t1");
+});

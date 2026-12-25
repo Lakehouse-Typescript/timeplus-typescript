@@ -1,3 +1,4 @@
+import { ColumnConst } from "../../columns/index.ts";
 import type { Header } from "../../common/block.ts";
 import { DbError } from "../../common/errors.ts";
 import { whenReady } from "../../functions/not-ready.ts";
@@ -47,9 +48,9 @@ abstract class JoiningOperator extends GeneratorOperator {
 		yield* probe.unmatched();
 	}
 
-	/** The totals of both sides next to each other. Where a side has none, there are default values. */
+	/** The totals of both sides next to each other. Where a side has none, there are default values, or constants of the right side. */
 	override totals(): Chunk | undefined {
-		const [left] = this.inputs;
+		const [left, right] = this.inputs;
 		const leftTotals = left!.totals();
 		const rightTotals = this.#side?.totals;
 		if (!leftTotals && !rightTotals) return undefined;
@@ -69,6 +70,8 @@ abstract class JoiningOperator extends GeneratorOperator {
 							kind === "left" || kind === "full",
 						];
 			if (!totals || at < 0 || totals.rows === 0) {
+				const constant = position < 0 ? right?.header.find((column) => column.name === (sources.get(name) ?? name)) : undefined;
+				if (constant?.constant) return adaptColumn(new ColumnConst(constant.constant, 1), constant.type, type);
 				if (position < 0 || !useNulls || !nullable) return type.fillers(1);
 				return adaptColumn(header[at]!.type.fillers(1), header[at]!.type, makeNullableSafe(header[at]!.type));
 			}
