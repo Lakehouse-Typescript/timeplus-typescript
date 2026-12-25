@@ -194,10 +194,18 @@ const arraySlice: FunctionDefinition = {
 		}
 		return list!.type;
 	},
-	execute([list, offset, length], resultType, rows) {
+	execute(args, resultType, rows) {
 		if (!isArray(resultType)) return resultType.defaults(rows);
+		const [list, offset, length] = args;
+		const isConstant = ({ column }: Argument) => column.isConst;
+		const hasRows = !args.every(isConstant);
 		// A null that is the same for all rows is no length at all, which matters if the slice begins before the array.
-		const isMissing = ({ type, column }: Argument) => isNull(type) || (column.isConst && !list!.column.isConst && column.isNullAt(0));
+		const isMissing = (number: Argument) => isNull(number.type) || (hasRows && isConstant(number) && number.column.isNullAt(0));
+		for (const [number, method] of [[offset!, "getUInt"] as const, ...(length ? [[length, "getInt"] as const] : [])]) {
+			// Proton does not read them if the array itself is not constant.
+			if (!hasRows || !isConstant(number) || !isNullable(number.type) || isMissing(number)) continue;
+			throw new DbError("NOT_IMPLEMENTED", `Method ${method} is not supported for ${number.type.name}`);
+		}
 		const hasLength = length !== undefined && !isMissing(length);
 		const offsetAt = nullableReader(offset!);
 		const lengthAt = hasLength ? nullableReader(length) : () => null;

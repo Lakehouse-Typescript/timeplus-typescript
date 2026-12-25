@@ -55,7 +55,10 @@ export async function compareRandom(make: (random: Random) => RandomQuery): Prom
 			ours = `${decodeUtf8(failure.display())}\n${process.env.STACK ? (error as Error).stack : ""}\n`;
 		}
 		const expected = theirs.text.replace(" (version 3.0.33)", "");
-		if (code === theirs.code && (code === 0 ? ours === expected : ours.split("\n")[0] === expected.trimEnd())) {
+		// Proton also tells what it was doing, sometimes.
+		const message = (text: string): string =>
+			text.replace(/\.?: (while executing 'FUNCTION |While executing )[^]*(?=\. \([A-Z_0-9]+\)\s*$)/, "").trimEnd();
+		if (code === theirs.code && (code === 0 ? ours === expected : ours.split("\n")[0] === message(expected))) {
 			same++;
 			if (code !== 0) errors++;
 			continue;

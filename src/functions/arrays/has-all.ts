@@ -1,7 +1,7 @@
 import { type Column, ColumnArray, ColumnNullable, ColumnTuple, ColumnVector, concatColumns } from "../../columns/index.ts";
 import { DbError } from "../../common/errors.ts";
 import { castColumn } from "../../interpreter/cast.ts";
-import { type ArrayType, getLeastSupertype, isArray, types } from "../../types/index.ts";
+import { type ArrayType, getLeastSupertype, isArray, removeNullable, types } from "../../types/index.ts";
 import { register } from "../core/define.ts";
 import type { FunctionDefinition } from "../function.ts";
 import { arraySource, numberRows, u8Column } from "./support.ts";
@@ -61,11 +61,9 @@ function alignFloats(column: Column): Column {
 
 /** Gives each nan that is an element itself a number of its own, since it equals nothing. Returns the number of numbers. */
 function separateNans(column: Column, groups: Uint32Array, count: number): number {
-	const nulls = column instanceof ColumnNullable ? column.nulls : undefined;
-	const values = column instanceof ColumnNullable ? column.nested : column;
-	if (!(values instanceof ColumnVector) || (values.kind !== "f32" && values.kind !== "f64")) return count;
-	const { data } = values;
-	for (let i = 0; i < data.length; i++) if (Number.isNaN(data[i]) && !nulls?.[i]) groups[i] = count++;
+	if (!(column instanceof ColumnVector) || (column.kind !== "f32" && column.kind !== "f64")) return count;
+	const { data } = column;
+	for (let i = 0; i < data.length; i++) if (Number.isNaN(data[i])) groups[i] = count++;
 	return count;
 }
 
@@ -87,8 +85,10 @@ function hasFunction(name: string, prepare: (count: number) => Search): Function
 			const [first, second] = args.map(({ column, type }) =>
 				arraySource({ column: castColumn(column, type, common, context), type: common }),
 			);
-			const elements = alignFloats(concatColumns([first!.data, second!.data]));
-			const { groups, count } = numberRows([elements], [common.nested], elements.size);
+			const all = concatColumns([first!.data, second!.data]);
+			// Proton takes elements that are null for the value below, which is mostly the default one.
+			const elements = alignFloats(all instanceof ColumnNullable ? all.nested : all);
+			const { groups, count } = numberRows([elements], [removeNullable(common.nested)], elements.size);
 			const search = prepare(separateNans(elements, groups, count));
 			const base = first!.data.size;
 			const result = new Uint8Array(rows);
