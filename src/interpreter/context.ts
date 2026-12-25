@@ -12,6 +12,7 @@ import type { WebAccess } from "../storage/http.ts";
 import type { PartEvent } from "../storage/mergetree/part-log.ts";
 import type { NamedCollections } from "../storage/named-collections.ts";
 import type { LogStore } from "../storage/nativelog/log-store.ts";
+import type { Scripts } from "../storage/scripts.ts";
 import type { Table, TableId } from "../storage/table.ts";
 import type { UserFiles } from "../storage/user-files.ts";
 import type { TimeRange } from "./time-range.ts";
@@ -51,6 +52,8 @@ export interface Engine {
 	/** What the engine `URL` and the function `url` may use. Absent if queries must not ask other servers. */
 	readonly web?: WebAccess | undefined;
 	readonly namedCollections: NamedCollections;
+	/** What the engine `Executable` may run. Absent if queries must not run programs. */
+	readonly scripts?: Scripts | undefined;
 	readonly catalog: Catalog;
 	/** The logs of streams, which take new rows first. */
 	readonly logs: LogStore;

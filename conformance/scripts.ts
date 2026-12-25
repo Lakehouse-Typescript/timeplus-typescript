@@ -1,6 +1,6 @@
 /**
  * Runs scripts of statements here and on a server, statement by statement, and shows where the answers differ:
- * `node conformance/scripts.ts [--all] [--disk=folder] file.sql …`. Statements end with a semicolon at the end of a line. A comment `-- any order`
+ * `node conformance/scripts.ts [--all] [--disk=folder] [--scripts=folder] file.sql …`. Statements end with a semicolon at the end of a line. A comment `-- any order`
  * before one sorts the lines of its answer, and `-- only here` or `-- only there` skips the other side.
  */
 import { readFileSync } from "node:fs";
@@ -8,12 +8,14 @@ import { bytesToString, encodeUtf8 } from "../src/common/bstr.ts";
 import { LocalEngine } from "../src/engine.ts";
 import { Session } from "../src/interpreter/context.ts";
 import { DiskFiles } from "../src/storage/disk-files.ts";
+import { NodeScripts } from "../src/storage/node-scripts.ts";
 import { reference } from "./reference.ts";
 import { runScript } from "./sql-script.ts";
 
 const args = process.argv.slice(2);
 const showsAll = args.includes("--all");
 const disk = args.find((arg) => arg.startsWith("--disk="))?.slice(7);
+const scripts = args.find((arg) => arg.startsWith("--scripts="))?.slice(10);
 
 function indent(text: string): string {
 	const lines = text.trimEnd().split("\n");
@@ -33,7 +35,11 @@ function difference(ours: string, theirs: string): string {
 }
 
 for (const file of args.filter((arg) => !arg.startsWith("--"))) {
-	const engine = new LocalEngine({ web: { fetch, streamsBodies: true }, ...(disk && { files: new DiskFiles(disk) }) });
+	const engine = new LocalEngine({
+		web: { fetch, streamsBodies: true },
+		...(disk && { files: new DiskFiles(disk) }),
+		...(scripts && { scripts: new NodeScripts(scripts) }),
+	});
 	await engine.start();
 	const session = new Session(engine, "default");
 	const id = `scripts-${process.pid}-${file}`;

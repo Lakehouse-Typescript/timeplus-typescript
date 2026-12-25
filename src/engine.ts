@@ -11,6 +11,7 @@ import "./formats/inputs.ts";
 import "./formats/outputs.ts";
 import "./interpreter/statements/index.ts";
 import "./storage/engines/buffer.ts";
+import "./storage/engines/executable.ts";
 import "./storage/engines/file.ts";
 import "./storage/engines/join.ts";
 import "./storage/engines/join-get.ts";
@@ -21,6 +22,7 @@ import "./storage/engines/set.ts";
 import "./storage/engines/url.ts";
 import "./storage/engines/stream.ts";
 import "./storage/engines/view.ts";
+import "./storage/table-functions/executable.ts";
 import "./storage/table-functions/file.ts";
 import "./storage/table-functions/simple.ts";
 import "./storage/table-functions/streaming.ts";
@@ -40,6 +42,7 @@ import { LocalCatalog } from "./storage/local-catalog.ts";
 import type { PartEvent } from "./storage/mergetree/part-log.ts";
 import { NamedCollections } from "./storage/named-collections.ts";
 import { LogStore } from "./storage/nativelog/log-store.ts";
+import type { Scripts } from "./storage/scripts.ts";
 import { systemTables } from "./storage/system/index.ts";
 import { PartLog } from "./storage/system/part-log.ts";
 import { schemaViews, storedTables } from "./storage/system/stored.ts";
@@ -85,6 +88,8 @@ export interface EngineOptions {
 	readonly userFiles?: UserFiles;
 	/** Lets queries ask other servers. */
 	readonly web?: WebAccess;
+	/** Lets queries run programs. */
+	readonly scripts?: Scripts;
 	/** Settings that every session starts with. */
 	readonly settings?: Readonly<Record<string, string | number | boolean>>;
 	readonly timeZone?: string;
@@ -97,6 +102,7 @@ export class LocalEngine implements Engine {
 	readonly files: Files;
 	readonly userFiles: UserFiles;
 	readonly web: WebAccess | undefined;
+	readonly scripts: Scripts | undefined;
 	readonly namedCollections: NamedCollections;
 	readonly catalog: LocalCatalog;
 	readonly logs: LogStore;
@@ -118,6 +124,7 @@ export class LocalEngine implements Engine {
 		this.files = options.files ?? new MemoryFiles();
 		this.userFiles = options.userFiles ?? defaultUserFiles(this.files);
 		this.web = options.web;
+		this.scripts = options.scripts;
 		this.namedCollections = new NamedCollections(this.files);
 		this.settings = new Settings();
 		for (const [name, value] of Object.entries(options.settings ?? {})) {
