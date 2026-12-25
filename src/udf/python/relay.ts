@@ -7,6 +7,8 @@ export interface RelayData {
 	readonly signal: Int32Array;
 	readonly command: string;
 	readonly args: readonly string[];
+	/** Variables besides those of the engine. */
+	readonly env: Readonly<Record<string, string>>;
 }
 
 /** Asks the process to stop what it does. */
@@ -22,9 +24,9 @@ export type RelayMessage = { readonly json: Uint8Array; readonly memory: Uint8Ar
 export function relay(): void {
 	const { workerData } = process.getBuiltinModule("node:worker_threads") as typeof Threads;
 	const { spawn } = process.getBuiltinModule("node:child_process") as typeof Processes;
-	const { port, signal, command, args } = workerData as RelayData;
+	const { port, signal, command, args, env } = workerData as RelayData;
 	// What the code prints goes where the messages of the server go.
-	const child = spawn(command, args, { stdio: ["pipe", 2, 2, "pipe", "pipe"] });
+	const child = spawn(command, args, { stdio: ["pipe", 2, 2, "pipe", "pipe"], env: { ...process.env, ...env } });
 	const input = child.stdio[3] as import("node:net").Socket;
 	const output = child.stdio[4] as import("node:net").Socket;
 	Atomics.store(signal, 1, child.pid ?? 0);

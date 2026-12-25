@@ -118,10 +118,6 @@ function showLoggers({ engine }: QueryContext): Block {
 /** Does what is asked for. A block that it gives is the result of the statement. */
 type Command = (query: SystemQuery, context: QueryContext) => unknown;
 
-const noPython: Command = () => {
-	const message = "Python Interpreter is not initialized, please check the python_path configuration, ensure each path is valid.";
-	throw new DbError("RESOURCE_NOT_INITED", message);
-};
 const noJemalloc: Command = () => {
 	throw new DbError("NOT_IMPLEMENTED", "Jemalloc support is not enabled in this build");
 };
@@ -152,9 +148,6 @@ const commands: Record<string, Command> = {
 	"RECOVER MATERIALIZED VIEW": (query, context) => controlView("recover", query, context),
 	"SET LOG LEVEL": setLogLevel,
 	"SHOW LOGGERS": (_, context) => showLoggers(context),
-	"INSTALL PYTHON PACKAGE": noPython,
-	"UNINSTALL PYTHON PACKAGE": noPython,
-	"LIST PYTHON PACKAGES": noPython,
 };
 
 /** Adds a command, named as in the statement but without `SYSTEM`, whose code is in another place. */

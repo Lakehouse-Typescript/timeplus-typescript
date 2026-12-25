@@ -37,11 +37,6 @@ export function serverInfo({ context }: RestRequest): Answer {
 	});
 }
 
-/** There is no Python. */
-export const pythonStatus = (): Answer => sameText({ initialized: false });
-const noPython = "Embedded Python interpreter is not initialized or the initialization failed";
-export const pythonPackages = (request: RestRequest): Answer => request.refuse(2004, `Failed to list Python packages: ${noPython}`, 503);
-
 /** There is no cluster. */
 export const clusterInfo = (request: RestRequest): Answer => request.refuse("UNSUPPORTED", "Internal server error", 500);
 

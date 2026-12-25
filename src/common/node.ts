@@ -5,6 +5,7 @@ interface Builtins {
 	"node:crypto": typeof import("node:crypto");
 	"node:fs": typeof import("node:fs");
 	"node:os": typeof import("node:os");
+	"node:child_process": typeof import("node:child_process");
 	"node:worker_threads": typeof import("node:worker_threads");
 }
 

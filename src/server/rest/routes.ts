@@ -1,18 +1,9 @@
 import { createDatabase, dropDatabase, listDatabases } from "./databases.ts";
-import {
-	apiDescriptions,
-	clusterInfo,
-	dependencies,
-	ping,
-	pipelineMetrics,
-	pythonPackages,
-	pythonStatus,
-	serverInfo,
-	storageInfo,
-} from "./information.ts";
+import { apiDescriptions, clusterInfo, dependencies, ping, pipelineMetrics, serverInfo, storageInfo } from "./information.ts";
 import { ingest, ingestRaw } from "./ingest.ts";
 import { listInputs } from "./inputs.ts";
 import { getLogLevels, setLogLevel } from "./log-level.ts";
+import { installPackages, listPackages, pythonStatus, uninstallPackage } from "./python.ts";
 import type { RestHandler } from "./request.ts";
 import { search } from "./search.ts";
 import { analyzeQuery, formatQuery } from "./sql.ts";
@@ -66,7 +57,10 @@ const table: readonly (readonly [path: string, handlers: Handlers])[] = [
 	["v1/python_status", { GET: pythonStatus }],
 	["v1/log_level", { GET: getLogLevels, POST: setLogLevel }],
 	["apis", { GET: apiDescriptions }],
-	[String.raw`v1/python_packages(?:/?${params}|/[%\w.\-]+)`, { GET: pythonPackages, POST: pythonPackages, DELETE: pythonPackages }],
+	[
+		String.raw`v1/python_packages(?:/?${params}|/(?<name>[%\w.\-]+))`,
+		{ GET: listPackages, POST: installPackages, DELETE: uninstallPackage },
+	],
 ];
 
 const routes = table.map(([path, handlers]) => ({ pattern: new RegExp(`^/(?:timeplusd|proton)/${path}$`), handlers }));

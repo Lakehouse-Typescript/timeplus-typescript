@@ -125,7 +125,7 @@ export interface EngineOptions {
 	/** Lets queries run programs. */
 	readonly scripts?: Scripts;
 	/** Which languages functions may be written in. */
-	readonly userFunctions?: Pick<CodeOptions, "enabled" | "python">;
+	readonly userFunctions?: Pick<CodeOptions, "enabled" | "python" | "pythonFolder">;
 	/** Lets dictionaries read from other databases. */
 	readonly remotes?: RemoteDatabases;
 	/** Settings that every session starts with. */

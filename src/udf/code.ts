@@ -10,7 +10,8 @@ import { fromJavaScript, shapeOf, toJavaScript } from "./javascript/convert.ts";
 import { inlineHost } from "./javascript/inline.ts";
 import { workerHosts } from "./javascript/worker.ts";
 import { fromPython, pythonShapeOf, toPython } from "./python/convert.ts";
-import { pythonHosts } from "./python/host.ts";
+import { type PythonHosts, pythonHosts } from "./python/host.ts";
+import { PythonPackages } from "./python/packages.ts";
 import { type TableCode, TableProgram, type TableUse } from "./python/table-program.ts";
 import type { PythonWire } from "./python/wire.ts";
 import type { Hook, Wire } from "./wire.ts";
@@ -22,6 +23,8 @@ export interface CodeOptions {
 	readonly enabled?: Partial<Readonly<Record<Language, boolean>>>;
 	/** The interpreter of Python. There may be none. */
 	readonly python?: () => string | undefined;
+	/** Where packages for Python are kept; by default where Python has those of the user. */
+	readonly pythonFolder?: string;
 	/** Finds an entry of a named collection; undefined if there is no such collection. */
 	readonly collection?: (name: string) => { get(key: string): string | undefined } | undefined;
 	/** Writes down what a function says. */
@@ -57,6 +60,7 @@ const forgotten = new FinalizationRegistry<CodeHost>((host) => host.close());
 export class UserCode {
 	readonly #options: CodeOptions;
 	readonly #factories = new Map<Language, CodeHostFactory>();
+	#python: { readonly hosts: PythonHosts; readonly packages: PythonPackages } | undefined;
 
 	constructor(options: CodeOptions = {}) {
 		this.#options = options;
@@ -80,17 +84,29 @@ export class UserCode {
 	#factory(language: Language): CodeHostFactory {
 		let factory = this.#factories.get(language);
 		if (!factory) {
-			if (language === "python") {
-				const command = this.#options.python?.();
-				const python = command === undefined ? undefined : pythonHosts(command);
-				if (!python) {
-					throw new DbError("RESOURCE_NOT_INITED", "Embedded Python interpreter is not initialized or the initialization failed.");
-				}
-				factory = python;
-			} else factory = workerHosts() ?? inlineHost;
+			factory = language === "python" ? this.#startPython().hosts.open : (workerHosts() ?? inlineHost);
 			this.#factories.set(language, factory);
 		}
 		return factory;
+	}
+
+	#startPython(): { hosts: PythonHosts; packages: PythonPackages } {
+		if (this.#python) return this.#python;
+		const command = this.#options.python?.();
+		const installation = command === undefined ? undefined : { command, folder: this.#options.pythonFolder };
+		const hosts = installation && pythonHosts(installation);
+		if (!hosts) {
+			throw new DbError("RESOURCE_NOT_INITED", "Embedded Python interpreter is not initialized or the initialization failed.");
+		}
+		this.#python = { hosts, packages: new PythonPackages(installation, () => hosts.renew()) };
+		return this.#python;
+	}
+
+	/** What `pip` has installed for the functions in Python. */
+	get packages(): PythonPackages {
+		if (this.isAvailable("python")) return this.#startPython().packages;
+		const message = "Python Interpreter is not initialized, please check the python_path configuration, ensure each path is valid";
+		throw new DbError("RESOURCE_NOT_INITED", message);
 	}
 
 	/** Throws if the code is no function of the kind. Tells whether an aggregate function says itself when it has results. */

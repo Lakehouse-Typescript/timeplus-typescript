@@ -5,6 +5,7 @@ import type { AnyRequest, AnyResponse, CodeHostFactory, CodeHostOptions } from "
 import { type Channel, ThreadHost } from "../thread-host.ts";
 import { packFrame, unpackFrame } from "./frames.ts";
 import { pythonKernel } from "./kernel.ts";
+import { type PythonInstallation, pythonEnvironment } from "./packages.ts";
 import { interruption, type RelayData, type RelayMessage, relay } from "./relay.ts";
 
 /** Processes of Python for the code of functions. Each belongs to one query at a time. */
@@ -35,13 +36,19 @@ class PythonProcess implements Channel {
 	/** Why nothing can be asked of it any more. */
 	ended: string | undefined;
 
-	constructor({ Worker, MessageChannel }: Threads, command: string) {
+	constructor({ Worker, MessageChannel }: Threads, python: PythonInstallation) {
 		const { port1, port2 } = new MessageChannel();
 		this.port = port1;
 		this.#worker = new Worker(`"use strict"; const __name = (value) => value; (${relay})();`, {
 			eval: true,
 			execArgv: [],
-			workerData: { port: port2, signal: this.signal, command, args: ["-u", "-c", START] } satisfies RelayData,
+			workerData: {
+				port: port2,
+				signal: this.signal,
+				command: python.command,
+				args: ["-u", "-c", START],
+				env: pythonEnvironment(python),
+			} satisfies RelayData,
 			transferList: [port2],
 		});
 		this.#worker.unref();
@@ -94,16 +101,56 @@ class PythonProcess implements Channel {
 	}
 }
 
+/** Processes that wait for the next query. */
+class ProcessPool {
+	readonly #start: () => PythonProcess;
+	#idle: PythonProcess[] = [];
+	/** Those that were started since the last {@link renew}. */
+	#current = new WeakSet<PythonProcess>();
+
+	constructor(start: () => PythonProcess) {
+		this.#start = start;
+	}
+
+	take(): PythonProcess {
+		let process = this.#idle.pop();
+		while (process && process.ended !== undefined) process = this.#idle.pop();
+		process ??= this.#start();
+		this.#current.add(process);
+		return process;
+	}
+
+	wants(process: PythonProcess): boolean {
+		return process.ended === undefined && this.#idle.length < MOST_IDLE && this.#current.has(process);
+	}
+
+	give(process: PythonProcess): void {
+		this.#idle.push(process);
+	}
+
+	renew(): void {
+		for (const process of this.#idle) process.end();
+		this.#idle = [];
+		this.#current = new WeakSet();
+	}
+}
+
+export interface PythonHosts {
+	readonly open: CodeHostFactory;
+	/** New queries get new processes, which see what has been installed. */
+	renew(): void;
+}
+
 class PythonHost extends ThreadHost<RelayMessage> {
 	protected override readonly sharesStates = true;
 	readonly #process: PythonProcess;
-	readonly #idle: PythonProcess[];
+	readonly #pool: ProcessPool;
 	readonly #canSayGoodbye: boolean;
 
-	constructor(process: PythonProcess, idle: PythonProcess[], options: CodeHostOptions) {
+	constructor(process: PythonProcess, pool: ProcessPool, options: CodeHostOptions) {
 		super(process, "Python", LONGEST_BLOCK, options);
 		this.#process = process;
-		this.#idle = idle;
+		this.#pool = pool;
 		this.#canSayGoodbye = options.canSayGoodbye ?? false;
 	}
 
@@ -127,29 +174,25 @@ class PythonHost extends ThreadHost<RelayMessage> {
 		if (this.#canSayGoodbye && process.ended === undefined) {
 			const answers = this.leave(reason instanceof DbError ? reason : new DbError("QUERY_WAS_CANCELLED", "Query was cancelled"));
 			void process.sayGoodbye(answers).then((isUsable) => {
-				if (isUsable && this.#idle.length < MOST_IDLE) this.#idle.push(process);
+				if (isUsable && this.#pool.wants(process)) this.#pool.give(process);
 				else process.end();
 			});
 			return;
 		}
-		if (this.isBusy || process.ended !== undefined || this.#idle.length >= MOST_IDLE) {
+		if (this.isBusy || !this.#pool.wants(process)) {
 			super.close(reason);
 			return;
 		}
 		this.leave(new DbError("QUERY_WAS_CANCELLED", "Query was cancelled"));
 		process.send({ program: 0, request: null });
-		this.#idle.push(process);
+		this.#pool.give(process);
 	}
 }
 
-/** `command` is the interpreter. Undefined where no processes can be started. */
-export function pythonHosts(command: string): CodeHostFactory | undefined {
+/** Undefined where no processes can be started. */
+export function pythonHosts(python: PythonInstallation): PythonHosts | undefined {
 	const threads = nodeModule("node:worker_threads");
 	if (!threads) return undefined;
-	const idle: PythonProcess[] = [];
-	return (options) => {
-		let process = idle.pop();
-		while (process && process.ended !== undefined) process = idle.pop();
-		return new PythonHost(process ?? new PythonProcess(threads, command), idle, options);
-	};
+	const pool = new ProcessPool(() => new PythonProcess(threads, python));
+	return { open: (options) => new PythonHost(pool.take(), pool, options), renew: () => pool.renew() };
 }

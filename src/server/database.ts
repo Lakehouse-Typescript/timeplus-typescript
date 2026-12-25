@@ -93,6 +93,7 @@ export function openDatabase({ config, configPath, displayName, ports, log, logL
 			scripts: new NodeScripts(resolve(config.string("user_scripts_path", join(data, "user_scripts")))),
 			userFunctions: {
 				enabled: { javascript: config.bool("enable_javascript_udf", true), python: config.bool("enable_python_udf", true) },
+				pythonFolder: resolve(data, "python"),
 			},
 			settings: globalSettings(config),
 			serverSettings: readServerSettings(config),
