@@ -1,5 +1,5 @@
-import type { BackupElement, BackupQuery, FunctionCall, Partition, SystemQuery } from "./ast.ts";
 import { partitionRule } from "./alter.ts";
+import type { BackupElement, BackupQuery, Partition, SystemQuery } from "./ast.ts";
 import { engineRule } from "./columns.ts";
 import { nameRule, parsePlainTableName, parseTableTarget } from "./identifiers.ts";
 import { Token } from "./lexer.ts";
@@ -258,23 +258,22 @@ function parseElement(parser: Parser): BackupElement | undefined {
 function parseBackupSettings(parser: Parser, node: BackupQuery): void {
 	const start = parser.pos;
 	if (!parser.keyword(SETTINGS)) return;
-	let base: FunctionCall | undefined;
-	let settings: BackupQuery["settings"];
+	const found: Pick<BackupQuery, "settings" | "baseBackupName"> = {};
 	const parsePart = (parser: Parser): true | undefined => {
-		if (!settings) {
-			settings = settingsListRule(parser)?.changes;
-			if (settings) return true;
+		if (!found.settings) {
+			const settings = settingsListRule(parser)?.changes;
+			if (settings) {
+				found.settings = settings;
+				return true;
+			}
 		}
-		if (base) return undefined;
-		if (parser.keyword(BASE_BACKUP) && parser.token(Token.Equals)) base = engineRule(parser);
+		if (found.baseBackupName || !parser.keyword(BASE_BACKUP) || !parser.token(Token.Equals)) return undefined;
+		const base = engineRule(parser);
+		if (base) found.baseBackupName = base;
 		return base && true;
 	};
-	if (!parseMany(parser, parsePart, undefined, false)) {
-		parser.pos = start;
-		return;
-	}
-	if (settings) node.settings = settings;
-	if (base) node.baseBackupName = base;
+	if (parseMany(parser, parsePart, undefined, false)) Object.assign(node, found);
+	else parser.pos = start;
 }
 
 export const backupRule: Rule<BackupQuery> = rule("BACKUP or RESTORE query", (parser) => {
