@@ -18,7 +18,8 @@ abstract class ComputingTransform extends StatefulTransform {
 	constructor(header: Header, input: Operator, actions: CompiledActions) {
 		super(header, input);
 		this.actions = actions;
-		actions.check(input.header);
+		// Lambdas that a step before has made have no column without rows.
+		if (!input.header.some(({ type }) => type.id === "function")) actions.check(input.header);
 		this.#remembers = actions.memories.length > 0;
 	}
 

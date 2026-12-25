@@ -30,7 +30,18 @@ test("errors of functions come without rows too", async () => {
 		"Code: 70. DB::Exception: Cannot convert NULL to a non-nullable type. (CANNOT_CONVERT_TYPE)",
 	);
 	assert.equal(
+		await run("SELECT cast((1, 'x'::low_cardinality(string)), 'uint8')"),
+		"Code: 43. DB::Exception: Illegal type tuple(uint8, string) of argument of function to_uint8. (ILLEGAL_TYPE_OF_ARGUMENT)",
+	);
+	assert.equal(
 		await run("SELECT number, max(number), min(number), avg(number) FROM numbers(3)"),
 		"Code: 215. DB::Exception: Column `number` is not under aggregate function and not in GROUP BY. Have columns: ['avg(number)','min(number)','max(number)']. (NOT_AN_AGGREGATE)",
 	);
+});
+
+test("lambdas that are put off, and that stay among the columns", async () => {
+	const settings = { short_circuit_function_evaluation: "force_enable" };
+	assert.equal(await run("SELECT number FROM numbers(5) WHERE number > 2 AND array_exists(x -> x = 1, range(number))", settings), "3\n4");
+	assert.equal(await run("SELECT if(number > 1, array_map(x -> x + 1, range(number)), []) FROM numbers(3)", settings), "[]\n[]\n[1,2]");
+	assert.equal(await run("SELECT number AS c FROM numbers(2) ARRAY JOIN array_map(x -> 1, [1, 2]) AS e LIMIT 1 BY c"), "0\n1");
 });

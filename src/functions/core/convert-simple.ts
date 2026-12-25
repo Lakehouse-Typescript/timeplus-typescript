@@ -14,6 +14,7 @@ import {
 	isNumber,
 	isStringOrFixedString,
 } from "../../types/index.ts";
+import { plainType } from "../function.ts";
 import {
 	columnName,
 	convertNumbers,
@@ -138,7 +139,7 @@ export function convertSimple(column: Column, from: DataType, to: DataType, rows
 		}
 	}
 	const isKnown = isLikeNumber(from) || isScaled(from) || isId(from);
-	if (!isKnown) throw new DbError("ILLEGAL_TYPE_OF_ARGUMENT", `Illegal type ${from.name} of argument of function ${name()}`);
+	if (!isKnown) throw new DbError("ILLEGAL_TYPE_OF_ARGUMENT", `Illegal type ${plainType(from).name} of argument of function ${name()}`);
 	if (from.equals(to)) return column;
 	if (isDecimal(from) && !isScaled(to) && !isPlainNumber(to)) throw illegalColumn(column, from, name());
 	if (isDecimal(to) && !isScaled(from) && !isPlainNumber(from)) throw illegalColumn(column, from, name());
