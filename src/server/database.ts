@@ -152,6 +152,7 @@ export function openDatabase({ config, live, configPath, displayName, ports, log
 			streamSettings: readStreamSettings(config),
 			settings: globalSettings(config),
 			serverSettings: live.serverSettings,
+			defaultDatabase: encodeUtf8(config.string("default_database", "default")),
 			timeZone,
 			facts: {
 				hostName: encodeUtf8(hostname()),

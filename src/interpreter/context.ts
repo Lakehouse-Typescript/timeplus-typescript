@@ -98,6 +98,8 @@ export interface Engine {
 	readonly macros: ReadonlyMap<string, string>;
 	/** What the configuration says about the server, by the names in `system.server_settings`. Absent if there is no configuration. */
 	readonly serverSettings?: ReadonlyMap<string, string> | undefined;
+	/** The database in which sessions begin. */
+	readonly defaultDatabase: string;
 	/** The folder with the schemas of formats. */
 	readonly schemaFiles: Files;
 	/** Settings that all streams and tables with parts start with, from the configuration of the server. */
@@ -154,7 +156,7 @@ export class Session {
 		this.client = client;
 		this.user = user;
 		this.settings = engine.settings.clone();
-		this.currentDatabase = "default";
+		this.currentDatabase = engine.defaultDatabase;
 	}
 
 	/** Throws if there will be no later queries for which something could be kept. */

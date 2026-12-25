@@ -95,7 +95,9 @@ it("keeps the states of queries and the schemas of formats where the configurati
 		"query_state_checkpoint.path": checkpoints,
 		"query_state_checkpoint.light_state_interval": "1",
 		format_schema_path: schemas,
+		default_database: "home",
 	});
+	assert.equal(await post(server.http, "SELECT current_database()"), "home\n");
 	await post(server.http, "CREATE FORMAT SCHEMA person AS 'syntax = \"proto3\"; message Person { string name = 1; }' TYPE Protobuf");
 	assert.deepEqual(readdirSync(schemas), ["person.proto"]);
 	await post(server.http, "CREATE STREAM source (n int32)");

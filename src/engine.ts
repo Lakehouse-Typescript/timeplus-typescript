@@ -145,6 +145,8 @@ export interface EngineOptions {
 	readonly serverSettings?: ReadonlyMap<string, string>;
 	/** Settings that all streams and tables with parts start with. */
 	readonly streamSettings?: readonly SettingChange[];
+	/** The database in which sessions begin. It is made if it is not there. */
+	readonly defaultDatabase?: string;
 	readonly timeZone?: string;
 	/** Knows users and what they may do. Without it everybody may do everything. */
 	readonly access?: AccessControl;
@@ -161,6 +163,7 @@ export class LocalEngine implements Engine {
 	readonly disks: Disks;
 	readonly userFiles: UserFiles;
 	readonly schemaFiles: Files;
+	readonly defaultDatabase: string;
 	readonly web: WebAccess | undefined;
 	readonly host: Host | undefined;
 	readonly scripts: Scripts | undefined;
@@ -222,6 +225,7 @@ export class LocalEngine implements Engine {
 			log: (source, message) => this.log("information", source, message),
 		};
 		this.userFunctions = new UserFunctionStore(this.files, code, { web: this.web, scripts: this.scripts });
+		this.defaultDatabase = options.defaultDatabase ?? "default";
 		this.schemaFiles = options.schemaFiles ?? new FolderFiles(this.files, "format_schemas");
 		this.settings = new Settings();
 		this.settings.services = newFormatServices(this);
@@ -262,7 +266,8 @@ export class LocalEngine implements Engine {
 		for (const name of ["INFORMATION_SCHEMA", "information_schema"] as const) {
 			this.catalog.addBuiltIn(databaseDefinition(name, "Memory"), schemaViews(this, name));
 		}
-		if (!this.catalog.database("default")) this.catalog.createDatabase(databaseDefinition("default"));
+		const { defaultDatabase } = this;
+		if (!this.catalog.database(defaultDatabase)) this.catalog.createDatabase(databaseDefinition(defaultDatabase));
 	}
 
 	/** Loads the tables that are in the files. */
