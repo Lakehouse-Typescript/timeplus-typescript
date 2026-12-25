@@ -51,6 +51,7 @@ class QueryPace implements Pace {
 	#turn = -1;
 	readonly limitsMemory: boolean;
 	readonly sharedMemories: readonly SharedMemory[];
+	adopt?: (operator: Operator) => void;
 
 	constructor(context: QueryContext) {
 		const { settings } = context;
@@ -260,6 +261,7 @@ export class PlanRun implements AsyncIterable<Chunk> {
 		const { limitsMemory, sharedMemories } = this.#pace;
 		this.#memory = limitsMemory ? new MemoryLimit(context, this.#operators, !context.engine.temporary, sharedMemories) : undefined;
 		for (const operator of this.#operators) prepare(operator, this.#pace, this.#memory, blamed, fail);
+		this.#pace.adopt = (operator) => prepare(operator, this.#pace, this.#memory, blamed, fail);
 		// Only these get a number, so that a query keeps its states when other parts of it change.
 		for (const [i, operator] of this.#stateful.entries()) operator.node = i;
 	}

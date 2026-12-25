@@ -1,7 +1,7 @@
 import type { Column } from "../columns/index.ts";
 import type { ByteReader, ByteWriter } from "../common/bytes.ts";
 import { Settings } from "../common/settings.ts";
-import { type FormatSettings, formatSettingsFrom } from "../formats/index.ts";
+import { type FormatSettings, formatSettingsFrom } from "../serialization/format-settings.ts";
 import { getSerialization } from "../serialization/index.ts";
 import type { DataType } from "../types/index.ts";
 

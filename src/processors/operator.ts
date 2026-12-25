@@ -19,6 +19,10 @@ export interface Pace {
 	readonly limitsMemory?: boolean;
 	/** Files for what an operator cannot keep in memory. The operator closes them. Gives nothing where there is no disk for them. */
 	temporaryData?(purpose: TemporaryPurpose): TemporaryData | undefined;
+	/** Returns false if the time of the query is over and it should give what it has. Throws if that is an error. */
+	hasTime?(): boolean;
+	/** Has an operator that was not there at the start treated like the others. */
+	adopt?(operator: Operator): void;
 	/** The folder for the states of streams that are not in memory. */
 	readonly stateFiles?: Files | undefined;
 }

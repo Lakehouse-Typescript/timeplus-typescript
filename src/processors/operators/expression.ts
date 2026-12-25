@@ -39,11 +39,13 @@ abstract class ComputingTransform extends StatefulTransform {
 /** Computes columns. */
 export class ExpressionTransform extends ComputingTransform {
 	readonly name = "ExpressionTransform";
+	readonly dag: ActionsDag;
 	#totals: Chunk | undefined;
 
 	constructor(input: Operator, actions: ActionsDag) {
 		const compiled = new CompiledActions(actions, input.header);
 		super(compiled.header, input, compiled);
+		this.dag = actions;
 	}
 
 	protected compute(chunk: Chunk): Chunk {
@@ -66,6 +68,8 @@ export class ExpressionTransform extends ComputingTransform {
 /** Computes columns and keeps the rows where one of them is not 0. */
 export class FilterTransform extends ComputingTransform {
 	readonly name = "FilterTransform";
+	readonly dag: ActionsDag;
+	readonly filter: { readonly column: string; readonly remove: boolean; readonly streaming: boolean };
 	/** Position of the condition among the computed columns. */
 	readonly #position: number;
 	readonly #remove: boolean;
@@ -78,6 +82,8 @@ export class FilterTransform extends ComputingTransform {
 	constructor(input: Operator, actions: ActionsDag, filterColumn: string, removeFilter: boolean, streaming: boolean) {
 		const compiled = new CompiledActions(actions, input.header);
 		super(filteredHeader(compiled.header, filterColumn, removeFilter), input, compiled);
+		this.dag = actions;
+		this.filter = { column: filterColumn, remove: removeFilter, streaming };
 		this.#position = compiled.header.findIndex(({ name }) => name === filterColumn);
 		this.#remove = removeFilter;
 		this.#streaming = streaming;

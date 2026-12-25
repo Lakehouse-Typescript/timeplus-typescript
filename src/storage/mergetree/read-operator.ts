@@ -77,23 +77,26 @@ function finish(block: Block, { header, sample }: ReadOptions): Chunk {
 export class ReadPartsOperator extends Operator {
 	readonly name: string;
 	override readonly countsItself = true;
-	readonly #options: ReadOptions;
-	readonly #parts: SelectedPart[];
+	/** What it was made with, for those who read the parts in other ways. */
+	readonly options: ReadOptions;
+	readonly parts: readonly SelectedPart[];
+	readonly #left: SelectedPart[];
 	readonly #files: OpenParts;
 	#stream: PartStream | undefined;
 
 	constructor(parts: readonly SelectedPart[], options: ReadOptions) {
 		super(options.header);
 		this.name = options.name;
-		this.#options = options;
-		this.#parts = parts.toReversed();
+		this.options = options;
+		this.parts = parts;
+		this.#left = parts.toReversed();
 		this.#files = new OpenParts(parts, options);
 	}
 
 	next(): Next {
 		for (;;) {
 			if (!this.#stream) {
-				const part = this.#parts.pop();
+				const part = this.#left.pop();
 				if (!part) return undefined;
 				this.#stream = this.#files.open(part);
 			}
@@ -106,7 +109,7 @@ export class ReadPartsOperator extends Operator {
 	}
 
 	#chunk(block: Block): Chunk {
-		return block.rows > 0 ? finish(block, this.#options) : emptyChunk(this.header);
+		return block.rows > 0 ? finish(block, this.options) : emptyChunk(this.header);
 	}
 
 	override close(): void {

@@ -137,6 +137,45 @@ function maskedRows(mask: Uint8Array, count: number, rows: Int32Array | undefine
 	return result;
 }
 
+/** How many rows a block of a part should have. */
+function rowsOfBlock(part: DataPart, { names, maxRows, maxBytes }: Pick<ReadPlan, "names" | "maxRows" | "maxBytes">): number {
+	const sizes = part.columnSizes;
+	const bytes = names.reduce((total, name) => total + (sizes.get(name)?.uncompressed ?? 0), 0);
+	return maxBytes > 0 && bytes > 0 && part.rows > 0 ? Math.min(maxRows, Math.floor(maxBytes / (bytes / part.rows))) : maxRows;
+}
+
+/** Takes the granules of the next block from the last of some ranges. */
+function takeBlock(ranges: MarkRange[], { granularity }: DataPart, wanted: number, most: number, reversed: boolean): MarkRange | undefined {
+	const range = ranges.at(-1);
+	if (!range) return undefined;
+	const { begin, end } = range;
+	let count = 1;
+	// A block ends with the granule whose end is the nearest to what is wanted.
+	for (let rows = granularity.rowsOf(reversed ? end - 1 : begin); count < end - begin && count < most; count++) {
+		const next = granularity.rowsOf(reversed ? end - 1 - count : begin + count);
+		if (rows + next / 2 > wanted) break;
+		rows += next;
+	}
+	if (count === end - begin) {
+		ranges.pop();
+		return range;
+	}
+	const middle = reversed ? end - count : begin + count;
+	ranges[ranges.length - 1] = reversed ? { begin, end: middle } : { begin: middle, end };
+	return reversed ? { begin: middle, end } : { begin, end: middle };
+}
+
+/** The granules of each block that a {@link PartStream} would give. */
+export function blocksOf({ part, ranges }: SelectedPart, plan: Omit<ReadPlan, "onRead">): MarkRange[] {
+	const left = ranges.toReversed();
+	const wanted = rowsOfBlock(part, plan);
+	const blocks: MarkRange[] = [];
+	for (let block = takeBlock(left, part, wanted, Infinity, false); block; block = takeBlock(left, part, wanted, Infinity, false)) {
+		blocks.push(block);
+	}
+	return blocks;
+}
+
 /** Gives the rows of some granules of a part, block by block. */
 export class PartStream implements SortedInput {
 	readonly part: DataPart;
@@ -148,7 +187,8 @@ export class PartStream implements SortedInput {
 	readonly #skipsDeleted: boolean;
 	/** Nobody after the check for deleted rows wants to know about them. */
 	readonly #dropsFlags: boolean;
-	readonly #bytesPerRow: number;
+	/** Rows that a block should have by its size in bytes and by the setting. */
+	readonly #wanted: number;
 	/** Rows for which the largest column has the size that is wanted. */
 	#rowsOfColumn = Number.POSITIVE_INFINITY;
 	/** Rows of a slice, if granules have more than are wanted, and what is left of the last block. */
@@ -183,13 +223,12 @@ export class PartStream implements SortedInput {
 		if (isFiltered) this.#first = new ColumnsReader(selected, first, plan, onFileRead);
 		const rest = isFiltered ? names.filter((name) => !needed.has(name)) : names;
 		if (rest.length > 0 || !isFiltered) this.#rest = new ColumnsReader(selected, rest, plan, onFileRead);
-		const sizes = part.columnSizes;
-		const bytes = names.reduce((total, name) => total + (sizes.get(name)?.uncompressed ?? 0), 0);
-		this.#bytesPerRow = part.rows > 0 ? bytes / part.rows : 0;
+		this.#wanted = rowsOfBlock(part, plan);
 		this.#granules = startsSmall ? 1 : Number.POSITIVE_INFINITY;
 		if (this.#maxColumnBytes > 0) {
 			const typeOf = (name: string): DataType | undefined => plan.columns.get(name)?.type ?? plan.virtuals.get(name);
 			// Parts do not know everything, and then only values of a fixed size count.
+			const sizes = part.columnSizes;
 			const known = names.map((name) => Math.floor((sizes.get(name)?.uncompressed ?? 0) / part.rows) || valueSize(typeOf(name)));
 			this.#limitRows(Math.max(1, ...known));
 		}
@@ -222,29 +261,9 @@ export class PartStream implements SortedInput {
 
 	/** The granules of the next block. */
 	#nextRange(): MarkRange | undefined {
-		const ranges = this.#ranges;
-		const range = ranges.at(-1);
-		if (!range) return undefined;
-		const { maxRows, maxBytes, reversed } = this.#plan;
-		const { granularity } = this.part;
-		const byBytes = maxBytes > 0 && this.#bytesPerRow > 0 ? Math.floor(maxBytes / this.#bytesPerRow) : maxRows;
-		const wanted = Math.min(maxRows, byBytes, this.#rowsOfColumn);
-		const { begin, end } = range;
-		let count = 1;
-		// A block ends with the granule whose end is the nearest to what is wanted.
-		for (let rows = granularity.rowsOf(reversed ? end - 1 : begin); count < end - begin && count < this.#granules; count++) {
-			const next = granularity.rowsOf(reversed ? end - 1 - count : begin + count);
-			if (rows + next / 2 > wanted) break;
-			rows += next;
-		}
-		if (this.#granules < Number.POSITIVE_INFINITY) this.#granules *= 2;
-		if (count === end - begin) {
-			ranges.pop();
-			return range;
-		}
-		const middle = reversed ? end - count : begin + count;
-		ranges[ranges.length - 1] = reversed ? { begin, end: middle } : { begin: middle, end };
-		return reversed ? { begin: middle, end } : { begin, end: middle };
+		const range = takeBlock(this.#ranges, this.part, Math.min(this.#wanted, this.#rowsOfColumn), this.#granules, this.#plan.reversed);
+		if (range && this.#granules < Number.POSITIVE_INFINITY) this.#granules *= 2;
+		return range;
 	}
 
 	/** Reads the other columns only from granules that have rows left. */
