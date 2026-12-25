@@ -5,7 +5,7 @@ import { Chunk } from "../chunk.ts";
 import type { JoinDescription } from "../descriptions.ts";
 import { joinedHeader, positionOf } from "./join.ts";
 import { adaptColumn } from "./keys.ts";
-import type { RightRows } from "./right-rows.ts";
+import type { StoredRows } from "./right-rows.ts";
 
 /** Left and right rows that belong together. */
 export interface Pairs {
@@ -17,7 +17,7 @@ export interface Pairs {
 
 /** Puts rows of both sides together in the columns of {@link joinedHeader}. */
 export class Joiner {
-	readonly right: RightRows;
+	readonly right: StoredRows;
 	readonly join: JoinDescription;
 	readonly left: Header;
 	readonly header: Header;
@@ -27,7 +27,7 @@ export class Joiner {
 	readonly #leftKeys: ReadonlyMap<string, number>;
 
 	/** With `ownKeys`, keys of the right side that the result needs come from there also if they equal those of the left side. */
-	constructor(right: RightRows, join: JoinDescription, left: Header, ownKeys = false) {
+	constructor(right: StoredRows, join: JoinDescription, left: Header, ownKeys = false) {
 		this.right = right;
 		this.join = join;
 		this.left = left;

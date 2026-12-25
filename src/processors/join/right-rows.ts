@@ -36,8 +36,15 @@ export class NumberList {
 	}
 }
 
+/** Rows of the right side of a join at one moment. The columns have one row more, with the default values. */
+export interface StoredRows {
+	readonly header: Header;
+	readonly rows: number;
+	readonly columns: readonly Column[];
+}
+
 /** All rows of the right side of a join, one after the other, and after them one with the default values. */
-export class RightRows {
+export class RightRows implements StoredRows {
 	readonly header: Header;
 	#blocks: { columns: readonly Column[] }[] = [];
 	#columns: readonly Column[] | undefined;
@@ -79,6 +86,12 @@ export class RightRows {
 		return blocks;
 	}
 
+	/** The rows that are there now. */
+	snapshot(): StoredRows {
+		const { header, rows, columns } = this;
+		return { header, rows, columns };
+	}
+
 	clear(): void {
 		this.#blocks = [];
 		this.#columns = undefined;
@@ -92,7 +105,7 @@ const BATCH = 7;
 
 /** Finds the rows of the right side by key. */
 export class KeyIndex {
-	readonly #method: JoinMethod;
+	readonly method: JoinMethod;
 	readonly #types: readonly DataType[];
 	#table: KeyTable | undefined;
 	/** The group of each row, or {@link NO_GROUP}. */
@@ -103,7 +116,7 @@ export class KeyIndex {
 	#lists: { starts: Uint32Array; rows: Uint32Array } | undefined;
 
 	constructor(method: JoinMethod, types: readonly DataType[], takesLast = false) {
-		this.#method = method;
+		this.method = method;
 		this.#types = types;
 		this.#takesLast = takesLast;
 	}
@@ -120,7 +133,7 @@ export class KeyIndex {
 	/** Rows with 1 in `skip` can not be found. Returns the number of new keys. */
 	insert(keys: readonly Column[], rows: number, skip: Uint8Array | undefined): number {
 		const plain = keys.map(plainColumn);
-		this.#table ??= joinTable(this.#method, plain, this.#types);
+		this.#table ??= joinTable(this.method, plain, this.#types);
 		this.#lists = undefined;
 		const base = this.#groups.length;
 		const groups = this.#groups.extend(rows);
@@ -133,6 +146,11 @@ export class KeyIndex {
 			for (let row = 0; row < rows; row++) if (groups[row] !== NO_GROUP) items[groups[row]!] = base + row;
 		}
 		return added;
+	}
+
+	/** Each row has a key that no other row has, so that the numbers of the groups are the numbers of the rows. */
+	get unique(): boolean {
+		return this.size === this.#groups.length;
 	}
 
 	/** Counts rows in that have no keys. */
@@ -150,6 +168,11 @@ export class KeyIndex {
 
 	get single(): Uint32Array {
 		return this.#single.items;
+	}
+
+	/** Like {@link single}, but later rows do not change it. */
+	snapshot(): Uint32Array {
+		return this.#takesLast ? this.single.slice() : this.single;
 	}
 
 	get groups(): Uint32Array {

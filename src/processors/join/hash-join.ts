@@ -11,7 +11,7 @@ import { AsofIndex } from "./asof.ts";
 import { givesUnmatched, type JoinProbe, type JoinSide, positionOf } from "./join.ts";
 import { Joiner, type Pairs } from "./joiner.ts";
 import { anyOf, failedRows, joinKeys } from "./keys.ts";
-import { KeyIndex, NumberList, RightRows } from "./right-rows.ts";
+import { KeyIndex, NumberList, RightRows, type StoredRows } from "./right-rows.ts";
 
 const plainType = (type: DataType): DataType => removeNullable(removeLowCardinality(type));
 
@@ -145,9 +145,20 @@ export class HashJoin implements JoinSide {
 	}
 }
 
+/** Looks rows up in what the right side has when the join starts. Rows that come later are not found. */
 class HashProbe implements JoinProbe {
 	readonly #joiner: Joiner;
 	readonly #side: HashJoin;
+	readonly #rows: StoredRows;
+	readonly #tables: readonly {
+		readonly index: KeyIndex;
+		readonly size: number;
+		/** The one row of the right side for each group. */
+		readonly single: Uint32Array;
+		readonly unique: boolean;
+		readonly lists: KeyIndex["lists"] | undefined;
+	}[];
+	readonly #unkeyed: Uint32Array;
 	readonly #join: JoinDescription;
 	readonly #keys: readonly (readonly number[])[];
 	readonly #conditions: readonly number[];
@@ -160,15 +171,25 @@ class HashProbe implements JoinProbe {
 		}
 		this.#side = side;
 		this.#join = join;
-		this.#joiner = new Joiner(side.rows, join, left);
+		this.#rows = side.rows.snapshot();
+		const { all, anti, once } = featuresOf(join);
+		this.#tables = side.indexes.map((index) => ({
+			index,
+			size: index.size,
+			single: index.snapshot(),
+			unique: index.unique,
+			lists: all || (anti && givesUnmatched(join)) ? index.lists : undefined,
+		}));
+		this.#unkeyed = side.unkeyed.items;
+		this.#joiner = new Joiner(this.#rows, join, left);
 		this.#keys = join.clauses.map(({ leftKeys }) => leftKeys.map((name) => positionOf(left, name)));
 		this.#conditions = join.clauses.map(({ leftCondition }) => (leftCondition ? positionOf(left, leftCondition) : -1));
-		const needsUsed = featuresOf(join).once || join.kind === "right" || join.kind === "full";
-		if (needsUsed) this.#used = new Uint8Array(this.#several ? side.rows.rows : side.indexes[0]!.size);
+		const needsUsed = once || join.kind === "right" || join.kind === "full";
+		if (needsUsed) this.#used = new Uint8Array(this.#several ? this.#rows.rows : this.#tables[0]!.size);
 	}
 
 	get #several(): boolean {
-		return this.#side.indexes.length > 1;
+		return this.#tables.length > 1;
 	}
 
 	*join(chunk: Chunk): Iterable<Chunk> {
@@ -176,13 +197,13 @@ class HashProbe implements JoinProbe {
 			if (chunk.context) yield this.#joiner.combine(chunk, { left: undefined, right: new Uint32Array(0), count: 0 });
 			return;
 		}
-		const groups = this.#side.indexes.map((index, i) => this.#find(index, i, chunk));
+		const groups = this.#tables.map((_, i) => this.#find(i, chunk));
 		if (this.#join.strictness === "asof") {
 			const keys = joinKeys([chunk.columns[this.#keys[0]!.at(-1)!]!]);
-			const rows = this.#side.asof.find(groups[0]!, keys.columns[0]!, NO_GROUP, this.#side.rows.rows);
+			const rows = this.#side.asof.find(groups[0]!, keys.columns[0]!, NO_GROUP, this.#rows.rows);
 			yield* this.#finish(chunk, this.#one(rows, undefined));
 		} else if (this.#several) yield* this.#joinSeveral(chunk, groups);
-		else if (featuresOf(this.#join).all) yield* this.#joinAll(chunk, groups[0]!);
+		else if (featuresOf(this.#join).all && !this.#hasSingleRows(chunk.rows)) yield* this.#joinAll(chunk, groups[0]!);
 		else
 			yield* this.#finish(
 				chunk,
@@ -194,22 +215,34 @@ class HashProbe implements JoinProbe {
 		if (pairs.count > 0 || chunk.context) yield this.#joiner.combine(chunk, pairs);
 	}
 
+	/** Tells whether `rows` rows find one row each at most, and fit into one chunk. */
+	#hasSingleRows(rows: number): boolean {
+		return this.#tables[0]!.unique && rows <= (this.#join.maxBlockSize || Number.POSITIVE_INFINITY);
+	}
+
 	/** The group of each row of the left side in one of the tables. */
-	#find(index: KeyIndex, i: number, { columns, rows }: Chunk): Uint32Array {
+	#find(i: number, { columns, rows }: Chunk): Uint32Array {
 		const positions = this.#keys[i]!;
 		if (positions.length === 0) return new Uint32Array(rows).fill(NO_GROUP);
 		const { columns: keys, nulls } = joinKeys(positions.map((position) => columns[position]!));
 		const condition = this.#conditions[i]! < 0 ? undefined : failedRows(columns[this.#conditions[i]!], rows);
-		return index.find(this.#join.strictness === "asof" ? keys.slice(0, -1) : keys, rows, anyOf(nulls, condition));
+		const { index, size } = this.#tables[i]!;
+		const groups = index.find(this.#join.strictness === "asof" ? keys.slice(0, -1) : keys, rows, anyOf(nulls, condition));
+		if (index.size !== size) for (let row = 0; row < rows; row++) if (groups[row]! >= size) groups[row] = NO_GROUP;
+		return groups;
 	}
 
-	/** The one row of the right side for each group. */
 	#singleRows(groups: Uint32Array): Uint32Array {
-		const none = this.#side.rows.rows;
-		const { single } = this.#side.indexes[0]!;
+		const none = this.#rows.rows;
+		const { single, unique } = this.#tables[0]!;
 		const used = this.#used;
 		const { once } = featuresOf(this.#join);
 		const rows = new Uint32Array(groups.length);
+		if (unique && used.length === 0) {
+			// the number of a group is the number of its row
+			for (let row = 0; row < groups.length; row++) rows[row] = groups[row] === NO_GROUP ? none : groups[row]!;
+			return rows;
+		}
 		for (let row = 0; row < groups.length; row++) {
 			const group = groups[row]!;
 			if (group === NO_GROUP) {
@@ -228,7 +261,7 @@ class HashProbe implements JoinProbe {
 
 	/** Leaves out the rows that the kind of join does not want. `ANTI` leaves rows out that have a null in the key. */
 	#one(right: Uint32Array, nulls: Uint8Array | undefined): Pairs {
-		const none = this.#side.rows.rows;
+		const none = this.#rows.rows;
 		const { keepsLeft, anti } = featuresOf(this.#join);
 		const rows = right.length;
 		if (keepsLeft) return { left: undefined, right, count: rows };
@@ -248,8 +281,8 @@ class HashProbe implements JoinProbe {
 
 	/** Gives each row of the left side with all rows that match. A part ends with the row that makes it larger than the limit. */
 	*#joinAll(chunk: Chunk, groups: Uint32Array): Iterable<Chunk> {
-		const none = this.#side.rows.rows;
-		const { starts, rows: listed } = this.#side.indexes[0]!.lists;
+		const none = this.#rows.rows;
+		const { starts, rows: listed } = this.#tables[0]!.lists!;
 		const { once, keepsLeft } = featuresOf(this.#join);
 		const used = this.#used;
 		const limit = this.#join.maxBlockSize || Number.POSITIVE_INFINITY;
@@ -290,11 +323,10 @@ class HashProbe implements JoinProbe {
 
 	/** Several alternatives: a pair of rows that fits more than one of them comes once. */
 	*#joinSeveral(chunk: Chunk, groups: readonly Uint32Array[]): Iterable<Chunk> {
-		const { indexes, rows: stored } = this.#side;
-		const none = stored.rows;
+		const tables = this.#tables;
+		const none = this.#rows.rows;
 		const { all, once, keepsLeft, anti } = featuresOf(this.#join);
 		const used = this.#used;
-		const lists = all ? indexes.map((index) => index.lists) : [];
 		const limit = all ? this.#join.maxBlockSize || Number.POSITIVE_INFINITY : Number.POSITIVE_INFINITY;
 		const isLeftAnti = anti && this.#join.kind === "left";
 		const nulls = isLeftAnti ? groups.map((_, i) => this.#nulls(i, chunk)) : [];
@@ -306,11 +338,11 @@ class HashProbe implements JoinProbe {
 			const right = new NumberList();
 			for (; row < chunk.rows && left.length <= limit; row++) {
 				let found = false;
-				for (let i = 0; i < indexes.length; i++) {
+				for (let i = 0; i < tables.length; i++) {
 					const group = groups[i]![row]!;
 					if (group === NO_GROUP) continue;
 					found = true;
-					const first = indexes[i]!.single[group]!;
+					const first = tables[i]!.single[group]!;
 					const wasUsed = used.length > 0 && used[first] !== 0;
 					if (used.length > 0) used[first] = 1;
 					if (anti) continue;
@@ -322,7 +354,7 @@ class HashProbe implements JoinProbe {
 						break;
 					}
 					if (once && wasUsed) continue;
-					const { starts, rows: listed } = lists[i]!;
+					const { starts, rows: listed } = tables[i]!.lists!;
 					for (let at = starts[group]!; at < starts[group + 1]!; at++) {
 						const other = listed[at]!;
 						if (given[other] === row + 1) continue;
@@ -356,19 +388,15 @@ class HashProbe implements JoinProbe {
 
 	/** Rows of groups in the order of the hash table, and then those without a key. */
 	#unusedOfGroups(): Uint32Array {
-		const [index] = this.#side.indexes;
+		const { index, size, single, lists } = this.#tables[0]!;
 		const rows = new NumberList();
-		const { all, anti } = featuresOf(this.#join);
-		const lists = all || anti ? index!.lists : undefined;
-		const { single } = index!;
-		for (const group of index!.order()) {
-			if (this.#used[group] !== 0) continue;
+		for (const group of index.order()) {
+			if (group >= size || this.#used[group] !== 0) continue;
 			if (!lists) rows.push(single[group]!);
 			else
 				rows.extend(lists.starts[group + 1]! - lists.starts[group]!).set(lists.rows.subarray(lists.starts[group], lists.starts[group + 1]));
 		}
-		const { items } = this.#side.unkeyed;
-		rows.extend(items.length).set(items);
+		rows.extend(this.#unkeyed.length).set(this.#unkeyed);
 		return rows.items;
 	}
 }

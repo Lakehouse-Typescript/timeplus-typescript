@@ -8,7 +8,7 @@ import type { AlterCommand, SettingChange } from "../../parser/ast.ts";
 import { Chunk } from "../../processors/chunk.ts";
 import type { PlanStep } from "../../processors/plan.ts";
 import { resolveSubcolumn } from "../../types/subcolumns.ts";
-import { readFromStorage } from "../rows-table.ts";
+import { readWithSources } from "../rows-table.ts";
 import { EngineSettings } from "../storage-settings.ts";
 import {
 	type MutationCommand,
@@ -70,7 +70,8 @@ export class MemoryTable extends Table {
 		return { subcolumns: true, trivialCount: true, insertBlocks: "small", mutations: true, settings: true };
 	}
 
-	override read({ columns, context }: ReadRequest): PlanStep {
+	override read(request: ReadRequest): PlanStep {
+		const { columns, context } = request;
 		const header = columnsOf(this, columns);
 		const chunks = this.#blocks.map(
 			(block) =>
@@ -79,7 +80,7 @@ export class MemoryTable extends Table {
 					block.rows,
 				),
 		);
-		return readFromStorage(this.engine, header, chunks);
+		return readWithSources(this, request, header, chunks, { processor: "Memory", streams: chunks.length });
 	}
 
 	/** A column that came after the rows has the default value of its type. One that got another type since then is converted. */

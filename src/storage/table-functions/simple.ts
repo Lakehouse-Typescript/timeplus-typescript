@@ -8,8 +8,9 @@ import type { Expression, FunctionCall } from "../../parser/ast.ts";
 import { type DataType, isTuple, types } from "../../types/index.ts";
 import { getLeastSupertype } from "../../types/supertype.ts";
 import { ColumnsDescription } from "../columns.ts";
+import { NullTable } from "../engines/null.ts";
 import { columnsFromText } from "../make-columns.ts";
-import { RowsTable } from "../rows-table.ts";
+import { metadataOf, RowsTable } from "../rows-table.ts";
 import { NumbersTable } from "../system/numbers.ts";
 import { ZerosTable } from "../system/zeros.ts";
 import type { TableId } from "../table.ts";
@@ -124,8 +125,7 @@ const empty: TableFunction = {
 			throw new DbError("NUMBER_OF_ARGUMENTS_DOESNT_MATCH", "Function 'null' requires 'structure' argument or empty argument");
 		}
 		const columns = await columnsFromText(await stringArgument(call.args[0]!, "structure", context), context);
-		const { header } = Block.empty(columns.physical);
-		return new RowsTable(functionId(call), columns, Block.empty(header), "Null");
+		return new NullTable(functionId(call), metadataOf(columns));
 	},
 };
 

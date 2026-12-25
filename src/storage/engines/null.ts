@@ -1,11 +1,11 @@
 import { DbError } from "../../common/errors.ts";
-import { columnsOf } from "../../interpreter/table-reading.ts";
 import type { QueryContext } from "../../interpreter/context.ts";
+import { columnsOf } from "../../interpreter/table-reading.ts";
 import type { AlterCommand } from "../../parser/ast.ts";
 import type { PlanStep } from "../../processors/plan.ts";
-import { readFromStorage } from "../rows-table.ts";
 import { alterName } from "../alter-commands.ts";
 import { checkNoViews } from "../dependent-views.ts";
+import { readFromStorage } from "../rows-table.ts";
 import { type ReadRequest, type Sink, Table, type TableFeatures } from "../table.ts";
 import { plainMetadata } from "./plain-metadata.ts";
 import { registerTableEngine } from "./registry.ts";
@@ -28,7 +28,7 @@ export class NullTable extends Table {
 	}
 
 	override read({ columns }: ReadRequest): PlanStep {
-		return readFromStorage(this.engine, columnsOf(this, columns), []);
+		return readFromStorage(this.engine, columnsOf(this, columns), [], { processor: "NullSource" });
 	}
 
 	override write(): Sink {

@@ -36,6 +36,8 @@ export interface PreparedSourceOptions {
 	readonly processor?: string;
 	/** Streams that Proton would have here, for `EXPLAIN PIPELINE`. */
 	readonly streams?: number;
+	/** Streams that Proton spreads the rows over right after they were read. */
+	readonly resizedTo?: number;
 	readonly description?: string;
 	/** Name of the step itself, for tables that have a name of their own, such as `ReadFromStorage`. */
 	readonly name?: string;
@@ -50,6 +52,7 @@ export class ReadFromPreparedSourceStep extends PlanStep {
 	readonly #source: readonly Chunk[] | ((context: QueryContext) => Operator);
 	readonly #processor: string;
 	readonly #streams: number;
+	readonly #resizedTo: number;
 
 	constructor(header: Header, source: readonly Chunk[] | ((context: QueryContext) => Operator), options: PreparedSourceOptions = {}) {
 		super();
@@ -58,6 +61,7 @@ export class ReadFromPreparedSourceStep extends PlanStep {
 		this.#source = source;
 		this.#processor = options.processor ?? "SourceFromSingleChunk";
 		this.#streams = options.streams ?? 1;
+		this.#resizedTo = Math.max(this.#streams, options.resizedTo ?? 0);
 		this.description = options.description ?? "";
 	}
 
@@ -70,6 +74,6 @@ export class ReadFromPreparedSourceStep extends PlanStep {
 	}
 
 	override modelPipeline(): PipelineModel {
-		return new PipelineModel(this.header).source(this.#processor, this.#streams);
+		return new PipelineModel(this.header).source(this.#processor, this.#streams).resize(this.#resizedTo);
 	}
 }
