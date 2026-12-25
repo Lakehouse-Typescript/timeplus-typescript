@@ -1,0 +1,21 @@
+array_concat([1], [number], [300])	array(uint64)	[1,0,300]	[1,1,300]	[1,2,300]	[1,3,300]
+array_concat([1], 2)	43	Argument 1 for function array_concat must be an array but it has type uint8
+array_push_back([1], null)	array(nullable(uint8))	[1,NULL]
+array_push_front(['a'], 'b')	array(string)	['b','a']
+array_pop_back(range(number))	array(uint64)	[]	[]	[0]	[0,1]
+array_pop_front(range(number))	array(uint64)	[]	[]	[1]	[1,2]
+array_slice([1, 2, 3, 4], number)	array(uint8)	[]	[1,2,3,4]	[2,3,4]	[3,4]
+array_slice([1, 2, 3, 4], -number, 2)	array(uint8)	[]	[4]	[3,4]	[2,3]
+array_slice([1, 2, 3, 4], 2, -number)	array(uint8)	[]	[2,3]	[2]	[]
+array_slice([1, 2, 3, 4], null_if(number, 2), 3)	array(uint8)	[]	[1,2,3]	[1,2,3]	[3,4]
+array_resize([1, 2], number, 7)	array(uint8)	[]	[1]	[1,2]	[1,2,7]
+array_resize([1, 2], -number)	array(uint8)	[]	[2]	[1,2]	[0,1,2]
+array_resize(['a'], 3)	array(string)	['a','','']
+array_reverse(range(number))	array(uint64)	[]	[0]	[1,0]	[2,1,0]
+array_compact([1, 1, nan, nan, 2, number])	386	There is no supertype for types UInt64, Float64, UInt8 are incompatible, and a function or an expression cannot return those incompatible data types.  because some of them are integers and some are floating point, but there is no floating point type, that can exactly represent all required integers
+flatten([[[1], []], [[2, number]]])	array(uint64)	[1,2,0]	[1,2,1]	[1,2,2]	[1,2,3]
+array_zip([1, 2], ['a', 'b'])	array(tuple(uint8, string))	[(1,'a'),(2,'b')]
+array_zip([1, 2], ['a'])	190	The argument 1 and argument 2 of function array_zip have different array sizes
+array_enumerate(['a', 'b'])	array(uint32)	[1,2]
+array_string_concat(['a', null, 'b'], ',')	string	a,b
+array_string_concat([1, number, 3])	string	103	113	123	133

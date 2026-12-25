@@ -1,0 +1,7 @@
+finalize_aggregation(initialize_aggregation('sum_state', number))	uint64	0	1	2	3
+finalize_aggregation(array_reduce('uniq_state', [1, 2, number]))	uint64	3	2	2	3
+finalize_aggregation(1)	43	Argument for function 'finalize_aggregation' must have type AggregateFunction - state of aggregate function. Got 'uint8' instead
+running_accumulate(initialize_aggregation('sum_state', number))	uint64	0	1	3	6
+running_accumulate(initialize_aggregation('sum_state', number), number % 2)	uint64	0	1	2	3
+validate_nested_array_sizes(number, [1, 2], ['a', 'b'])	43	Illegal type uint64 of first argument of function validate_nested_array_sizes Must be uint
+validate_nested_array_sizes(1, [1, 2], ['a'])	190	Elements '[1, 2]' and '['a']' of Nested data structure (array columns) have different array sizes (2 and 1 respectively) on row 0

@@ -1,0 +1,15 @@
+[1, 2][number]	uint8	0	1	2	0
+range(number)[-1]	uint64	0	0	1	2
+[1, 2][0]	uint8	0
+[number][0]	135	array indices are 1-based
+[number][18446744073709551615]	uint64	0
+[1, null][3]	nullable(uint8)	\N
+['a'][number]	string		a
+map_cast('a', 1, 'b', number)['b']	uint64	0	1	2	3
+map_cast(1, 'a')[number]	string		a
+map_cast('a', 1)[1]	43	Illegal types of arguments: map(string, uint8), uint8 for function array_element
+(number, 'a').1	uint64	0	1	2	3
+tuple_element((1, 'a'), 3)	127	Index for tuple element is out of range
+tuple_element((1, 'a'), 'b', number)	uint64	0	1	2	3
+tuple_element(cast((1, 'a'), 'tuple(x uint8, y string)'), 'y')	string	a
+tuple_element([(1, 'a'), (2, 'b')], 2)	array(string)	['a','b']

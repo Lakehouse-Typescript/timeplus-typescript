@@ -9,7 +9,7 @@ const pools: Readonly<Record<string, readonly string[]>> = {
 	uint8: ["0", "1", "2", "3", "200", "255"],
 	uint16: ["0", "1", "2", "300", "65535"],
 	uint32: ["0", "1", "2", "70000", "4294967295"],
-	uint64: ["0", "1", "2", "3", "5000000000", "18446744073709551615"],
+	uint64: ["0", "1", "2", "3", "5000000000", "18446744073709551614", "18446744073709551615"],
 	int8: ["0", "1", "-1", "2", "-128", "127"],
 	int32: ["0", "1", "-1", "2", "-70000", "2147483647"],
 	int64: ["0", "1", "-1", "2", "-9223372036854775808", "9223372036854775807"],
@@ -132,6 +132,23 @@ const templates: readonly string[] = [
 		"range(n)",
 		"array_with_constant(n, a)",
 		"array_flatten([a, b])",
+	],
+	...["a[c[1]]", "array_slice(a, c[1], c[2])", "map_values(map_from_arrays(a, array_enumerate(a)))", "map_cast(e, 1) = map_cast(a[1], 1)"],
+	...[
+		"array_reduce('sum_if', c, array_map(x -> x > 1, c))",
+		"array_reduce('group_uniq_array', array_slice(a, 1, 1))",
+		"flatten_tuple((a, (e, n)))",
+	],
+	...[
+		"initialize_aggregation('sum_state', c[1])",
+		"finalize_aggregation(initialize_aggregation('max_state', e))",
+		"array_map((x, i) -> x = a[i], a, array_enumerate(a))",
+	],
+	...["array_map(x -> array_map(y -> (x, y), b), a)", "array_map(x -> array_count(y -> y = x, a), b)", "array_filter(x -> has(b, x), a)"],
+	...[
+		"array_sort(x -> (x = e, x), a)",
+		"array_sort((x, y) -> -y, a, array_map(x -> x = e, a))",
+		"array_concat(a, array_filter(x -> not has(a, x), b))",
 	],
 	...["bitmask_to_array(n)", "bit_positions_to_array(m)", "bitmap_to_array(bitmap_build(c))", "bitmap_cardinality(bitmap_build(a))"],
 	...[

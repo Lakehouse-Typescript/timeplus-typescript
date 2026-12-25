@@ -1,0 +1,21 @@
+tuple_plus((1, 2), (number, 0.5))	tuple(uint64, float64)	(1,2.5)	(2,2.5)	(3,2.5)	(4,2.5)
+tuple_minus((1, 2), (1, 2, 3))	43	Expected tuples of the same size as arguments of function tuple_minus. Got tuple(uint8, uint8) and tuple(uint8, uint8, uint8)
+tuple_multiply_by_number((1, 2), number)	tuple(uint64, uint64)	(0,0)	(1,2)	(2,4)	(3,6)
+tuple_divide((1, 2), (2, number))	tuple(float64, float64)	(0.5,inf)	(0.5,2)	(0.5,1)	(0.5,0.6666666666666666)
+tuple_negate((1, -2.5))	tuple(int16, float64)	(-1,2.5)
+dot_product((1, 2), (number, 3))	uint64	6	7	8	9
+dot_product([1, 2], [3, 4])	43	Argument 0 of function dot_product should be tuple, got array(uint8)
+tuple_hamming_distance((1, 2), (number, 2))	uint16	1	0	1	1
+flatten_tuple((1, ('a', (number, null))))	43	Argument for function 'flatten_tuple' must be Named Tuple. Got 'tuple(uint8, tuple(string, tuple(uint64, nullable(nothing))))'
+tuple_to_name_value_pairs(cast((1, number), 'tuple(a uint8, b uint8)'))	array(tuple(string, uint8))	[('a',1),('b',0)]	[('a',1),('b',1)]	[('a',1),('b',2)]	[('a',1),('b',3)]
+l1_norm((1, -number))	uint64	1	2	3	4
+l2_norm([3, 4])	float64	5
+l2_squared_norm([1, number])	float64	1	2	5	10
+linf_norm([1, -number])	float64	1	1	2	3
+lp_norm([1, 2], 3)	float64	2.080083823051904
+lp_norm([1, 2], 0.5)	69	Second argument for function array_lp_norm must be not less than one and not be an infinity
+l1_distance([1, 2], [3, number])	float64	4	3	2	3
+l2_distance((1, 2), (4, 6))	float64	5
+linf_distance([1, 2], [3, number])	float64	2
+cosine_distance([1, 2], [2, number])	float64	0.5527864045000421	0.19999999999999996	0.05131670194948623	0.007722123286332261
+l2_normalize((3, 4))	tuple(float64, float64)	(0.6,0.8)

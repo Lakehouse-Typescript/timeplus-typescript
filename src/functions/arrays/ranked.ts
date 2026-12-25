@@ -43,11 +43,11 @@ function depthsOf(args: readonly ArgumentInfo[]): Depths {
 		}
 		if (!constant) continue;
 		if (!isUnsigned(type)) throw new DbError("BAD_GET", `Bad get: has ${valueKind(type)}, requested UInt64`);
-		const depth = integerReader(constant)(0) >>> 0;
+		const depth = integerReader(constant)(0);
 		if (depth === 0) throw wrong("depth (0) cannot be less or equal 0.");
-		if (i === 0) clear = depth;
+		if (i === 0) clear = depth >>> 0;
 		else if (depths.length >= arrays) throw wrong(`depth (${depth}) for missing array.`);
-		else if (depth > last) {
+		else if (depth > last || depth < 0) {
 			throw new DbError(
 				"BAD_ARGUMENTS",
 				`Arguments for function array_enumerate_uniq_ranked/array_enumerate_dense_ranked incorrect: depth=${depth} for array with depth=${last}.`,

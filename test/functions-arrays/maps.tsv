@@ -1,0 +1,19 @@
+map_keys(map_cast('a', 1, 'b', 2))	array(string)	['a','b']
+map_values(map_cast('a', 1, 'b', number))	array(uint64)	[1,0]	[1,1]	[1,2]	[1,3]
+map_contains(map_cast(1, 'a', 2, 'b'), number)	bool	false	true	true	false
+map_contains_key_like(map_cast('ab', 1, 'c', 2), 'a%')	bool	true
+map_extract_key_like(map_cast('ab', 1, 'c', 2), 'a%')	map(string, uint8)	{'ab':1}
+map_filter((k, v) -> v > number, map_cast('a', 1, 'b', 2))	map(string, uint8)	{'a':1,'b':2}	{'b':2}	{}	{}
+map_apply((k, v) -> (v, k), map_cast('a', 1, 'b', number))	map(uint64, string)	{1:'a',0:'b'}	{1:'a',1:'b'}	{1:'a',2:'b'}	{1:'a',3:'b'}
+map_exists((k, v) -> v = number, map_cast('a', 1, 'b', 2))	bool	false	true	true	false
+map_all((k, v) -> v > number, map_cast('a', 1, 'b', 2))	bool	true	false	false	false
+map_sort(map_cast('b', 1, 'a', number))	map(string, uint64)	{'a':0,'b':1}	{'a':1,'b':1}	{'a':2,'b':1}	{'a':3,'b':1}
+map_sort((k, v) -> v, map_cast('b', 1, 'a', number))	map(string, uint64)	{'a':0,'b':1}	{'b':1,'a':1}	{'b':1,'a':2}	{'b':1,'a':3}
+map_concat(map_cast('a', 1), map_cast('b', number))	map(string, uint64)	{'a':1,'b':0}	{'a':1,'b':1}	{'a':1,'b':2}	{'a':1,'b':3}
+map_update(map_cast('a', 1, 'b', 2), map_cast('b', number))	43	The Key And Value type of Map for function map_update must be the same
+map_add(map_cast(1, 1, 2, 2), map_cast(number, 1))	43	Expected same uint8 type for all keys in map_add
+map_add(([1, 2], [1, 1]), ([number], [5]))	43	Expected same uint8 type for all keys in map_add
+map_subtract(map_cast(1, 1), map_cast(number, 5))	43	Expected same uint8 type for all keys in map_subtract
+map_populate_series(map_cast(1, 10, 3, number))	map(uint8, uint64)	{1:10,2:0,3:0}	{1:10,2:0,3:1}	{1:10,2:0,3:2}	{1:10,2:0,3:3}
+map_populate_series([1, 4], [5, 6], number)	tuple(array(uint8), array(uint8))	([],[])	([1],[5])	([1,2],[5,0])	([1,2,3],[5,0,0])
+map_populate_series([1, 4], [5])	36	Function map_populate_series key and value array should have same amount of elements

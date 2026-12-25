@@ -1,0 +1,21 @@
+bitmask_to_array(number + 5)	array(uint64)	[1,4]	[2,4]	[1,2,4]	[8]
+bitmask_to_list(-1::int8)	string	1,2,4,8,16,32,64,-128
+bit_positions_to_array(number * 4)	array(uint64)	[]	[2]	[3]	[2,3]
+bitmap_to_array(bitmap_build([5, 1, number]))	array(uint64)	[5,1,0]	[5,1]	[5,1,2]	[5,1,3]
+bitmap_cardinality(bitmap_build(range(number * 40)))	uint64	0	40	80	120
+bitmap_to_array(bitmap_and(bitmap_build([1, 2, 3]), bitmap_build([number, 3])))	43	The nested type in bitmaps must be the same, but one is uint8, and the other is uint64
+bitmap_to_array(bitmap_andnot(bitmap_build([1, 2, 3]), bitmap_build([number, 3])))	43	The nested type in bitmaps must be the same, but one is uint8, and the other is uint64
+bitmap_or_cardinality(bitmap_build(range(40)), bitmap_build([number + 38, 70000]))	43	The nested type in bitmaps must be the same, but one is uint8, and the other is uint64
+bitmap_xor_cardinality(bitmap_build(range(40)), bitmap_build([number + 38, 70000]))	43	The nested type in bitmaps must be the same, but one is uint8, and the other is uint64
+bitmap_contains(bitmap_build([1, 2]), number)	uint8	0	1	1	0
+bitmap_has_any(bitmap_build([1, 2]), bitmap_build([number]))	43	The nested type in bitmaps must be the same, but one is uint8, and the other is uint64
+bitmap_has_all(bitmap_build([1, 2]), bitmap_build([number, 1]))	43	The nested type in bitmaps must be the same, but one is uint8, and the other is uint64
+bitmap_min(bitmap_build([70000, number]))	uint64	0	1	2	3
+bitmap_max(bitmap_build([70000, number]))	uint64	70000
+bitmap_to_array(bitmap_subset_in_range(bitmap_build(range(50)), number, 5))	array(uint8)	[0,1,2,3,4]	[1,2,3,4]	[2,3,4]	[3,4]
+bitmap_to_array(bitmap_subset_limit(bitmap_build(range(50)), number, 3))	array(uint8)	[0,1,2]	[1,2,3]	[2,3,4]	[3,4,5]
+bitmap_to_array(sub_bitmap(bitmap_build(range(50)), number, 3))	array(uint8)	[0,1,2]	[1,2,3]	[2,3,4]	[3,4,5]
+bitmap_to_array(bitmap_transform(bitmap_build([1, 2, 3]), [1, number], [20, 30]))	array(uint8)	[2,3,20]	[2,3,20]	[3,20,30]	[2,20,30]
+hex(bitmap_build([1, 2, number]))	string	0003010000000000000002000000000000000000000000000000	000201000000000000000200000000000000	000201000000000000000200000000000000	0003010000000000000002000000000000000300000000000000
+hex(bitmap_build(range(40)))	string	01603A30000001000000000027001000000000000100020003000400050006000700080009000A000B000C000D000E000F0010001100120013001400150016001700180019001A001B001C001D001E001F0020002100220023002400250026002700
+bitmap_cardinality(1)	43	First argument for function bitmap_cardinality must be a bitmap but it has type uint8

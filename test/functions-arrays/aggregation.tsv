@@ -1,0 +1,25 @@
+array_sum(range(number))	uint64	0	0	1	3
+array_sum([200, 100])	uint64	300
+array_sum([0.1, 0.2, 0.3])	float64	0.6000000000000001
+array_sum([18446744073709551615, 2])	uint64	1
+array_sum(x -> x * 2, [1, 2, 3])	uint64	12
+array_sum([cast(1.5, 'decimal(9, 2)'), 2])	decimal(38, 2)	3.5
+array_sum(['a'])	43	array aggregation function cannot be performed on type string
+array_min([nan, 1, 2])	float64	nan
+array_max(x -> 0 - x, range(number))	int64	0
+array_max([to_date('2020-01-01'), to_date('2019-01-01')])	date	2020-01-01
+array_avg([1, 2, 4])	float64	2.3333333333333335
+array_avg(range(number))	float64	0	0	0.5	1
+array_avg([cast(1.5, 'decimal(9, 2)'), 2])	float64	1.75
+array_product(x -> x + 1, range(number))	float64	0	1	2	6
+array_product([to_int256(5), to_int256(-3)])	float64	-15
+array_cum_sum([1, 2, number])	array(uint64)	[1,3,3]	[1,3,4]	[1,3,5]	[1,3,6]
+array_cum_sum_non_negative([1, -2, 3, -1])	array(int64)	[1,0,3,2]
+array_difference([1, 2, number])	array(int64)	[0,1,-2]	[0,1,-1]	[0,1,0]	[0,1,1]
+array_difference([to_uint64(1), 0])	array(int64)	[0,-1]
+array_auc([0.1, 0.4, 0.35, 0.8], [0, 0, 1, 1])	float64	0.75
+array_reduce('max', [1, 2, number])	uint64	2	2	2	3
+array_reduce('quantiles(0.5, 0.9)', range(number + 2))	array(float64)	[0.5,0.9]	[1,1.8]	[1.5,2.7]	[2,3.6]
+array_reduce('sum_if', [1, 2, 3], [1, 0, number])	43	Illegal type uint64 of last argument for aggregate function with _if suffix
+array_reduce('nothing_known', [1])	63	Unknown aggregate function nothing_known
+array_reduce_in_ranges('sum', [(1, 2), (2, 5), (-1, 1)], [1, 2, 3, number])	array(uint64)	[3,5,0]	[3,6,1]	[3,7,2]	[3,8,3]

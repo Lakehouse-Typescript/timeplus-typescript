@@ -79,6 +79,7 @@ const safe = 2 ** 52;
 /** `range(start, end[, step])` */
 function countInSteps(columns: readonly Column[], kind: VectorKind, rows: number, limit: number): Column {
 	const [start, , step] = columns as [Column, Column, Column];
+	const hasConstant = (start.isConst || step.isConst) && !columns.every((column) => column.isConst);
 	const [starts, ends, steps] = columns.map(numberReader) as [Reader, Reader, Reader];
 	const exact = columns.map(bigintReader) as [ExactReader, ExactReader, ExactReader];
 	const isSafe = (row: number): boolean => Math.abs(starts(row)) <= safe && Math.abs(ends(row)) <= safe && Math.abs(steps(row)) <= safe;
@@ -88,9 +89,7 @@ function countInSteps(columns: readonly Column[], kind: VectorKind, rows: number
 		const by = steps(row);
 		if (by === 0) {
 			throw outOfBound(
-				start.isConst || step.isConst
-					? "overflows, the 3rd argument step can't be zero"
-					: "underflows, the 3rd argument step can't be less or equal to zero",
+				hasConstant ? "overflows, the 3rd argument step can't be zero" : "underflows, the 3rd argument step can't be less or equal to zero",
 			);
 		}
 		let length: number;

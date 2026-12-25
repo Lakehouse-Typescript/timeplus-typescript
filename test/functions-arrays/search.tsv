@@ -1,0 +1,11 @@
+has([1, 2], number)	bool	false	true	true	false
+has([1, null], null)	bool	true
+has(['a'], 1)	386	There is no supertype for types string, uint8 are incompatible, and a function or an expression cannot return those incompatible data types. because some of them are String/FixedString and some of them are not
+index_of([3, 2, 1, 2], number)	uint64	0	3	2	1
+count_equal([1, 2, 1], number)	uint64	0	2	1	0
+has([[1], [2, null]], [2, null])	bool	true
+has_all([1, 2, 3], [number, 3])	uint8	0	1	1	1
+has_all([0, 1], [null])	uint8	1
+has_any([1, 2], [number, 'a'])	386	There is no supertype for types uint64, string are incompatible, and a function or an expression cannot return those incompatible data types. because some of them are String/FixedString and some of them are not
+has_any([1, 2], [number, 5])	uint8	0	1	1	0
+has_substr([1, 2, 1, 2, 3], [1, 2, number])	uint8	0	1	0	1
