@@ -364,3 +364,30 @@ test("a merge of sorted sides leaves the keys of rows without a left side empty 
 		"0\t1\t0\n0\t1\t1\n5\t0\t2\n5\t0\t3\n10\t0\t4\n10\t0\t5",
 	);
 });
+
+test("a chunk of which a join leaves nothing still has its constants", async () => {
+	const left = "(SELECT 1 AS a, number AS b FROM numbers(3)) AS l";
+	const right = "(SELECT number + 5 AS c FROM numbers(3)) AS r ON l.b = r.c";
+	for (const [kind, expected] of [
+		["INNER", "1"],
+		["SEMI LEFT", "1"],
+		["RIGHT", "0"],
+		["SEMI RIGHT", ""],
+	]) {
+		assert.equal(await run(`SELECT a FROM ${left} ${kind} JOIN ${right} GROUP BY a`), expected, kind);
+	}
+	const grace = { join_algorithm: "grace_hash" };
+	assert.equal(await run(`SELECT a FROM ${left} INNER JOIN ${right} GROUP BY a`, grace), "");
+	assert.equal(
+		await run(`SELECT a FROM ${left} INNER JOIN (SELECT number AS b FROM numbers(3)) AS r USING (b) WHERE r.b = 7 GROUP BY a`),
+		"",
+	);
+	assert.equal(await run(`SELECT a FROM ${left} CROSS JOIN (SELECT number AS c FROM numbers(3)) AS r WHERE c = 7 GROUP BY a`), "1");
+	// A lambda made before the join has no column without rows.
+	assert.equal(
+		await run(
+			"SELECT 1 AS c FROM (SELECT range(number) AS a, number = 0 AS b FROM numbers(9)) AS l ANTI LEFT JOIN (SELECT 1) AS r ON 1 ARRAY JOIN array_map(x -> 1, l.a) AS e WHERE l.b LIMIT 1 BY c",
+		),
+		"",
+	);
+});

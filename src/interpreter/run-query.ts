@@ -43,11 +43,7 @@ export async function completePlan(step: PlanStep, context: QueryContext, onlySh
 
 /** Starts a query from its plan. With `limitResult` settings such as `max_result_rows` count. */
 export async function startPlan(step: PlanStep, context: QueryContext, limitResult = false): Promise<PlanRun> {
-	try {
-		return runPlan(await completePlan(step, context), context, limitResult);
-	} catch (error) {
-		// Wrong types of arguments come up before what else keeps the steps from starting.
-		checkArguments(step);
-		throw error;
-	}
+	// Wrong types of arguments come up before what else keeps the steps from starting, also in columns that nobody reads.
+	checkArguments(step);
+	return runPlan(await completePlan(step, context), context, limitResult);
 }

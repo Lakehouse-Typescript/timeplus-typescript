@@ -55,3 +55,10 @@ test("Log levels by the names of the sources", async () => {
 	assert.match(await client.run("SYSTEM SET LOG LEVEL error FOR 'x'"), /No loggers found matching pattern 'x'/);
 	assert.equal(await client.run("SYSTEM SET LOG LEVEL none", "SYSTEM SHOW LOGGERS"), "root\tUnknown\none\tUnknown\ntwo\tUnknown");
 });
+
+test("Types of columns that no query reads are checked all the same", async () => {
+	const client = new TestClient();
+	assert.match(await client.run("SELECT 1 FROM (SELECT number = 'a' AS x FROM numbers(3))"), /^Code: 53\. /);
+	assert.match(await client.run("SELECT 1 FROM (SELECT to_string(number) <= 1 FROM numbers(3))"), /^Code: 386\. /);
+	assert.equal(await client.run("SELECT count() FROM (SELECT to_string(number) <= 1 FROM numbers(3))"), "3");
+});

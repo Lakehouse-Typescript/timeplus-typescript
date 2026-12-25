@@ -20,6 +20,9 @@ abstract class JoiningOperator extends GeneratorOperator {
 	readonly join: JoinDescription;
 	#side: JoinSide | undefined;
 
+	/** Whether a chunk of which no row is left goes on. */
+	protected readonly passesEmpty: boolean = true;
+
 	/** Takes the right side for {@link totals}. */
 	protected takeSide(side: JoinSide): void {
 		this.#side = side;
@@ -44,6 +47,7 @@ abstract class JoiningOperator extends GeneratorOperator {
 			const { context } = chunk;
 			let last: Chunk | undefined;
 			for (const joined of await whenReady(() => probe.join(chunk))) {
+				if (joined.rows === 0 && !this.passesEmpty) continue;
 				if (last) {
 					yield context ? last.withContext({ ...context, watermark: undefined }) : last;
 					await this.breathe();
@@ -52,7 +56,7 @@ abstract class JoiningOperator extends GeneratorOperator {
 			}
 			// Chunks of streams say something also if they have no rows. The watermark is for all rows, so the last ones carry it.
 			if (last) yield context ? last.withContext(context) : last;
-			else yield emptyChunk(this.header, context);
+			else if (context) yield emptyChunk(this.header, context);
 			await this.breathe();
 		}
 		yield* probe.unmatched();
@@ -100,6 +104,7 @@ export class JoinOperator extends JoiningOperator {
 	/** The part that is at work now. */
 	override name = "FillingRightJoinSide";
 	readonly #algorithm: JoinAlgorithm;
+	protected override readonly passesEmpty: boolean;
 	/** The largest right side for which a hash table is made, or that is kept in memory for `partial_merge`. */
 	readonly #largest: SizeLimits;
 
@@ -107,6 +112,7 @@ export class JoinOperator extends JoiningOperator {
 	constructor(left: Operator, right: Operator, header: Header, join: JoinDescription, algorithm: JoinAlgorithm, mostBytes = 0) {
 		super(header, [left, right], join);
 		this.#algorithm = algorithm;
+		this.passesEmpty = algorithm !== "GraceHashJoin";
 		const { limits } = join;
 		this.#largest = limits.maxRows > 0 || limits.maxBytes > 0 ? limits : { ...limits, maxBytes: mostBytes };
 	}

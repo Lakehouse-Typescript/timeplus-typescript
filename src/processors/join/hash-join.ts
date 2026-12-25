@@ -199,27 +199,30 @@ class HashProbe implements JoinProbe {
 		return this.#tables.length > 1;
 	}
 
+	/** Gives a chunk also if nothing is left of the rows: its constants can still make a group. */
 	*join(chunk: Chunk): Iterable<Chunk> {
 		if (chunk.rows === 0) {
-			if (chunk.context) yield this.#joiner.combine(chunk, { left: undefined, right: new Uint32Array(0), count: 0 });
+			yield this.#joiner.combine(chunk, { left: undefined, right: new Uint32Array(0), count: 0 });
 			return;
 		}
 		const groups = this.#tables.map((_, i) => this.#find(i, chunk));
+		// Constants stay constants, but not where rows of the right side without a partner can follow.
+		if (this.#join.kind === "right" || this.#join.kind === "full")
+			chunk = chunk.with(
+				chunk.columns.map((column) => column.full()),
+				chunk.rows,
+			);
 		if (this.#join.strictness === "asof") {
 			const keys = joinKeys([chunk.columns[this.#keys[0]!.at(-1)!]!]);
 			const rows = this.#side.asof.find(groups[0]!, keys.columns[0]!, NO_GROUP, this.#rows.rows);
-			yield* this.#finish(chunk, this.#one(rows, undefined));
+			yield this.#joiner.combine(chunk, this.#one(rows, undefined));
 		} else if (this.#several) yield* this.#joinSeveral(chunk, groups);
 		else if (featuresOf(this.#join).all && !this.#hasSingleRows(chunk.rows)) yield* this.#joinAll(chunk, groups[0]!);
 		else
-			yield* this.#finish(
+			yield this.#joiner.combine(
 				chunk,
 				this.#one(this.#singleRows(groups[0]!), this.#join.strictness === "anti" ? this.#nulls(0, chunk) : undefined),
 			);
-	}
-
-	*#finish(chunk: Chunk, pairs: Pairs): Iterable<Chunk> {
-		if (pairs.count > 0 || chunk.context) yield this.#joiner.combine(chunk, pairs);
 	}
 
 	/** Tells whether `rows` rows find one row each at most, and fit into one chunk. */
@@ -323,7 +326,7 @@ class HashProbe implements JoinProbe {
 					right[at++] = from < 0 ? none : listed[from++]!;
 				}
 			}
-			yield* this.#finish(chunk, { left: simple ? undefined : left, right, count: total });
+			yield this.#joiner.combine(chunk, { left: simple ? undefined : left, right, count: total });
 			begin = end;
 		}
 	}
@@ -376,7 +379,7 @@ class HashProbe implements JoinProbe {
 					right.push(none);
 				}
 			}
-			yield* this.#finish(chunk, { left: left.items, right: right.items, count: left.length });
+			yield this.#joiner.combine(chunk, { left: left.items, right: right.items, count: left.length });
 		}
 	}
 
@@ -433,9 +436,7 @@ class CrossProbe implements JoinProbe {
 			}
 			yield this.#joiner.combine(chunk, { left, right, count });
 		}
-		if (pairs === 0 && chunk.context) {
-			yield this.#joiner.combine(chunk, { left: new Uint32Array(0), right: new Uint32Array(0), count: 0 });
-		}
+		if (pairs === 0) yield this.#joiner.combine(chunk, { left: new Uint32Array(0), right: new Uint32Array(0), count: 0 });
 	}
 
 	*unmatched(): Iterable<Chunk> {}

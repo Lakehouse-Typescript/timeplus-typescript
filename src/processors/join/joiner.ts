@@ -69,7 +69,7 @@ export class Joiner {
 			}
 			const source = this.left[key]!.type;
 			const nullable = missing ? makeNullableSafe(source) : source;
-			let column = left ? chunk.columns[key]!.gather(left) : chunk.columns[key]!;
+			let column = (left ? chunk.columns[key]!.gather(left) : chunk.columns[key]!).full();
 			if (missing) {
 				const rows = Int32Array.from(right, (row, i) => (row === none ? -1 : i));
 				column = adaptColumn(column, source, nullable).gather(rows);
