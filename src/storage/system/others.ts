@@ -6,6 +6,7 @@ import type { SettingChange } from "../../parser/ast.ts";
 import type { PackageTask } from "../../udf/python/packages.ts";
 import type { DefinitionHistory } from "../definition-history.ts";
 import type { NamedCollection } from "../named-collections.ts";
+import type { KnownSchema } from "../schema-cache.ts";
 import type { Table } from "../table.ts";
 import { allTables, maySee } from "./catalog-items.ts";
 import { defineTable } from "./system-table.ts";
@@ -233,18 +234,21 @@ export const otherTables = [
 		},
 		items: none,
 	}),
-	defineTable<never>({
+	defineTable<readonly [storage: string, schema: KnownSchema]>({
 		name: "schema_inference_cache",
 		engine: "SystemSettingsChanges",
 		columns: {
-			storage: ["string"],
-			source: ["string"],
-			format: ["string"],
-			additional_format_info: ["string"],
-			registration_time: ["datetime"],
-			schema: ["string"],
+			storage: ["string", ([storage]) => storage],
+			source: ["string", ([, { source }]) => source],
+			format: ["string", ([, { format }]) => format],
+			additional_format_info: ["string", ([, { key }]) => key],
+			registration_time: ["datetime", ([, { registered }]) => registered * 1000],
+			schema: ["string", ([, { columns }]) => columns.all.map(({ name, type }) => `${name} ${type.name}`).join(", ")],
 		},
-		items: none,
+		items: ({ engine: { schemas } }) => [
+			...Array.from(schemas.file, (schema) => ["File", schema] as const),
+			...Array.from(schemas.url, (schema) => ["URL", schema] as const),
+		],
 	}),
 	defineTable<never>({
 		name: "scheduler",

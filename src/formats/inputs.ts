@@ -31,7 +31,7 @@ import { type Format, registerFormat } from "./registry.ts";
 import { FieldSchemaReader, type SchemaReader } from "./schema-reader.ts";
 import { TemplateInput, TemplateSchemaReader } from "./template-input.ts";
 import { findEscapedLinesEnd, findLinesEnd, findTsvEnd, TabSeparatedInput, TsvReader } from "./tsv-input.ts";
-import { findValuesEnd, ValuesInput } from "./values-input.ts";
+import { findValuesEnd, ValuesInput, ValuesSchemaReader } from "./values-input.ts";
 
 type Creator = (header: Header, settings: FormatSettings, params: InputParams) => InputFormat;
 /** Finds the end of the last row if there are at least so many lines. */
@@ -93,7 +93,10 @@ addWithLines(
 	(settings, lines) => new FieldSchemaReader(settings, new CsvReader(settings), "CSV", { ...lines, detect: settings.csv.detectHeader }),
 );
 
-add("Values", (header, settings, params) => new ValuesInput(header, settings, params), { findRowsEnd: findValuesEnd });
+add("Values", (header, settings, params) => new ValuesInput(header, settings, params), {
+	findRowsEnd: findValuesEnd,
+	createSchemaReader: (settings) => new ValuesSchemaReader(settings),
+});
 
 // JSON
 

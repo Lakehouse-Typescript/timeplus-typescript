@@ -1,5 +1,5 @@
 import type { Header } from "../../common/block.ts";
-import { decodeUtf8, encodeUtf8 } from "../../common/bstr.ts";
+import { type ByteString, decodeUtf8, encodeUtf8 } from "../../common/bstr.ts";
 import { chooseCompressionMethod } from "../../common/compression/index.ts";
 import { DbError } from "../../common/errors.ts";
 import { ReadWriteLock } from "../../common/read-write-lock.ts";
@@ -15,7 +15,7 @@ import { LowCardinalityType, types } from "../../types/index.ts";
 import type { ColumnsDescription } from "../columns.ts";
 import { escapeFileName } from "../file-name.ts";
 import { checkRenamingRule, renamed } from "../file-renamer.ts";
-import { checkFormatName, type DataPlace, FormatReading, FormatSink, inferColumns, noFiles } from "../formatted-rows.ts";
+import { checkFormatName, type DataPlace, FormatReading, FormatSink, findColumns, noFiles } from "../formatted-rows.ts";
 import { checkPartitionName, PartitionedSink } from "../partitioned-sink.ts";
 import { readFromStorage } from "../rows-table.ts";
 import { isFormatSetting } from "../storage-settings.ts";
@@ -107,7 +107,15 @@ export async function columnsOfFiles(
 ): Promise<ColumnsDescription> {
 	if (paths.length === 0 && !findFormat(format.name).hasFixedColumns) throw noFiles(format.name);
 	const places = paths.map((path) => dataPlace(place, path, format.compression, context));
-	return inferColumns(format.name, places, format.settings ?? formatSettingsFrom(context.settings), context);
+	const known = context.settings.bool("schema_inference_use_cache_for_file") && {
+		cache: context.engine.schemas.file,
+		sources: paths.map(encodeUtf8),
+		changed: (path: ByteString): number | undefined => {
+			const own = decodeUtf8(path);
+			return isMissing(place, own) || own === NOWHERE ? undefined : Math.floor(place.files.modified(relativePath(place, own)) / 1000);
+		},
+	};
+	return findColumns(format.name, places, format.settings ?? formatSettingsFrom(context.settings), context, known || undefined);
 }
 
 function lockTimeout(settings: Settings): number {

@@ -72,6 +72,7 @@ import type { PartEvent } from "./storage/mergetree/part-log.ts";
 import { NamedCollections } from "./storage/named-collections.ts";
 import type { LogOptions } from "./storage/nativelog/log.ts";
 import { LogStore } from "./storage/nativelog/log-store.ts";
+import { SchemaCache } from "./storage/schema-cache.ts";
 import type { Scripts } from "./storage/scripts.ts";
 import { systemTables } from "./storage/system/index.ts";
 import { countPart, PartLog } from "./storage/system/part-log.ts";
@@ -129,6 +130,8 @@ export interface EngineOptions {
 	readonly schemaFiles?: Files;
 	/** Where queries put what they cannot keep in memory; they keep all if it is left out. */
 	readonly temporary?: TemporaryStorageOptions;
+	/** Of how many files and addresses the columns that were found in them are remembered. */
+	readonly knownSchemas?: { readonly file?: number; readonly url?: number };
 	/** Lets queries ask other servers. */
 	readonly web?: WebAccess;
 	/** Lets external streams and tables use the network and the files of the machine. */
@@ -175,6 +178,7 @@ export class LocalEngine implements Engine {
 	readonly schemaFiles: Files;
 	readonly temporary: TemporaryStorage | undefined;
 	readonly defaultDatabase: string;
+	readonly schemas: Engine["schemas"];
 	readonly web: WebAccess | undefined;
 	readonly host: Host | undefined;
 	readonly scripts: Scripts | undefined;
@@ -215,6 +219,7 @@ export class LocalEngine implements Engine {
 	constructor(options: EngineOptions = {}) {
 		this.files = options.files ?? new MemoryFiles();
 		this.userFiles = options.userFiles ?? defaultUserFiles(this.files);
+		this.schemas = { file: new SchemaCache(options.knownSchemas?.file), url: new SchemaCache(options.knownSchemas?.url) };
 		this.web = options.web;
 		this.host = options.host;
 		this.scripts = options.scripts;

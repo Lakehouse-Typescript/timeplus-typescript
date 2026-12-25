@@ -20,6 +20,7 @@ import type { MergeRunner } from "../storage/mergetree/merge-runner.ts";
 import type { PartEvent } from "../storage/mergetree/part-log.ts";
 import type { NamedCollections } from "../storage/named-collections.ts";
 import type { LogStore } from "../storage/nativelog/log-store.ts";
+import type { SchemaCache } from "../storage/schema-cache.ts";
 import type { Scripts } from "../storage/scripts.ts";
 import type { Table, TableId } from "../storage/table.ts";
 import type { TemporaryStorage } from "../storage/temporary-data.ts";
@@ -61,6 +62,8 @@ export interface Engine {
 	readonly temporary?: TemporaryStorage | undefined;
 	/** What the engine `File` and the function `file` may use. */
 	readonly userFiles: UserFiles;
+	/** Columns of files and addresses that were found in their data. */
+	readonly schemas: { readonly file: SchemaCache; readonly url: SchemaCache };
 	/** What the engine `URL` and the function `url` may use. Absent if queries must not ask other servers. */
 	readonly web?: WebAccess | undefined;
 	/** What external streams and tables use. Absent if there is no network and no disk. */

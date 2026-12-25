@@ -1,4 +1,4 @@
-import { decodeUtf8, encodeUtf8 } from "../../common/bstr.ts";
+import { type ByteString, decodeUtf8, encodeUtf8 } from "../../common/bstr.ts";
 import { type CompressionMethod, chooseCompressionMethod, contentEncodingOf } from "../../common/compression/index.ts";
 import { DbError } from "../../common/errors.ts";
 import { contentTypeOf, findFormat, requireFormatOfFile } from "../../formats/registry.ts";
@@ -9,9 +9,9 @@ import type { PlanStep } from "../../processors/plan.ts";
 import { formatSettingsFrom } from "../../serialization/index.ts";
 import { type CollectionKeys, checkKeys, collectionOf } from "../collection-arguments.ts";
 import type { ColumnsDescription } from "../columns.ts";
-import { type DataPlace, FormatReading, FormatSink, inferColumns } from "../formatted-rows.ts";
+import { type DataPlace, FormatReading, FormatSink, findColumns } from "../formatted-rows.ts";
 import { expandAddresses } from "../globs.ts";
-import { checkUrl, Download, firstAvailable, type HttpHeaders, Upload, urlParts } from "../http.ts";
+import { checkUrl, Download, firstAvailable, type HttpHeaders, lastChange, Upload, urlParts } from "../http.ts";
 import type { NamedCollection } from "../named-collections.ts";
 import { checkPartitionName, PartitionedSink } from "../partitioned-sink.ts";
 import { readWithSources } from "../rows-table.ts";
@@ -65,7 +65,15 @@ async function columnsOfUrl(source: UrlSource, format: DataFormat, context: Quer
 			},
 		};
 	});
-	return inferColumns(format.name, places, format.settings ?? formatSettingsFrom(settings), context);
+	const known = settings.bool("schema_inference_use_cache_for_url") && {
+		cache: engine.schemas.url,
+		sources: urls.map(encodeUtf8),
+		changed: async (from: ByteString): Promise<number | undefined> => {
+			const unknown = settings.bool("schema_inference_cache_require_modification_time_for_url") ? undefined : 0;
+			return (await lastChange(decodeUtf8(from), options)) ?? unknown;
+		},
+	};
+	return findColumns(format.name, places, format.settings ?? formatSettingsFrom(settings), context, known || undefined);
 }
 
 /** Reads from another server with `GET`, and sends new rows to it with `POST`. */

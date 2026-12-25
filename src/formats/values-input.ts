@@ -1,7 +1,7 @@
 import type { ColumnBuilder } from "../columns/index.ts";
 import { concatColumns } from "../columns/index.ts";
 import type { Header } from "../common/block.ts";
-import { bytesToString } from "../common/bstr.ts";
+import { bytesToString, stringToBytes } from "../common/bstr.ts";
 import { ByteReader } from "../common/bytes.ts";
 import { DbError } from "../common/errors.ts";
 import type { Expression } from "../parser/ast.ts";
@@ -9,8 +9,11 @@ import { expressionRule } from "../parser/expressions.ts";
 import { Token } from "../parser/lexer.ts";
 import { Parser } from "../parser/parser.ts";
 import type { FormatSettings } from "../serialization/index.ts";
+import { inferField } from "../serialization/infer-type.ts";
 import { expectByte, matchAnyCase, nextBytes, notExpected, skipByteOrderMark, skipSpaces, tryByte } from "../serialization/read-text.ts";
+import { readFieldByRule } from "./escaping-rules.ts";
 import { addRow, CellReader, type InputBlock, InputFormat, type InputParams, isParseError } from "./input-format.ts";
+import { type FoundType, OrderedSchemaReader } from "./schema-reader.ts";
 
 const quote = 39;
 const open = 40;
@@ -267,4 +270,34 @@ export class ValuesInput extends InputFormat {
 
 function takeBack(builder: ColumnBuilder, size: number): void {
 	if (builder.size > size) builder.pop(builder.size - size);
+}
+
+/** Finds the types of the columns; expressions have none. */
+export class ValuesSchemaReader extends OrderedSchemaReader {
+	#isFirst = true;
+	#isEnd = false;
+
+	protected override rowTypes(): FoundType[] {
+		const { input } = this;
+		if (this.#isFirst) skipByteOrderMark(input);
+		this.#isFirst = false;
+		skipSpaces(input);
+		if (input.atEnd || this.#isEnd) return [];
+		expectByte(input, open);
+		skipSpaces(input);
+		const found: FoundType[] = [];
+		while (!input.atEnd && input.peek() !== close) {
+			if (found.length > 0) {
+				expectByte(input, comma);
+				skipSpaces(input);
+			}
+			found.push(inferField(stringToBytes(readFieldByRule(input, "Quoted", this.settings)), this.settings, "Quoted"));
+			skipSpaces(input);
+		}
+		expectByte(input, close);
+		skipSpaces(input);
+		tryByte(input, comma);
+		this.#isEnd = tryByte(input, semicolon);
+		return found;
+	}
 }

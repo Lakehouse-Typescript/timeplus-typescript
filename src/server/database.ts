@@ -153,6 +153,10 @@ export function openDatabase({ config, live, configPath, displayName, ports, log
 				cache: encodeUtf8(config.string("temporary_data_in_cache")),
 				limit: config.number("max_temporary_data_on_disk_size"),
 			},
+			knownSchemas: {
+				file: config.number("schema_inference_cache_max_elements_for_file", 4096),
+				url: config.number("schema_inference_cache_max_elements_for_url", 4096),
+			},
 			web: { fetch: configuredFetch(config, host), streamsBodies: true, allows: (url) => live.allows(url) },
 			remotes: new NativeRemotes({ config }),
 			merges: new MergeThreads(),

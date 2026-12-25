@@ -1,5 +1,6 @@
 import type { Column } from "../columns/index.ts";
 import { Block, type Header, type NameAndType } from "../common/block.ts";
+import type { ByteString } from "../common/bstr.ts";
 import { type ByteSource, type CompressionMethod, decompressStream, newCompressor } from "../common/compression/index.ts";
 import { DbError, toDbError } from "../common/errors.ts";
 import { VERSION } from "../common/version.ts";
@@ -7,6 +8,7 @@ import { inferSchema } from "../formats/infer-schema.ts";
 import type { OutputFormat } from "../formats/output-format.ts";
 import { readBlocks } from "../formats/read-blocks.ts";
 import { createOutput, findFormat } from "../formats/registry.ts";
+import { schemaKey } from "../formats/schema-key.ts";
 import { whenReady } from "../functions/not-ready.ts";
 import type { QueryContext } from "../interpreter/context.ts";
 import { inputParams } from "../interpreter/input-params.ts";
@@ -19,6 +21,7 @@ import { maximumSize } from "../types/memory-size.ts";
 import { resolveSubcolumn } from "../types/subcolumns.ts";
 import { ColumnsDescription } from "./columns.ts";
 import { CellDefaults } from "./defaults.ts";
+import type { LastChange, SchemaCache } from "./schema-cache.ts";
 import type { ReadRequest, Sink, Table } from "./table.ts";
 
 /** Reading and writing of rows in a format, for tables that keep them in files or get them from elsewhere. */
@@ -228,6 +231,30 @@ export class FormatSink implements Sink {
 /** Throws if nothing can be read or written in a format, or if there is no such format. */
 export function checkFormatName(name: string): void {
 	findFormat(name);
+}
+
+/** Lets columns that were found once be used again. */
+export interface KnownSchemas {
+	readonly cache: SchemaCache;
+	readonly sources: readonly ByteString[];
+	readonly changed: LastChange;
+}
+
+/** Like {@link inferColumns}, but looks into `known` first if there is such a thing. */
+export async function findColumns(
+	format: string,
+	places: readonly DataPlace[],
+	settings: FormatSettings,
+	context: QueryContext,
+	known: KnownSchemas | undefined,
+): Promise<ColumnsDescription> {
+	if (!known) return inferColumns(format, places, settings, context);
+	const { cache, sources, changed } = known;
+	const key = schemaKey(format, settings);
+	const found = await cache.find(sources, format, key, changed, context.counters);
+	const columns = found ?? (await inferColumns(format, places, settings, context));
+	cache.add(sources, format, key, columns, context.counters);
+	return columns;
 }
 
 /**

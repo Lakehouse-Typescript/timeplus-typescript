@@ -306,6 +306,26 @@ export class Download implements AsyncIterable<Uint8Array> {
 	}
 }
 
+/** Asks when the data at an address were changed, in seconds since 1970. Nothing if the server does not tell. */
+export async function lastChange(url: string, options: DownloadOptions): Promise<number | undefined> {
+	const { url: plain, user } = urlParts(url);
+	const { settings, headers = [] } = options;
+	const abort = new AbortController();
+	try {
+		const answer = checkUrl(options.web, plain).fetch(plain, {
+			method: "HEAD",
+			headers: headersFor(headers, user),
+			connectTimeout: settings.number("http_connection_timeout") * 1000,
+			signal: abort.signal,
+		});
+		const response = await limited(answer, settings.number("http_receive_timeout"), () => abort.abort());
+		const time = Date.parse(response.headers.get("Last-Modified") ?? "");
+		return response.ok && !Number.isNaN(time) ? time / 1000 : undefined;
+	} catch {
+		return undefined;
+	}
+}
+
 /** The first of several addresses that works. `skipsMissing` counts for the last one only. */
 export async function firstAvailable(urls: readonly string[], options: DownloadOptions): Promise<Download> {
 	let first: DbError | undefined;
