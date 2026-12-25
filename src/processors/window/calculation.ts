@@ -163,6 +163,11 @@ export class WindowCalculation implements WindowView {
 		this.#rows += chunk.rows;
 	}
 
+	/** Bytes of the rows that are still needed. */
+	get byteSize(): number {
+		return this.#blocks.reduce((sum, { chunk }) => sum + chunk.byteSize, 0);
+	}
+
 	/** There are no more rows. */
 	finish(): void {
 		this.#isFinished = true;

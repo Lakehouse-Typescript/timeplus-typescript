@@ -21,6 +21,10 @@ export interface SortingSettings {
 	readonly limits: SizeLimits;
 	/** `optimize_sorting_by_input_stream_properties` */
 	readonly useInputOrder: boolean;
+	/** `max_bytes_before_remerge_sort` */
+	readonly remergeFrom: number;
+	/** `remerge_sort_lowered_memory_bytes_ratio` */
+	readonly remergeRatio: number;
 }
 
 export function sortingSettings(settings: Settings): SortingSettings {
@@ -32,6 +36,8 @@ export function sortingSettings(settings: Settings): SortingSettings {
 			overflow: settings.string("sort_overflow_mode") === "break" ? "break" : "throw",
 		},
 		useInputOrder: settings.bool("optimize_sorting_by_input_stream_properties"),
+		remergeFrom: settings.number("max_bytes_before_remerge_sort"),
+		remergeRatio: settings.number("remerge_sort_lowered_memory_bytes_ratio"),
 	};
 }
 

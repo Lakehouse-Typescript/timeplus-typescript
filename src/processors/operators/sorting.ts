@@ -3,6 +3,7 @@ import type { Header } from "../../common/block.ts";
 import { Chunk } from "../chunk.ts";
 import type { SortDescription } from "../descriptions.ts";
 import { checkSize } from "../limits.ts";
+import { SortMemory } from "../memory.ts";
 import { GeneratorOperator, type Operator } from "../operator.ts";
 import { compareAcross } from "../sort/compare.ts";
 import { concatRows, mergeRuns, mergeRunsUnordered, SortKeys } from "../sort/merge-runs.ts";
@@ -32,6 +33,7 @@ export class SortingTransform extends GeneratorOperator {
 	readonly #limit: number;
 	readonly #settings: SortingSettings;
 	#rowsRead = 0;
+	readonly #memory: SortMemory;
 
 	/** `known` is a prefix of `order` that rows are sorted by already. */
 	constructor(input: Operator, order: SortDescription, known: SortDescription, limit: number, settings: SortingSettings) {
@@ -46,6 +48,8 @@ export class SortingTransform extends GeneratorOperator {
 		this.#known = new SortKeys(known.filter(varies), rest);
 		this.#limit = limit;
 		this.#settings = settings;
+		this.#memory = new SortMemory(limit, settings);
+		this.heldBytes = () => this.#memory.bytes;
 	}
 
 	/** Rows that came in, for `rows_before_limit_at_least`. */
@@ -138,6 +142,10 @@ export class SortingTransform extends GeneratorOperator {
 		for await (const chunk of this.chunks(this.#input)) {
 			if (chunk.rows === 0) continue;
 			let rows = this.#take(chunk);
+			if (!filter) {
+				const kept = limit > 0 ? Math.min(limit, rows.rows) : rows.rows;
+				this.#memory.add(kept, (byteSize(rows) * kept) / rows.rows);
+			}
 			if (limit > 0 && (filter ?? best)) {
 				const { mask, count: kept } = this.#before((filter ?? best)!, rows);
 				if (kept === 0) continue;
@@ -148,7 +156,9 @@ export class SortingTransform extends GeneratorOperator {
 			sorted.push(rows);
 			pending += rows.rows;
 			count += rows.rows;
-			for (const column of rows.columns) bytes += column.byteSize();
+			const size = byteSize(rows);
+			bytes += size;
+			if (filter) this.#memory.add(rows.rows, size);
 			if (!checkSize(this.#settings.limits, count, bytes, "result", "TOO_MANY_ROWS_OR_BYTES")) break;
 			if (limit > 0 && sorted.length > 1 && pending > Math.max(2 * limit, this.#keys.unordered ? EXACT_UP_TO : 4096)) {
 				const { columns, order } = await this.#mergeOrder(sorted);
@@ -171,6 +181,7 @@ export class SortingTransform extends GeneratorOperator {
 			const end = previous ? this.#endOfGroup(previous, rows) : rows.rows;
 			if (end === rows.rows) {
 				waiting.push(rows);
+				this.#memory.add(rows.rows, byteSize(rows));
 				continue;
 			}
 			const cut = (start: number, stop: number): Rows => ({
@@ -180,6 +191,8 @@ export class SortingTransform extends GeneratorOperator {
 			if (end > 0) waiting.push(cut(0, end));
 			yield* this.#merge(waiting);
 			waiting = [cut(end, rows.rows)];
+			this.#memory.reset();
+			this.#memory.add(waiting[0]!.rows, byteSize(waiting[0]!));
 		}
 		yield* this.#merge(waiting);
 	}
@@ -199,6 +212,8 @@ export class SortingTransform extends GeneratorOperator {
 		return high;
 	}
 }
+
+const byteSize = ({ columns }: Rows): number => columns.reduce((sum, column) => sum + column.byteSize(), 0);
 
 function last({ columns }: Rows, limit: number): Rows {
 	return { columns: columns.map((column) => column.slice(limit - 1, limit)), rows: 1 };

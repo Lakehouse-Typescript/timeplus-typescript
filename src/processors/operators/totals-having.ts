@@ -6,6 +6,7 @@ import { CompiledActions } from "../../interpreter/actions.ts";
 import { finalizeStates, functionsOf } from "../aggregator.ts";
 import { Chunk } from "../chunk.ts";
 import { constantCondition, rowFilter } from "../filter.ts";
+import { keepsValues, takenBytes } from "../memory.ts";
 import { type Operator, Transform } from "../operator.ts";
 import type { TotalsHavingOptions } from "../steps/aggregating.ts";
 
@@ -27,10 +28,13 @@ export class TotalsHavingTransform extends Transform {
 	#keys = 0;
 	#passed = 0;
 	#totals: Chunk | undefined;
+	/** Bytes of the values that {@link #states} have. */
+	#bytes = 0;
 
 	constructor(input: Operator, header: Header, options: TotalsHavingOptions) {
 		super(header, input);
 		this.#options = options;
+		this.heldBytes = () => takenBytes(this.#bytes);
 		this.#functions = functionsOf(input.header, options.aggregates);
 		this.#states = this.#functions.map((call) => call?.create());
 		const { actions, filterColumn = "", final } = options;
@@ -52,6 +56,7 @@ export class TotalsHavingTransform extends Transform {
 		}
 		if (chunk.rows === 0) return chunk.context ? chunk.with([...chunk.columns]) : undefined;
 		const finalized = this.#options.final ? finalizeStates(chunk.columns, this.#functions) : chunk.columns;
+		if (this.pace?.limitsMemory) this.#countValues(finalized);
 		const plain = chunk.withContext({ overflow: undefined });
 		if (this.#condition < 0) {
 			this.#keys += chunk.rows;
@@ -82,6 +87,11 @@ export class TotalsHavingTransform extends Transform {
 			kept.map((column) => column.filter(mask, count)),
 			count,
 		);
+	}
+
+	/** The states of all rows have the values of all groups. */
+	#countValues(results: readonly Column[]): void {
+		for (const [i, call] of this.#functions.entries()) if (call && keepsValues(call)) this.#bytes += results[i]!.byteSize();
 	}
 
 	#run(columns: readonly Column[], rows: number): { columns: readonly Column[]; rows: number } {

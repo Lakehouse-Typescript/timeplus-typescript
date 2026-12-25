@@ -7,6 +7,7 @@ import type { CheckpointRequest, CheckpointStates } from "./checkpoint.ts";
 import type { Chunk } from "./chunk.ts";
 import type { SizeLimits } from "./descriptions.ts";
 import { checkSize, SpeedLimits, sizeLimits } from "./limits.ts";
+import { MemoryLimit } from "./memory.ts";
 import type { Next, Operator, Pace } from "./operator.ts";
 import { LimitTransform } from "./operators/limit.ts";
 import { SortingTransform } from "./operators/sorting.ts";
@@ -55,9 +56,11 @@ class QueryPace implements Pace {
 	readonly #leafLimits;
 	/** Seconds to wait before the query goes on, to keep to `max_execution_speed`. */
 	#wait = 0;
+	readonly limitsMemory: boolean;
 
 	constructor(context: QueryContext) {
 		const { settings } = context;
+		this.limitsMemory = settings.number("max_memory_usage") > 0;
 		this.#context = context;
 		this.#speed = new SpeedLimits(settings);
 		this.#limits = sizeLimits(settings, "max_rows_to_read", "max_bytes_to_read", "read_overflow_mode");
@@ -114,19 +117,27 @@ class QueryPace implements Pace {
 const plainErrors = new Set(["TOO_MANY_ROWS_OR_BYTES", "QUOTA_EXCEEDED", "QUERY_WAS_CANCELLED", "QUERY_WAS_CANCELLED_BY_CLIENT"]);
 
 /** Adds the name of the operator to errors that come out of it, and lets sources count their rows. */
-function prepare(operator: Operator, pace: QueryPace, blamed: WeakSet<object>, fail: (operator: Operator) => void): void {
+function prepare(
+	operator: Operator,
+	pace: QueryPace,
+	memory: MemoryLimit | undefined,
+	blamed: WeakSet<object>,
+	fail: (operator: Operator) => void,
+): void {
 	const next = operator.next.bind(operator);
 	const isSource = operator.inputs.length === 0;
-	const blame = (thrown: unknown): never => {
+	const blame = (thrown: unknown, culprit = operator): never => {
 		const error = toDbError(thrown);
 		if (!blamed.has(error)) {
 			blamed.add(error);
-			fail(operator);
-			if (operator.isNamedInErrors && !plainErrors.has(error.codeName)) error.addMessage(`While executing ${operator.name}`);
+			fail(culprit);
+			if (culprit.isNamedInErrors && !plainErrors.has(error.codeName)) error.addMessage(`While executing ${culprit.name}`);
 		}
 		throw error;
 	};
 	const counted = (chunk: Chunk | undefined): Chunk | undefined => {
+		const tooMuch = chunk && memory?.check(operator, chunk);
+		if (tooMuch) blame(tooMuch.error, tooMuch.operator);
 		if (chunk && isSource && !operator.countsItself) pace.count(chunk);
 		if (chunk && isSource) stopped = !pace.mayRead();
 		return chunk;
@@ -137,7 +148,7 @@ function prepare(operator: Operator, pace: QueryPace, blamed: WeakSet<object>, f
 		if (stopped) return undefined;
 		try {
 			const chunk = next();
-			if (chunk instanceof Promise) return isSource ? chunk.then(counted).catch(blame) : chunk.catch(blame);
+			if (chunk instanceof Promise) return (isSource || memory ? chunk.then(counted) : chunk).catch((error) => blame(error));
 			return counted(chunk);
 		} catch (error) {
 			return blame(error);
@@ -196,7 +207,8 @@ export class PlanRun implements AsyncIterable<Chunk> {
 		const fail = (operator: Operator): void => {
 			this.#failed ??= operator;
 		};
-		for (const operator of this.#operators) prepare(operator, this.#pace, blamed, fail);
+		const memory = this.#pace.limitsMemory ? new MemoryLimit(context.settings, this.#operators) : undefined;
+		for (const operator of this.#operators) prepare(operator, this.#pace, memory, blamed, fail);
 		// Only these get a number, so that a query keeps its states when other parts of it change.
 		for (const [i, operator] of this.#stateful.entries()) operator.node = i;
 	}

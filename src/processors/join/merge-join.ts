@@ -2,7 +2,7 @@ import { type Column, ColumnLowCardinality, ColumnNullable, ColumnVector } from 
 import type { Header } from "../../common/block.ts";
 import { removeLowCardinality, types } from "../../types/index.ts";
 import { Chunk } from "../chunk.ts";
-import type { JoinDescription, SortDescription } from "../descriptions.ts";
+import type { JoinDescription, SizeLimits, SortDescription } from "../descriptions.ts";
 import { mergeRuns, mergeRunsUnordered, SortKeys } from "../sort/merge-runs.ts";
 import { sortPermutation } from "../sort/permutation.ts";
 import { type Compare, comparison } from "./compare.ts";
@@ -199,11 +199,14 @@ export class PartialMergeSide implements JoinSide {
 	readonly rows: RightRows;
 	readonly #keys: SideKeys;
 	readonly #ends: number[] = [];
+	readonly #limits: SizeLimits;
 	#sorted: SortedSide | undefined;
 	totals: Chunk | undefined;
 
-	constructor(join: JoinDescription, right: Header) {
+	/** `limits` tell from which size on Proton would put rows on disk. */
+	constructor(join: JoinDescription, right: Header, limits = join.limits) {
 		this.rows = new RightRows(right);
+		this.#limits = limits;
 		const [clause] = join.clauses;
 		const hasCondition = !!(clause!.leftCondition || clause!.rightCondition);
 		this.#keys = new SideKeys(right, clause!.rightKeys, clause!.rightCondition, hasCondition);
@@ -215,6 +218,17 @@ export class PartialMergeSide implements JoinSide {
 
 	get empty(): boolean {
 		return this.rows.rows === 0;
+	}
+
+	/** Bytes of the rows, which are there twice while they are merged. Proton puts them on disk if the join has limits. */
+	get byteSize(): number {
+		const { rows, byteSize } = this.rows;
+		const { maxRows, maxBytes } = this.#limits;
+		const most = Math.min(
+			maxBytes || Number.POSITIVE_INFINITY,
+			maxRows && rows > 0 ? (byteSize / rows) * maxRows : Number.POSITIVE_INFINITY,
+		);
+		return byteSize > most ? most : 2 * byteSize;
 	}
 
 	add(columns: readonly Column[], rows: number): boolean {

@@ -108,6 +108,7 @@ export class DistinctTransform extends StatefulTransform {
 	constructor(input: Operator, columns: readonly string[], limits: SizeLimits, limitHint: number, streaming = false) {
 		super(input.header, input);
 		this.#finder = new KeyFinder(input.header, columns);
+		this.heldBytes = () => this.#finder.byteSize;
 		this.#limits = limits;
 		this.#limitHint = limitHint;
 		this.#streaming = streaming;

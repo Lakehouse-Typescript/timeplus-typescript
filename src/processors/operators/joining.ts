@@ -86,14 +86,15 @@ export class JoinOperator extends JoiningOperator {
 	/** The part that is at work now. */
 	override name = "FillingRightJoinSide";
 	readonly #algorithm: JoinAlgorithm;
-	readonly #switchAfter: SizeLimits;
+	/** The largest right side for which a hash table is made, or that is kept in memory for `partial_merge`. */
+	readonly #largest: SizeLimits;
 
-	/** For `JoinSwitcher`, `mostBytes` is how large the hash table may get if the join itself has no limits. */
+	/** `mostBytes` is how large the right side may get in memory if the join itself has no limits; for joins that can put it on disk. */
 	constructor(left: Operator, right: Operator, header: Header, join: JoinDescription, algorithm: JoinAlgorithm, mostBytes = 0) {
 		super(header, [left, right], join);
 		this.#algorithm = algorithm;
 		const { limits } = join;
-		this.#switchAfter = limits.maxRows > 0 || limits.maxBytes > 0 ? limits : { ...limits, maxBytes: mostBytes };
+		this.#largest = limits.maxRows > 0 || limits.maxBytes > 0 ? limits : { ...limits, maxBytes: mostBytes };
 	}
 
 	protected async *run(): AsyncGenerator<Chunk, void> {
@@ -105,16 +106,21 @@ export class JoinOperator extends JoiningOperator {
 	}
 
 	async #filled(right: Operator): Promise<HashJoin | PartialMergeSide> {
-		const side = new (this.#algorithm === "PartialMergeJoin" ? PartialMergeSide : HashJoin)(this.join, right.header);
+		const side =
+			this.#algorithm === "PartialMergeJoin"
+				? new PartialMergeSide(this.join, right.header, this.#largest)
+				: new HashJoin(this.join, right.header);
+		this.heldBytes = () => side.byteSize;
 		for await (const { columns, rows } of this.chunks(right)) if (!side.add(columns, rows)) break;
 		return side;
 	}
 
 	/** Starts with a hash table, and sorts the right side instead when it gets too large. */
 	async #switching(right: Operator): Promise<HashJoin | PartialMergeSide> {
-		const { maxRows, maxBytes } = this.#switchAfter;
+		const { maxRows, maxBytes } = this.#largest;
 		const hash = new HashJoin({ ...this.join, limits: { maxRows: 0, maxBytes: 0, overflow: "throw" } }, right.header);
 		let sorted: PartialMergeSide | undefined;
+		this.heldBytes = () => (sorted ?? hash).byteSize;
 		for await (const { columns, rows } of this.chunks(right)) {
 			if (sorted) {
 				sorted.add(columns, rows);
@@ -122,7 +128,7 @@ export class JoinOperator extends JoiningOperator {
 			}
 			hash.add(columns, rows);
 			if ((maxRows === 0 || hash.size <= maxRows) && (maxBytes === 0 || hash.byteSize <= maxBytes)) continue;
-			sorted = new PartialMergeSide(this.join, right.header);
+			sorted = new PartialMergeSide(this.join, right.header, this.#largest);
 			for (const block of hash.rows.take()) sorted.add(block.columns, block.columns[0]!.size);
 		}
 		return sorted ?? hash;

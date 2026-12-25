@@ -12,6 +12,8 @@ export interface SetTarget {
 	insert(columns: readonly Column[], rows: number): boolean;
 	/** Called after the last row. */
 	finish(): void;
+	/** Memory for the rows so far. */
+	readonly byteSize?: number;
 }
 
 /** A set that is made when it is needed. */

@@ -12,6 +12,8 @@ export interface Pace {
 	due(): boolean;
 	/** Lets other work go on. */
 	rest(): Promise<void>;
+	/** The query has a limit for memory, so operators should know how much they keep. */
+	readonly limitsMemory?: boolean;
 }
 
 /**
@@ -62,6 +64,9 @@ export abstract class Operator {
 	close(): void {
 		for (const input of this.inputs) input.close();
 	}
+
+	/** Bytes that the operator keeps between chunks, approximately. Operators that keep much set this when they start. */
+	heldBytes: () => number = () => 0;
 
 	/** True if the operator keeps something between chunks that a checkpoint must save. */
 	get hasState(): boolean {

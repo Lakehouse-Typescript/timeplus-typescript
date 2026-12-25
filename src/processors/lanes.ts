@@ -7,15 +7,15 @@ const LANES = 4;
 /** The largest state for which Proton uses lanes. */
 const MAX_BYTES = 16;
 
-/** Bytes of one value, or nothing if it has no fixed size of up to 8 bytes. */
-function bytesOf(type: DataType): number {
+/** Bytes of one value, or infinity if it has no fixed size of up to 8 bytes. */
+export function fixedBytes(type: DataType): number {
 	const column = type.createColumn();
 	return column instanceof ColumnVector ? column.data.BYTES_PER_ELEMENT : Number.POSITIVE_INFINITY;
 }
 
-/** Bytes of the state of functions whose results depend on the order of rows. Nothing if the order does not matter. */
+/** Bytes of the state of functions whose results depend on the order of rows. Infinity if the order does not matter. */
 function stateBytes({ name, argumentTypes }: AggregateFunction): number {
-	const widths = argumentTypes.map(bytesOf);
+	const widths = argumentTypes.map(fixedBytes);
 	const [first = 0, second = 0] = widths;
 	const isFloat = argumentTypes.some(({ id }) => id === "float32" || id === "float64");
 	switch (name) {

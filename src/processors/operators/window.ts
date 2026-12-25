@@ -23,6 +23,7 @@ export class WindowTransform extends GeneratorOperator {
 
 	protected async *run(): AsyncGenerator<Chunk, void> {
 		const calculation = new WindowCalculation(this.#input.header, this.#window);
+		this.heldBytes = () => calculation.byteSize;
 		for await (const chunk of this.chunks(this.#input)) {
 			if (chunk.rows === 0) continue;
 			calculation.add(chunk);

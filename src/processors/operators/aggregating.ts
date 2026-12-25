@@ -60,7 +60,7 @@ export class AggregatingTransform extends GeneratorOperator {
 			yield* this.#inOrder();
 			return;
 		}
-		const aggregator = new Aggregator(this.#input.header, this.#params);
+		const aggregator = this.#aggregator();
 		const { onlyMerge } = this.#params;
 		for await (const { columns, rows } of this.chunks(this.#input)) {
 			if (rows === 0) continue;
@@ -69,8 +69,14 @@ export class AggregatingTransform extends GeneratorOperator {
 		yield* resultOf(aggregator, this.#final);
 	}
 
+	#aggregator(): Aggregator {
+		const aggregator = new Aggregator(this.#input.header, this.#params, { countsBytes: this.pace?.limitsMemory });
+		this.heldBytes = () => aggregator.heldBytes;
+		return aggregator;
+	}
+
 	async *#inOrder(): AsyncGenerator<Chunk, void> {
-		const aggregator = new Aggregator(this.#input.header, this.#params);
+		const aggregator = this.#aggregator();
 		const { onlyMerge, maxBlockSize } = this.#params;
 		const keys = new SortKeys(this.#inputOrder, this.#input.header);
 		let last: readonly Column[] | undefined;
@@ -171,7 +177,9 @@ export class GroupingSetsTransform extends GeneratorOperator {
 
 	protected async *run(): AsyncGenerator<Chunk, void> {
 		const params = this.#params;
-		const aggregators = this.#sets.map(({ usedKeys }) => new Aggregator(this.#input.header, { ...params, keys: usedKeys }));
+		const options = { countsBytes: this.pace?.limitsMemory };
+		const aggregators = this.#sets.map(({ usedKeys }) => new Aggregator(this.#input.header, { ...params, keys: usedKeys }, options));
+		this.heldBytes = () => aggregators.reduce((sum, { heldBytes }) => sum + heldBytes, 0);
 		const open = new Set(aggregators);
 		for await (const { columns, rows } of this.chunks(this.#input)) {
 			if (rows === 0) continue;
@@ -222,6 +230,7 @@ export class MergingAggregatedTransform extends GeneratorOperator {
 	protected async *run(): AsyncGenerator<Chunk, void> {
 		const { keys, aggregates } = this.#params;
 		const aggregator = new Aggregator(this.#input.header, this.#params);
+		this.heldBytes = () => aggregator.heldBytes;
 		for await (const { columns, rows, context } of this.chunks(this.#input)) {
 			if (rows === 0) continue;
 			if (context?.overflow) aggregator.mergeOverflow(columns, rows);

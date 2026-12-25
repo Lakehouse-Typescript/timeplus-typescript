@@ -96,6 +96,11 @@ export function toDbError(error: unknown): DbError {
 	if (error instanceof RangeError && /call stack/i.test(error.message)) {
 		return new DbError("TOO_DEEP_RECURSION", "Stack size too large", { cause: error });
 	}
+	if (error instanceof RangeError && /array buffer allocation/i.test(error.message)) {
+		return new DbError("MEMORY_LIMIT_EXCEEDED", "Memory limit (total) exceeded: there is not enough memory for the query", {
+			cause: error,
+		});
+	}
 	const message = error instanceof Error ? error.message : String(error);
 	return new DbError("STD_EXCEPTION", `std::exception. ${message}`, { cause: error });
 }

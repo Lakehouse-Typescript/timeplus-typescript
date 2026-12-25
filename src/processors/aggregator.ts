@@ -15,6 +15,7 @@ import type { AggregateDescription } from "./descriptions.ts";
 import { aggregationTable } from "./hash-table/choose.ts";
 import { KeyColumns, type KeyTable, NO_GROUP } from "./hash-table/key-table.ts";
 import { addInLanes, usesLanes } from "./lanes.ts";
+import { keepsValues, stateBytes } from "./memory.ts";
 import { plainColumn } from "./plain-column.ts";
 
 /** Where the columns with some names are. */
@@ -64,6 +65,8 @@ export interface AggregatorOptions {
 	readonly regrouping?: boolean;
 	/** The states stay in use after they were given away, so they have to be copied. */
 	readonly keepsStates?: boolean;
+	/** Counts the bytes of values that states keep, for {@link Aggregator.heldBytes}. */
+	readonly countsBytes?: boolean;
 }
 
 /** Hands rows to the states of the function at `index`: to one group or to the group of each row. `picked` are the rows if not all. */
@@ -88,6 +91,8 @@ export class Aggregator {
 	#closed = false;
 	#started = false;
 	#groups = new Uint32Array(0);
+	/** Bytes of the values that the states of each function keep. */
+	readonly #valueBytes: Float64Array;
 
 	/** `header` is that of the rows to add, or for {@link merge} that of the keys and states. */
 	constructor(header: Header, params: AggregationParams, options: AggregatorOptions = {}) {
@@ -100,6 +105,7 @@ export class Aggregator {
 		const hasSmallKey = this.#keyTypes.length === 1 && isByte(this.#keyTypes[0]!) && !params.aggregates.some(hasArrays);
 		this.#inLanes = this.#functions.map((call) => hasSmallKey && usesLanes(call));
 		this.#states = this.#functions.map(createGroups);
+		this.#valueBytes = new Float64Array(this.#functions.length);
 		this.#clear();
 	}
 
@@ -121,9 +127,26 @@ export class Aggregator {
 		return this.#table?.byteSize ?? 0;
 	}
 
+	/** Bytes of the keys and states, approximately. */
+	get heldBytes(): number {
+		if (!this.#started) return 0;
+		const { size } = this;
+		return this.#functions.reduce(
+			(sum, call, i) => sum + stateBytes(call, this.#states[i]!, size, this.#valueBytes[i]!),
+			this.byteSize + this.#keys.byteSize,
+		);
+	}
+
+	#countValues(args: readonly (readonly Column[])[]): void {
+		for (const [i, call] of this.#functions.entries()) {
+			if (keepsValues(call)) for (const column of args[i]!) this.#valueBytes[i]! += column.byteSize();
+		}
+	}
+
 	/** Takes rows in. `delta` is -1 for rows to take out again. Returns false if no more rows are wanted. */
 	add(columns: readonly Column[], rows: number, delta?: Int8Array): boolean {
 		const args = this.#argumentPositions.map((positions) => positions.map((position) => plainColumn(columns[position]!)));
+		if (this.#options.countsBytes) this.#countValues(args);
 		return this.#insert(columns, rows, (states, groups, i, picked) => {
 			const list = picked ? args[i]!.map((column) => column.gather(picked)) : args[i]!;
 			const signs = delta && picked ? Int8Array.from(picked, (row) => delta[row]!) : delta;
@@ -288,5 +311,6 @@ export class Aggregator {
 		this.#overflow = undefined;
 		this.#closed = false;
 		this.#started = false;
+		this.#valueBytes.fill(0);
 	}
 }

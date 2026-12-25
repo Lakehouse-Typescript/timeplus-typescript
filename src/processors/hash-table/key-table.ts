@@ -438,6 +438,10 @@ export class KeyColumns {
 		return this.#parts[0]!.map((_, i) => concatColumns(this.#parts.map((part) => part[i]!)));
 	}
 
+	get byteSize(): number {
+		return this.#parts.reduce((sum, part) => part.reduce((bytes, column) => bytes + column.byteSize(), sum), 0);
+	}
+
 	/** The keys of all groups by number, or nothing if there are none. */
 	get columns(): readonly Column[] | undefined {
 		if (this.#parts.length === 0) return undefined;
