@@ -95,6 +95,25 @@ it("begins in the database of the configuration", async () => {
 	await server.stop();
 });
 
+it("goes on with views where they were when it stopped", async () => {
+	const folder = mkdtempSync(join(tmpdir(), "timeplus-views-"));
+	const first = await startServer({ path: folder });
+	await post(first.http, "CREATE STREAM source (n int32)");
+	await post(first.http, "CREATE MATERIALIZED VIEW copies AS SELECT n FROM source");
+	await setTimeout(300);
+	await post(first.http, "INSERT INTO source (n) VALUES (1), (2)");
+	const count = "SELECT count() FROM table(copies)";
+	for (let i = 0; i < 100 && (await post(first.http, count)) !== "2\n"; i++) await setTimeout(20);
+	await first.stop();
+	const second = await startServer({ path: folder });
+	await post(second.http, "INSERT INTO source (n) VALUES (3)");
+	for (let i = 0; i < 100 && (await post(second.http, `${count} WHERE n = 3`)) !== "1\n"; i++) await setTimeout(20);
+	const rows = await post(second.http, count);
+	await second.stop();
+	rmSync(folder, { recursive: true, force: true });
+	assert.equal(rows, "3\n");
+});
+
 it("keeps the states of queries and the schemas of formats where the configuration wants them", async () => {
 	const folder = mkdtempSync(join(tmpdir(), "timeplus-folders-"));
 	const checkpoints = join(folder, "states");

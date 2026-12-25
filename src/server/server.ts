@@ -349,6 +349,8 @@ export class Server implements ServerCore {
 		this.isStopping = true;
 		for (const watch of this.#watches) watch.stop();
 		for (const listener of this.#listeners) listener.close();
+		// Queries that go on after a restart save where they are. Views would write their last rows again otherwise.
+		if (this.#ownsEngine) await this.engine.checkpoints.stop();
 		for (const { abort, session } of this.engine.queries.values()) {
 			if (this.#ownsEngine || this.#clients.has(session)) abort.abort(new DbError("ABORTED", "Server shutdown is called"));
 		}
