@@ -7,6 +7,8 @@ import type { ScriptFailure } from "./sql-script.ts";
 export interface Outcome {
 	readonly output: string;
 	readonly failure?: ScriptFailure | undefined;
+	/** How many times worker threads grouped rows. */
+	readonly inThreads?: number | undefined;
 }
 
 export interface Result extends Outcome {
