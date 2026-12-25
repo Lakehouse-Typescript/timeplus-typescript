@@ -9,6 +9,10 @@ const onlyNull = (type: DataType) => isNullable(type) && type.onlyNull;
 
 /** 1 for each row that is null; `undefined` if the column has no way to hold null. */
 export function nullMap(column: Column): Uint8Array | undefined {
+	if (column instanceof ColumnConst) {
+		const nulls = nullMap(column.data);
+		return nulls && new Uint8Array(column.size).fill(nulls[0]!);
+	}
 	if (column instanceof ColumnNullable) return column.nulls;
 	if (column instanceof ColumnLowCardinality) {
 		const nulls = nullMap(column.dictionary);

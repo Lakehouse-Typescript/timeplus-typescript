@@ -7,6 +7,7 @@ import {
 	ColumnMap,
 	ColumnNullable,
 	ColumnTuple,
+	ColumnVector,
 	type RowIndexes,
 	type Value,
 } from "../columns/index.ts";
@@ -43,6 +44,8 @@ export interface FunctionContext {
 	readonly storage: Map<string, unknown>;
 	/** Values that belong to one call in the text of the query, and live as long as the query. */
 	readonly call?: Map<string, unknown>;
+	/** Lets the query rest for so many milliseconds once the running block is done. Without it functions block the thread. */
+	pause?(milliseconds: number): void;
 	/** Things of the server that some functions reach for, such as dictionaries. Absent in the plain engine. */
 	readonly services?: FunctionServices;
 }
@@ -130,7 +133,7 @@ export interface FunctionDefinition {
 	/** For `if`, `multi_if`, `and`, `or`: some arguments are only needed for some rows, and come as {@link ColumnFunction} without parameters. */
 	readonly shortCircuit?: ShortCircuit;
 	/** Computing the function for all rows costs no more than picking the rows that need it, and it never throws. */
-	readonly cheap?: boolean;
+	readonly cheap?: boolean | ((args: readonly { readonly type: DataType; readonly isConst: boolean }[]) => boolean);
 	/** The result if it is the same for all rows although not all arguments are constant, as for `x or 1`. */
 	constantResult?(args: readonly ArgumentInfo[], resultType: DataType, context: FunctionContext): Column | undefined;
 	/** Shown in `system.functions`. */
@@ -165,6 +168,12 @@ export class ColumnFunction extends Column {
 	/** Computes the body for as many rows as this column has. */
 	call(parameters: readonly Argument[]): Argument {
 		return { column: this.#run([...this.captured, ...parameters], this.size), type: this.returnType, name: "" };
+	}
+
+	/** The same body with its result changed. */
+	withResult(returnType: DataType, change: (column: Column) => Column): ColumnFunction {
+		const run = (args: readonly Argument[], rows: number) => change(this.#run(args, rows));
+		return new ColumnFunction(this.size, this.captured, this.parameterCount, returnType, run);
 	}
 
 	#map(size: number, change: (column: Column) => Column): ColumnFunction {
@@ -256,11 +265,18 @@ export function resolveReturnType(definition: FunctionDefinition, args: readonly
 		if (definition.dynamicResult) return makeNullableSafe(definition.dynamicResult);
 		return new DynamicType(Math.max(...args.map(({ type }) => (type instanceof DynamicType ? type.maxTypes : 0))));
 	}
-	for (const position of definition.constantArguments ?? []) {
-		if (position < args.length && !args[position]!.constant) {
-			throw new DbError("ILLEGAL_COLUMN", `Argument at index ${position} for function ${definition.name} must be constant`);
-		}
+	const variable = definition.constantArguments?.find((position) => position < args.length && !args[position]!.constant);
+	if (variable === undefined) return resolveWithDictionaries(definition, args, context);
+	try {
+		resolveWithDictionaries(definition, args, context);
+	} catch (error) {
+		// Wrong types are reported first. Other errors come from the missing constant.
+		if (error instanceof DbError) throw error;
 	}
+	throw new DbError("ILLEGAL_COLUMN", `Argument at index ${variable} for function ${definition.name} must be constant`);
+}
+
+function resolveWithDictionaries(definition: FunctionDefinition, args: readonly ArgumentInfo[], context: FunctionContext): DataType {
 	if (!definition.ownLowCardinality && args.some((arg) => plainType(arg.type) !== arg.type)) {
 		const constants = args.every((arg) => arg.constant || isLowCardinality(arg.type));
 		const dictionaries = args.filter((arg) => isLowCardinality(arg.type)).length;
@@ -270,13 +286,7 @@ export function resolveReturnType(definition: FunctionDefinition, args: readonly
 			args.map((arg) => plainInfo(arg)),
 			context,
 		);
-		if (
-			constants &&
-			dictionaries > 0 &&
-			encoded <= 1 &&
-			definition.onDictionary !== false &&
-			type.canBeLowCardinality
-		)
+		if (constants && dictionaries > 0 && encoded <= 1 && definition.onDictionary !== false && type.canBeLowCardinality)
 			return new LowCardinalityType(type);
 		return type;
 	}
@@ -317,6 +327,7 @@ export function plainColumn(column: Column, type: DataType): Column {
 	if (column instanceof ColumnConst) return new ColumnConst(plainColumn(column.data, type), column.size);
 	if (column instanceof ColumnLowCardinality) return column.decode();
 	if (plainType(type) === type) return column;
+	if (column instanceof ColumnFunction) return column.withResult(plainType(type), (result) => plainColumn(result, type));
 	if (column instanceof ColumnArray) return new ColumnArray(column.offsets, plainColumn(column.data, (type as ArrayType).nested));
 	if (column instanceof ColumnMap) {
 		const { key, value } = type as MapType;
@@ -487,6 +498,12 @@ function executeOnNulls(
 function fillNulls(column: ColumnNullable, nested: DataType, value: number): Column {
 	const { size } = column;
 	const fill = nested.columnOf([typeof nested.defaultValue() === "bigint" ? BigInt(value) : value]);
+	if (column.nested instanceof ColumnVector) {
+		const data = column.nested.data.slice() as Float64Array;
+		const number = (fill as ColumnVector).data[0] as number;
+		for (let row = 0; row < size; row++) if (column.nulls[row] !== 0) data[row] = number;
+		return new ColumnVector(column.nested.kind, data);
+	}
 	const builder = column.nested.builder(size);
 	for (let row = 0; row < size; row++) {
 		if (column.isNullAt(row)) builder.appendFrom(fill, 0);

@@ -12,17 +12,29 @@ export interface ReferenceResult {
 	code: number;
 }
 
+/** How many queries run at once; the rest waits, because the server drops connections when there are hundreds. */
+const most = 16;
+let running = 0;
+const waiting: (() => void)[] = [];
+
 export async function reference(
 	sql: string,
 	format = "TabSeparatedWithNamesAndTypes",
 	settings: Record<string, string> = {},
 ): Promise<ReferenceResult> {
 	const query = new URLSearchParams({ default_format: format, ...settings });
-	const response = await fetch(`${url}/?${query}`, {
-		method: "POST",
-		body: sql,
-		headers: { authorization: `Basic ${btoa(`${user}:${password}`)}` },
-	});
-	const bytes = new Uint8Array(await response.arrayBuffer());
-	return { bytes, text: new TextDecoder().decode(bytes), code: Number(response.headers.get("x-timeplus-exception-code") ?? 0) };
+	if (running >= most) await new Promise<void>((resolve) => waiting.push(resolve));
+	running++;
+	try {
+		const response = await fetch(`${url}/?${query}`, {
+			method: "POST",
+			body: sql,
+			headers: { authorization: `Basic ${btoa(`${user}:${password}`)}` },
+		});
+		const bytes = new Uint8Array(await response.arrayBuffer());
+		return { bytes, text: new TextDecoder().decode(bytes), code: Number(response.headers.get("x-timeplus-exception-code") ?? 0) };
+	} finally {
+		running--;
+		waiting.shift()?.();
+	}
 }

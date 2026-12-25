@@ -2,7 +2,7 @@ import { type Column, ColumnVector, type VectorKind, type WideKind } from "../..
 import { dayCount, dayIndex, epochIndex, minDay } from "../../common/days.ts";
 import { DbError } from "../../common/errors.ts";
 import type { TimeZone } from "../../common/time-zone.ts";
-import { type DataType, type DateTime64Type, type DateType, isDateTime64, types } from "../../types/index.ts";
+import { type DataType, type DateTime64Type, type DateType, isDateTime64, isEnum, types } from "../../types/index.ts";
 import { dayIndexesOfSeconds, isDay, secondsOfTicks, ticksColumn } from "../dates/moments.ts";
 import { convertNumbers, isScaled, toScaled } from "./convert-numbers.ts";
 
@@ -36,7 +36,7 @@ const isNegative = (column: ColumnVector, row: number) => column.data[row]! < 0;
 /** Kinds of numbers for which the size decides whether they are days or seconds. */
 const wide: readonly string[] = ["u32", "u64", "i32", "i64", "f32", "f64"];
 
-function numbersToDays(column: Column, to: DateType, zone: TimeZone, rows: number): Column {
+function numbersToDays(column: Column, to: DateType, getZone: () => TimeZone, rows: number): Column {
 	const { kind } = column;
 	const isDate = to.id === "date";
 	if (kind === "i8" || kind === "i16") {
@@ -44,6 +44,7 @@ function numbersToDays(column: Column, to: DateType, zone: TimeZone, rows: numbe
 		return new ColumnVector(to.kind, isDate ? Uint16Array.from(days, (day) => Math.max(day, 0)) : days);
 	}
 	if (!wide.includes(kind)) return convertNumbers(column, to.kind, rows);
+	const zone = getZone();
 	const vector = column as ColumnVector;
 	const numbers = wholeNumbers(vector, rows);
 	const limit = firstSecond[to.id];
@@ -58,21 +59,25 @@ function numbersToDays(column: Column, to: DateType, zone: TimeZone, rows: numbe
 	return new ColumnVector(to.kind, isDate ? Uint16Array.from(days) : days);
 }
 
-/** Numbers, dates and times into days. `zone` tells on which day a time is. */
-export function toDays(column: Column, from: DataType, to: DateType, zone: TimeZone, rows: number): Column {
-	if (isDay(from)) return convertNumbers(column, to.kind, rows);
-	if (from.id !== "datetime" && !isDateTime64(from)) return numbersToDays(column, to, zone, rows);
+/** Numbers, dates and times into days. The time zone tells on which day a time is. */
+export function toDays(column: Column, from: DataType, to: DateType, getZone: () => TimeZone, rows: number): Column {
+	if (isDay(from) || isEnum(from)) return convertNumbers(column, to.kind, rows);
+	if (from.id !== "datetime" && !isDateTime64(from)) return numbersToDays(column, to, getZone, rows);
 	const seconds = isDateTime64(from) ? secondsOfTicks(column, from.scale) : ((column as ColumnVector).data as Uint32Array);
-	const days = dayIndexesOfSeconds(seconds, zone);
+	const days = dayIndexesOfSeconds(seconds, getZone());
 	for (let row = 0; row < rows; row++) days[row]! -= epochIndex;
 	return new ColumnVector(to.kind, to.id === "date" ? Uint16Array.from(days) : days);
 }
 
-/** When days start, in seconds. */
-function dayStarts(column: Column, zone: TimeZone, rows: number): Float64Array {
+/** When days start, in seconds. A `date` that starts before 1970 counts as the next day. */
+function dayStarts(column: Column, from: DataType, zone: TimeZone, rows: number): Float64Array {
 	const days = (column as ColumnVector).data as Int32Array | Uint16Array;
 	const result = new Float64Array(rows);
-	for (let row = 0; row < rows; row++) result[row] = zone.dayStart(dayIndex(days[row]!));
+	const isDate = from.id === "date";
+	for (let row = 0; row < rows; row++) {
+		const start = zone.dayStart(dayIndex(days[row]!));
+		result[row] = isDate && start < 0 ? zone.dayStart(dayIndex(days[row]! + 1)) : start;
+	}
 	return result;
 }
 
@@ -84,10 +89,10 @@ const cut = (seconds: Float64Array): Column => {
 
 /** Numbers, dates and times into `datetime`. Days start where they do in `zone`. */
 export function toDateTimes(column: Column, from: DataType, zone: TimeZone, rows: number): Column {
-	if (isDay(from)) return cut(dayStarts(column, zone, rows));
+	if (isDay(from)) return cut(dayStarts(column, from, zone, rows));
 	if (isDateTime64(from)) return cut(secondsOfTicks(column, from.scale));
 	const { kind } = column;
-	if (!wide.includes(kind) && kind !== "i8" && kind !== "i16") return convertNumbers(column, "u32", rows);
+	if (isEnum(from) || (!wide.includes(kind) && kind !== "i8" && kind !== "i16")) return convertNumbers(column, "u32", rows);
 	if (kind === "u32") return column;
 	const vector = column as ColumnVector;
 	const numbers = wholeNumbers(vector, rows);
@@ -102,7 +107,7 @@ const clamped: readonly (VectorKind | WideKind)[] = ["i8", "i16", "i32", "i64", 
 export function toDateTime64(column: Column, from: DataType, to: DateTime64Type, zone: TimeZone, rows: number): Column {
 	if (from.id === "datetime") return seconds64((column as ColumnVector).data as Uint32Array, to.scale);
 	if (isDay(from)) {
-		const starts = dayStarts(column, zone, rows);
+		const starts = dayStarts(column, from, zone, rows);
 		return seconds64(from.id === "date" ? Uint32Array.from(starts, (start) => start >>> 0) : starts, to.scale);
 	}
 	if (isScaled(from)) return toScaled(column, from, to, rows);
@@ -126,7 +131,7 @@ export function toDateTime64(column: Column, from: DataType, to: DateTime64Type,
 function seconds64(seconds: ArrayLike<number>, scale: number): Column {
 	const limit = 2 ** 63 / 10 ** scale;
 	for (let row = 0; row < seconds.length; row++) {
-		if (seconds[row]! >= limit || seconds[row]! <= -limit) throw new DbError("DECIMAL_OVERFLOW", "Decimal math overflow");
+		if (seconds[row]! >= limit || seconds[row]! < -limit) throw new DbError("DECIMAL_OVERFLOW", "Decimal math overflow");
 	}
 	return ticksColumn(seconds, scale);
 }

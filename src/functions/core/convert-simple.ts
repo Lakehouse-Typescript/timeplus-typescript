@@ -1,4 +1,4 @@
-import { type Column, ColumnFixedString, ColumnNullable, ColumnVector, type ColumnWide } from "../../columns/index.ts";
+import { type Column, ColumnFixedString, ColumnNullable, ColumnVector, ColumnWide } from "../../columns/index.ts";
 import { DbError } from "../../common/errors.ts";
 import type { Settings } from "../../common/settings.ts";
 import { TimeZone } from "../../common/time-zone.ts";
@@ -37,7 +37,7 @@ export interface ConvertOptions {
 	readonly onBadText?: OnBadText | undefined;
 	readonly parsing?: DateParsing | undefined;
 	/** The days of times are those of this time zone instead of that of the type. */
-	readonly zone?: TimeZone | undefined;
+	readonly zone?: (() => TimeZone) | undefined;
 	/** Numbers that do not fit into a decimal give null. */
 	readonly overflowIsNull?: boolean | undefined;
 }
@@ -88,6 +88,9 @@ function ipv6ToIpv4(column: Column, rows: number): Column {
 	return new ColumnVector("u32", data);
 }
 
+/** The 16 bytes of each address as a number. */
+const wordsOfText = (column: Column) => new ColumnWide("u128", new BigUint64Array((column as ColumnFixedString).chars.slice().buffer));
+
 /** The halves of a uuid the other way round. */
 function uuidToNumber(column: Column, to: DataType & { kind: Kind }, rows: number): Column {
 	const words = (column as ColumnWide).data.slice();
@@ -134,21 +137,22 @@ export function convertSimple(column: Column, from: DataType, to: DataType, rows
 			throw explainError(error, from, to);
 		}
 	}
-	const isKnown = isLikeNumber(from) || isScaled(from) || isId(from) || (isInterval(from) && from.equals(to));
+	const isKnown = isLikeNumber(from) || isScaled(from) || isId(from);
 	if (!isKnown) throw new DbError("ILLEGAL_TYPE_OF_ARGUMENT", `Illegal type ${from.name} of argument of function ${name()}`);
 	if (from.equals(to)) return column;
 	if (isDecimal(from) && !isScaled(to) && !isPlainNumber(to)) throw illegalColumn(column, from, name());
 	if (isDecimal(to) && !isScaled(from) && !isPlainNumber(from)) throw illegalColumn(column, from, name());
+	if (isEnum(from) && isDateTime64(to)) throw new DbError("CANNOT_CONVERT_TYPE", "Unsupported data type in conversion function");
 	if (rows === 0 && (isId(from) || isId(to))) return to.createColumn();
-	const zone = () => options.zone ?? TimeZone.get("timeZone" in from ? (from.timeZone as string) : getServerTimeZone());
+	const zone = options.zone ?? (() => TimeZone.get("timeZone" in from ? (from.timeZone as string) : getServerTimeZone()));
 	if (to.id === "date" || to.id === "date32") {
-		if (!isId(from)) return toDays(column, from, to as Parameters<typeof toDays>[2], zone(), rows);
+		if (!isId(from)) return toDays(column, from, to as Parameters<typeof toDays>[2], zone, rows);
 	} else if (isDateTime(to)) {
 		if (!isId(from)) return toDateTimes(column, from, TimeZone.get(to.timeZone), rows);
 	} else if (isDateTime64(to)) {
 		if (!isId(from)) return toDateTime64(column, from, to, TimeZone.get(to.timeZone), rows);
 	}
-	if (to.id === "bool") return toBools(column, rows);
+	if (to.id === "bool") return toBools(from.id === "ipv6" ? wordsOfText(column) : column, rows);
 	const target = to as DataType & { kind: Kind };
 	if (isId(from) || isId(to)) return convertIds(column, from, target, rows);
 	if (isScaled(to)) return toScaled(column, from, to, rows, options.overflowIsNull);

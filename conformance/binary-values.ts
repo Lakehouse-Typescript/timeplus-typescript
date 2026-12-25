@@ -2,6 +2,7 @@
 import type { Column, Value } from "../src/columns/index.ts";
 import { VariantValue } from "../src/columns/index.ts";
 import { ByteReader } from "../src/common/bytes.ts";
+import { decodeDataType } from "../src/serialization/binary-types.ts";
 import {
 	ArrayType,
 	type DataType,
@@ -62,7 +63,9 @@ export function readBinaryValue(type: DataType, input: ByteReader): Value {
 		case "ipv4":
 		case "enum8":
 		case "enum16":
-			return type.id === "enum8" ? readInteger(input, 1, true) : readInteger(input, type.id === "enum16" ? 2 : 4, type.id === "date32");
+			return type.id.startsWith("enum")
+				? readInteger(input, type.id === "enum8" ? 1 : 2, true)
+				: readInteger(input, 4, type.id === "date32");
 		case "datetime64":
 		case "interval":
 			return input.i64();
@@ -71,12 +74,15 @@ export function readBinaryValue(type: DataType, input: ByteReader): Value {
 		case "ipv6":
 			return input.text(16);
 		case "uuid": {
-			// The first 8 bytes are the high half.
-			const high = input.u64();
-			return (high << 64n) | input.u64();
+			const first = input.u64();
+			return (input.u64() << 64n) | first;
 		}
 		case "nothing":
 			return null;
+		case "dynamic": {
+			const inner = decodeDataType(input);
+			return inner.id === "nothing" ? null : new VariantValue(inner.name, readBinaryValue(inner, input));
+		}
 		default:
 			throw new Error(`Cannot read ${type.name} from RowBinary`);
 	}

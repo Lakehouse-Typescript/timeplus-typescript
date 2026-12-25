@@ -1,4 +1,4 @@
-import { type Column, ColumnLowCardinality, ColumnNullable } from "../../columns/index.ts";
+import { type Column, ColumnConst, ColumnLowCardinality, ColumnNullable } from "../../columns/index.ts";
 import { DbError } from "../../common/errors.ts";
 import type { CastMode } from "../../interpreter/cast.ts";
 import { type FormatSettings, formatSettingsFrom } from "../../serialization/index.ts";
@@ -62,6 +62,17 @@ function changeNullable(column: Column, isNullable: boolean, rows: number): Colu
 	return new ColumnLowCardinality(dictionary.nested, indexes);
 }
 
+/** Converts what is not null. */
+export function convertValues({ nested, nulls }: ColumnNullable, rows: number, convert: Conversion): Column {
+	try {
+		return addNulls(convert(nested, rows, nulls), nulls, rows);
+	} catch (error) {
+		// What stands behind a null must not fail.
+		if (!(error instanceof DbError) || !hasNulls(nulls)) throw error;
+		return addNulls(convert(clearRows(nested, nulls), rows, nulls), nulls, rows);
+	}
+}
+
 /** What the types of an enum have in common must have the same numbers. */
 function checkEnums(from: EnumType, to: EnumType): void {
 	const names = from.values.map(([name]) => name).sort();
@@ -114,8 +125,14 @@ export class Converter {
 		throw new DbError("CANNOT_CONVERT_TYPE", `Conversion from ${from.name} to ${to.name} is not supported`);
 	}
 
-	/** The conversion of any type into any other one. */
+	/** The conversion of any type into any other one. Constants stay constant. */
 	plan(from: DataType, to: DataType): Conversion {
+		const convert = this.#any(from, to);
+		return (column, rows, nulls) =>
+			column instanceof ColumnConst ? new ColumnConst(convert(column.data, 1, nulls).full(), rows) : convert(column, rows, nulls);
+	}
+
+	#any(from: DataType, to: DataType): Conversion {
 		if (isDynamic(from) || isDynamic(to)) return this.#dynamic(from, to);
 		if (isVariant(to)) return isVariant(from) ? variantToVariant(from, to) : columnToVariant(from, to, this);
 		if (isVariant(from)) return variantToColumn(from, to, this);
@@ -145,16 +162,7 @@ export class Converter {
 				return convert(nested, rows);
 			};
 		}
-		return (column, rows) => {
-			const { nested, nulls } = column as ColumnNullable;
-			try {
-				return addNulls(convert(nested, rows, nulls), nulls, rows);
-			} catch (error) {
-				// What stands behind a null must not fail.
-				if (!(error instanceof DbError) || !hasNulls(nulls)) throw error;
-				return addNulls(convert(clearRows(nested, nulls), rows, nulls), nulls, rows);
-			}
-		};
+		return (column, rows) => convertValues(column as ColumnNullable, rows, convert);
 	}
 
 	#dynamic(from: DataType, to: DataType): Conversion {
@@ -204,13 +212,12 @@ export class Converter {
 		if (isNullableTarget && from.id === "string") return this.#simple(from, to, true);
 		const isExact = this.mode !== "cast" && (isInteger(from) || isFloat(from) || from.id === "bool");
 		if (!isExact) return this.#simple(from, to);
-		if (isInteger(to) || isFloat(to) || to.id === "bool") {
+		if (to.id === "bool") return toBools;
+		if (isInteger(to) || isFloat(to)) {
 			return (column, rows) => convertNumbersExactly(column, from, to as DataType & { kind: Kind }, rows, this.orNull);
 		}
 		if (this.orNull) return this.notSupported(from, to);
-		return () => {
-			throw new DbError("CANNOT_CONVERT_TYPE", `Conversion from ${cppName(from)} to ${to.name} is not supported`);
-		};
+		throw new DbError("CANNOT_CONVERT_TYPE", `Conversion from ${cppName(from)} to ${to.name} is not supported`);
 	}
 
 	#simple(from: DataType, to: DataType, badTextIsNull = false): Conversion {

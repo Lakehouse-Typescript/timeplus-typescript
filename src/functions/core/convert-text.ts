@@ -6,6 +6,9 @@ import {
 	ColumnNullable,
 	ColumnString,
 	ColumnVector,
+	isVectorKind,
+	vectorWidth,
+	type VectorBuilder,
 } from "../../columns/index.ts";
 import { bytesToString } from "../../common/bstr.ts";
 import { ByteReader, ByteWriter } from "../../common/bytes.ts";
@@ -15,21 +18,28 @@ import {
 	tryParseDateTime64BestEffort,
 	tryParseDateTimeBestEffort,
 } from "../../common/date-best-effort.ts";
+import { tryReadDateTimeText, readDateTimeText } from "../../common/date-text.ts";
 import { minDay } from "../../common/days.ts";
 import { DbError } from "../../common/errors.ts";
 import { findHints } from "../../common/hints.ts";
 import { Settings } from "../../common/settings.ts";
 import { TimeZone } from "../../common/time-zone.ts";
 import { type FormatSettings, formatSettingsFrom, serializationOf } from "../../serialization/index.ts";
+import { fitsInteger, readFloat, readFloatPrecisely, readInteger } from "../../serialization/read-number.ts";
 import {
 	type DataType,
 	type DateTime64Type,
 	type DateTimeType,
 	type EnumType,
 	type FixedStringType,
+	DecimalType,
 	isDateTime64,
+	isDecimal,
+	isFloat,
 	isInteger,
+	isInterval,
 } from "../../types/index.ts";
+import { wrapBigint } from "./numbers.ts";
 
 /** Conversions between values and their text. The columns are plain: neither constant nor nullable. */
 
@@ -115,6 +125,49 @@ export function textsOf(column: Column): Texts {
 /** Reads one value into a builder; false if there is none, which only happens if it is not strict. */
 type Read = (input: ByteReader, output: ColumnBuilder, strict: boolean) => boolean;
 
+const mostSeconds = 4294967295;
+
+/** Reads values of a type from text in its usual form. */
+function basic(type: DataType, zone: TimeZone | undefined, isPrecise: boolean): Read {
+	if (isInteger(type) || isInterval(type)) {
+		const { kind } = type;
+		const isSigned = !kind.startsWith("u");
+		const isNarrow = isVectorKind(kind);
+		const bits = vectorWidth[kind] * 8;
+		const isSmall = isNarrow && !kind.endsWith("64");
+		return (input, output, strict) => {
+			const value = readInteger(input, isSigned, strict);
+			if (value === undefined || (!strict && isNarrow && !fitsInteger(value, bits, isSigned))) return false;
+			// Numbers that are too large lose their upper bits.
+			if (isNarrow && typeof value === "number") (output as VectorBuilder).appendInteger(value);
+			else {
+				const cut = wrapBigint(BigInt(value), kind);
+				output.append(isSmall ? Number(cut) : cut);
+			}
+			return true;
+		};
+	}
+	if (isFloat(type)) {
+		const read = isPrecise ? readFloatPrecisely : readFloat;
+		const isSingle = type.id === "float32";
+		return (input, output, strict) => {
+			const value = read(input, isSingle, strict);
+			if (value !== undefined) output.append(value);
+			return value !== undefined;
+		};
+	}
+	if (type.id === "datetime") {
+		return (input, output, strict) => {
+			const time = strict ? readDateTimeText(input, zone!) : tryReadDateTimeText(input, zone!);
+			if (time !== undefined) output.append(strict ? Math.min(Math.max(time, 0), mostSeconds) : time >>> 0);
+			return time !== undefined;
+		};
+	}
+	// Decimals may have as many digits as fit into their memory.
+	const serialization = serializationOf(isDecimal(type) ? DecimalType.widest(type.id, type.scale) : type);
+	return (input, output, strict) => serialization.parse("escaped", input, output, defaultFormatSettings(), strict);
+}
+
 function bestEffort(type: DataType, zone: TimeZone, american: boolean): Read {
 	if (isDateTime64(type)) {
 		const { scale } = type;
@@ -128,7 +181,7 @@ function bestEffort(type: DataType, zone: TimeZone, american: boolean): Read {
 	}
 	return (input, output, strict) => {
 		const time = strict ? parseDateTimeBestEffort(input, zone, american) : tryParseDateTimeBestEffort(input, zone, american);
-		if (time !== undefined) output.append(Math.min(Math.max(time, 0), 4294967295));
+		if (time !== undefined) output.append(Math.min(Math.max(time, 0), mostSeconds));
 		return time !== undefined;
 	};
 }
@@ -150,16 +203,22 @@ function isAllRead(input: ByteReader, start: number, isFixed: boolean, isDay: bo
 }
 
 const nativeNumbers = /^u?int(8|16|32|64)$|^float(32|64)$/;
+const escapes: Record<string, string> = { "\b": "b", "\f": "f", "\n": "n", "\r": "r", "\t": "t", "\0": "0", "\\": "\\", "'": "'" };
+
+/** Text in quotes with special characters escaped, as errors show it. */
+export function quoted(text: string): string {
+	return `'${text.replace(/[\b\f\n\r\t\0\\']/g, (char) => `\\${escapes[char]}`)}'`;
+}
 
 function incompletelyRead(input: ByteReader, start: number, type: DataType): DbError {
 	const text = bytesToString(input.bytes, start, input.end);
 	const count = input.position - start;
-	const place = count > 0 ? ` at position ${count} (parsed just '${text.slice(0, count)}')` : " at begin of string";
+	const place = count > 0 ? ` at position ${count} (parsed just ${quoted(text.slice(0, count))})` : " at begin of string";
 	const { name } = type;
 	const note = nativeNumbers.test(name)
 		? `. Note: there are to_${name}_or_zero and to_${name}_or_null functions, which returns zero/null instead of throwing exception.`
 		: "";
-	return new DbError("CANNOT_PARSE_TEXT", `Cannot parse string '${text}' as ${name}: parsing error${place}${note}`);
+	return new DbError("CANNOT_PARSE_TEXT", `Cannot parse string ${quoted(text)} as ${name}: parsing error${place}${note}`);
 }
 
 const needsHint = new Set([
@@ -192,20 +251,19 @@ export function parseTexts(
 	onBad: OnBadText,
 	settings: Settings,
 	parsing: DateParsing = "basic",
+	/** The type that errors tell about. */
+	shownType = type,
 ): Column {
 	if (type.id === "ipv6" && column instanceof ColumnFixedString && column.width === 16) {
 		return onBad === "null" ? new ColumnNullable(column, new Uint8Array(rows)) : column;
 	}
 	const isDay = type.id === "date" || type.id === "date32";
 	const isTime = type.id === "datetime" || isDateTime64(type);
-	const format = settings.bool("precise_float_parsing")
-		? { ...defaultFormatSettings(), preciseFloatParsing: true }
-		: defaultFormatSettings();
-	const serialization = serializationOf(type);
-	const read: Read =
-		isTime && parsing !== "basic"
-			? bestEffort(type, TimeZone.get((type as DateTimeType | DateTime64Type).timeZone), parsing === "best_effort_us")
-			: (input, output, strict) => serialization.parse("escaped", input, output, format, strict);
+	const zone = isTime ? TimeZone.get((type as DateTimeType | DateTime64Type).timeZone) : undefined;
+	const read =
+		zone && parsing !== "basic"
+			? bestEffort(type, zone, parsing === "best_effort_us")
+			: basic(type, zone, settings.bool("precise_float_parsing"));
 	const isFixed = column instanceof ColumnFixedString;
 	const { chars, start, end } = textsOf(column);
 	const strict = onBad === "throw";
@@ -220,7 +278,7 @@ export function parseTexts(
 		const found = read(input, output, strict);
 		if (isAllRead(input, from, isFixed, isDay)) {
 			if (found) continue;
-		} else if (strict) throw incompletelyRead(input, from, type);
+		} else if (strict) throw incompletelyRead(input, from, shownType);
 		else if (found) output.pop(1);
 		if (missing === undefined) output.appendDefault();
 		else output.append(missing);

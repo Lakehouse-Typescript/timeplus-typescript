@@ -1,7 +1,7 @@
-import { type Column, ColumnConst, ColumnString } from "../../columns/index.ts";
+import { ColumnConst, ColumnString } from "../../columns/index.ts";
 import { DbError } from "../../common/errors.ts";
 import type { CastMode } from "../../interpreter/cast.ts";
-import { type DataType, isNullable, makeNullable, parseType } from "../../types/index.ts";
+import { type DataType, isNullable, makeNullable, NullableType, parseType } from "../../types/index.ts";
 import type { ArgumentInfo, FunctionDefinition } from "../function.ts";
 import { type Conversion, Converter } from "./convert.ts";
 import { conversionMonotonicity } from "./convert-monotonicity.ts";
@@ -40,7 +40,7 @@ function cast(name: string, mode: CastMode, keepsNull: boolean): FunctionDefinit
 		ownLowCardinality: true,
 		returnType(args, context) {
 			const type = targetType(name, args);
-			if (mode === "accurate_or_null") return makeNullable(type);
+			if (mode === "accurate_or_null") return new NullableType(type);
 			const isKept = keepsNull && isNullable(args[0]!.type) && type.canBeNullable && context.settings.bool("cast_keep_nullable");
 			return isKept ? makeNullable(type) : type;
 		},
@@ -74,6 +74,3 @@ register(
 	cast("accurate_cast", "accurate", true),
 	cast("accurate_cast_or_null", "accurate_or_null", true),
 );
-
-/** What a constant column of a type looks like when it is used as an argument. */
-export const constantOf = (type: DataType, value: Parameters<DataType["constant"]>[0]): Column => type.constant(value, 1);

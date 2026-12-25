@@ -695,7 +695,7 @@ function findLazyNodes(nodes: readonly ActionNode[], outputs: ReadonlySet<Action
 			if (child.kind === "alias") found = collect(child.children, force) || found;
 			else if (child.kind === "function") {
 				const inner = collect(child.children, force);
-				if (force || inner || !child.function!.cheap) {
+				if (force || inner || !isCheap(child)) {
 					found = true;
 					lazy.add(child);
 				}
@@ -705,6 +705,12 @@ function findLazyNodes(nodes: readonly ActionNode[], outputs: ReadonlySet<Action
 	};
 	for (const node of shortCircuits) collect(node.children, mode === "force_enable" || Boolean(node.function!.shortCircuit!.force));
 	return lazy;
+}
+
+/** Whether computing the function for all rows is better than for some. */
+function isCheap({ function: definition, children }: ActionNode): boolean {
+	const { cheap = false } = definition!;
+	return typeof cheap === "boolean" ? cheap : cheap(children.map(({ type, constant }) => ({ type, isConst: constant !== undefined })));
 }
 
 /** A lambda as a function of the columns that it captures. Its value is a {@link ColumnFunction}. */

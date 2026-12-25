@@ -23,7 +23,7 @@ const isFloatKind = (kind: Kind) => kind === "f32" || kind === "f64";
 
 /** What the memory of a column is called in messages of errors. */
 export function columnName(column: Column, type: DataType): string {
-	if (isDecimal(type) || isDateTime64(type) || !/^[iuf]\d+$/.test(column.kind)) return type.id;
+	if (isDecimal(type) || isDateTime64(type) || type.id === "uuid" || type.id === "ipv4" || !/^[iuf]\d+$/.test(column.kind)) return type.id;
 	return kindName(column.kind as Kind);
 }
 
@@ -141,12 +141,26 @@ export function toBools(column: Column, rows: number): Column {
 function exactTest(from: Kind, to: Kind): (value: number | bigint) => boolean {
 	if (isFloatKind(to)) {
 		const round = to === "f32" ? Math.fround : (value: number) => value;
-		if (!isFloatKind(from)) return (value) => BigInt(round(Number(value))) === BigInt(value);
+		if (!isFloatKind(from)) {
+			return (value) => {
+				const result = round(Number(value));
+				return Number.isFinite(result) && BigInt(result) === BigInt(value);
+			};
+		}
 		return (value) => Number.isNaN(value) || round(value as number) === value;
 	}
-	const [least, most] = integerLimits(to);
-	const isWhole = isFloatKind(from) ? (value: number | bigint) => Number.isInteger(value) : () => true;
-	return (value) => value >= least && value <= most && isWhole(value);
+	const [lowest, most] = integerLimits(to);
+	if (!isFloatKind(from)) {
+		// Proton finds negative numbers of 256 and 128 bits different.
+		const least = from === "i256" && to === "i128" ? 0n : lowest;
+		return (value) => value >= least && value <= most;
+	}
+	const isSingle = from === "f32";
+	return (value) => {
+		if (!Number.isInteger(value) || value < lowest || value > most) return false;
+		// Large numbers can come out as something else.
+		return isVectorKind(to) || wrapBigint(floatToWide(value as number, isSingle), to) === BigInt(value);
+	};
 }
 
 /** 1 for rows that `isGood` is false for; undefined if there are none. */
@@ -214,23 +228,40 @@ function runChecked(step: Step, kind: Kind, rows: number, orNull: boolean, error
 	return orNull ? new ColumnNullable(values, nulls) : values;
 }
 
-/** Numbers without a fraction, with `scale` digits behind the point, into a type with another scale. */
-function rescale(column: Column, scale: number, to: ScaledType, rows: number, orNull: boolean): Column {
-	const from = column.kind as Kind;
+/** The smallest value that fits. From 256 to 128 bits Proton never finds negative numbers too small. */
+function leastOf(kind: Kind, from: Kind): bigint {
+	return integerLimits(from === "i256" && kind === "i128" ? "i256" : kind)[0];
+}
+
+/**
+ * Numbers without a fraction, with `scale` digits behind the point, into a type with another scale. Computes in `from` or in the type of
+ * the result, whichever is wider.
+ */
+function rescale(column: Column, from: Kind, scale: number, to: ScaledType, rows: number, orNull: boolean): Column {
 	const read = bigintReader(column);
-	const [least, most] = integerLimits(to.kind);
 	const digits = to.scale - scale;
-	// Everything is computed in the wider one of both types.
-	const [low, high] = vectorWidth[from] > vectorWidth[to.kind] ? integerLimits(from.startsWith("u") ? "i256" : from) : [least, most];
 	const factor = 10n ** BigInt(Math.abs(digits));
 	if (digits >= 0 && !orNull && isVectorKind(from) && isVectorKind(to.kind)) {
 		const quick = multiplyQuickly(column, Number(factor), to.kind, rows);
 		if (quick) return quick;
 	}
+	const narrows = vectorWidth[from] > vectorWidth[to.kind];
+	const wider = narrows ? from : to.kind;
+	const isChecked = vectorWidth[wider] <= 8;
+	const [low, high] = integerLimits(wider);
+	const least = leastOf(to.kind, from);
+	const [, most] = integerLimits(to.kind);
 	const step: Step = (row) => {
-		const value = read(row);
-		const result = digits > 0 ? value * factor : value / factor;
-		return result < least || result > most || result < low || result > high ? undefined : result;
+		let value = read(row);
+		if (digits > 0) {
+			value *= factor;
+			// Products of 128 bits and more lose what is too much.
+			if (value < low || value > high) {
+				if (isChecked) return undefined;
+				value = wrapBigint(value, wider);
+			}
+		} else value /= factor;
+		return narrows && (value < least || value > most) ? undefined : wrapBigint(value, to.kind);
 	};
 	return runChecked(step, to.kind, rows, orNull, () => overflow(to));
 }
@@ -258,12 +289,12 @@ function largest(values: Float64Array, count: number): number {
 
 /** Numbers into decimals or `datetime64`. */
 export function toScaled(column: Column, from: DataType, to: ScaledType, rows: number, orNull = false): Column {
-	if (isScaled(from)) return rescale(column, from.scale, to, rows, orNull);
+	if (isScaled(from)) return rescale(column, from.kind, from.scale, to, rows, orNull);
 	const kind = column.kind as Kind;
 	if (!isFloatKind(kind)) {
-		// Integers go through a signed type of 64 bits or more.
+		// Integers go through a signed type.
 		const source = kind === "u256" ? convertIntegers(column, "i256") : column;
-		return rescale(source, 0, to, rows, orNull);
+		return rescale(source, vectorWidth[kind] > 8 ? "i256" : kind === "u64" ? "i128" : "i64", 0, to, rows, orNull);
 	}
 	const single = kind === "f32";
 	const convert = single ? wideToSingle : wideToDouble;
@@ -299,7 +330,8 @@ export function fromScaled(column: Column, from: ScaledType, kind: Kind, rows: n
 		const result = new ColumnVector(kind, data);
 		return orNull ? new ColumnNullable(result, new Uint8Array(rows)) : result;
 	}
-	const [least, most] = integerLimits(kind);
+	const least = leastOf(kind, from.kind);
+	const [, most] = integerLimits(kind);
 	const checksRange = vectorWidth[kind] < vectorWidth[from.kind];
 	const values = runBigints(
 		(row) => {

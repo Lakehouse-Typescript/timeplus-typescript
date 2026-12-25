@@ -1,4 +1,4 @@
-import { type Column, ColumnConst, ColumnNullable, type ColumnVector } from "../../columns/index.ts";
+import { type Column, ColumnConst, type ColumnFixedString, ColumnNullable, ColumnString, type ColumnVector } from "../../columns/index.ts";
 import { DbError } from "../../common/errors.ts";
 import { type DataType, getLeastSupertype, getLeastSupertypeOrVariant, isNullable, removeNullable } from "../../types/index.ts";
 import type { Argument, FunctionContext, FunctionDefinition } from "../function.ts";
@@ -33,7 +33,13 @@ function conditionMask({ column }: Argument): Uint8Array {
  * Goes through pairs of a condition and a value, and takes for each row the value of the first condition that holds, or else the last
  * argument. Arguments that were put off are computed only for the rows that get so far.
  */
-function choose(args: readonly Argument[], resultType: DataType, rows: number, context: FunctionContext): Column {
+function choose(
+	args: readonly Argument[],
+	resultType: DataType,
+	rows: number,
+	context: FunctionContext,
+	convert: typeof castColumn = castColumn,
+): Column {
 	const sources: Column[] = [];
 	const none = args.length < 500 ? 255 : 65535;
 	const choice = (none === 255 ? new Uint8Array(rows) : new Uint16Array(rows)).fill(none);
@@ -44,7 +50,7 @@ function choose(args: readonly Argument[], resultType: DataType, rows: number, c
 
 	const take = (branch: Argument, mask: Uint8Array | undefined, count: number) => {
 		const value = isLazyUse ? computedWhere(branch, mask ?? everything(), count) : branch;
-		sources.push(castColumn(value.column, value.type, resultType, context));
+		sources.push(convert(value.column, value.type, resultType, context));
 	};
 
 	for (let i = 0; i + 1 < args.length && openCount > 0; i += 2) {
@@ -85,6 +91,17 @@ function choose(args: readonly Argument[], resultType: DataType, rows: number, c
 	return selectRows(choice, sources, rows);
 }
 
+/** Unlike `cast` and `multi_if`, `if` leaves the zero bytes at the end of fixed strings where they are. */
+function castWholeTexts(column: Column, from: DataType, to: DataType, context: FunctionContext): Column {
+	if (to.id !== "string" || from.id !== "fixed_string") return castColumn(column, from, to, context);
+	if (column instanceof ColumnConst) return new ColumnConst(castWholeTexts(column.data, from, to, context), column.size);
+	const { chars, width, size } = column as ColumnFixedString;
+	return new ColumnString(
+		Uint32Array.from({ length: size + 1 }, (_, row) => row * width),
+		chars,
+	);
+}
+
 const ifFunction: FunctionDefinition = {
 	name: "if",
 	arity: 3,
@@ -103,7 +120,10 @@ const ifFunction: FunctionDefinition = {
 		}
 		return branchType([then, otherwise], context);
 	},
-	execute: choose,
+	execute(args, resultType, rows, context) {
+		const trims = args[0]!.column instanceof ColumnConst || args.some(({ type }, i) => i > 0 && isNullable(type));
+		return choose(args, resultType, rows, context, trims ? castColumn : castWholeTexts);
+	},
 	shortCircuit: { alwaysComputed: (position) => position === 0 },
 };
 
@@ -127,7 +147,7 @@ const multiIf: FunctionDefinition = {
 		const branches = args.filter((_, i) => i % 2 === 1 || i === args.length - 1).map(({ type }) => type);
 		return branchType(branches, context);
 	},
-	execute: choose,
+	execute: (args, resultType, rows, context) => choose(args, resultType, rows, context),
 	shortCircuit: { alwaysComputed: (position) => position === 0 },
 };
 

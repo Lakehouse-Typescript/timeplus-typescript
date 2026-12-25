@@ -2,7 +2,7 @@
 import "../src/functions/core/index.ts";
 import { column, constant, FunctionComparer, type Input } from "./functions.ts";
 
-const comparer = new FunctionComparer(Number(process.env["SHOW"] ?? 40));
+const comparer = new FunctionComparer(Number(process.env.SHOW ?? 40));
 
 /** Edge values of the types, as SQL literals. */
 const edges: Record<string, readonly string[]> = {
@@ -52,7 +52,8 @@ const numbers = types.slice(0, types.indexOf("date"));
 const decimals = Object.keys(edges).filter((type) => type.startsWith("decimal"));
 
 /** Text is the only form that all values can be given in without loss. */
-const literal = (value: string) => (value === "NULL" ? "NULL" : `'${value}'`);
+const quoted = (value: string) => `'${value.replaceAll("'", "\\'")}'`;
+const literal = (value: string) => (value === "NULL" ? "NULL" : quoted(value));
 const literals = (type: string) => edges[type]!.map(literal);
 
 const castTo = (value: string, type: string) => constant(`CAST(${literal(value)}, '${type.replaceAll("'", "\\'")}')`);
@@ -109,7 +110,215 @@ const groups: Record<string, () => Promise<void>> = {
 		await allPairs(["and", "or", "xor"], [...numbers, "nullable(uint8)"], [...numbers, "nullable(uint8)", "string"]);
 		for (const type of types) await comparer.compare("not", [column(type, literals(type))]);
 	},
+	async cast() {
+		await casts("cast", types);
+	},
+	async nullableCast() {
+		await casts("cast", types, (type) => (/^(array|tuple|map|variant|dynamic|low)/.test(type) ? type : `nullable(${type})`));
+	},
+	async accurateCast() {
+		await casts("accurate_cast", types);
+		await casts("accurate_cast_or_null", types);
+	},
+	async toTypes() {
+		for (const type of [...types, "nullable(string)", "low_cardinality(nullable(string))"]) {
+			const source = column(type, type.includes("string") && !type.includes("fixed") ? texts.map(quoted) : literals(type));
+			// Reading ipv6 from low_cardinality breaks the memory of Proton, which crashes a little later.
+			const names = type.startsWith("low") ? plainNames.filter((id) => id !== "ipv6") : plainNames;
+			await Promise.all(names.map((id) => comparer.compare(`to_${id}`, [source])));
+			await Promise.all(intervals.map((unit) => comparer.compare(`to_interval_${unit}`, [source])));
+			await Promise.all(decimalNames.map((id) => comparer.compare(`to_${id}`, [source, constant("3")])));
+			await Promise.all(["to_datetime64", "to_datetime"].map((name) => comparer.compare(name, [source, constant("3")])));
+			await Promise.all(
+				["to_date", "to_date32", "to_datetime", "to_unix_timestamp", "to_string"].map((name) =>
+					comparer.compare(name, [source, constant("'Asia/Tokyo'")]),
+				),
+			);
+			await comparer.compare("to_datetime64", [source, constant("6"), constant("'America/New_York'")]);
+			await comparer.compare("to_fixed_string", [source, constant("20")]);
+		}
+		const times = column("datetime", literals("datetime"));
+		await comparer.compare("to_string", [times, column("string", ["'UTC'", "'Asia/Tokyo'", "'UTC'", "'America/New_York'"])]);
+	},
+	async orZero() {
+		for (const type of ["string", "nullable(string)", "fixed_string(16)", "low_cardinality(string)"]) {
+			const known = type.startsWith("low") ? plainNames.filter((id) => id !== "ipv6") : plainNames;
+			const source = column(type, type.includes("fixed") ? literals(type) : texts.map(quoted));
+			for (const end of ["or_zero", "or_null"]) {
+				const names = [...known.filter((id) => !/^(bool|string|int|float|datetime32|unix_timestamp)$/.test(id)), "datetime64"];
+				await Promise.all(names.map((id) => comparer.compare(`to_${id}_${end}`, [source])));
+				await Promise.all(
+					[...decimalNames.slice(1), "datetime64"].map((id) => comparer.compare(`to_${id}_${end}`, [source, constant("3")])),
+				);
+				await comparer.compare(`to_datetime_${end}`, [source, constant("'Asia/Tokyo'")]);
+			}
+		}
+	},
+	async orDefault() {
+		for (const type of types) {
+			const source = column(type, type.includes("string") && !type.includes("fixed") ? texts.map(quoted) : literals(type));
+			const names = plainNames.filter(
+				(id) => !/^(bool|string|int|float|uint128|datetime32|unix_timestamp)$/.test(id) && !(id === "ipv6" && type.startsWith("low")),
+			);
+			await Promise.all(names.map((id) => comparer.compare(`to_${id}_or_default`, [source])));
+			await Promise.all(
+				[...decimalNames.slice(1), "datetime64"].map((id) => comparer.compare(`to_${id}_or_default`, [source, constant("3")])),
+			);
+			await comparer.compare("to_int8_or_default", [source, constant("to_int8(5)")]);
+			await comparer.compare("to_date_or_default", [source, column("date", ["'2020-02-03'", "'2020-02-04'"])]);
+		}
+		await casts("accurate_cast_or_default", types);
+	},
+	async bestEffort() {
+		const names = ["datetime", "datetime32", "datetime64"].flatMap((id) =>
+			["", "_or_zero", "_or_null"].map((end) => `parse_${id}_best_effort${end}`),
+		);
+		names.push(...names.filter((name) => !name.includes("datetime32")).map((name) => name.replace("effort", "effort_us")));
+		names[names.indexOf("parse_datetime64_best_effort_us_or_zero")] = "to_time";
+		for (const type of ["string", "nullable(string)"]) {
+			const source = column(type, texts.map(quoted));
+			for (const name of names) {
+				await comparer.compare(name, [source]);
+				await comparer.compare(name, [source, constant("'Asia/Tokyo'")]);
+				await comparer.compare(name, [source, constant("0")]);
+				await comparer.compare(name, [source, constant("6")]);
+				await comparer.compare(name, [source, constant("6"), constant("'Asia/Tokyo'")]);
+			}
+		}
+	},
+	async toErrors() {
+		const all = [
+			"to_int8",
+			"to_string",
+			"to_datetime",
+			"to_datetime64",
+			"to_decimal32",
+			"to_decimal",
+			"to_unix_timestamp",
+			"to_date",
+			"date",
+			"to_interval_day",
+		];
+		all.push(
+			"to_int8_or_null",
+			"to_datetime_or_zero",
+			"to_datetime64_or_null",
+			"to_decimal64_or_zero",
+			"to_date_or_null",
+			"to_fixed_string",
+			"to_bool",
+			"to_time",
+		);
+		all.push("parse_datetime_best_effort", "parse_datetime64_best_effort", "parse_datetime32_best_effort_or_zero", "to_int8_or_default");
+		all.push(
+			"to_decimal128_or_default",
+			"to_datetime_or_default",
+			"to_datetime64_or_default",
+			"accurate_cast_or_default",
+			"cast",
+			"accurate_cast",
+		);
+		const seconds = [
+			"1",
+			"-1",
+			"0",
+			"10",
+			"40",
+			"1.5",
+			"''",
+			"'UTC'",
+			"'x'",
+			"null",
+			"to_nullable(1)",
+			"to_nullable('UTC')",
+			"materialize(1)",
+			"materialize('UTC')",
+			"[1]",
+		];
+		for (const name of all) {
+			const given = (sql: string) => {
+				const inner = /^materialize\((.*)\)$/.exec(sql)?.[1];
+				return inner ? column(inner.startsWith("'") ? "string" : "uint8", [inner]) : constant(sql);
+			};
+			// Proton does not survive `to_time()`.
+			if (name !== "to_time") await comparer.compare(name, []);
+			for (const first of [
+				"'2020-01-01 00:00:00'",
+				"null",
+				"to_nullable('5')",
+				"5",
+				"to_date('2020-01-01')",
+				"[1]",
+				"to_datetime('2020-01-01 00:00:00', 'UTC')",
+				"1::dynamic",
+			]) {
+				await comparer.compare(name, [constant(first)]);
+				await Promise.all(seconds.map((second) => comparer.compare(name, [constant(first), given(second)])));
+				for (const third of ["'UTC'", "materialize('UTC')", "3", "to_int8(3)"])
+					await Promise.all(["0", "3", "'UTC'"].map((second) => comparer.compare(name, [constant(first), constant(second), given(third)])));
+				await comparer.compare(name, [constant(first), constant("1"), constant("'UTC'"), constant("4")]);
+			}
+		}
+	},
 };
+
+/** The part of the names behind `to_`, for types that need nothing else to be known. */
+const plainNames = [
+	...["uint8", "uint16", "uint32", "uint64", "uint128", "uint256", "int8", "int16", "int32", "int64", "int128", "int256"],
+	...[
+		"float32",
+		"float64",
+		"date",
+		"date32",
+		"uuid",
+		"ipv4",
+		"ipv6",
+		"bool",
+		"string",
+		"int",
+		"float",
+		"datetime",
+		"datetime32",
+		"unix_timestamp",
+	],
+];
+const decimalNames = ["decimal", "decimal32", "decimal64", "decimal128", "decimal256"];
+const intervals = ["nanosecond", "second", "day", "quarter"];
+
+/** Text that casts read as numbers, dates and so on, or fail to. */
+const texts = [
+	...["0", "1", "-1", "+5", "007", " 1", "1 ", "12a", "300", "-129", "65536", "4294967296", "18446744073709551615", "18446744073709551616"],
+	...["1.5", "-2.25", ".5", "1e3", "1e400", "nan", "NaN", "inf", "-Infinity", "0x10", "", "a", "true", "false", "True", "t", "yes"],
+	...["2020-02-29", "2020-02-30", "2020-2-9", "20200229", "1969-12-31", "2300-01-01", "2020-02-29 12:34:56", "2020-02-29T12:34:56"],
+	...["2020-02-29 12:34:56.789", "2020-02-29 12:34:56Z", "2020-02-29 12:34:56+02:00", "Feb 29 2020 1pm", "02/29/2020", "1582979696"],
+	...["1582979696.789", "2020-02-29 25:00:00", "2020-02-29 12:34", "1.2.3.4", "1.2.3", "::1", "::ffff:1.2.3.4", "1.2.3.256"],
+	...[
+		"61f0c404-5cb3-11e7-907b-a6006ad3dba0",
+		"61f0c4045cb311e7907ba6006ad3dba0",
+		"61f0c404",
+		"[1,2]",
+		"[1,2",
+		"[]",
+		"(1,'b')",
+		"[[1],[2]]",
+	],
+	...["{}", "NULL", "null", "\\\\N", "a\\tb", "123456789.123456789", "0.0000001", "99999999999999999999999999999999999999999"],
+];
+
+const targets = [
+	...types.filter((type) => !/^(nullable|low_card)/.test(type)),
+	...["interval_day", "interval_nanosecond", "array(uint8)", "tuple(uint8, string)", "tuple(a uint8, b string)", "map(string, uint8)"],
+	...["variant(string, uint8)", "dynamic", "low_cardinality(string)", "low_cardinality(nullable(string))", "enum16('a' = 1, '1' = 2)"],
+	...["datetime('Asia/Tokyo')", "datetime64(6, 'America/New_York')", "datetime64(0)", "array(array(string))", "decimal(5, 0)"],
+];
+
+/** Runs a function on the values of a type together: with a constant for the second argument. */
+async function casts(name: string, sources: readonly string[], wrap = (type: string) => type): Promise<void> {
+	for (const type of sources) {
+		const values = type === "string" ? texts.map(quoted) : literals(type);
+		await Promise.all(targets.map((target) => comparer.compare(name, [column(type, values), constant(quoted(wrap(target)))])));
+	}
+}
 
 const chosen = process.argv.slice(2);
 for (const [name, run] of Object.entries(groups)) {

@@ -430,7 +430,7 @@ export function readDecimal(
 		if (!strict) return undefined;
 		throw new DbError(
 			"ARGUMENT_OUT_OF_BOUND",
-			`Decimal value is too big: ${digits} digits were read: ${value}e${exponent}. Expected to read decimal with scale ${resultScale} and precision ${precision}`,
+			`Decimal value is too big: ${digits} digits were read: '${value}'e${exponent}. Expected to read decimal with scale ${resultScale} and precision ${precision}`,
 		);
 	}
 	if (resultScale + exponent >= 0) return shiftLeft(value, resultScale + exponent);

@@ -57,7 +57,7 @@ export function floatToWide(value: number, single: boolean): bigint {
 	const shift = 200n;
 	const quotient = roundToBits(((size << shift) / word) | ((size << shift) % word === 0n ? 0n : 1n), 64);
 	const whole = quotient >> shift;
-	const result = whole <= word ? whole : multiplyDouble(Number(quotient >> 100n) / 2 ** 100);
+	const result = whole <= word ? whole : multiplyDouble(Number(whole));
 	const rest = roundToBits(size - roundToBits(whole * word, 64), 64);
 	const sum = result * word + BigInt.asUintN(64, rest);
 	return value < 0 ? -sum : sum;

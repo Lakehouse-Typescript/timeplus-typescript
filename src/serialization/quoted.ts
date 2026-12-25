@@ -292,7 +292,7 @@ export function readUuid(input: ByteReader, strict: boolean): bigint | undefined
 	const dashes = available === 32 && bytes[position + 8] === 45;
 	const size = dashes ? 36 : 32;
 	if (input.remaining < size) {
-		const text = nextBytes(input, size);
+		const [text] = nextBytes(input, size).split("\0");
 		input.position = input.end;
 		if (strict) throw new DbError("CANNOT_PARSE_UUID", `Cannot parse uuid ${text}`);
 		return undefined;

@@ -154,7 +154,11 @@ export function binaryFunction(operator: BinaryOperator): FunctionDefinition {
 	if (!operator.nullOnZero) {
 		return {
 			...base,
-			...(operator.failsOnZero ? { nullFill: 1 } : { cheap: true }),
+			...((operator.failsOnZero || name === "divide") && { nullFill: 1 }),
+			cheap: (args) => {
+				if (name === "divide") return !args.some(({ type }) => isDecimal(removeNullable(type)));
+				return !operator.failsOnZero || args[1]!.isConst;
+			},
 			returnType: (args, context) => resolveBinary(operator, args, context),
 			execute: (args, resultType, rows, context) => runBinary(operator, args, resultType, rows, context),
 		};

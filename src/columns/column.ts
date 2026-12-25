@@ -4,6 +4,7 @@ import type { ByteString } from "../common/bstr.ts";
  * One value of a column. By type:
  * - integers up to 32 bits, floats, bool, date, date32, datetime, ipv4, enums, decimal32: `number`
  * - 64 bits and wider, datetime64, time64, decimal64 and wider, interval, uuid: `bigint` (decimals and datetime64 without their scale)
+ * - uuid has the first half of its text in the lower 64 bits, so that the second half counts more in comparisons
  * - string, fixed_string, ipv6 (16 bytes): byte string
  * - array: `Value[]`, tuple: `Value[]`, map: `[key, value][]`
  * - nullable: `null` or the value; low_cardinality: the value

@@ -20,7 +20,6 @@ import {
 	isTuple,
 	isVariant,
 	parseType,
-	types,
 } from "../../types/index.ts";
 import { kindName } from "./convert-numbers.ts";
 
@@ -90,10 +89,9 @@ function dumpVariant(column: ColumnVariant, type: DataType): string {
 		for (let row = 0; row < size; row++) if (discriminators[row] === index) count++;
 		return count;
 	});
-	const parts = names.map((name, index) => ({ name, text: dumpStructure(variants[index]!.slice(0, counts[index]!), parseType(name)) }));
+	const parts = names.map((name, index) => dumpStructure(variants[index]!.slice(0, counts[index]!), parseType(name)));
 	// A dynamic column has a place for values of further types.
-	if (type.id === "dynamic") parts.push({ name: "SharedVariant", text: sized(types.string.name, 0) });
-	parts.sort((a, b) => (a.name < b.name ? -1 : 1));
-	const dump = sized("variant", size, sized("uint8", size), sized("uint64", size), ...parts.map((part) => part.text));
-	return type.id === "dynamic" ? sized(columnTypeName(type), size, dump) : dump;
+	if (type.id === "dynamic") parts.push(sized("string", 0));
+	const dump = sized("variant", size, sized("uint8", size), sized("uint64", size), ...parts);
+	return type.id === "dynamic" ? sized("dynamic", size, dump) : dump;
 }
