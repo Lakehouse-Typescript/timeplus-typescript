@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import type { Column, ColumnObject, ColumnVariant } from "../../src/columns/index.ts";
+import { type Column, type ColumnObject, type ColumnVariant, NameCounts } from "../../src/columns/index.ts";
 import { stringToBytes } from "../../src/common/bstr.ts";
 import { ByteReader, ByteWriter } from "../../src/common/bytes.ts";
 import { Settings } from "../../src/common/settings.ts";
@@ -69,4 +69,18 @@ test("other types have no structure of their own", () => {
 	const column = columnOf(type, "(1,'a')", 2);
 	assert.equal(commonStructure(type, [column]).size, 0);
 	assert.deepEqual(textsOf(type, withStructure(column, commonStructure(type, [column]))), ["(1,'a')", "(1,'a')"]);
+});
+
+test("names of any length are counted in the order in which they came", () => {
+	const counts = new NameCounts();
+	const long = Array.from({ length: 300 }, (_, i) => `k${i}`.padEnd(20_000, "x"));
+	for (let round = 0; round < 2; round++) for (const name of ["b", ...long, "a"]) counts.add(name, 1, 302);
+	counts.add("c", 1, 302);
+	counts.add("a", 5, 302);
+	assert.equal(counts.size, 302);
+	assert.deepEqual([...counts].slice(0, 2), [
+		["b", 2],
+		[long[0], 2],
+	]);
+	assert.deepEqual([...counts].at(-1), ["a", 7]);
 });
