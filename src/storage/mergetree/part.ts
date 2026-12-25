@@ -32,12 +32,20 @@ export interface StoredSize {
 	marks: number;
 }
 
+/** What a part in memory knows instead of the sizes and hashes of its files. */
+export interface PartMemory {
+	readonly columnBytes: ReadonlyMap<string, number>;
+	/** 16 bytes that say which rows are in it. */
+	readonly hash: Uint8Array;
+}
+
 /** What is known about a part once it was written or read. */
 export interface PartContent {
 	readonly columns: Header;
 	readonly sparsity: PartSparsity;
 	readonly rows: number;
 	readonly checksums: Checksums;
+	readonly memory?: PartMemory | undefined;
 	readonly markType: MarkType;
 	readonly granularity: Granularity;
 	readonly partition: PartitionValues;
@@ -101,6 +109,8 @@ export class DataPart {
 	removed = 0;
 	/** How many queries read the part now. Its files stay until they are done. */
 	readers = 0;
+	/** There is a backup of the part. */
+	frozen = false;
 	#primaryIndex: readonly Column[] | undefined;
 	readonly #columns: ReadonlyMap<string, number>;
 	readonly #marks = new Map<string, Marks>();
@@ -134,8 +144,13 @@ export class DataPart {
 		return this.content.markType.compact;
 	}
 
-	get type(): "Wide" | "Compact" {
-		return this.isCompact ? "Compact" : "Wide";
+	/** The part is not on disk, because it is small. */
+	get inMemory(): boolean {
+		return this.content.memory !== undefined;
+	}
+
+	get type(): "Wide" | "Compact" | "InMemory" {
+		return this.inMemory ? "InMemory" : this.isCompact ? "Compact" : "Wide";
 	}
 
 	get bytes(): number {
@@ -246,6 +261,9 @@ export class DataPart {
 	get columnSizes(): ReadonlyMap<string, StoredSize> {
 		if (this.#columnSizes) return this.#columnSizes;
 		this.#columnSizes = new Map();
+		for (const [name, uncompressed] of this.content.memory?.columnBytes ?? []) {
+			this.#columnSizes.set(name, { compressed: 0, uncompressed, marks: 0 });
+		}
 		if (this.isCompact) return this.#columnSizes;
 		const seen = new Set<string>();
 		for (const column of this.columns) {
@@ -262,7 +280,7 @@ export class DataPart {
 	}
 
 	get totalSize(): StoredSize {
-		if (this.isCompact) return this.sizeOfFile("data");
+		if (this.isCompact && !this.inMemory) return this.sizeOfFile("data");
 		const total: StoredSize = { compressed: 0, uncompressed: 0, marks: 0 };
 		for (const size of this.columnSizes.values()) addSize(total, size);
 		return total;

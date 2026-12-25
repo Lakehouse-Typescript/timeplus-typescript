@@ -3,10 +3,11 @@ import { DbError } from "../../common/errors.ts";
 import { formatReadableSize } from "../../common/readable.ts";
 import type { Engine, QueryContext } from "../../interpreter/context.ts";
 import { backgroundContext } from "../background-context.ts";
-import type { Files } from "../files.ts";
+import { type Files, MemoryFiles } from "../files.ts";
 import type { TableId } from "../table.ts";
 import { partCodec } from "./codecs.ts";
 import { DeduplicationLog } from "./dedup-log.ts";
+import { flushPart, partOfLog, rowsOfPart } from "./memory-parts.ts";
 import type { MergingRules } from "./merging-rules.ts";
 import { type DataPart, loadPart } from "./part.ts";
 import type { PartEvent } from "./part-log.ts";
@@ -16,6 +17,7 @@ import { PartSet } from "./part-set.ts";
 import type { PartitionValues } from "./partition.ts";
 import type { PartSchema } from "./schema.ts";
 import { PartSparsity } from "./sparse.ts";
+import { blocksOfLog, isLogName, LOG_FILE, readLog, WriteAheadLog } from "./write-ahead-log.ts";
 
 export interface PartStoreOptions {
 	/** Folder of the table, without a slash at the end. */
@@ -66,6 +68,8 @@ function arrangeParts(found: { name: PartName; folder: string }[]): FoundPart[] 
 /** The parts of a table on disk: loads them, puts new ones in the place of old ones, and removes what nobody needs. */
 export class PartStore {
 	readonly files: Files;
+	/** Files of parts that are too small for the disk, with the paths that they would have there. */
+	readonly memory: Files = new MemoryFiles();
 	readonly folder: string;
 	readonly engine: Engine;
 	readonly rules: MergingRules;
@@ -76,6 +80,8 @@ export class PartStore {
 	readonly temporary = new Set<string>();
 	schema: PartSchema;
 	readonly #id: () => TableId;
+	/** Keeps the rows of parts that are only in memory. */
+	#log: WriteAheadLog | undefined;
 	#lastBlock = 0;
 	/** Some part may have rows that were marked as deleted. */
 	#hasDeletedRows = false;
@@ -179,6 +185,7 @@ export class PartStore {
 		);
 		for (const part of broken) this.detach(`${folder}/${part}`, "broken-on-start");
 		for (const part of outdated) this.#loadOutdated(part);
+		if (this.#keepsLog) this.#loadLogs();
 		this.#hasDeletedRows = parts.active.some((part) => part.hasDeletedRows);
 	}
 
@@ -189,6 +196,45 @@ export class PartStore {
 			this.parts.addOutdated(loadPart(this.files, path, name, this.schema));
 		} catch {
 			this.files.remove(path);
+		}
+	}
+
+	get #keepsLog(): boolean {
+		return this.schema.settings.bool("in_memory_parts_enable_wal");
+	}
+
+	#openLog(): WriteAheadLog {
+		this.#log ??= new WriteAheadLog(this.files, this.folder, () => this.schema.settings);
+		return this.#log;
+	}
+
+	/** Makes the parts again that were only in memory. */
+	#loadLogs(): void {
+		const { files, folder, parts } = this;
+		const context = this.backgroundContext();
+		const found: DataPart[] = [];
+		for (const file of files.list(folder).filter(isLogName)) {
+			const path = `${folder}/${file}`;
+			const { added, dropped, error } = readLog(files.read(path));
+			const loaded = added
+				.map((entry) => ({ ...entry, name: PartName.parse(entry.name, this.#withDays) }))
+				.filter(({ name, block }) => block.rows > 0 && !parts.findCovering(name))
+				.map((entry) => partOfLog(entry, this, context));
+			if (error) this.log("warning", `WAL file '${path}' is broken. ${error.display()}`);
+			const left = loaded.filter(({ name }) => !dropped.has(String(name)));
+			if (left.length === 0) files.remove(path);
+			else if (file === LOG_FILE) {
+				const log = this.#openLog();
+				for (const { name } of loaded) log.covers(name);
+				if (error) log.rotate();
+			}
+			found.push(...left);
+		}
+		found.sort((a, b) => b.name.level - a.name.level || b.name.mutation - a.name.mutation);
+		for (const part of found) {
+			if (parts.findCovering(part.name)) continue;
+			parts.add(part);
+			this.reserveBlocks(Math.max(part.name.maxBlock, part.name.mutation));
 		}
 	}
 
@@ -263,7 +309,8 @@ export class PartStore {
 
 	/** Moves a part that was written to the folder of its final name, and puts it in the place of those that it covers. */
 	commit(part: DataPart): readonly DataPart[] {
-		const { files, folder, parts } = this;
+		const { folder, parts } = this;
+		const { files } = part;
 		const path = `${folder}/${part.name}`;
 		if (part.path !== path) {
 			if (files.exists(path)) {
@@ -274,13 +321,61 @@ export class PartStore {
 			part.path = path;
 		}
 		this.#hasDeletedRows ||= part.hasDeletedRows;
-		return parts.add(part);
+		if (part.inMemory && this.#keepsLog) this.#openLog().add(part, rowsOfPart(part, this.backgroundContext()));
+		const covered = parts.add(part);
+		this.#dropFromLog(covered);
+		return covered;
+	}
+
+	/** Takes parts away without anything in their place. */
+	retire(parts: readonly DataPart[], time?: number): void {
+		this.parts.retire(parts, time);
+		this.#dropFromLog(parts);
+	}
+
+	#dropFromLog(parts: readonly DataPart[]): void {
+		if (!this.#keepsLog) return;
+		for (const { inMemory, name } of parts) if (inMemory) this.#openLog().drop(String(name));
+	}
+
+	/** Removes files with rows of parts that are on disk by now. */
+	clearOldLogs(): void {
+		const onDisk = this.parts.active
+			.filter(({ inMemory }) => !inMemory)
+			.map(({ name }): [number, number] => [name.minBlock, name.maxBlock]);
+		if (onDisk.length === 0) return;
+		onDisk.sort((a, b) => a[0] - b[0] || a[1] - b[1]);
+		const ranges = [onDisk[0]!];
+		for (const [i, [min, max]] of onDisk.entries()) {
+			if (i === 0) continue;
+			if (min === onDisk[i - 1]![1] + 1) ranges[ranges.length - 1] = [ranges.at(-1)![0], max];
+			else ranges.push([min, max]);
+		}
+		for (const file of this.files.list(this.folder)) {
+			const blocks = blocksOfLog(file);
+			if (!blocks || !ranges.some(([min, max]) => blocks.min >= min && blocks.max <= max)) continue;
+			this.log("debug", `Removing from filesystem the outdated WAL file ${file}`);
+			this.files.remove(`${this.folder}/${file}`);
+		}
+	}
+
+	/** Called when nothing is written any more. Parts in memory get files if no log keeps their rows. */
+	close(): void {
+		if (!this.#keepsLog) {
+			const context = this.backgroundContext();
+			for (const part of this.parts.active) {
+				if (part.inMemory && part.rows > 0) flushPart(part, this.files, `${this.folder}/${part.name}`, context);
+			}
+		}
+		this.#log?.close();
+		this.#log = undefined;
+		this.deduplication.close();
 	}
 
 	/** Removes a part that was written but not used. */
 	discard(part: DataPart): void {
 		this.temporary.delete(folderOf(part.path));
-		this.files.remove(part.path);
+		part.files.remove(part.path);
 	}
 
 	/** Removes files of parts that were replaced some time ago. */
@@ -292,12 +387,13 @@ export class PartStore {
 			if (part.readers > 0) return false;
 			// An empty part hides the old ones under it, which would come back if it went first.
 			if (part.rows === 0 && waiting.some((other) => other !== part && part.name.contains(other.name))) return false;
-			return force || (part.removed <= now && now - part.removed >= lifetime);
+			return force || part.inMemory || (part.removed <= now && now - part.removed >= lifetime);
 		});
 		if (unused.length === 0) return 0;
 		for (const part of unused) {
 			part.state = "deleting";
-			this.removeFolder(part.path);
+			if (part.inMemory) part.files.remove(part.path);
+			else this.removeFolder(part.path);
 			this.record({ type: "remove", name: part.name, part });
 		}
 		this.parts.forget(unused);
@@ -351,7 +447,7 @@ export class PartStore {
 		if (!this.schema.settings.bool("remove_empty_parts")) return 0;
 		const empty = this.parts.active.filter((part) => part.rows === 0 && !isBusy(part));
 		if (empty.length === 0) return 0;
-		this.parts.retire(empty);
+		this.retire(empty);
 		for (const part of empty) this.deduplication.drop(part.name);
 		this.clearOldParts();
 		return empty.length;

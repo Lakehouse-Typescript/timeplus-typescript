@@ -18,7 +18,7 @@ import { MinMaxIndex } from "./minmax.ts";
 import type { DataPart } from "./part.ts";
 import { projectionPartName } from "./part.ts";
 import { PartName } from "./part-name.ts";
-import { isCompactSize, PartOutput } from "./part-output.ts";
+import { isCompactSize, isMemorySize, PartOutput } from "./part-output.ts";
 import { type PartitionValues, partitionId } from "./partition.ts";
 import { optimizeRowOrder } from "./row-order.ts";
 import type { PartSchema } from "./schema.ts";
@@ -118,6 +118,8 @@ export function projectRows(block: Block, projection: ProjectionDescription, set
 
 export interface NewPartOptions {
 	readonly files: Files;
+	/** Where parts go that are too small for the disk. Without it all parts get files. */
+	readonly memory?: Files | undefined;
 	/** Folder of the table. */
 	readonly folder: string;
 	/** Name of the part's folder, if it is not that of the part. */
@@ -151,7 +153,7 @@ const sizeOf = (block: Block): number => block.columns.reduce((total, { column }
 
 /** Writes rows of one partition as a new part. Gives nothing if no row is left after the rules of the engine have been applied. */
 export function writeNewPart({ block, partition }: PartitionedBlock, options: NewPartOptions): DataPart | undefined {
-	const { files, folder, schema, context, rules, blockNumber, dateColumn, uuid, sequences } = options;
+	const { files, memory, folder, schema, context, rules, blockNumber, dateColumn, uuid, sequences, codec } = options;
 	const { metadata, settings } = schema;
 	const ranges = new MinMaxIndex();
 	ranges.update(schema.partitionColumns.map(({ name }) => block.find(name)!.column));
@@ -177,9 +179,32 @@ export function writeNewPart({ block, partition }: PartitionedBlock, options: Ne
 	const bytes = sizeOf(rows);
 	if (bytes === 0) return undefined;
 
-	const sparsity = new PartSparsity(columns, settings.number("ratio_of_defaults_for_sparse_serialization"));
+	const inMemory = memory !== undefined && isMemorySize(settings, bytes, rows.rows);
+	const place = { files: inMemory ? memory : files, path, name, inMemory };
+	return writeRows(rows, { ...place, schema, context, columns, partition, ranges, order, uuid, sequences, codec });
+}
+
+interface RowsOptions extends Pick<NewPartOptions, "files" | "schema" | "context" | "sequences" | "uuid" | "codec"> {
+	readonly path: string;
+	readonly name: PartName;
+	readonly columns: Header;
+	readonly partition: PartitionValues;
+	readonly ranges: MinMaxIndex;
+	readonly inMemory: boolean;
+	/** False if no column leaves out default values, whatever is in it. */
+	readonly sparse?: boolean | undefined;
+	/** The order of the key, if the rows are not sorted. */
+	readonly order?: Int32Array | undefined;
+}
+
+/** Writes a part from rows of one partition, with columns for all that keys and indexes need. */
+export function writeRows(rows: Block, options: RowsOptions): DataPart {
+	const { files, path, name, schema, context, columns, partition, ranges, inMemory, order, uuid, sequences } = options;
+	const { metadata, settings } = schema;
+	const ratio = settings.number("ratio_of_defaults_for_sparse_serialization");
+	const sparsity = new PartSparsity(options.sparse === false ? [] : columns, ratio);
 	for (const [column, counts] of sparsity.columns) counts.add(rows.find(column)!.column);
-	sparsity.choose(settings.number("ratio_of_defaults_for_sparse_serialization"));
+	sparsity.choose(ratio);
 	files.remove(path);
 	const output = new PartOutput({
 		files,
@@ -189,7 +214,8 @@ export function writeNewPart({ block, partition }: PartitionedBlock, options: Ne
 		columns,
 		sparsity,
 		codec: options.codec ?? partCodec(),
-		compact: isCompactSize(settings, bytes, rows.rows),
+		compact: inMemory || isCompactSize(settings, sizeOf(rows), rows.rows),
+		inMemory,
 		adaptive: settings.number("index_granularity_bytes") > 0,
 		settings: context.settings,
 		indexes: schema.indexes,

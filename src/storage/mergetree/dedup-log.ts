@@ -12,7 +12,10 @@ const DROPPED = 2;
 export function blockIdOf({ content, name }: DataPart, token: string): string {
 	const input = new ByteWriter();
 	if (token) input.text(token);
-	else {
+	else if (content.memory) {
+		input.text("data.bin");
+		input.append(content.memory.hash);
+	} else {
 		for (const [file, { uncompressed }] of content.checksums.entries()) {
 			if (!file.endsWith(".bin")) continue;
 			input.u64(BigInt(file.length));

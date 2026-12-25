@@ -6,6 +6,7 @@ import { checkDropSize } from "../drop-limit.ts";
 import { escapeFileName } from "../file-name.ts";
 import type { PartitionCommand, PartitionResult, TableId, TableMetadata } from "../table.ts";
 import type { Maintenance } from "./maintenance.ts";
+import { flushPart } from "./memory-parts.ts";
 import type { MutationQueue } from "./mutation-queue.ts";
 import { type DataPart, loadPart } from "./part.ts";
 import { PartName, parseDetachedName } from "./part-name.ts";
@@ -158,6 +159,12 @@ export class PartitionWork {
 		return this.#store.parts.active.find((part) => String(part.name) === name);
 	}
 
+	/** Puts the files of a part into another folder, too. A part in memory gets files. */
+	#copyFiles(part: DataPart, folder: string): void {
+		if (part.inMemory) flushPart(part, this.#store.files, folder, this.#context);
+		else linkPart(part, folder);
+	}
+
 	/** Runs something while no merge is running. */
 	async #withoutMerges(work: () => void, { maintenance } = this.#owner): Promise<void> {
 		const release = await maintenance.stopMergesAndWait();
@@ -193,7 +200,7 @@ export class PartitionWork {
 			const parts = find();
 			for (const part of detach ? parts : []) {
 				store.log("information", `Detaching ${part.name}`);
-				linkPart(part, `${store.folder}/${DETACHED}/${store.freeDetachedName(String(part.name))}`);
+				this.#copyFiles(part, `${store.folder}/${DETACHED}/${store.freeDetachedName(String(part.name))}`);
 			}
 			store.dropParts(parts);
 		});
@@ -317,7 +324,7 @@ export class PartitionWork {
 			store.temporary.add(temporary);
 			const path = `${folder}/${temporary}`;
 			files.remove(path);
-			linkPart(part, path);
+			this.#copyFiles(part, path);
 			return loadPart(files, path, copyName, schema);
 		});
 	}
@@ -359,7 +366,7 @@ export class PartitionWork {
 				store.nextBlock();
 			}
 			this.#commit(added, owner, started);
-			store.parts.retire(old);
+			store.retire(old);
 		});
 		return [];
 	}
@@ -417,7 +424,7 @@ export class PartitionWork {
 			});
 			if (added.length === 0) return;
 			this.#commit(added, target, started);
-			store.parts.retire(parts, 0);
+			store.retire(parts, 0);
 		});
 		store.clearOldParts();
 	}
@@ -453,7 +460,8 @@ export class PartitionWork {
 		return parts.active
 			.filter((part) => matches(part.name.partition))
 			.map((part) => {
-				linkPart(part, `${backup}/${part.name}`);
+				this.#copyFiles(part, `${backup}/${part.name}`);
+				part.frozen = true;
 				return backupResult(part.name.partition, String(part.name), backupName, `${files.root ?? ""}/${backup}/`);
 			});
 	}

@@ -3,18 +3,19 @@ import { stringToBytes } from "../../common/bstr.ts";
 import type { Settings } from "../../common/settings.ts";
 import type { Files } from "../files.ts";
 import { Checksums } from "./checksums.ts";
-import { checksumsCompression, type PartCodec, writePartCodec } from "./codecs.ts";
+import { checksumsCompression, type PartCodec, readPartCodec, writePartCodec } from "./codecs.ts";
 import { writeColumnList } from "./column-list.ts";
 import type { SkipIndex } from "./indexes/index.ts";
 import { type Granularity, type MarkType, markExtension } from "./marks.ts";
 import { MinMaxIndex } from "./minmax.ts";
-import { DataPart, filesOfColumn } from "./part.ts";
+import { DataPart, filesOfColumn, type PartMemory } from "./part.ts";
 import type { PartName } from "./part-name.ts";
 import { CompactPartWriter, type PartWriter, WidePartWriter, type WriterSettings, type WrittenPart } from "./part-writer.ts";
 import { type PartitionValues, writePartition } from "./partition.ts";
 import type { PartSchema } from "./schema.ts";
 import type { StorageSettings } from "./settings.ts";
 import type { PartSparsity } from "./sparse.ts";
+import { memorySize } from "./streams.ts";
 import { PartTtl } from "./ttl-info.ts";
 
 /** Settings of new files. Some of them are those of the table, and some are those of the query. */
@@ -44,6 +45,21 @@ export function isCompactSize(settings: StorageSettings, bytes: number, rows: nu
 	return bytes < settings.number("min_bytes_for_wide_part") || rows < settings.number("min_rows_for_wide_part");
 }
 
+/** Says whether a new part of this size stays in memory until it is merged with others. */
+export function isMemorySize(settings: StorageSettings, bytes: number, rows: number): boolean {
+	if (settings.number("index_granularity_bytes") === 0) return false;
+	return bytes < settings.number("min_bytes_for_compact_part") || rows < settings.number("min_rows_for_compact_part");
+}
+
+export const uncompressed = readPartCodec("CODEC(NONE)");
+/** A part in memory is one large granule that is not compressed. */
+const memorySettings: Partial<WriterSettings> = {
+	granularityRows: Number.MAX_SAFE_INTEGER,
+	granularityBytes: Number.MAX_SAFE_INTEGER,
+	compressMarks: false,
+	compressPrimaryKey: false,
+};
+
 export interface PartOutputOptions {
 	readonly files: Files;
 	/** Folder of the new part. */
@@ -55,6 +71,8 @@ export interface PartOutputOptions {
 	readonly sparsity: PartSparsity;
 	readonly codec: PartCodec;
 	readonly compact: boolean;
+	/** The part is not for the disk. `files` are then files in memory too. */
+	readonly inMemory?: boolean | undefined;
 	/** Granules can have different sizes. */
 	readonly adaptive: boolean;
 	/** Whether marks are compressed, if it is not as the table says. */
@@ -86,6 +104,7 @@ export interface PartEnding {
 	/** The result has these ranges instead of those given before. */
 	readonly ranges?: MinMaxIndex | undefined;
 	/** The part that some files were taken over from, with their names. Rows, key and partition are as they were. */
+	readonly memory?: PartMemory | undefined;
 	readonly taken?: { readonly part: DataPart; readonly files: ReadonlySet<string> } | undefined;
 }
 
@@ -94,14 +113,16 @@ export class PartOutput {
 	readonly options: PartOutputOptions;
 	readonly #writer: PartWriter;
 	readonly #markType: MarkType;
+	/** Bytes of each column, for a part in memory. */
+	readonly #columnBytes = new Map<string, number>();
 	rows = 0;
 
 	/** `writesKey` is false if only some columns are written. */
 	constructor(options: PartOutputOptions, writtenOffsets?: Set<string>, writesKey = true) {
-		const { files, path, schema, compact, adaptive } = options;
+		const { files, path, schema, compact, adaptive, inMemory } = options;
 		this.options = options;
 		const common = writerSettings(options.settings, schema.settings, adaptive);
-		const settings = { ...common, compressMarks: options.compressMarks ?? common.compressMarks };
+		const settings = { ...common, compressMarks: options.compressMarks ?? common.compressMarks, ...(inMemory ? memorySettings : {}) };
 		this.#markType = { compact, adaptive, compressed: settings.compressMarks };
 		files.makeFolder(path);
 		const writer = {
@@ -111,10 +132,10 @@ export class PartOutput {
 			columns: options.columns,
 			description: schema.metadata.columns,
 			sparsity: options.sparsity,
-			codec: options.codec,
+			codec: inMemory ? uncompressed : options.codec,
 			settings,
 			primaryKey: writesKey ? schema.primaryKey : undefined,
-			indexes: options.indexes,
+			indexes: inMemory ? [] : options.indexes,
 			granularity: options.granularity,
 			blocksAreGranules: options.blocksAreGranules,
 			sync: options.sync,
@@ -127,11 +148,18 @@ export class PartOutput {
 		if (block.rows === 0) return;
 		this.#writer.write(block);
 		this.rows += block.rows;
+		if (!this.options.inMemory) return;
+		for (const { name } of this.options.columns) {
+			this.#columnBytes.set(name, (this.#columnBytes.get(name) ?? 0) + memorySize(block.find(name)!.column));
+		}
 	}
 
 	finish(ending: PartEnding = {}): DataPart {
 		const written = this.#writer.finish();
-		return finishPart(this.options, this.#markType, written, this.rows, ending);
+		const memory = this.options.inMemory
+			? { columnBytes: this.#columnBytes, hash: written.checksums.get("data.bin")!.uncompressed!.hash }
+			: undefined;
+		return finishPart(this.options, this.#markType, written, this.rows, { ...ending, memory });
 	}
 }
 
@@ -144,7 +172,7 @@ export function finishPart(
 	ending: PartEnding,
 ): DataPart {
 	const { files, path, schema, parent, uuid, codec, sync, partition = [] } = options;
-	const { projections = new Map<string, DataPart>(), ttl = new PartTtl(), taken } = ending;
+	const { projections = new Map<string, DataPart>(), ttl = new PartTtl(), taken, memory } = ending;
 	const ranges = ending.ranges ?? options.ranges ?? new MinMaxIndex();
 	const checksums = new Checksums();
 	if (ending.checksums) checksums.addAll(ending.checksums);
@@ -196,7 +224,8 @@ export function finishPart(
 			columns,
 			sparsity,
 			rows,
-			checksums,
+			checksums: memory ? memoryChecksums() : checksums,
+			memory,
 			markType,
 			granularity,
 			partition,
@@ -213,6 +242,13 @@ export function finishPart(
 	);
 	part.modified = Date.now();
 	return part;
+}
+
+/** What the server says about a part in memory: one file with nothing in it. */
+function memoryChecksums(): Checksums {
+	const checksums = new Checksums();
+	checksums.add("data.bin", { size: 0, hash: new Uint8Array(16) });
+	return checksums;
 }
 
 /** Removes the files of some columns, but not those that other columns need too. */

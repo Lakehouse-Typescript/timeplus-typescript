@@ -30,7 +30,8 @@ export function nestedName(name: string): string {
 }
 
 /** True for the lengths of an array that is a column itself. Columns `n.a` and `n.b` share them. */
-const isOffsets = (path: SubstreamPath): boolean => path.length === 1 && path[0]!.kind === "array_sizes";
+const isOffsets = (path: SubstreamPath): boolean =>
+	path[0]?.kind === "array_sizes" && (path.length === 1 || (path.length === 2 && path[1]!.kind === "regular"));
 
 /** The name of the file with a stream of a column, without its extension. */
 export function streamFileName(column: string, path: SubstreamPath): string {

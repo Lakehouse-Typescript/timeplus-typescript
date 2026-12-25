@@ -278,6 +278,7 @@ export class MergeTreeTable extends Table {
 
 	override startup(): void {
 		const { store, maintenance } = this;
+		store.clearOldLogs();
 		store.clearEmptyParts(() => false);
 		store.clearTemporary(0, ["tmp_", "delete_tmp_", "tmp-fetch_"]);
 		maintenance.start();
@@ -285,7 +286,7 @@ export class MergeTreeTable extends Table {
 
 	override async shutdown(): Promise<void> {
 		await this.maintenance.stop();
-		this.store.deduplication.close();
+		this.store.close();
 	}
 
 	override drop(): void {
@@ -296,6 +297,7 @@ export class MergeTreeTable extends Table {
 /** Checks a part against `checksums.txt`, which is written if it is gone. */
 function checkOne(part: DataPart): CheckResult {
 	const path = String(part.name);
+	if (part.inMemory) return { path, passed: true, message: "" };
 	const file = `${part.path}/checksums.txt`;
 	const isThere = part.files.exists(file);
 	try {

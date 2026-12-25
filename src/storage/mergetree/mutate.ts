@@ -396,6 +396,7 @@ function outputOptions(
 		columns,
 		sparsity,
 		compact,
+		inMemory: source.inMemory,
 		adaptive,
 		compressMarks: compressed,
 		settings,
@@ -494,7 +495,7 @@ async function changeFiles(
 	};
 	if (!plan || !steps) {
 		const nothing = { checksums: new Checksums(), granularity: content.granularity, primaryIndex: [], replaced: [] };
-		return finishPart(options, content.markType, nothing, source.rows, common);
+		return finishPart(options, content.markType, nothing, source.rows, { ...common, memory: content.memory });
 	}
 	const output = new PartOutput(options, undefined, false);
 	const counts = new PartSparsity(written, schema.settings.number("ratio_of_defaults_for_sparse_serialization"));

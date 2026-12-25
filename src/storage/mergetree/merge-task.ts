@@ -230,7 +230,10 @@ async function* mergedRows(request: MergeRequest, columns: Header, vertical: boo
 			progress.bytesRead += bytes;
 		},
 	};
-	const streams = parts.map((part, index) => new PartStream({ part, index, ranges: [{ begin: 0, end: part.granularity.granules }] }, plan));
+	const streams = parts.map((part, index) => {
+		const { granules } = part.granularity;
+		return new PartStream({ part, index, ranges: granules > 0 ? [{ begin: 0, end: granules }] : [] }, plan);
+	});
 	const take = (stream: PartStream): Block | undefined | Promise<Block | undefined> => {
 		for (;;) {
 			const block = stream.next();

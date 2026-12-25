@@ -96,6 +96,7 @@ export function computeChecksums(folder: PartFolder): Checksums {
 /** Throws if the files of a part are not what they were when they were written. */
 export function checkPart(part: DataPart): Checksums {
 	const { files, path, columns, isCompact, parent } = part;
+	if (part.inMemory) return part.content.checksums;
 	const listed = bytesToString(files.read(`${path}/columns.txt`));
 	const expected = bytesToString(writeColumnList(columns));
 	if (listed !== expected) {

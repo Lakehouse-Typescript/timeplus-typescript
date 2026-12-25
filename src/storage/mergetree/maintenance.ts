@@ -240,6 +240,7 @@ export class Maintenance {
 		if (now - this.#clearedParts < settings.number("merge_tree_clear_old_parts_interval_seconds") * 1000) return;
 		this.#clearedParts = now;
 		store.clearOldParts();
+		store.clearOldLogs();
 		this.#mutations.clearDone(settings.number("finished_mutations_to_keep"));
 		store.clearEmptyParts(this.isBusy);
 		if (settings.bool("merge_tree_enable_clear_old_broken_detached")) store.clearBrokenDetached();
