@@ -1,4 +1,13 @@
-import { type Column, ColumnLowCardinality, type ColumnNullable } from "../columns/index.ts";
+import {
+	type Column,
+	ColumnArray,
+	ColumnLowCardinality,
+	ColumnMap,
+	ColumnNullable,
+	ColumnObject,
+	ColumnTuple,
+	ColumnVariant,
+} from "../columns/index.ts";
 import { Block, type Header, type NamedColumn } from "../common/block.ts";
 import { type ByteReader, ByteWriter } from "../common/bytes.ts";
 import { DbError } from "../common/errors.ts";
@@ -114,6 +123,27 @@ export function readKinds(sparsity: ColumnSparsity, input: ByteReader): void {
 	for (const element of sparsity.elements ?? []) readKinds(element, input);
 }
 
+/** How many rows have all of their values. Columns made of others have their size from the first of them, and the rest can be missing. */
+function wholeRows(column: Column, rows: number): number {
+	if (column.size < rows) return column.size;
+	const least = (parts: readonly Column[]): number => parts.reduce((most, part) => Math.min(most, wholeRows(part, rows)), rows);
+	const isWhole = (part: Column, size: number): boolean => wholeRows(part, size) >= size;
+	if (column instanceof ColumnNullable) return wholeRows(column.nested, rows);
+	if (column instanceof ColumnTuple) return least(column.elements);
+	if (column instanceof ColumnMap) return wholeRows(column.nested, rows);
+	if (column instanceof ColumnArray) return isWhole(column.data, column.offsets[rows]!) ? rows : 0;
+	if (column instanceof ColumnObject) {
+		return least([...column.typedPaths.values(), ...column.dynamicPaths.values(), column.sharedData]);
+	}
+	if (column instanceof ColumnVariant) {
+		const { variants, discriminators, offsets } = column;
+		const sizes = variants.map(() => 0);
+		for (let row = 0; row < rows; row++) if (discriminators[row]! < sizes.length) sizes[discriminators[row]!] = offsets[row]! + 1;
+		return variants.every((variant, i) => isWhole(variant, sizes[i]!)) ? rows : 0;
+	}
+	return rows;
+}
+
 /** Reads blocks one after the other. */
 export class NativeReader {
 	readonly #revision: number;
@@ -202,8 +232,9 @@ export class NativeReader {
 		const options = { stream: () => input, format: this.#settings, native: true };
 		const state = serialization.readPrefix([], options);
 		const column = serialization.readBulk(rows, [], options, state);
-		if (column.size !== rows) {
-			throw new DbError("CANNOT_READ_ALL_DATA", `Cannot read all data in NativeReader. Rows read: ${column.size}. Rows expected: ${rows}`);
+		const size = input.atEnd ? wholeRows(column, rows) : column.size;
+		if (size !== rows) {
+			throw new DbError("CANNOT_READ_ALL_DATA", `Cannot read all data in NativeReader. Rows read: ${size}. Rows expected: ${rows}`);
 		}
 		return column;
 	}
