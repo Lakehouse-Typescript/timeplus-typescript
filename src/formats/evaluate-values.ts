@@ -49,6 +49,7 @@ function widened(type: DataType): DataType {
 
 /** The type of the column that a constant goes to; undefined if the constant stays where it is. */
 function typeOfConstant(literal: LiteralValue): DataType | undefined {
+	if (literal.type === "null" || literal.type === "bool") return undefined;
 	if (literal.type !== "array" && literal.type !== "tuple") return widened(literalType(literal));
 	const { value } = literal;
 	const isNull = (element: LiteralValue): boolean => element.type === "null";
