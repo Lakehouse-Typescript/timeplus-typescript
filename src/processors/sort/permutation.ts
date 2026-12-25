@@ -190,10 +190,11 @@ export function sortPermutation(
 	count = keys.length,
 	ties: Ties = {},
 ): Uint32Array | undefined {
-	const list = keys.filter(({ column }) => !column.isConst);
+	let list = keys.filter(({ column }) => !column.isConst);
 	if (list.length === 0) return undefined;
 	const first = limit > 0 ? firstRows(list, rows, limit) : undefined;
 	if (first) return first;
+	list = list.map((key) => (key.column.kind === "late" ? { ...key, column: key.column.full() } : key));
 	const isWhole = limit === 0 || limit >= rows;
 	if (isWhole && !ties.seen && rows >= STRICT_FROM && (list.length > 1 || list[0]!.column.kind === "string")) {
 		const strict = strictOrder(list, rows);

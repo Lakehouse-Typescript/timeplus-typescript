@@ -3,8 +3,10 @@ import type { Header } from "../../common/block.ts";
 import { repeating, whenReady } from "../../functions/not-ready.ts";
 import type { QueryContext } from "../../interpreter/context.ts";
 import type { TemporaryData } from "../../storage/temporary-data.ts";
+import type { DataType } from "../../types/index.ts";
 import type { AggregationParams } from "../aggregation-params.ts";
 import { Aggregator, groupingSetColumn } from "../aggregator.ts";
+import { hasClearOrder } from "../any-order.ts";
 import { Chunk } from "../chunk.ts";
 import type { SortDescription } from "../descriptions.ts";
 import { ExternalAggregation, type Surroundings } from "../external/external-aggregation.ts";
@@ -16,10 +18,10 @@ import type { GroupingSet } from "../steps/aggregating.ts";
 import { takeTurns } from "./grouping-turns.ts";
 
 /** The groups in the order in which Proton gives them: the last chunk comes first, and rows beyond the limit come at the end. */
-function* resultOf(aggregator: Aggregator, final: boolean): Generator<Chunk> {
+function* resultOf(aggregator: Aggregator, final: boolean, inAnyOrder = false, late?: ReadonlySet<string>): Generator<Chunk> {
 	const { params } = aggregator;
 	if (aggregator.empty && (params.keys.length > 0 || params.emptyResultForEmptySet)) return;
-	const blocks = [...aggregator.blocks(final)];
+	const blocks = [...(inAnyOrder ? aggregator.blocksAsMade(final) : aggregator.blocks(final, late))];
 	while (blocks.length > 0) yield blocks.pop()!;
 	const overflow = aggregator.overflowBlock(final);
 	if (overflow) yield overflow;
@@ -57,6 +59,8 @@ export class AggregatingTransform extends SpillingOperator {
 	readonly #final: boolean;
 	readonly #inputOrder: SortDescription;
 	readonly #groupOrder: SortDescription;
+	#inAnyOrder = false;
+	#late: ReadonlySet<string> | undefined;
 
 	/** Rows come sorted by `inputOrder`, if that is not empty; then groups are given sorted by `groupOrder` as soon as they are complete. */
 	constructor(
@@ -77,6 +81,16 @@ export class AggregatingTransform extends SpillingOperator {
 	}
 
 	override readonly dropsTotals: boolean = true;
+
+	override allowAnyOrder(columns: ReadonlySet<string>): void {
+		const typeOf = (key: string): DataType => this.#input.header.find(({ name }) => name === key)!.type;
+		const { keys } = this.#params;
+		this.#inAnyOrder = keys.length > 0 && keys.every((key) => columns.has(key) && hasClearOrder(typeOf(key)));
+	}
+
+	override allowLate(columns: ReadonlySet<string>): void {
+		this.#late = columns;
+	}
 
 	override totals(): undefined {
 		return undefined;
@@ -114,7 +128,7 @@ export class AggregatingTransform extends SpillingOperator {
 				if (!goesOn) break;
 			}
 		if (external.isSplit) yield* external.results(this.#final);
-		else yield* await whenReady(() => repeating(() => [...resultOf(aggregator, this.#final)]));
+		else yield* await whenReady(() => repeating(() => [...resultOf(aggregator, this.#final, this.#inAnyOrder, this.#late)]));
 	}
 
 	#aggregator(): Aggregator {

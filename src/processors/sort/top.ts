@@ -4,7 +4,7 @@ import { type Kernels, kernels } from "../../common/kernels/index.ts";
 import { type Compare, keyCompare, type SortKey } from "./compare.ts";
 
 /** Limits up to this one are worth a search. */
-const MOST = 1000;
+export const MOST_FIRST_ROWS = 1000;
 /** Each of the first rows has to stand for so many. */
 const LEAST_SHARE = 8;
 /** Fewer texts are not worth the way into a kernel. */
@@ -12,7 +12,8 @@ const LEAST_FOR_KERNEL = 256;
 
 /** Compares rows of one column without any preparation for the comparison of many. */
 function compareFew(key: SortKey): Compare {
-	const { column, direction, collator } = key;
+	const { column, direction, nullsDirection, collator } = key;
+	if (column.kind === "late") return (a, b) => direction * column.compare(a, column, b, nullsDirection);
 	return column instanceof ColumnString && !collator ? (a, b) => direction * column.compare(a, column, b) : keyCompare(key);
 }
 
@@ -144,8 +145,8 @@ function searchFor({ column, direction, nullsDirection, collator }: SortKey, com
  * on the way of sorting.
  */
 export function firstRows(keys: readonly SortKey[], rows: number, limit: number): Uint32Array | undefined {
-	if (limit > MOST || rows < LEAST_SHARE * limit) return undefined;
-	const full = keys.map((key): SortKey => ({ ...key, column: key.column.full() }));
+	if (limit > MOST_FIRST_ROWS || rows < LEAST_SHARE * limit) return undefined;
+	const full = keys.map((key, i): SortKey => (i > 0 && key.column.kind === "late" ? key : { ...key, column: key.column.full() }));
 	const compares = full.map(compareFew);
 	const compare: Compare = (a, b) => {
 		for (const one of compares) {

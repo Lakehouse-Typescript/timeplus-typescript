@@ -3,6 +3,7 @@ import type { Header } from "../../common/block.ts";
 import type { ByteReader, ByteWriter } from "../../common/bytes.ts";
 import { type ActionNode, type ActionsDag, CompiledActions } from "../../interpreter/actions.ts";
 import { loadMemories, saveMemories } from "../../streaming/function-memory.ts";
+import { sourcesOf, untouchedSources } from "../any-order.ts";
 import type { Chunk } from "../chunk.ts";
 import { constantCondition, rowFilter } from "../filter.ts";
 import type { Next, Operator } from "../operator.ts";
@@ -13,10 +14,12 @@ import { filteredHeader } from "../steps/expression.ts";
 /** Runs expressions. They have a state if some of the functions are stateful. */
 abstract class ComputingTransform extends StatefulTransform {
 	protected readonly actions: CompiledActions;
+	readonly dag: ActionsDag;
 	readonly #remembers: boolean;
 
-	constructor(header: Header, input: Operator, actions: CompiledActions) {
+	constructor(header: Header, input: Operator, dag: ActionsDag, actions: CompiledActions) {
 		super(header, input);
+		this.dag = dag;
 		this.actions = actions;
 		// Lambdas that a step before has made have no column without rows.
 		if (!input.header.some(({ type }) => type.id === "function")) actions.check(input.header);
@@ -25,6 +28,20 @@ abstract class ComputingTransform extends StatefulTransform {
 
 	override get hasState(): boolean {
 		return this.#remembers;
+	}
+
+	override allowAnyOrder(columns: ReadonlySet<string>): void {
+		const sources = sourcesOf(this.dag, columns);
+		if (sources) this.input.allowAnyOrder(sources);
+	}
+
+	/** The column that decides which rows stay. */
+	protected get condition(): string | undefined {
+		return undefined;
+	}
+
+	override allowLate(columns: ReadonlySet<string>): void {
+		this.input.allowLate(untouchedSources(this.dag, columns, this.condition));
 	}
 
 	protected save(output: ByteWriter): void {
@@ -39,13 +56,11 @@ abstract class ComputingTransform extends StatefulTransform {
 /** Computes columns. */
 export class ExpressionTransform extends ComputingTransform {
 	readonly name = "ExpressionTransform";
-	readonly dag: ActionsDag;
 	#totals: Chunk | undefined;
 
 	constructor(input: Operator, actions: ActionsDag) {
 		const compiled = new CompiledActions(actions, input.header);
-		super(compiled.header, input, compiled);
-		this.dag = actions;
+		super(compiled.header, input, actions, compiled);
 	}
 
 	protected compute(chunk: Chunk): Chunk {
@@ -68,7 +83,6 @@ export class ExpressionTransform extends ComputingTransform {
 /** Computes columns and keeps the rows where one of them is not 0. */
 export class FilterTransform extends ComputingTransform {
 	readonly name = "FilterTransform";
-	readonly dag: ActionsDag;
 	readonly filter: { readonly column: string; readonly remove: boolean; readonly streaming: boolean };
 	/** Position of the condition among the computed columns. */
 	readonly #position: number;
@@ -81,15 +95,18 @@ export class FilterTransform extends ComputingTransform {
 
 	constructor(input: Operator, actions: ActionsDag, filterColumn: string, removeFilter: boolean, streaming: boolean) {
 		const compiled = new CompiledActions(actions, input.header);
-		super(filteredHeader(compiled.header, filterColumn, removeFilter), input, compiled);
-		this.dag = actions;
-		this.filter = { column: filterColumn, remove: removeFilter, streaming };
+		super(filteredHeader(compiled.header, filterColumn, removeFilter), input, actions, compiled);
 		this.#position = compiled.header.findIndex(({ name }) => name === filterColumn);
+		this.filter = { column: filterColumn, remove: removeFilter, streaming };
 		this.#remove = removeFilter;
 		this.#streaming = streaming;
 		const { type, constant } = compiled.header[this.#position]!;
 		this.#condition = constant ? constantCondition(new ColumnConst(constant, 1)) : constantCondition(type.createColumn());
 		this.#set = setOfCondition(actions.find(filterColumn));
+	}
+
+	protected override get condition(): string {
+		return this.filter.column;
 	}
 
 	override next(): Next {

@@ -1,6 +1,7 @@
-import { type Column, ColumnConst } from "../../columns/index.ts";
+import { type Column, ColumnConst, ColumnLate } from "../../columns/index.ts";
 import type { Header } from "../../common/block.ts";
 import type { TemporaryData } from "../../storage/temporary-data.ts";
+import { decidingColumns } from "../any-order.ts";
 import { Chunk } from "../chunk.ts";
 import type { SortDescription } from "../descriptions.ts";
 import { type SortedRows, SortedRuns } from "../external/sorted-runs.ts";
@@ -11,6 +12,7 @@ import { compareAcross } from "../sort/compare.ts";
 import { concatRows, mergeRuns, mergeRunsUnordered, SortKeys } from "../sort/merge-runs.ts";
 import { blocksOf, mergedBlocks, unionBelow } from "../sort/merged-blocks.ts";
 import { sortPermutation, type Ties } from "../sort/permutation.ts";
+import { MOST_FIRST_ROWS } from "../sort/top.ts";
 import type { SortingSettings } from "../steps/sorting.ts";
 
 /** From this limit on, rows that come after the limit of an earlier chunk are left out before a chunk is sorted. */
@@ -59,6 +61,14 @@ export class SortingTransform extends GeneratorOperator {
 		this.#settings = settings;
 		this.#memory = new SortMemory(limit, settings);
 		this.heldBytes = () => this.#memory.bytes;
+		const deciding = known.length === 0 && decidingColumns(order, settings);
+		if (deciding) input.allowAnyOrder(deciding);
+		const [first, ...others] = order.filter(varies);
+		if (deciding && first && limit > 0 && limit <= MOST_FIRST_ROWS && settings.externalFrom === 0) {
+			// The first key is looked at in all rows, others only where those before are equal.
+			const early = new Set([first, ...others.filter(({ collator }) => collator)].map(({ name }) => name));
+			input.allowLate(new Set(rest.flatMap(({ name }) => (early.has(name) ? [] : [name]))));
+		}
 	}
 
 	/** Rows that came in, for `rows_before_limit_at_least`. */
@@ -73,7 +83,11 @@ export class SortingTransform extends GeneratorOperator {
 				this.#constants.push(constant ? chunk.columns[i]!.slice(0, 1).full() : undefined);
 		}
 		const columns = this.#varying.map((i) => chunk.columns[i]!);
-		return { columns: columns.map((column) => column.full()), rows: chunk.rows, constant: columns.map(({ isConst }) => isConst) };
+		return {
+			columns: columns.map((column) => (column instanceof ColumnLate ? column : column.full())),
+			rows: chunk.rows,
+			constant: columns.map(({ isConst }) => isConst),
+		};
 	}
 
 	override close(): void {
@@ -91,7 +105,7 @@ export class SortingTransform extends GeneratorOperator {
 	#sort({ columns, rows, constant }: Rows): Rows {
 		const keys = this.#keys.of(columns.map((column, i) => (constant?.[i] ? new ColumnConst(column.slice(0, 1), rows) : column)));
 		const order = sortPermutation(keys, rows, this.#limit, this.#keyCount, this.#ties);
-		return order ? { columns: columns.map((column) => column.gather(order)), rows: order.length } : { columns, rows };
+		return { columns: columns.map((column) => (order ? column.gather(order) : column.full())), rows: order?.length ?? rows };
 	}
 
 	/** Tells which rows come before the last row of `best`. */

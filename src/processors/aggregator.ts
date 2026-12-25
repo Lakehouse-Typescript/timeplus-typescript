@@ -8,7 +8,7 @@ import {
 	wrapState,
 } from "../aggregates/aggregate-function.ts";
 import { resultsOfStates } from "../aggregates/support.ts";
-import { type AggregateStateValue, type Column, ColumnAggregateState, ColumnConst, ColumnVector } from "../columns/index.ts";
+import { type AggregateStateValue, type Column, ColumnAggregateState, ColumnConst, ColumnLate, ColumnVector } from "../columns/index.ts";
 import type { Header } from "../common/block.ts";
 import type { ByteReader, ByteWriter } from "../common/bytes.ts";
 import { DbError } from "../common/errors.ts";
@@ -301,15 +301,17 @@ export class Aggregator {
 		return bucketsOf(this.#table!, this.#beforeSplit!);
 	}
 
-	/** The keys of some groups. */
-	keys(groups: Uint32Array): Column[] {
+	/** The keys of some groups. Those that `late` names may be a {@link ColumnLate}. */
+	keys(groups: Uint32Array, late?: ReadonlySet<string>): Column[] {
 		const known = this.#table ? (this.#keys.columns ?? this.#keyTypes.map((type) => type.createColumn())) : [];
-		return known.map((column) => column.gather(groups));
+		return known.map((column, i) =>
+			column.kind === "string" && late?.has(this.params.keys[i]!) ? new ColumnLate(column, groups) : column.gather(groups),
+		);
 	}
 
 	/** The keys and then the results or states of some groups. */
-	columns(groups: Uint32Array, final: boolean): Column[] {
-		return [...this.keys(groups), ...this.#states.map((states, i) => this.#values(states, i, groups, final))];
+	columns(groups: Uint32Array, final: boolean, late?: ReadonlySet<string>): Column[] {
+		return [...this.keys(groups, late), ...this.#states.map((states, i) => this.#values(states, i, groups, final))];
 	}
 
 	#values(states: GroupedStates, index: number, groups: Uint32Array, final: boolean): Column {
@@ -324,12 +326,12 @@ export class Aggregator {
 	}
 
 	/** Some groups as a chunk. */
-	chunk(groups: Uint32Array, final: boolean): Chunk {
-		return new Chunk(this.columns(groups, final), groups.length);
+	chunk(groups: Uint32Array, final: boolean, late?: ReadonlySet<string>): Chunk {
+		return new Chunk(this.columns(groups, final, late), groups.length);
 	}
 
-	/** All groups in chunks of up to `maxBlockSize` rows and one more. */
-	*blocks(final: boolean): Generator<Chunk> {
+	/** All groups in chunks of up to `maxBlockSize` rows and one more. Keys that `late` names may be a {@link ColumnLate}. */
+	*blocks(final: boolean, late?: ReadonlySet<string>): Generator<Chunk> {
 		if (!this.#table) {
 			// The number of rows is that of the columns, so without any there are none.
 			if (this.#functions.length > 0) yield new Chunk(this.columns(new Uint32Array(1), final), 1);
@@ -340,7 +342,19 @@ export class Aggregator {
 		// null does not count in the first chunk
 		let end = step + (final && this.#table.hasNull ? 1 : 0);
 		for (let start = 0; start < order.length; start = end, end += step) {
-			yield this.chunk(order.subarray(start, end), final);
+			yield this.chunk(order.subarray(start, end), final, late);
+		}
+	}
+
+	/** All groups as they were made. That saves looking for each of them all over the memory. */
+	*blocksAsMade(final: boolean): Generator<Chunk> {
+		const { size } = this;
+		const known = this.#keys.columns ?? [];
+		const step = Math.max(1, this.params.maxBlockSize);
+		for (let start = 0; start < size; start += step) {
+			const groups = Uint32Array.from({ length: Math.min(step, size - start) }, (_, i) => start + i);
+			const keys = known.map((column) => column.slice(start, start + groups.length));
+			yield new Chunk([...keys, ...this.#states.map((states, i) => this.#values(states, i, groups, final))], groups.length);
 		}
 	}
 

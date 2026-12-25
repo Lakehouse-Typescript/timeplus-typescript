@@ -1,5 +1,6 @@
 export * from "./column.ts";
 export * from "./drop-behind.ts";
+export * from "./late.ts";
 export * from "./name-counts.ts";
 export * from "./nested.ts";
 export * from "./object.ts";

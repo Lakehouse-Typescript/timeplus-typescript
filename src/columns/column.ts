@@ -66,6 +66,7 @@ export type ColumnKind =
 	| "aggregate_state"
 	| "nothing"
 	| "const"
+	| "late"
 	| "function"
 	| "set";
 

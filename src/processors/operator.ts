@@ -81,6 +81,15 @@ export abstract class Operator {
 		return this.inputs[0]?.extremes();
 	}
 
+	/**
+	 * Told before the first row is asked for that all rows are sorted later, and that no two of them are equal there if they differ in one of
+	 * these columns. So groups with such keys can come in any order.
+	 */
+	allowAnyOrder(_columns: ReadonlySet<string>): void {}
+
+	/** Told before the first row is asked for that these columns may be a {@link ColumnLate}, since most of their values are not wanted. */
+	allowLate(_columns: ReadonlySet<string>): void {}
+
 	/** Called once when the query ends for any reason, also in the middle. Closes the inputs too. */
 	close(): void {
 		for (const input of this.inputs) input.close();
