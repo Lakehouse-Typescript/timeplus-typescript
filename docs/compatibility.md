@@ -24,9 +24,18 @@ The programs that compare are in the folder `conformance` of the repository.
 ## Data folders
 
 Streams keep Proton's files: the log (`nativelog`), and columns in parts
-(`store`), byte for byte. A stream moves from one to the other with its folders.
-The definitions of streams and tables are SQL in text files, which you can read:
-in `metadata/versions`, and for tables with an engine of their own in `store`.
+(`store`), byte for byte. Each server keeps its own list of streams. So this is
+how a stream moves to the other one with its files:
+
+1. Make it there with the same statement and the same id:
+   `CREATE STREAM orders UUID '…' (…)`. The id is in `system.tables`.
+2. Stop both servers.
+3. Copy `store/<id>` and the folders in `nativelog/<database>` whose names begin
+   with the id over those that are there.
+
+With few rows, [a file](operation.md#a-single-stream) is quicker. The definitions
+of streams and tables are SQL in text files, which you can read: in
+`metadata/versions`, and for tables with an engine of their own in `store`.
 
 ## Where it goes a step further
 

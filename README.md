@@ -19,10 +19,13 @@ This is an independent project. Timeplus and Proton are names of Timeplus, Inc.
 
 ## Quick start
 
-Use Node.js 22.15 or later.
+Use Node.js 22.15 or later. Unpack the zip next to your project, and install the
+folder in it:
 
 ```sh
-npm install timeplus-typescript
+unzip timeplus-typescript.zip
+cd my-project
+npm install ../timeplus-typescript
 ```
 
 ```ts
