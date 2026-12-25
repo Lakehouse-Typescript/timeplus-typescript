@@ -382,7 +382,7 @@ function defineDescendants(name: string, arity: number | undefined, level: numbe
 
 const typedSuffixes = "uint8 uint16 uint32 uint64 int8 int16 int32 int64 float32 float64 date datetime uuid ipv4 ipv6 string".split(" ");
 
-registerFunctions(
+const definitions = [
 	dictHas,
 	defineGet("dict_get", "get"),
 	defineGet("dict_get_or_default", "or default"),
@@ -393,4 +393,5 @@ registerFunctions(
 	isIn,
 	defineDescendants("dict_get_children", 2, 1),
 	defineDescendants("dict_get_descendants", undefined, 0),
-);
+];
+registerFunctions(...definitions.map((definition) => ({ ...definition, anyCase: true })));
