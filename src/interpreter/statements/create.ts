@@ -278,7 +278,7 @@ async function addTable(query: CreateQuery, columns: ColumnsDescription, context
 	const table = await buildTable(query, id, path, columns, context);
 	try {
 		checkTable(table);
-		changes.add(table);
+		changes.add(table, context.session.user);
 		await table.startup();
 	} catch (error) {
 		changes.remove(name);

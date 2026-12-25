@@ -50,14 +50,16 @@ export interface SystemTableDefinition<Item> {
 /** `part_log` → `PartLog` */
 const camelCase = (name: string): string => name.replace(/(?:^|_)(\w)/g, (_, letter: string) => letter.toUpperCase());
 
-function valueOf(cell: Cell, type: DataType): Value {
+/** The value that a cell stands for. */
+export function cellValue(cell: Cell, type: DataType): Value {
 	if (cell === undefined) return type.defaultValue();
 	if (cell === null) return null;
-	if (isNullable(type)) return valueOf(cell, type.nested);
-	if (isMap(type)) return Array.from(cell as ReadonlyMap<string, Cell>, ([key, one]) => [valueOf(key, type.key), valueOf(one, type.value)]);
+	if (isNullable(type)) return cellValue(cell, type.nested);
+	if (isMap(type))
+		return Array.from(cell as ReadonlyMap<string, Cell>, ([key, one]) => [cellValue(key, type.key), cellValue(one, type.value)]);
 	if (Array.isArray(cell)) {
-		if (isTuple(type)) return cell.map((element, i) => valueOf(element, type.elements[i]!));
-		return isArray(type) ? cell.map((element) => valueOf(element, type.nested)) : cell;
+		if (isTuple(type)) return cell.map((element, i) => cellValue(element, type.elements[i]!));
+		return isArray(type) ? cell.map((element) => cellValue(element, type.nested)) : cell;
 	}
 	switch (typeof cell) {
 		case "string":
@@ -123,7 +125,7 @@ class SystemTable<Item> extends Table {
 		const { columns, virtuals } = this.table;
 		const cells = header.map(({ name, type }) => {
 			const cell = (columns[name] ?? virtuals?.[name])?.[1];
-			return { name, type, column: type.columnOf(items.map((item) => valueOf(cell?.(item, context), type))) };
+			return { name, type, column: type.columnOf(items.map((item) => cellValue(cell?.(item, context), type))) };
 		});
 		return new Block(cells, items.length);
 	}

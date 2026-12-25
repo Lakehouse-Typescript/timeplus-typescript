@@ -6,6 +6,7 @@ import { type AlterCommand, type AnyNode, backQuote, type CreateQuery, type Sele
 import { alterName, applyCommands, hasNested, hasOwnPrimaryKey, partitionCommandName } from "../../storage/alter-commands.ts";
 import type { Database } from "../../storage/catalog.ts";
 import { type ColumnDescription, ColumnsDescription } from "../../storage/columns.ts";
+import { sharedEngines } from "../../storage/definition-history.ts";
 import { type ColumnDefault, checkDefaults } from "../../storage/make-columns.ts";
 import {
 	alterTypeOf,
@@ -324,7 +325,6 @@ function changedQuery(query: CreateQuery, metadata: TableMetadata): CreateQuery 
 }
 
 /** Engines whose definitions are shared by a cluster, and what can be changed there. */
-const shared = new Set(["Null", "View", "MaterializedView", "Stream", "ExternalStream", "ExternalTable", "Random", "Dictionary"]);
 const forShared: ReadonlySet<AlterCommand["kind"]> = new Set([
 	"modify_setting",
 	"modify_query_setting",
@@ -344,14 +344,14 @@ async function alterDefinition(table: Table, commands: readonly AlterCommand[], 
 	await new CommandChecker(table, context).check(commands);
 	await table.checkAlter(commands, context);
 	const [first] = commands;
-	if (shared.has(table.engine) && !forShared.has(first!.kind)) {
+	if (sharedEngines.has(table.engine) && !forShared.has(first!.kind)) {
 		const message = `Alter command='${alterTypeOf(first!)}' is not supported for storage engine='${table.engine}' yet`;
 		throw new DbError("NOT_IMPLEMENTED", message);
 	}
 	const metadata = applyCommands(table.metadata, commands, context);
 	const save = (): void => {
 		if (table.definition) table.definition = changedQuery(table.definition, metadata);
-		databaseOf(context.catalog.getDatabase(table.id.database)).save(table);
+		databaseOf(context.catalog.getDatabase(table.id.database)).save(table, context.session.user);
 		if (table.definition) context.catalog.dependencies.set(table.id, dependenciesOf(table.definition, context));
 	};
 	await table.alter({ commands, metadata, save }, context);

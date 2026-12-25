@@ -1,5 +1,6 @@
 import { randomUuid } from "../common/uuid.ts";
 import type { CreateQuery } from "../parser/ast.ts";
+import type { DefinitionHistories } from "./definition-history.ts";
 import type { Table, TableId } from "./table.ts";
 
 /** A named set of tables. */
@@ -29,15 +30,15 @@ export interface DatabaseChanges {
 	definitionPath(name: string): string;
 	/** The definition of a table, also if it is detached. */
 	savedDefinition(name: string): CreateQuery | undefined;
-	/** Adds a table and keeps its definition. */
-	add(table: Table): void;
+	/** Adds a table and keeps its definition. The user is the one who asks for it. */
+	add(table: Table, user?: string): void;
 	/** Takes a table out; the definition stays, so that it can come back. */
 	detach(name: string, permanently: boolean): void;
 	/** Takes a table and its definition out. The data are up to the table. */
 	remove(name: string): void;
-	rename(table: Table, name: string): void;
+	rename(table: Table, name: string, user?: string): void;
 	/** Keeps the changed definition of a table. */
-	save(table: Table): void;
+	save(table: Table, user?: string): void;
 	/** Throws if the name belongs to a table that is detached. */
 	checkName(name: string): void;
 }
@@ -57,6 +58,7 @@ export interface Catalog {
 	removeDatabase(name: string): void;
 	renameDatabase(name: string, newName: string): void;
 	readonly dependencies: Dependencies;
+	readonly histories: DefinitionHistories;
 }
 
 /** `CREATE DATABASE name ENGINE = …` without anything else. */

@@ -1,6 +1,7 @@
 import { DbError } from "../../common/errors.ts";
 import type { QueryContext } from "../../interpreter/context.ts";
-import type { CreateQuery } from "../../parser/ast.ts";
+import type { SettingChange } from "../../parser/ast.ts";
+import type { DefinitionHistory } from "../definition-history.ts";
 import type { NamedCollection } from "../named-collections.ts";
 import type { Table } from "../table.ts";
 import { allTables } from "./catalog-items.ts";
@@ -12,12 +13,21 @@ const none = (): never[] => [];
 
 interface InputItem {
 	readonly table: Table;
-	readonly definition: CreateQuery;
+	readonly settings: readonly SettingChange[];
+	readonly history: DefinitionHistory | undefined;
 }
 
 function* inputs(context: QueryContext): Generator<InputItem, void> {
-	for (const table of allTables(context)) if (table.definition?.input) yield { table, definition: table.definition };
+	for (const table of allTables(context)) {
+		const { id, definition } = table;
+		if (!definition?.input) continue;
+		yield { table, settings: definition.storage?.settings ?? [], history: context.catalog.histories.find(id.uuid ?? "") };
+	}
 }
+
+/** The texts of settings whose name fits. */
+const textsOf = (settings: readonly SettingChange[], fits: (name: string) => boolean): string[] =>
+	settings.flatMap(({ name, value }) => (fits(name) && value.type === "string" && value.value !== "" ? [value.value] : []));
 
 export const otherTables = [
 	defineTable<QueryContext>({
@@ -61,11 +71,11 @@ export const otherTables = [
 			database: ["string", ({ table }) => table.id.database],
 			name: ["string", ({ table }) => table.id.name],
 			uuid: ["uuid", ({ table }) => table.id.uuid],
-			type: ["string"],
-			target_streams: ["array(string)"],
-			created: ["datetime64(3, 'UTC')"],
-			last_modified_by: ["string"],
-			created_by: ["string"],
+			type: ["string", ({ settings }) => textsOf(settings, (name) => name === "type")[0]],
+			target_streams: ["array(string)", ({ settings }) => [...new Set(textsOf(settings, (name) => name.includes("target_stream")))].sort()],
+			created: ["datetime64(3, 'UTC')", ({ history }) => history?.created],
+			last_modified_by: ["string", ({ history }) => history?.versions.at(-1)?.modifiedBy],
+			created_by: ["string", ({ history }) => history?.createdBy],
 		},
 		items: inputs,
 	}),

@@ -8,6 +8,7 @@ import { type DataType, types } from "../../types/index.ts";
 import type { QueryContext } from "../context.ts";
 import { executeStatement, type QueryResult, registerStatement } from "../execute.ts";
 import { rowsOf } from "./common.ts";
+import { showObjects, showVersions } from "./show-objects.ts";
 
 const views: ReadonlySet<CreateQuery["object"]> = new Set(["view", "materialized_view", "scheduled_materialized_view"]);
 
@@ -44,6 +45,10 @@ function definitionOf({ object, database, table, temporary }: ShowCreateQuery, c
 registerStatement("show_create", async (query, context) => {
 	const { settings } = context;
 	const definition = definitionOf(query, context);
+	if (settings.bool("show_multi_versions")) {
+		const { database = context.currentDatabase, table: name = "", uuid } = definition;
+		return rowsOf(showVersions(query, { database, name, uuid }, context));
+	}
 	const text = definitionText(definition, settings.bool("show_uuid"));
 	if (settings.bool("verbose") && query.object === "stream") {
 		return oneRow(["statement", types.string, text], ["placements", types.string, ""]);
@@ -92,6 +97,16 @@ function tablesQuery(query: ShowQuery, context: QueryContext): string {
 	return `SELECT name FROM system.${isDictionaries ? "dictionaries" : "tables"} WHERE ${conditions.join(" AND ")}`;
 }
 
+/** `SHOW INPUTS` with the setting `verbose`. */
+function inputsQuery(query: ShowQuery, { catalog, currentDatabase }: QueryContext): string {
+	const { from, where } = query;
+	const database = from || currentDatabase;
+	catalog.getDatabase(database);
+	const conditions = [`database = ${quoteString(database)}`, likeText(query, "name"), where ? `(${formatNode(where)})` : ""];
+	const columns = "database, name, type, target_streams, created, last_modified_by, created_by";
+	return `SELECT ${columns} FROM system.inputs WHERE ${conditions.filter((condition) => condition).join(" AND ")}`;
+}
+
 /** The query on system tables that a `SHOW` statement stands for. */
 function rewrite(query: ShowQuery, context: QueryContext): string {
 	const { what, limit } = query;
@@ -99,6 +114,11 @@ function rewrite(query: ShowQuery, context: QueryContext): string {
 	const where = (...conditions: string[]): string => {
 		const given = conditions.filter((condition) => condition);
 		return given.length > 0 ? ` WHERE ${given.join(" AND ")}` : "";
+	};
+	/** `LIKE` or `WHERE`, as Proton has it for tables that are shown as they are. */
+	const chosen = (table: string, column: string): string => {
+		const condition = query.where && !query.like ? `(${formatNode(query.where)})` : likeText(query, column);
+		return `SELECT * FROM system.${table}${where(condition)}${ending}`;
 	};
 	switch (what) {
 		case "databases":
@@ -109,15 +129,21 @@ function rewrite(query: ShowQuery, context: QueryContext): string {
 			return `SELECT * FROM system.clusters WHERE cluster = ${quoteString(query.cluster!)}`;
 		case "settings":
 			return `SELECT name, type, value FROM system.settings${where(query.changed ? "changed = 1" : "", likeText(query, "name", false))}`;
+		case "inputs":
+			if (context.settings.bool("verbose")) return inputsQuery(query, context) + ending;
+			return tablesQuery(query, context) + ending;
 		case "streams":
 		case "views":
-		case "inputs":
 		case "dictionaries":
 			return tablesQuery(query, context) + ending;
 		case "processlist":
 			return "SELECT * FROM system.processes ORDER BY elapsed DESC";
-		case "functions":
-			return `SELECT * FROM system.functions${where(likeText(query, "name", false))}`;
+		case "disks":
+			return chosen("disks", "name");
+		case "storage_policies":
+			return chosen("storage_policies", "policy_name");
+		case "privileges":
+			return "SELECT * FROM system.privileges";
 		default:
 			throw new DbError("NOT_IMPLEMENTED", `SHOW ${what.toUpperCase().replaceAll("_", " ")} is not supported`);
 	}
@@ -131,6 +157,21 @@ export async function runInstead(sql: string, context: QueryContext): Promise<Om
 }
 
 registerStatement("show", async (query, context) => {
-	if (query.what === "filesystem_caches") return rowsOf(Block.empty([{ name: "Caches", type: types.string }]));
+	switch (query.what) {
+		case "filesystem_caches":
+			return rowsOf(Block.empty([{ name: "Caches", type: types.string }]));
+		case "functions":
+			return rowsOf(await showObjects("function", query, context));
+		case "format_schemas":
+			return rowsOf(await showObjects("format_schema", query, context));
+		case "alerts":
+			return rowsOf(await showObjects("alert", query, context));
+		case "tasks":
+			return rowsOf(await showObjects("task", query, context));
+	}
 	return runInstead(rewrite(query, context), context);
+});
+
+registerStatement("describe_cache", async ({ name }) => {
+	throw new DbError("BAD_ARGUMENTS", `There is no cache by name: ${name}`);
 });

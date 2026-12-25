@@ -4,6 +4,7 @@ import { NO_UUID } from "../common/uuid.ts";
 import type { CreateQuery } from "../parser/ast.ts";
 import { backQuote, backQuoteIfNeeded, cloneNode, formatNode, parseStatement } from "../parser/index.ts";
 import { type Catalog, type Database, type DatabaseChanges, Dependencies } from "./catalog.ts";
+import { DefinitionHistories, sharedEngines } from "./definition-history.ts";
 import { escapeFileName, unescapeFileName } from "./file-name.ts";
 import type { Files } from "./files.ts";
 import type { Table, TableId } from "./table.ts";
@@ -44,8 +45,11 @@ class LocalDatabase implements Database, DatabaseChanges {
 	/** Tables of the engine itself that nobody has asked for yet. */
 	readonly #builtIn = new Map<string, () => Table>();
 
-	constructor(files: Files, definition: CreateQuery) {
+	readonly #histories: DefinitionHistories;
+
+	constructor(files: Files, histories: DefinitionHistories, definition: CreateQuery) {
 		this.#files = files;
+		this.#histories = histories;
 		this.name = definition.database!;
 		this.definition = definition;
 		this.engine = definition.storage!.engine!.name;
@@ -122,16 +126,28 @@ class LocalDatabase implements Database, DatabaseChanges {
 		this.#tables.set(table.id.name, table);
 	}
 
-	add(table: Table): void {
-		this.save(table);
+	add(table: Table, user?: string): void {
+		const { uuid } = table.id;
+		const isKnown = uuid !== undefined && this.#histories.find(uuid) !== undefined;
+		this.#write(table);
+		if (!isKnown) this.#addVersion(table, user);
 		this.attach(table);
 	}
 
-	save(table: Table): void {
-		const path = this.definitionPath(table.id.name);
-		if (!path || !table.definition) return;
-		this.#files.write(path, stringToBytes(definitionText(table.definition)), { sync: true });
+	save(table: Table, user?: string): void {
+		this.#write(table);
+		this.#addVersion(table, user);
+	}
+
+	#write({ id, definition }: Table): void {
+		const path = this.definitionPath(id.name);
+		if (!path || !definition) return;
+		this.#files.write(path, stringToBytes(definitionText(definition)), { sync: true });
 		this.#files.remove(path + DETACHED);
+	}
+
+	#addVersion({ id: { uuid }, definition, engine }: Table, user = "default", isRenamed = false): void {
+		if (uuid && definition && sharedEngines.has(engine)) this.#histories.add(uuid, definitionText(definition), user, isRenamed);
 	}
 
 	detach(name: string, permanently: boolean): void {
@@ -142,13 +158,15 @@ class LocalDatabase implements Database, DatabaseChanges {
 	}
 
 	remove(name: string): void {
+		const uuid = this.#tables.get(name)?.id.uuid;
+		if (uuid) this.#histories.remove(uuid);
 		this.#tables.delete(name);
 		this.#builtIn.delete(name);
 		const path = this.definitionPath(name);
 		if (path) this.#files.remove(path);
 	}
 
-	rename(table: Table, name: string): void {
+	rename(table: Table, name: string, user?: string): void {
 		const old = table.id;
 		const [from, to] = [this.definitionPath(old.name), this.definitionPath(name)];
 		if (from && this.#files.exists(from)) this.#files.rename(from, to);
@@ -159,6 +177,7 @@ class LocalDatabase implements Database, DatabaseChanges {
 			table.definition.table = name;
 		}
 		this.#tables.set(name, table);
+		this.#addVersion(table, user, true);
 	}
 
 	checkName(name: string): void {
@@ -175,11 +194,13 @@ class LocalDatabase implements Database, DatabaseChanges {
  */
 export class LocalCatalog implements Catalog {
 	readonly dependencies = new Dependencies();
+	readonly histories: DefinitionHistories;
 	readonly #files: Files;
 	readonly #databases = new Map<string, Database>();
 
 	constructor(files: Files) {
 		this.#files = files;
+		this.histories = new DefinitionHistories(files);
 	}
 
 	/** Adds a database that is not kept in files. */
@@ -230,7 +251,7 @@ export class LocalCatalog implements Catalog {
 			const definition = parseDefinition(this.#files, `metadata/${file}`);
 			definition.database = unescapeFileName(file.slice(0, -4));
 			delete definition.attach;
-			this.add(new LocalDatabase(this.#files, definition));
+			this.add(new LocalDatabase(this.#files, this.histories, definition));
 		}
 	}
 
@@ -253,7 +274,7 @@ export class LocalCatalog implements Catalog {
 	}
 
 	createDatabase(definition: CreateQuery): LocalDatabase {
-		const database = new LocalDatabase(this.#files, cloneNode(definition));
+		const database = new LocalDatabase(this.#files, this.histories, cloneNode(definition));
 		if (database.engine !== "Memory") this.#save(database);
 		this.add(database);
 		return database;
