@@ -73,7 +73,7 @@ export class FakeMySql extends FakeHost {
 			if (rows instanceof Error) await fail(1146, rows.message);
 			else if (!rows) await ok();
 			else {
-				const width = rows[0]?.length ?? columnsOfTables;
+				const width = rows[0]?.length ?? (query.includes("INFORMATION_SCHEMA.TABLES") ? 2 : columnsOfTables);
 				await send((output) => output.u8(width));
 				for (let i = 0; i < width; i++) {
 					await send((output) => {

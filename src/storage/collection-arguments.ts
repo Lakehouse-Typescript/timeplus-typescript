@@ -12,16 +12,18 @@ export interface CollectionKeys {
 	readonly optional: readonly string[];
 	/** More keys that may be there. */
 	readonly pattern?: RegExp;
+	/** Other names of required keys, one of which is enough. */
+	readonly aliases?: Readonly<Record<string, string>>;
 }
 
 /** Throws if a key is missing or means nothing. */
-export function checkKeys(collection: NamedCollection, { required, optional, pattern }: CollectionKeys): void {
+export function checkKeys(collection: NamedCollection, { required, optional, pattern, aliases = {} }: CollectionKeys): void {
 	const keys = `equired keys: ${required.join(", ")}, optional keys: ${optional.join(", ")}`;
 	for (const key of collection.entries.keys()) {
 		if (required.includes(key) || optional.includes(key) || pattern?.test(key)) continue;
 		throw new DbError("BAD_ARGUMENTS", `Unexpected key ${key} in named collection. R${keys}`);
 	}
-	const missing = required.filter((key) => collection.get(key) === undefined);
+	const missing = required.filter((key) => collection.get(key) === undefined && collection.get(aliases[key] ?? key) === undefined);
 	if (missing.length > 0) throw new DbError("BAD_ARGUMENTS", `Required keys (${missing.join(", ")}) are not specified. All r${keys}`);
 }
 

@@ -175,7 +175,10 @@ registerStatement("show", async (query, context) => {
 		case "tasks":
 			return rowsOf(await showObjects("task", query, context));
 	}
-	return runInstead(rewrite(query, context), context);
+	const own = context.child();
+	// Another server that cannot be reached has no tables, but not here.
+	own.settings.set("get_tables_ignore_error", "0");
+	return runInstead(rewrite(query, own), own);
 });
 
 registerStatement("describe_cache", async ({ name }, context) => {

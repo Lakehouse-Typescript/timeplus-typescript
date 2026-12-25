@@ -1,10 +1,12 @@
-import type { CreateQuery, KeyValuePair } from "../parser/ast.ts";
+import type { CreateQuery, Expression, KeyValuePair } from "../parser/ast.ts";
 import { cloneNode, formatNode } from "../parser/index.ts";
+
+const hidden: Expression = { kind: "literal", value: { type: "string", value: "[HIDDEN]" } };
 
 /** Puts `[HIDDEN]` in the place of passwords, also inside of brackets. */
 const withoutPasswords = (pairs: readonly KeyValuePair[]): KeyValuePair[] =>
 	pairs.map((pair) => {
-		if (pair.key === "password") return { ...pair, value: { kind: "literal", value: { type: "string", value: "[HIDDEN]" } } };
+		if (pair.key === "password") return { ...pair, value: hidden };
 		return Array.isArray(pair.value) ? { ...pair, value: withoutPasswords(pair.value) } : pair;
 	});
 
@@ -13,6 +15,10 @@ export function definitionText(definition: CreateQuery, showUuid: boolean, { hid
 	const shown = cloneNode(definition);
 	const source = hidePasswords ? shown.dictionary?.source : undefined;
 	if (source) source.pairs = withoutPasswords(source.pairs);
+	const engine = shown.storage?.engine;
+	// The tables of databases of these kinds.
+	const hasPassword = shown.table !== undefined && (engine?.name === "MySQL" || engine?.name === "PostgreSQL");
+	if (hidePasswords && hasPassword && engine.args.length >= 5) engine.args[4] = hidden;
 	if (!showUuid) {
 		delete shown.uuid;
 		delete shown.toInnerUuid;

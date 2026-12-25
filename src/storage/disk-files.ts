@@ -207,6 +207,7 @@ export class DiskFiles implements Files {
 	}
 
 	remove(path: string): void {
+		if (path === "") throw new Error("The folder of all files is not removed");
 		rmSync(this.#full(path), { recursive: true, force: true });
 	}
 

@@ -362,7 +362,7 @@ export class LocalCatalog implements Catalog {
 		this.#remote.delete(name);
 		if (isDetached) return;
 		this.#files.remove(this.pathOf(name));
-		if (database.engine === "Atomic") this.#files.remove(`store/${database.uuid}`);
+		this.#files.remove(database.engine === "Atomic" ? `store/${database.uuid}` : `metadata/${escapeFileName(name)}`);
 	}
 
 	renameDatabase(name: string, newName: string): void {

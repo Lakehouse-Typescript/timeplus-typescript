@@ -288,10 +288,15 @@ async function addTable(query: CreateQuery, columns: ColumnsDescription, context
 			if (query.ifNotExists) return false;
 			throw error;
 		}
+	} else if (query.attachShort && changes.bringBack) {
+		await changes.bringBack(name);
+		return true;
 	}
 	if (query.object === "materialized_view" && !query.to && !query.attach && uuid) query.toInnerUuid ??= randomUuid();
 	const id: TableId = { database: database.name, name, uuid };
 	const path = changes.dataPath(id);
+	// It would take the folder of the whole engine for its own, and remove it with everything in it.
+	if (path === "" && query.object === "stream") throw new DbError("INCORRECT_FILE_NAME", "MergeTree storages require data path");
 	const { files } = context.engine;
 	if (!query.attach && path !== "" && files.exists(path))
 		throw new DbError(exists, `Directory for ${what.toLowerCase()} data ${path}/ already exists`);

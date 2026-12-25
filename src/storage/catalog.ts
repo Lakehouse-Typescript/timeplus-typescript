@@ -44,6 +44,8 @@ export interface DatabaseChanges {
 	savedDefinition(name: string): CreateQuery | undefined;
 	/** Adds a table and keeps its definition. The user is the one who asks for it. */
 	add(table: Table, user?: string): void | Promise<void>;
+	/** Brings back a table that was taken out, if that needs nothing but its name. */
+	bringBack?(name: string): void | Promise<void>;
 	/** Takes a table out; the definition stays, so that it can come back. */
 	detach(name: string, permanently: boolean): void | Promise<void>;
 	/** Takes a table and its definition out. The data are up to the table. */

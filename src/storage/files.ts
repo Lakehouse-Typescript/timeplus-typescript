@@ -214,8 +214,8 @@ export class MemoryFiles implements Files {
 	remove(path: string): void {
 		if (!this.exists(path)) return;
 		const { folder, name } = this.#place(path);
-		if (name === "") this.#top.clear();
-		else folder.delete(name);
+		if (name === "") throw new Error("The folder of all files is not removed");
+		folder.delete(name);
 	}
 
 	free(): number {
