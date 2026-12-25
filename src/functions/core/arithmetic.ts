@@ -72,6 +72,7 @@ import {
 	typeOfShape,
 	wrapBigint,
 } from "./numbers.ts";
+import { runWide, type WideOperation } from "./wide-loops.ts";
 
 const nextSize = (bytes: number) => (bytes < 8 ? bytes * 2 : bytes);
 
@@ -226,7 +227,7 @@ interface Loops {
 	readonly doubles: DoubleLoop;
 	readonly ints: IntLoop;
 	readonly bigs: BigLoop;
-	bigints(a: bigint, b: bigint): bigint;
+	readonly wide: WideOperation;
 }
 
 /** Runs an operation that gives the same low bits whatever the size it is computed in. */
@@ -234,11 +235,7 @@ export function runLoops(loops: Loops, { a, b, left, right, result, rows }: Oper
 	if (result.float) return runDoubles(loops.doubles, a, b, result.kind as VectorKind, rows);
 	if ((result.kind === "i64" || result.kind === "u64") && areInts(a, b)) return runInts(loops.ints, a, b, result.kind, rows);
 	const bytes = Math.max(left.bytes, right.bytes);
-	if (bytes > 8) {
-		const x = bigintReader(a);
-		const y = bigintReader(b);
-		return runBigints((row) => loops.bigints(x(row), y(row)), result.kind, rows);
-	}
+	if (bytes > 8) return runWide(loops.wide, a, b, result.kind as WideKind, rows);
 	const run = bytes > exactBytes || left.bytes + right.bytes > 2 * exactBytes ? runBigs : undefined;
 	return run ? run(loops.bigs, a, b, result.kind as VectorKind, rows) : runDoubles(loops.doubles, a, b, result.kind as VectorKind, rows);
 }
@@ -353,9 +350,9 @@ function tupleByNumber(name: "multiply" | "divide") {
 	};
 }
 
-const plusLoops: Loops = { doubles: plusDoubles, ints: plusInts, bigs: plusBigs, bigints: (a, b) => a + b };
-const minusLoops: Loops = { doubles: minusDoubles, ints: minusInts, bigs: minusBigs, bigints: (a, b) => a - b };
-const multiplyLoops: Loops = { doubles: multiplyDoubles, ints: multiplyInts, bigs: multiplyBigs, bigints: (a, b) => a * b };
+const plusLoops: Loops = { doubles: plusDoubles, ints: plusInts, bigs: plusBigs, wide: "plus" };
+const minusLoops: Loops = { doubles: minusDoubles, ints: minusInts, bigs: minusBigs, wide: "minus" };
+const multiplyLoops: Loops = { doubles: multiplyDoubles, ints: multiplyInts, bigs: multiplyBigs, wide: "multiply" };
 
 const plus: BinaryOperator = {
 	name: "plus",

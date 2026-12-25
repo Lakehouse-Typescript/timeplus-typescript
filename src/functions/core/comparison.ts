@@ -6,6 +6,9 @@ import {
 	type ColumnTuple,
 	ColumnVector,
 	ColumnWide,
+	type VectorKind,
+	vectorWidth,
+	type WideKind,
 } from "../../columns/index.ts";
 import { DbError } from "../../common/errors.ts";
 import { convertValue } from "../../interpreter/convert-value.ts";
@@ -42,7 +45,8 @@ import {
 	unequalDoubles,
 } from "./comparison-loops.ts";
 import { callFunction, register } from "./define.ts";
-import { bigintReader, bigSource, chunkSize, doubleSource, integerLimits, wrapBigint } from "./numbers.ts";
+import { bigintReader, bigSource, chunkSize, convertIntegers, doubleSource, integerLimits, wrapBigint } from "./numbers.ts";
+import { compareWords, scaleWide } from "./wide-loops.ts";
 
 type Relation = "equals" | "not_equals" | "less" | "greater" | "less_or_equals" | "greater_or_equals";
 
@@ -178,18 +182,27 @@ function withWideMistake(result: Column, first: Column, second: Column, answer: 
 	return bytes(out);
 }
 
+/** Integers of 128 or 256 bits that have room for the values of both kinds. */
+function commonKind(left: VectorKind | WideKind, right: VectorKind | WideKind): WideKind | undefined {
+	if (left.startsWith("f") || right.startsWith("f")) return undefined;
+	const [wide, narrow] = vectorWidth[left] >= vectorWidth[right] ? [left, right] : [right, left];
+	if (vectorWidth[wide] < 16) return undefined;
+	if (wide[0] === narrow[0] || (wide.startsWith("i") && vectorWidth[narrow] < vectorWidth[wide])) return wide as WideKind;
+	return vectorWidth[wide] === 16 ? "i256" : undefined;
+}
+
 function compareWide(comparison: Comparison, a: Column, b: Column, rows: number): Column {
 	const x = dataOf(a);
 	const y = dataOf(b);
-	const [, equal] = comparison.answers;
-	const [less] = comparison.answers;
-	if (
-		x.kind === y.kind &&
-		x instanceof ColumnWide &&
-		y instanceof ColumnWide &&
-		(comparison.name === "equals" || comparison.name === "not_equals")
-	) {
-		return bytes(equalWords(x, a.isConst, y, b.isConst, rows, equal, less));
+	const kind = commonKind(x.kind, y.kind);
+	if (kind) {
+		const [less, equal, greater] = comparison.answers;
+		const [left, right] = [convertIntegers(x, kind) as ColumnWide, convertIntegers(y, kind) as ColumnWide];
+		if (less === greater) return bytes(equalWords(left, a.isConst, right, b.isConst, rows, equal, less));
+		const orders = compareWords(left, a.isConst, right, b.isConst, rows);
+		const out = new Uint8Array(rows);
+		for (let row = 0; row < rows; row++) out[row] = orders[row] === 0 ? equal : orders[row]! < 0 ? less : greater;
+		return bytes(out);
 	}
 	const readX = wideSide(a, y);
 	const readY = wideSide(b, x);
@@ -289,7 +302,7 @@ function compareAlike(comparison: Comparison, a: Column, b: Column, rows: number
 const scaleOf = (type: DataType) => (isDecimal(type) || isDateTime64(type) ? type.scale : undefined);
 
 /** The kind of integers that decimals are compared in. */
-function decimalKind(left: DataType, right: DataType, a: Column, b: Column) {
+function decimalKind(left: DataType, right: DataType, a: Column, b: Column): "i32" | "i64" | "i128" | "i256" {
 	const width = (column: Column) => ({ i32: 4, i64: 8, i128: 16, i256: 32 })[dataOf(column).kind as "i32"] ?? 4;
 	const size = Math.max(scaleOf(left) === undefined ? 0 : width(a), scaleOf(right) === undefined ? 0 : width(b));
 	return ({ 4: "i32", 8: "i64", 16: "i128", 32: "i256" } as const)[size as 4];
@@ -305,6 +318,10 @@ function compareDecimals(comparison: Comparison, left: Argument, right: Argument
 	const [least, most] = integerLimits(kind);
 	const factorA = wrapBigint(10n ** BigInt(Math.max(scaleB - scaleA, 0)), kind);
 	const factorB = wrapBigint(10n ** BigInt(Math.max(scaleA - scaleB, 0)), kind);
+	if ((kind === "i128" || kind === "i256") && [a, b].every((side) => commonKind(dataOf(side).kind, kind) === kind)) {
+		const [x, y] = [scaleWide(a, factorA, kind, rows), scaleWide(b, factorB, kind, rows)];
+		return compareNumbers(comparison, x, y, rows);
+	}
 	const readA = bigintReader(a);
 	const readB = bigintReader(b);
 	const fits = (x: bigint, y: bigint) => x >= least && x <= most && y >= least && y <= most;

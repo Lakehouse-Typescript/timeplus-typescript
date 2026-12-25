@@ -4,6 +4,7 @@ import { DbError } from "../../common/errors.ts";
 import { type DataType, type DecimalId, DecimalType, isDecimal, maxDecimalPrecision, types } from "../../types/index.ts";
 import { divideDoubles, minusDoubles, multiplyDoubles, plusDoubles } from "./arithmetic-loops.ts";
 import { bigintReader, chunkSize, doubleSource, integerLimits, numberShape, runBigints, runDoubles, wrapBigint } from "./numbers.ts";
+import { hasOverflow, runWide, scaleWide } from "./wide-loops.ts";
 
 export type DecimalOperation = "plus" | "minus" | "multiply" | "divide" | "int_div" | "int_div_or_zero" | "least" | "greatest";
 
@@ -164,6 +165,13 @@ export function decimalArithmetic(
 	if ((kind === "i32" || kind === "i64") && !compares) {
 		const exact = runExactDoubles(operation as "plus", a, b, Number(factorA), Number(factorB), kind, rows);
 		if (exact) return exact;
+	}
+	if ((kind === "i128" || kind === "i256") && !compares) {
+		const name = operation as "plus";
+		const [x, y] = [scaleWide(a, factorA, kind, rows), scaleWide(b, factorB, kind, rows)];
+		const result = runWide(name, x, y, kind, rows);
+		// If something is too large, the loop below tells what is wrong.
+		if (multiplies || !checked || !hasOverflow(name, x, y, result)) return result;
 	}
 	return runBigints(
 		(row) => {

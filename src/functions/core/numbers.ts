@@ -285,6 +285,19 @@ const unsignedKinds = Object.fromEntries(Object.entries(signedKinds).map(([from,
 export const toSignedKind = (kind: VectorKind | WideKind): VectorKind | WideKind => signedKinds[kind] ?? kind;
 export const toUnsignedKind = (kind: VectorKind | WideKind): VectorKind | WideKind => unsignedKinds[kind] ?? kind;
 
+function resizeWords({ data, words, signed }: ColumnWide, newWords: number): BigUint64Array {
+	const rows = data.length / words;
+	const out = new BigUint64Array(rows * newWords);
+	const [source, target] = [data, out].map((all) => new Int32Array(all.buffer, all.byteOffset, all.length * 2)) as [Int32Array, Int32Array];
+	const copied = Math.min(words, newWords) * 2;
+	for (let row = 0, from = 0, to = 0; row < rows; row++, from += words * 2, to += newWords * 2) {
+		for (let word = 0; word < copied; word++) target[to + word] = source[from + word]!;
+		const fill = signed ? source[from + words * 2 - 1]! >> 31 : 0;
+		for (let word = copied; word < newWords * 2; word++) target[to + word] = fill;
+	}
+	return out;
+}
+
 /** Changes the kind of integers as C++ does: what does not fit loses its high bits. Constants stay constant. */
 export function convertIntegers(column: Column, kind: VectorKind | WideKind): Column {
 	if (column instanceof ColumnConst) return new ColumnConst(convertIntegers(column.data, kind), column.size);
@@ -293,10 +306,7 @@ export function convertIntegers(column: Column, kind: VectorKind | WideKind): Co
 	const rows = column.size;
 	if (column instanceof ColumnWide) {
 		if (vectorWidth[from] === vectorWidth[kind]) return new ColumnWide(kind as WideKind, column.data);
-		if (!isVectorKind(kind)) {
-			const read = bigintReader(column);
-			return runBigints(read, kind, rows);
-		}
+		if (!isVectorKind(kind)) return new ColumnWide(kind, resizeWords(column, vectorWidth[kind] / 8));
 		// The low word has all bits that can matter.
 		const low = new BigUint64Array(rows);
 		for (let row = 0; row < rows; row++) low[row] = column.data[row * column.words]!;
