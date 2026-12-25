@@ -1,5 +1,6 @@
 import { allocateVector, ColumnArray, ColumnString, ColumnVector } from "../../columns/index.ts";
 import { DbError } from "../../common/errors.ts";
+import { countBits } from "../../common/bits.ts";
 import { ArrayType, type DataType, types } from "../../types/index.ts";
 import { register } from "../core/define.ts";
 import { type NumberShape, numberShape } from "../core/numbers.ts";
@@ -32,12 +33,6 @@ function positionsOf(name: string, { column, type }: Argument, maxBytes: number)
 		for (let word = data[i]!; word !== 0; word &= word - 1) positions[at++] = (i % width) * 32 + 31 - Math.clz32(word & -word);
 	}
 	return { positions, offsets };
-}
-
-function countBits(word: number): number {
-	const pairs = word - ((word >>> 1) & 0x55555555);
-	const nibbles = (pairs & 0x33333333) + ((pairs >>> 2) & 0x33333333);
-	return Math.imul((nibbles + (nibbles >>> 4)) & 0x0f0f0f0f, 0x01010101) >>> 24;
 }
 
 const bitPositions: FunctionDefinition = {
