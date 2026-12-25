@@ -142,6 +142,8 @@ the [server guide](docs/server.md).
 - [Streaming SQL](docs/sql.md): streams, windows, joins, views, changelogs,
   functions of your own
 - [Server and command line](docs/server.md): ports, clients, configuration
+- [Compatibility](docs/compatibility.md): what is compared with Proton, and the
+  results
 - [How the code is laid out](docs/architecture.md)
 
 ## License
