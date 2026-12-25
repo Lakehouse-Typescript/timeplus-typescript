@@ -1,6 +1,6 @@
-import { encodeUtf8 } from "../common/bstr.ts";
 import { ColumnConst } from "../columns/index.ts";
 import type { Header } from "../common/block.ts";
+import { encodeUtf8 } from "../common/bstr.ts";
 import { dumpStructure } from "../functions/core/structure.ts";
 import type { QueryContext } from "../interpreter/context.ts";
 import { ARROW, JsonMap, jsonText } from "./json-text.ts";

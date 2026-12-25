@@ -3,12 +3,12 @@ import { DbError } from "../../common/errors.ts";
 import { type ActionsDag, arrayJoinElement } from "../../interpreter/actions.ts";
 import type { QueryContext } from "../../interpreter/context.ts";
 import { describeActions, describeActionsJson } from "../explain-actions.ts";
+import type { JsonMap } from "../json-text.ts";
 import type { Operator } from "../operator.ts";
 import { ArrayJoinTransform } from "../operators/array-join.ts";
 import { ExpressionTransform, FilterTransform } from "../operators/expression.ts";
 import { isSortingPreserved, keepsKeys } from "../optimizations/dag-tools.ts";
 import type { PipelineModel } from "../pipeline-model.ts";
-import type { JsonMap } from "../json-text.ts";
 import type { PlanOutput, PlanStep } from "../plan.ts";
 import { TransformStep } from "./step.ts";
 

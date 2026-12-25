@@ -1,10 +1,10 @@
 import type { Column } from "../../columns/index.ts";
 import type { Header } from "../../common/block.ts";
-import { joinTable, type JoinMethod } from "../hash-table/choose.ts";
+import type { DataType } from "../../types/index.ts";
+import { type JoinMethod, joinTable } from "../hash-table/choose.ts";
 import { type KeyTable, NO_GROUP } from "../hash-table/key-table.ts";
 import { plainColumn } from "../plain-column.ts";
 import { concatRows } from "../sort/merge-runs.ts";
-import type { DataType } from "../../types/index.ts";
 
 /** Numbers that grow in number. */
 export class NumberList {

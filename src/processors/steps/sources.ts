@@ -4,7 +4,7 @@ import type { Chunk } from "../chunk.ts";
 import type { Operator } from "../operator.ts";
 import { ChunksSource } from "../operators/sources.ts";
 import { PipelineModel } from "../pipeline-model.ts";
-import { PlanStep, type PlanOutput } from "../plan.ts";
+import { type PlanOutput, PlanStep } from "../plan.ts";
 
 /** Gives no rows. */
 export class ReadNothingStep extends PlanStep {

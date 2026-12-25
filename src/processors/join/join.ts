@@ -1,7 +1,7 @@
 import { ColumnLowCardinality, ColumnVector, ColumnWide } from "../../columns/index.ts";
+import type { Header, NameAndType } from "../../common/block.ts";
 import { DbError } from "../../common/errors.ts";
 import { type DataType, makeNullableSafe, removeLowCardinality, removeNullable } from "../../types/index.ts";
-import type { Header, NameAndType } from "../../common/block.ts";
 import type { Chunk } from "../chunk.ts";
 import type { JoinDescription } from "../descriptions.ts";
 

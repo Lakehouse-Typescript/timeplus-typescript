@@ -1,12 +1,12 @@
 import type { QueryContext } from "../../interpreter/context.ts";
 import type { SizeLimits, SortDescription } from "../descriptions.ts";
+import type { JsonMap } from "../json-text.ts";
 import type { Operator } from "../operator.ts";
 import { DistinctTransform } from "../operators/distinct.ts";
 import { ExtremesTransform } from "../operators/extremes.ts";
 import { LimitTransform, OffsetTransform } from "../operators/limit.ts";
 import { LimitByTransform } from "../operators/limit-by.ts";
 import type { PipelineModel } from "../pipeline-model.ts";
-import type { JsonMap } from "../json-text.ts";
 import type { PlanOutput, PlanStep } from "../plan.ts";
 import { TransformStep } from "./step.ts";
 

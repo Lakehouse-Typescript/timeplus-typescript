@@ -1,5 +1,7 @@
 import type { Header } from "../common/block.ts";
 import { DbError } from "../common/errors.ts";
+import type { QueryContext } from "../interpreter/context.ts";
+import type { PlanStep } from "./plan.ts";
 
 /** One processor of the pipeline that Proton builds for a query. */
 export interface ProcessorModel {
@@ -41,8 +43,13 @@ export class PipelineModel {
 	}
 
 	/** One processor in each stream. By default the outputs for totals and extremes get one too. */
-	simple(name: string, header: Header = this.header, options: { totals?: string | false; extremes?: string | false } = {}): this {
-		const processor = (its: string): ProcessorModel => ({ name: its, inputs: 1, outputs: [header] });
+	simple(
+		name: string,
+		header: Header = this.header,
+		options: { totals?: string | false; extremes?: string | false; description?: string } = {},
+	): this {
+		const { description } = options;
+		const processor = (its: string): ProcessorModel => ({ name: its, inputs: 1, outputs: [header], description });
 		for (let i = 0; i < this.streams; i++) this.#added.push(processor(name));
 		if (this.totals && options.totals !== false) this.#added.push(processor(options.totals ?? name));
 		if (this.extremes && options.extremes !== false) this.#added.push(processor(options.extremes ?? name));
@@ -106,4 +113,12 @@ export class PipelineModel {
 		}
 		return result;
 	}
+}
+
+/** The pipeline of a step and all that is below it. */
+export function modelOf(step: PlanStep, context: QueryContext): PipelineModel {
+	return step.modelPipeline(
+		step.inputs.map((input) => modelOf(input, context)),
+		context,
+	);
 }

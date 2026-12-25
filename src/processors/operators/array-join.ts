@@ -1,4 +1,4 @@
-import { type Column, type ColumnArray, ColumnArray as Arrays, type ColumnMap } from "../../columns/index.ts";
+import { ColumnArray as Arrays, type Column, type ColumnArray, type ColumnMap } from "../../columns/index.ts";
 import type { Header } from "../../common/block.ts";
 import { DbError } from "../../common/errors.ts";
 import type { Chunk } from "../chunk.ts";

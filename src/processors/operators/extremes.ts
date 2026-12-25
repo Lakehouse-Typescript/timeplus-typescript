@@ -1,9 +1,9 @@
 import {
 	type Column,
 	ColumnAggregateState,
+	type ColumnArray,
 	type ColumnLowCardinality,
 	ColumnMap,
-	type ColumnArray,
 	ColumnNullable,
 	ColumnTuple,
 	type ColumnVector,

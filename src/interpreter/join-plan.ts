@@ -6,6 +6,7 @@ import type { JoinDescription } from "../processors/descriptions.ts";
 import type { JoinSide } from "../processors/join/join.ts";
 import type { PlanStep } from "../processors/plan.ts";
 import {
+	CreateSetAndFilterOnTheFlyStep,
 	ExpressionStep,
 	FilledJoinStep,
 	type JoinAlgorithm as JoinImplementation,
@@ -154,9 +155,19 @@ export class JoinPlan {
 		let right = this.#right!;
 		let sorted = left;
 		if (this.#algorithm === "FullSortingMergeJoin") {
-			const [clause] = description.clauses;
-			sorted = sortByKeys(left, clause!.leftKeys, "Left", settings);
-			right = sortByKeys(right, clause!.rightKeys, "Right", settings);
+			const { leftKeys, rightKeys } = description.clauses[0]!;
+			const mostKeys = settings.number("max_rows_in_set_to_optimize_join");
+			const { kind } = description;
+			if (mostKeys > 0 && kind !== "full") {
+				const leftFilter = new CreateSetAndFilterOnTheFlyStep(left, leftKeys, mostKeys, "Left");
+				const rightFilter = new CreateSetAndFilterOnTheFlyStep(right, rightKeys, mostKeys, "Right");
+				if (kind !== "right") rightFilter.filterBy(leftFilter);
+				if (kind !== "left") leftFilter.filterBy(rightFilter);
+				sorted = leftFilter;
+				right = rightFilter;
+			}
+			sorted = sortByKeys(sorted, leftKeys, "Left", settings);
+			right = sortByKeys(right, rightKeys, "Right", settings);
 		}
 		return new JoinStep(sorted, right, description, {
 			algorithm: this.#algorithm,

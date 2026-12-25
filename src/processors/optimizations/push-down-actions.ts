@@ -3,8 +3,8 @@ import { DbError } from "../../common/errors.ts";
 import { type ActionNode, ActionsDag } from "../../interpreter/actions.ts";
 import { castFunction } from "../../interpreter/cast.ts";
 import { getFunction } from "../../interpreter/expression.ts";
-import { ColumnSet } from "../sets.ts";
 import { types } from "../../types/index.ts";
+import { ColumnSet } from "../sets.ts";
 
 type Columns = ReadonlyMap<string, Header[number]>;
 

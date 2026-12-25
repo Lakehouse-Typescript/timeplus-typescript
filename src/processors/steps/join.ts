@@ -1,11 +1,14 @@
 import type { Header } from "../../common/block.ts";
+import { DbError } from "../../common/errors.ts";
+import type { QueryContext } from "../../interpreter/context.ts";
 import type { JoinDescription } from "../descriptions.ts";
 import { checkJoin, type JoinSide, joinedHeader } from "../join/join.ts";
-import type { Operator } from "../operator.ts";
-import { FilledJoinTransform, JoinOperator, MergeJoinOperator } from "../operators/joining.ts";
-import type { PipelineModel } from "../pipeline-model.ts";
 import type { JsonMap } from "../json-text.ts";
-import { PlanStep, type PlanOutput } from "../plan.ts";
+import type { Operator } from "../operator.ts";
+import { JoinKeyFilterTransform, JoinKeys } from "../operators/join-key-filter.ts";
+import { FilledJoinTransform, JoinOperator, MergeJoinOperator } from "../operators/joining.ts";
+import { modelOf, type PipelineModel } from "../pipeline-model.ts";
+import { type PlanOutput, PlanStep } from "../plan.ts";
 import { TransformStep } from "./step.ts";
 
 /** Names of the algorithms as `EXPLAIN` prints them. */
@@ -84,9 +87,13 @@ export class JoinStep extends PlanStep {
 		return { header, streaming: left!.streaming || right!.streaming, shuffledBy: kept ? left!.shuffledBy : undefined };
 	}
 
-	build([left, right]: readonly Operator[]): Operator {
+	build([left, right]: readonly Operator[], context: QueryContext): Operator {
 		const { algorithm } = this.options;
-		if (algorithm === "FullSortingMergeJoin") return new MergeJoinOperator(left!, right!, this.header, this.#join);
+		if (algorithm === "FullSortingMergeJoin") {
+			// Refuses totals.
+			modelOf(this, context);
+			return new MergeJoinOperator(left!, right!, this.header, this.#join);
+		}
 		return new JoinOperator(left!, right!, this.header, this.#join, algorithm);
 	}
 
@@ -104,8 +111,13 @@ export class JoinStep extends PlanStep {
 		left!.dropExtremes();
 		right!.dropExtremes();
 		if (algorithm === "FullSortingMergeJoin") {
+			if (left!.totals || right!.totals) {
+				throw new DbError("NOT_IMPLEMENTED", "Current join algorithm is supported only for pipelines without totals");
+			}
 			left!.transform("MergeJoinTransform", 1, header, { inputs: 2 });
-			return left!.resize(maxThreads);
+			// Proton does not show the processor that makes these.
+			left!.streams = maxThreads;
+			return left!;
 		}
 		if (!left!.totals && right!.totals) {
 			left!.add({ name: "SourceFromSingleChunk", inputs: 0, outputs: [left!.header] });
@@ -133,6 +145,54 @@ export class JoinStep extends PlanStep {
 		if (delayed) left!.transform("DelayedPorts", streams, header, { inputs: streams * 2 }).resize(streams);
 		if (left!.totals) left!.add({ name: "JoiningTransform", inputs: 2, outputs: [header] });
 		return left!;
+	}
+}
+
+/**
+ * Stands on each side of a join of sorted rows, before the sorting. Collects the keys of its side, and once the other side has been
+ * read, leaves out rows that would find no partner there. A side with `maxRows` keys or more is not used for that.
+ */
+export class CreateSetAndFilterOnTheFlyStep extends TransformStep {
+	readonly name = "CreateSetAndFilterOnTheFlyStep";
+	readonly traits = { distinct: true, sorting: true, singleStream: false, streams: true, rows: false };
+	readonly keyNames: readonly string[];
+	readonly #keys: JoinKeys;
+	#otherKeys: JoinKeys | undefined;
+
+	constructor(input: PlanStep, keyNames: readonly string[], maxRows: number, side: "Left" | "Right") {
+		super(input);
+		this.description = `Create set and filter ${side} joined stream`;
+		this.keyNames = keyNames;
+		this.#keys = new JoinKeys(maxRows);
+	}
+
+	/** Only rows with keys of the other side are needed. */
+	filterBy(other: CreateSetAndFilterOnTheFlyStep): void {
+		this.#otherKeys = other.#keys;
+	}
+
+	build([input]: readonly Operator[]): Operator {
+		return new JoinKeyFilterTransform(input!, this.keyNames, this.#keys, this.#otherKeys);
+	}
+
+	override describeActions(): string[] {
+		return [this.name];
+	}
+
+	override describeActionsJson(map: JsonMap): void {
+		map.add(this.name, true);
+	}
+
+	override modelPipeline([input]: readonly PipelineModel[]): PipelineModel {
+		const { description } = this;
+		const { header, streams } = input!;
+		const options = { totals: false, extremes: false, description } as const;
+		input!.simple("CreatingSetsOnTheFlyTransform", header, options);
+		if (this.#otherKeys) input!.simple("FilterBySetOnTheFlyTransform", header, options);
+		// One more input and output than there are streams connect both sides.
+		const outputs = [...new Array(streams).fill(header), []];
+		input!.add({ name: "ReadHeadBalancedProcessor", inputs: streams + 1, outputs, description });
+		return input!;
 	}
 }
 

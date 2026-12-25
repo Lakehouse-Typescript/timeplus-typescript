@@ -5,6 +5,7 @@ import type { PlanStep } from "../plan.ts";
 import {
 	AggregatingStep,
 	ArrayJoinStep,
+	CreateSetAndFilterOnTheFlyStep,
 	CreatingSetsStep,
 	DelayedCreatingSetsStep,
 	DistinctStep,
@@ -132,6 +133,9 @@ export const pushDownFilter: Change = (step) => {
 	if (child instanceof JoinStep || child instanceof FilledJoinStep) return moveBelowJoin(step, child);
 	if (child instanceof SortingStep) {
 		return moveBelow(step, namesOf(child.header), !child.order.some(({ name }) => name === filterColumn));
+	}
+	if (child instanceof CreateSetAndFilterOnTheFlyStep) {
+		return moveBelow(step, namesOf(child.header), !child.keyNames.includes(filterColumn));
 	}
 	if (child instanceof UnionStep) {
 		const { inputs, maxThreads } = child;

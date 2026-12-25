@@ -4,12 +4,12 @@ import { makeNullableSafe } from "../../types/index.ts";
 import { Chunk } from "../chunk.ts";
 import type { JoinDescription } from "../descriptions.ts";
 import { HashJoin } from "../join/hash-join.ts";
-import { joinedLeftHeader, mergeSorted, PartialMergeSide } from "../join/merge-join.ts";
-import { RightRows } from "../join/right-rows.ts";
-import type { JoinAlgorithm } from "../steps/join.ts";
 import type { JoinProbe, JoinSide } from "../join/join.ts";
 import { adaptColumn } from "../join/keys.ts";
+import { joinedLeftHeader, mergeSorted, PartialMergeSide } from "../join/merge-join.ts";
+import { RightRows } from "../join/right-rows.ts";
 import { GeneratorOperator, type Operator } from "../operator.ts";
+import type { JoinAlgorithm } from "../steps/join.ts";
 
 /** Joins an input with a right side whose rows are all there. */
 abstract class JoiningOperator extends GeneratorOperator {

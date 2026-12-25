@@ -1,5 +1,5 @@
 import type { Header } from "../../common/block.ts";
-import { PlanStep, type PlanOutput } from "../plan.ts";
+import { type PlanOutput, PlanStep } from "../plan.ts";
 
 /** What a step with one input leaves as it was. */
 export interface StepTraits {
