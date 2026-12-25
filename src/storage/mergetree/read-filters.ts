@@ -1,7 +1,7 @@
 import { findFunction } from "../../functions/function.ts";
 import { type ActionNode, ActionsDag } from "../../interpreter/actions.ts";
 import type { QueryContext } from "../../interpreter/context.ts";
-import { type Expression, columnName } from "../../parser/index.ts";
+import { columnName, type Expression } from "../../parser/index.ts";
 import type { ReadFilter } from "./part-stream.ts";
 
 /** Puts conditions of a query together, to choose with them what has to be read. */

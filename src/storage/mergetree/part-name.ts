@@ -121,13 +121,13 @@ export interface DetachedPart {
 	readonly name: PartName | undefined;
 }
 
-export function parseDetachedName(folder: string): DetachedPart {
+export function parseDetachedName(folder: string, withDays = false): DetachedPart {
 	for (const reason of detachReasons) {
-		if (folder.startsWith(`${reason}_`)) return { folder, reason, name: PartName.tryParse(folder.slice(reason.length + 1)) };
+		if (folder.startsWith(`${reason}_`)) return { folder, reason, name: PartName.tryParse(folder.slice(reason.length + 1), withDays) };
 	}
-	const plain = PartName.tryParse(folder);
+	const plain = PartName.tryParse(folder, withDays);
 	if (plain) return { folder, reason: "", name: plain };
 	const separator = folder.indexOf("_");
-	const name = separator < 0 ? undefined : PartName.tryParse(folder.slice(separator + 1));
+	const name = separator < 0 ? undefined : PartName.tryParse(folder.slice(separator + 1), withDays);
 	return { folder, reason: name ? folder.slice(0, separator) : folder, name };
 }

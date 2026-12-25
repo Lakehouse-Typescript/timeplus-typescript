@@ -2,9 +2,9 @@ import type { Column, Value } from "../../columns/index.ts";
 import type { ByteReader, ByteWriter } from "../../common/bytes.ts";
 import { ByteWriter as Writer } from "../../common/bytes.ts";
 import { Settings } from "../../common/settings.ts";
+import type { LiteralValue } from "../../parser/ast.ts";
 import { formatSettingsFrom } from "../../serialization/format-settings.ts";
 import { getSerialization } from "../../serialization/index.ts";
-import type { LiteralValue } from "../../parser/ast.ts";
 import type { DataType } from "../../types/index.ts";
 
 /** Files of parts do not depend on the settings of queries. */

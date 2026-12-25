@@ -6,8 +6,8 @@ import {
 	type AlterCommand,
 	type AnyNode,
 	backQuote,
-	cloneNode,
 	type ConstraintDeclaration,
+	cloneNode,
 	type Expression,
 	formatNode,
 	type Identifier,
@@ -21,7 +21,7 @@ import { type DataType, isArray, isEnum, isNullable, makeType, type TypeId } fro
 import { type ColumnDescription, ColumnsDescription } from "./columns.ts";
 import { keyExpressions, MINMAX_COUNT_PROJECTION, TableDescriber } from "./describe.ts";
 import { flattenNested } from "./make-columns.ts";
-import type { KeyDescription, TableMetadata } from "./table.ts";
+import type { KeyDescription, PartitionCommand, TableMetadata } from "./table.ts";
 
 type CommandOf<Kind extends AlterCommand["kind"]> = Extract<AlterCommand, { kind: Kind }>;
 
@@ -453,3 +453,19 @@ export function mutationsOf(commands: readonly AlterCommand[], metadata: TableMe
 	}
 	return mutations;
 }
+
+const isPart = ({ partition }: PartitionCommand): boolean => partition?.kind === "part";
+
+const partitionWords: Record<PartitionCommand["kind"], (command: PartitionCommand) => string> = {
+	drop_partition: (command) => ("detach" in command && command.detach ? "DETACH PARTITION" : "DROP PARTITION"),
+	drop_detached_partition: (command) => `DROP DETACHED ${isPart(command) ? "PART" : "PARTITION"}`,
+	attach_partition: (command) => `ATTACH ${isPart(command) ? "PART" : "PARTITION"}`,
+	move_partition: () => "MOVE PARTITION",
+	replace_partition: () => "REPLACE PARTITION",
+	fetch_partition: (command) => `FETCH ${isPart(command) ? "PART" : "PARTITION"}`,
+	freeze: ({ partition }) => (partition ? "FREEZE PARTITION" : "FREEZE ALL"),
+	unfreeze: ({ partition }) => (partition ? "UNFREEZE PARTITION" : "UNFREEZE ALL"),
+};
+
+/** How messages and results name a command for partitions. */
+export const partitionCommandName = (command: PartitionCommand): string => partitionWords[command.kind](command);

@@ -1,8 +1,9 @@
+import type { Header, NameAndType } from "../../common/block.ts";
 import { DbError } from "../../common/errors.ts";
 import type { ActionsDag } from "../../interpreter/actions.ts";
 import { backQuote, backQuoteIfNeeded } from "../../parser/index.ts";
 import { getSerialization } from "../../serialization/index.ts";
-import { type DataType, isArray, isLowCardinality, isMap, isNullable, isTuple } from "../../types/index.ts";
+import { type ArrayType, type DataType, isArray, isLowCardinality, isMap, isNullable, isTuple } from "../../types/index.ts";
 import type { ColumnsDescription } from "../columns.ts";
 import type { KeyDescription, TableMetadata } from "../table.ts";
 import { rangeColumns } from "./definition.ts";
@@ -142,32 +143,45 @@ export function checkSampling(metadata: TableMetadata, settings: StorageSettings
 export function checkFileNames(columns: ColumnsDescription, settings: StorageSettings): void {
 	const longest = settings.bool("replace_long_file_name_to_hash") ? settings.number("max_file_name_length") : Number.POSITIVE_INFINITY;
 	const sparse = settings.number("ratio_of_defaults_for_sparse_serialization") < 1;
-	const files = new Map<string, { stream: string; owner: string; name: string; type: DataType }>();
-	for (const { name, type } of columns.physical) {
-		// Columns `n.a` and `n.b` have the file with their sizes in common.
-		const owner = isArray(type) ? nestedName(name) : name;
-		const streams: string[] = [];
-		const add = (path: Parameters<typeof streamFileName>[1]): void => {
-			streams.push(streamFileName(name, path));
-		};
-		getSerialization(type).streams([], add);
-		if (sparse && supportsSparse(type)) streams.push(streamFileName(name, [{ kind: "sparse_offsets" }]));
-		for (const stream of new Set(streams)) {
+	const files = new Map<string, { stream: string; name: string }>();
+	for (const [name, members] of collectNested(columns.physical)) {
+		const streams = new Set<string>();
+		for (const { name: column, type } of members) {
+			getSerialization(type).streams([], (path) => streams.add(streamFileName(column, path)));
+			if (sparse && supportsSparse(type)) streams.add(streamFileName(column, [{ kind: "sparse_offsets" }]));
+		}
+		for (const stream of streams) {
 			const file = stream.length > longest ? hashedName(stream) : stream;
 			const other = files.get(file);
 			if (!other) {
-				files.set(file, { stream, owner, name, type });
+				files.set(file, { stream, name });
 				continue;
 			}
-			if (other.owner === owner && other.stream === stream && owner !== name) continue;
 			const hint = Number.isFinite(longest)
 				? ". It may be a collision between a filename for one column and a hash of filename for another column (see setting 'replace_long_file_name_to_hash')"
 				: "";
 			throw wrongArguments(
-				`Columns '${name} ${type.name}' and '${other.name} ${other.type.name}' have streams (${stream} and ${other.stream}) with collision in file name ${file}${hint}`,
+				`Columns '${name}' and '${other.name}' have streams (${stream} and ${other.stream}) with collision in file name ${file}${hint}`,
 			);
 		}
 	}
+}
+
+/** Puts columns such as `n.a` and `n.b` together, which have a file with their sizes in common. The keys are names with types. */
+function collectNested(columns: Header): Map<string, NameAndType[]> {
+	const single = new Map<string, NameAndType[]>();
+	const nested = new Map<string, NameAndType[]>();
+	for (const column of columns) {
+		const { name, type } = column;
+		const outer = nestedName(name);
+		if (!isArray(type) || outer === name) single.set(`${name} ${type.name}`, [column]);
+		else nested.set(outer, [...(nested.get(outer) ?? []), column]);
+	}
+	for (const [name, members] of [...nested].sort(([a], [b]) => (a < b ? -1 : 1))) {
+		const inner = members.map((member) => `${member.name.slice(name.length + 1)} ${(member.type as ArrayType).nested.name}`);
+		single.set(`${name} nested(${inner.join(", ")})`, members);
+	}
+	return single;
 }
 
 /** `before` has the keys that columns with a `TTL` must not be in. */

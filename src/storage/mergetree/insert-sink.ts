@@ -11,6 +11,8 @@ import type { PartSchema } from "./schema.ts";
 
 interface WrittenPart {
 	readonly part: DataPart;
+	/** Time of `performance.now()` when it was begun. */
+	readonly started: number;
 	/** What the client calls this block, if it wants the same block to count only once. */
 	readonly token: string;
 }
@@ -71,8 +73,10 @@ export class InsertSink implements Sink {
 			rows,
 		);
 		const token = this.#context.settings.string("insert_deduplication_token");
+		const started = performance.now();
 		const written = writeParts(this.#store, block, this.#context, undefined, this.#schema).map((part) => ({
 			part,
+			started,
 			token: token ? `${token}_${this.#blocks++}` : "",
 		}));
 		this.#commit();
@@ -82,7 +86,7 @@ export class InsertSink implements Sink {
 	#commit(): void {
 		const store = this.#store;
 		const added: DataPart[] = [];
-		for (const { part, token } of this.#waiting) {
+		for (const { part, started, token } of this.#waiting) {
 			store.assignBlock(part);
 			const known = store.deduplication.isOn ? store.deduplication.add(blockIdOf(part, token), part.name) : undefined;
 			if (known) {
@@ -91,6 +95,7 @@ export class InsertSink implements Sink {
 				continue;
 			}
 			store.commit(part);
+			store.recordNew([part], started);
 			added.push(part);
 		}
 		this.#waiting = [];

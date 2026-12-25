@@ -2,21 +2,22 @@ import type { Column, Value } from "../../columns/index.ts";
 import type { Header, NameAndType } from "../../common/block.ts";
 import { bytesToString } from "../../common/bstr.ts";
 import { ByteReader } from "../../common/bytes.ts";
-import { blockSize, codecOfMethod, compressBlock, defaultCodec } from "../../common/compression/index.ts";
+import { blockSize, codecOfMethod } from "../../common/compression/index.ts";
 import { DbError } from "../../common/errors.ts";
-import type { SubstreamPath } from "../../serialization/serialization.ts";
 import { getSerialization } from "../../serialization/index.ts";
+import type { SubstreamPath } from "../../serialization/serialization.ts";
 import type { Files } from "../files.ts";
+import { computeChecksums } from "./check-part.ts";
 import { Checksums } from "./checksums.ts";
-import { decompressAll, type PartCodec, partCodec, readPartCodec } from "./codecs.ts";
+import { checksumsCompression, decompressAll, type PartCodec, partCodec, readPartCodec } from "./codecs.ts";
 import { readColumnList } from "./column-list.ts";
-import { Granularity, findMarkType, Marks, type MarkType, markExtension } from "./marks.ts";
+import { findMarkType, Granularity, Marks, type MarkType, markExtension } from "./marks.ts";
 import { MinMaxIndex } from "./minmax.ts";
 import { PartName } from "./part-name.ts";
 import { type PartitionValues, partitionId, partitionText, readPartition } from "./partition.ts";
 import type { PartSchema } from "./schema.ts";
 import { type BulkSerialization, PartSparsity } from "./sparse.ts";
-import { hashedName, hasDynamicStreams, streamFileName } from "./streams.ts";
+import { hasDynamicStreams, hashedName, streamFileName } from "./streams.ts";
 import { PartTtl } from "./ttl-info.ts";
 import { storageFormat } from "./values.ts";
 import { ROW_EXISTS } from "./virtuals.ts";
@@ -30,21 +31,6 @@ export interface StoredSize {
 	uncompressed: number;
 	marks: number;
 }
-
-/** Turns the body of `checksums.txt` into a compressed block and back. */
-export const checksumsCompression = {
-	compress: (bytes: Uint8Array): Uint8Array => compressBlock(defaultCodec, bytes),
-	decompress: decompressAll,
-};
-
-/** Names of files that hold no values and are not in `checksums.txt`. */
-export const filesWithoutChecksum: ReadonlySet<string> = new Set([
-	"checksums.txt",
-	"columns.txt",
-	"default_compression_codec.txt",
-	"txn_version.txt",
-	"metadata_version.txt",
-]);
 
 /** What is known about a part once it was written or read. */
 export interface PartContent {
@@ -344,8 +330,12 @@ export function loadPart(files: Files, path: string, name: PartName, schema: Par
 		findMarkType(names) ?? { adaptive: settings.number("index_granularity_bytes") > 0, compressed: false, compact: has.has("data.bin") };
 	const sparsity = new PartSparsity(columns, settings.number("ratio_of_defaults_for_sparse_serialization"));
 	if (has.has("serialization.json")) sparsity.fromJson(text("serialization.json"));
-	if (!has.has("checksums.txt")) throw missing("checksums.txt", path);
-	const checksums = Checksums.read(read("checksums.txt"), checksumsCompression);
+	let checksums: Checksums;
+	if (has.has("checksums.txt")) checksums = Checksums.read(read("checksums.txt"), checksumsCompression);
+	else {
+		checksums = computeChecksums({ files, path, name: String(name), columns, sparsity, isCompact: markType.compact });
+		files.write(`${path}/checksums.txt`, checksums.write(checksumsCompression));
+	}
 
 	let anyFile: string | undefined;
 	if (markType.compact) anyFile = "data";

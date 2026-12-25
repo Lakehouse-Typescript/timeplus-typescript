@@ -9,9 +9,10 @@ import { type PartCodec, partCodec, readPartCodec } from "./codecs.ts";
 import { type MergeOptions, mergeSorted } from "./merge-rows.ts";
 import { MinMaxIndex } from "./minmax.ts";
 import { type DataPart, projectionPartName } from "./part.ts";
+import { newProgress, type PartProgress } from "./part-log.ts";
 import { PartName } from "./part-name.ts";
 import { isCompactSize, PartOutput } from "./part-output.ts";
-import { PartStream } from "./part-stream.ts";
+import { bytesOf, PartStream } from "./part-stream.ts";
 import type { PartSchema } from "./schema.ts";
 import { mergeSequences } from "./sequence-info.ts";
 import { PartSparsity } from "./sparse.ts";
@@ -40,6 +41,7 @@ export interface MergeRequest {
 	readonly parent?: DataPart | undefined;
 	/** Records of the log up to this one need no longer be known. */
 	readonly committedSequence?: number | undefined;
+	readonly progress: PartProgress;
 	/** Called now and then. Gives the thread away, and throws if the merge has to stop. */
 	readonly pause: () => void | Promise<void>;
 }
@@ -123,6 +125,7 @@ export async function mergeParts(request: MergeRequest): Promise<DataPart> {
 	sparsity.choose(ratio);
 	const expires = request.removesExpired && (force || (known.min !== 0 && known.min <= time));
 	const vertical = mergesVertically(request, columns, compact, expires);
+	if (!parent) request.progress.algorithm = vertical ? "vertical" : "horizontal";
 	const output = new PartOutput({
 		files,
 		path,
@@ -145,6 +148,8 @@ export async function mergeParts(request: MergeRequest): Promise<DataPart> {
 	const keyActions = schema.keyActions();
 	const write = (block: Block): void => {
 		if (block.rows === 0) return;
+		request.progress.rowsWritten += block.rows;
+		request.progress.bytesWritten += bytesOf(block);
 		for (const [column, counts] of written.columns) counts.add(block.find(column)!.column);
 		output.write(keyActions.reduce((all, actions) => addComputed(actions, all), block));
 	};
@@ -187,6 +192,7 @@ export async function mergeParts(request: MergeRequest): Promise<DataPart> {
 			rules: { mode: projection.kind === "aggregate" ? "aggregating" : "ordinary" },
 			path: `${path}/${projection.name}.proj`,
 			parent: inner[0]!,
+			progress: newProgress(),
 			uuid: undefined,
 		});
 		projections.set(projection.name, merged);
@@ -201,7 +207,7 @@ export async function mergeParts(request: MergeRequest): Promise<DataPart> {
 
 /** The rows of parts in the order of the key, after the rules of the table for rows with the same key. */
 async function* mergedRows(request: MergeRequest, columns: Header, vertical: boolean): AsyncGenerator<Block, void> {
-	const { parts, schema, rules, context, deduplicateBy } = request;
+	const { parts, schema, rules, context, deduplicateBy, progress } = request;
 	const { metadata, settings } = schema;
 	const { sortingKey } = metadata;
 	const plan = {
@@ -218,7 +224,10 @@ async function* mergedRows(request: MergeRequest, columns: Header, vertical: boo
 		maxBytes: 0,
 		startsSmall: false,
 		reversed: false,
-		onRead: () => {},
+		onRead: (rows: number, bytes: number): void => {
+			progress.rowsRead += rows;
+			progress.bytesRead += bytes;
+		},
 	};
 	const streams = parts.map((part, index) => new PartStream({ part, index, ranges: [{ begin: 0, end: part.granularity.granules }] }, plan));
 	const inputs = streams.map((stream) => ({

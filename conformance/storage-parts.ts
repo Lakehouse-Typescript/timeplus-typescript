@@ -6,17 +6,17 @@
 import { Block } from "../src/common/block.ts";
 import { blockSize } from "../src/common/compression/index.ts";
 import { MemoryFiles } from "../src/storage/files.ts";
-import { splitByPartition, writeNewPart } from "../src/storage/mergetree/insert.ts";
 import { Checksums } from "../src/storage/mergetree/checksums.ts";
-import { decompressAll } from "../src/storage/mergetree/codecs.ts";
+import { checksumsCompression, decompressAll } from "../src/storage/mergetree/codecs.ts";
 import { readColumnList } from "../src/storage/mergetree/column-list.ts";
+import { splitByPartition, writeNewPart } from "../src/storage/mergetree/insert.ts";
 import { findMarkType, type MarkType } from "../src/storage/mergetree/marks.ts";
-import { checksumsCompression, loadPart } from "../src/storage/mergetree/part.ts";
+import { loadPart } from "../src/storage/mergetree/part.ts";
 import { PartName } from "../src/storage/mergetree/part-name.ts";
 import { readWholePart } from "../src/storage/mergetree/part-reader.ts";
 import { lines, load } from "./server-data.ts";
-import { insertRows, makeContext, run, serverTable } from "./storage-support.ts";
 import { storageCases } from "./storage-cases.ts";
+import { insertRows, makeContext, run, serverTable } from "./storage-support.ts";
 
 const table = "stg_parts";
 const rowsTable = "stg_rows";

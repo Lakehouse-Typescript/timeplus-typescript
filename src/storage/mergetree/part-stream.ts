@@ -101,7 +101,7 @@ class ColumnsReader {
 	}
 }
 
-const bytesOf = (block: Block): number => block.columns.reduce((total, { column }) => total + column.byteSize(), 0);
+export const bytesOf = (block: Block): number => block.columns.reduce((total, { column }) => total + column.byteSize(), 0);
 
 /** Runs a filter over a block. Gives nothing if no row is left, or else the block and which rows are left if not all are. */
 function applyFilter(

@@ -3,10 +3,12 @@ import { DbError } from "../../common/errors.ts";
 import { formatReadableSize } from "../../common/readable.ts";
 import { type Engine, QueryContext, Session } from "../../interpreter/context.ts";
 import type { Files } from "../files.ts";
+import type { TableId } from "../table.ts";
 import { partCodec } from "./codecs.ts";
 import { DeduplicationLog } from "./dedup-log.ts";
 import type { MergingRules } from "./merging-rules.ts";
 import { type DataPart, loadPart } from "./part.ts";
+import type { PartEvent } from "./part-log.ts";
 import { PartName, parseDetachedName } from "./part-name.ts";
 import { PartOutput } from "./part-output.ts";
 import { PartSet } from "./part-set.ts";
@@ -23,14 +25,15 @@ export interface PartStoreOptions {
 	readonly dateColumn?: string | undefined;
 	readonly engine: Engine;
 	/** `database.table`, for messages. */
-	readonly name: () => string;
+	/** The table that the parts belong to. */
+	readonly id: () => TableId;
 	/** The table was there before. */
 	readonly attach: boolean;
 	/** Load the table even if many parts are broken. */
 	readonly restore?: boolean | undefined;
 }
 
-const DETACHED = "detached";
+export const DETACHED = "detached";
 /** Parts with these reasons are removed after some time. */
 const removableReasons = new Set(["broken", "unexpected", "noquorum", "ignored", "broken-on-start", "deleting", "clone"]);
 
@@ -71,20 +74,20 @@ export class PartStore {
 	/** Folders of parts that are being written. */
 	readonly temporary = new Set<string>();
 	schema: PartSchema;
-	readonly #name: () => string;
+	readonly #id: () => TableId;
 	#lastBlock = 0;
 	/** Some part may have rows that were marked as deleted. */
 	#hasDeletedRows = false;
 
 	constructor(options: PartStoreOptions) {
-		const { folder, schema, rules, dateColumn, engine, name, attach, restore = false } = options;
+		const { folder, schema, rules, dateColumn, engine, id, attach, restore = false } = options;
 		this.files = engine.files;
 		this.folder = folder;
 		this.schema = schema;
 		this.rules = rules;
 		this.dateColumn = dateColumn;
 		this.engine = engine;
-		this.#name = name;
+		this.#id = id;
 		this.#prepareFolder(attach);
 		this.#load(restore);
 		if (!attach && this.parts.active.length > 0) {
@@ -101,7 +104,18 @@ export class PartStore {
 	}
 
 	get name(): string {
-		return this.#name();
+		const { database, name } = this.#id();
+		return `${database}.${name}`;
+	}
+
+	/** Tells whoever keeps `system.part_log`. */
+	record(event: Partial<PartEvent> & Pick<PartEvent, "type" | "name">): void {
+		this.engine.partLog?.({ id: this.#id(), sources: [], milliseconds: 0, reason: "not_a_merge", ...event });
+	}
+
+	/** Records parts with new rows. `started` is a time of `performance.now()`. */
+	recordNew(parts: readonly DataPart[], started: number): void {
+		for (const part of parts) this.record({ type: "new", name: part.name, part, milliseconds: Math.floor(performance.now() - started) });
 	}
 
 	log(level: Parameters<Engine["log"]>[0], message: string): void {
@@ -241,9 +255,9 @@ export class PartStore {
 	}
 
 	/** Gives a part that is new the next block number. */
-	assignBlock(part: DataPart): void {
+	assignBlock(part: DataPart, level = 0): void {
 		const block = this.nextBlock();
-		part.name = new PartName(part.name.partition, block, block, 0, 0, part.name.days);
+		part.name = new PartName(part.name.partition, block, block, level, 0, part.name.days);
 	}
 
 	/** Moves a part that was written to the folder of its final name, and puts it in the place of those that it covers. */
@@ -283,6 +297,7 @@ export class PartStore {
 		for (const part of unused) {
 			part.state = "deleting";
 			this.removeFolder(part.path);
+			this.record({ type: "remove", name: part.name, part });
 		}
 		this.parts.forget(unused);
 		this.log("debug", `Removed ${unused.length} old parts`);
@@ -368,6 +383,7 @@ export class PartStore {
 
 	/** Removes all rows of some parts at once. They stay on disk until no query reads them. */
 	dropParts(dropped: readonly DataPart[]): void {
+		const started = performance.now();
 		const covers = dropped.map((part) => {
 			const { partition, minBlock, maxBlock, level, mutation, days } = part.name;
 			return this.writeEmptyPart(new PartName(partition, minBlock, maxBlock, level + 1, mutation, days), part.content.partition);
@@ -378,6 +394,7 @@ export class PartStore {
 				this.deduplication.drop(part.name);
 			}
 		}
+		this.recordNew(covers, started);
 	}
 
 	/** Waits, or throws, if there are so many parts that merges cannot keep up. */

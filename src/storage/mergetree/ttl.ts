@@ -1,7 +1,7 @@
+import { createGroups, type GroupedStates } from "../../aggregates/index.ts";
 import type { Column } from "../../columns/index.ts";
 import { Block, type Header } from "../../common/block.ts";
 import type { QueryContext } from "../../interpreter/context.ts";
-import { createGroups, type GroupedStates } from "../../aggregates/index.ts";
 import { rowFilter } from "../../processors/filter.ts";
 import { DefaultsFiller } from "../defaults.ts";
 import type { TableMetadata, TtlDescription } from "../table.ts";

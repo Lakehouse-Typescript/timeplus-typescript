@@ -1,13 +1,18 @@
 import type { NameAndType } from "../../common/block.ts";
-import { DbError } from "../../common/errors.ts";
+import { DbError, toDbError } from "../../common/errors.ts";
 import { randomUuid } from "../../common/uuid.ts";
 import type { QueryContext } from "../../interpreter/context.ts";
 import type { AlterCommand, Partition } from "../../parser/index.ts";
 import type { PlanStep } from "../../processors/plan.ts";
+import { mutationsOf } from "../alter-commands.ts";
+import { checkNoViews } from "../dependent-views.ts";
 import {
+	type CheckResult,
 	type ColumnSize,
 	type MutationCommand,
 	type OptimizeRequest,
+	type PartitionCommand,
+	type PartitionResult,
 	type ReadRequest,
 	type Sink,
 	Table,
@@ -15,9 +20,9 @@ import {
 	type TableFeatures,
 	type TableId,
 } from "../table.ts";
-import { mutationsOf } from "../alter-commands.ts";
-import { checkNoViews } from "../dependent-views.ts";
 import { checkAlter, isSettingChange } from "./alter.ts";
+import { checkPart } from "./check-part.ts";
+import { checksumsCompression } from "./codecs.ts";
 import type { MergeTreeDefinition } from "./definition.ts";
 import { InsertSink } from "./insert-sink.ts";
 import { Maintenance, poolTasks } from "./maintenance.ts";
@@ -25,9 +30,11 @@ import { mutatePart } from "./mutate.ts";
 import { MutationPlan } from "./mutation-plan.ts";
 import { MutationQueue } from "./mutation-queue.ts";
 import type { DataPart } from "./part.ts";
+import type { PartProgress } from "./part-log.ts";
 import type { PartName } from "./part-name.ts";
 import { PartStore } from "./part-store.ts";
 import { partitionIdOf } from "./partition-commands.ts";
+import { PartitionWork } from "./partitions.ts";
 import { ReadFromMergeTree } from "./read-step.ts";
 import { PartSchema } from "./schema.ts";
 
@@ -40,6 +47,12 @@ export interface MergeTreeTableOptions {
 	readonly context: QueryContext;
 	readonly attach: boolean;
 	readonly restore?: boolean | undefined;
+	/** Number of the shard, if the table is a part of a stream. */
+	readonly shard?: number | undefined;
+	/** The stream has a key, and queries see only the last row for each. */
+	readonly keyed?: boolean | undefined;
+	/** The last record of the log that all rows are in parts for. */
+	readonly committedSequence?: (() => number) | undefined;
 }
 
 /** A table of the MergeTree family: rows in the order of a key, in parts that are merged in the background. */
@@ -48,11 +61,15 @@ export class MergeTreeTable extends Table {
 	readonly store: PartStore;
 	readonly mutations: MutationQueue;
 	readonly maintenance: Maintenance;
+	readonly #shard: number | undefined;
+	readonly #keyed: boolean;
 	readonly #sizes = new WeakMap<readonly DataPart[], ReadonlyMap<string, ColumnSize>>();
 
 	constructor(id: TableId, { metadata, settings, rules, dateColumn }: MergeTreeDefinition, options: MergeTreeTableOptions) {
 		super(id, metadata);
-		const { path, context, attach, restore } = options;
+		const { path, context, attach, restore, committedSequence } = options;
+		this.#shard = options.shard;
+		this.#keyed = options.keyed ?? false;
 		this.engine = options.engine;
 		this.store = new PartStore({
 			folder: path,
@@ -60,13 +77,13 @@ export class MergeTreeTable extends Table {
 			rules,
 			dateColumn,
 			engine: context.engine,
-			name: () => `${this.id.database}.${this.id.name}`,
+			id: () => this.id,
 			attach,
 			restore,
 		});
 		this.mutations = new MutationQueue(this.store);
 		const { store, mutations } = this;
-		this.maintenance = new Maintenance({ store, mutations, mutate: (...args) => this.#mutatePart(...args) });
+		this.maintenance = new Maintenance({ store, mutations, mutate: (...args) => this.#mutatePart(...args), committedSequence });
 	}
 
 	override get features(): TableFeatures {
@@ -100,7 +117,8 @@ export class MergeTreeTable extends Table {
 		const { name, schema, rules, parts } = this.store;
 		const { columns } = this.metadata;
 		const renames = this.mutations.list.length > 0 ? (part: DataPart) => this.mutations.renamesFor(part) : undefined;
-		return new ReadFromMergeTree({ name, schema, columns, rules, parts: parts.active, renames }, request);
+		const source = { name, schema, columns, rules, parts: parts.active, renames, shard: this.#shard, keyed: this.#keyed };
+		return new ReadFromMergeTree(source, request);
 	}
 
 	override async write(context: QueryContext): Promise<Sink> {
@@ -153,7 +171,7 @@ export class MergeTreeTable extends Table {
 	}
 
 	/** Applies all mutations up to the one in the name. */
-	#mutatePart(source: DataPart, name: PartName, pause: () => void | Promise<void>): Promise<DataPart> {
+	#mutatePart(source: DataPart, name: PartName, progress: PartProgress, pause: () => void | Promise<void>): Promise<DataPart> {
 		const { id, store, mutations } = this;
 		const { schema, rules, folder } = store;
 		const waiting = mutations.waitingFor(source).filter(({ version }) => version <= name.mutation);
@@ -171,6 +189,7 @@ export class MergeTreeTable extends Table {
 			partitionId: (partition) => partitionIdOf(partition, store, context),
 			time: Math.floor(Date.now() / 1000),
 			uuid: schema.settings.bool("assign_part_uuids") ? randomUuid() : undefined,
+			progress,
 			pause,
 		});
 	}
@@ -221,6 +240,19 @@ export class MergeTreeTable extends Table {
 		store.deduplication.setWindow(window);
 	}
 
+	override alterPartitions(commands: readonly PartitionCommand[], context: QueryContext): Promise<readonly PartitionResult[]> {
+		return new PartitionWork(this, context, (id) => {
+			const other = context.catalog.get(id);
+			return other instanceof MergeTreeTable ? other : { engine: other.engine, id: other.id };
+		}).run(commands);
+	}
+
+	override check(partition: Partition | undefined, context: QueryContext): CheckResult[] {
+		const { parts } = this.store;
+		const id = partition && partitionIdOf(partition, this.store, context);
+		return parts.active.filter(({ name }) => id === undefined || name.partition === id).map(checkOne);
+	}
+
 	async #startMutation(commands: readonly AlterCommand[], context: QueryContext, waits: boolean): Promise<void> {
 		const { version } = this.mutations.add(commands);
 		this.maintenance.trigger();
@@ -241,6 +273,22 @@ export class MergeTreeTable extends Table {
 
 	override drop(): void {
 		this.store.files.remove(this.store.folder);
+	}
+}
+
+/** Checks a part against `checksums.txt`, which is written if it is gone. */
+function checkOne(part: DataPart): CheckResult {
+	const path = String(part.name);
+	const file = `${part.path}/checksums.txt`;
+	const isThere = part.files.exists(file);
+	try {
+		if (!isThere) part.files.write(file, part.content.checksums.write(checksumsCompression));
+		checkPart(part);
+		return { path, passed: true, message: isThere ? "" : "Checksums recounted and written to disk." };
+	} catch (error) {
+		if (!isThere) part.files.remove(file);
+		const { message } = toDbError(error);
+		return { path, passed: false, message: isThere ? message : `Check of part finished with error: '${message}'` };
 	}
 }
 

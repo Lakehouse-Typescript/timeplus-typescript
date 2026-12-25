@@ -1,4 +1,4 @@
-import type { Column } from "../columns/index.ts";
+import { type Column, ColumnArray } from "../columns/index.ts";
 import { Block, type Header, type NameAndType } from "../common/block.ts";
 import { DbError } from "../common/errors.ts";
 import type { MissingValues } from "../formats/missing-values.ts";
@@ -10,8 +10,9 @@ import { QueryRewriteContext } from "../interpreter/rewrite-context.ts";
 import { PreparedSets } from "../interpreter/set.ts";
 import { call } from "../interpreter/tree.ts";
 import { cloneNode, type Expression, type SelectQuery } from "../parser/index.ts";
-import { type DataType, isLowCardinality, isNullable } from "../types/index.ts";
+import { type DataType, isArray, isLowCardinality, isNullable } from "../types/index.ts";
 import type { ColumnsDescription } from "./columns.ts";
+import { nestedName } from "./mergetree/streams.ts";
 
 export interface DefaultsOptions {
 	/** Put the default in the place of nulls that a column cannot take, for `insert_null_as_default`. */
@@ -36,7 +37,7 @@ export class DefaultsFiller {
 	readonly header: Header;
 	readonly #available: Header;
 	/** Columns without an expression that expressions of others need. */
-	readonly #plain: NameAndType[] = [];
+	readonly #plain: (NameAndType & { neighbor?: string | undefined })[] = [];
 	readonly #actions: CompiledActions | undefined;
 
 	/** Makes `required` out of `available`. Columns of `available` keep their types. */
@@ -54,7 +55,10 @@ export class DefaultsFiller {
 				if (!description && !required.some((one) => one.name === name)) return;
 				const wanted = description?.type ?? type;
 				if (!given) {
-					this.#plain.push({ name, type: wanted });
+					// All arrays of a nested column have the same sizes.
+					const isInner = isArray(wanted) && nestedName(name) !== name;
+					const neighbor = isInner ? available.find((one) => isArray(one.type) && nestedName(one.name) === nestedName(name)) : undefined;
+					this.#plain.push({ name, type: wanted, neighbor: neighbor?.name });
 					has.set(name, wanted);
 				} else {
 					const value = call("_cast", call("default_value_of_type_name", text(wanted.name)), text(wanted.name));
@@ -90,7 +94,11 @@ export class DefaultsFiller {
 
 	fill(block: Block): Block {
 		const { rows } = block;
-		const plain = this.#plain.map(({ name, type }) => ({ name, type, column: type.defaults(rows) }));
+		const plain = this.#plain.map(({ name, type, neighbor }) => {
+			const sizes = neighbor === undefined ? undefined : (block.find(neighbor)!.column.full() as ColumnArray).offsets;
+			const column = sizes && isArray(type) ? new ColumnArray(sizes, type.nested.defaults(sizes[rows]!)) : type.defaults(rows);
+			return { name, type, column };
+		});
 		const columns = [...this.#available.map(({ name }) => block.find(name)!), ...plain];
 		if (!this.#actions) return pick(columns, this.header, rows);
 		const result = this.#actions.run(

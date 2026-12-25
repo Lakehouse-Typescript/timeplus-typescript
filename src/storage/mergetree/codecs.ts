@@ -85,3 +85,9 @@ export function decompressAll(bytes: Uint8Array): Uint8Array {
 	}
 	return result;
 }
+
+/** Turns the body of `checksums.txt` into a compressed block and back. */
+export const checksumsCompression = {
+	compress: (bytes: Uint8Array): Uint8Array => compressBlock(defaultCodec, bytes),
+	decompress: decompressAll,
+};

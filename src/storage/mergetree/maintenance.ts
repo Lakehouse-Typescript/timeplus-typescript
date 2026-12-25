@@ -8,6 +8,7 @@ import { expiredRows, oldCompression, selectExpired, selectParts } from "./merge
 import { mergedName, mergeParts } from "./merge-task.ts";
 import type { MutationQueue } from "./mutation-queue.ts";
 import type { DataPart } from "./part.ts";
+import { type MergeReason, newProgress, type PartEvent, type PartProgress } from "./part-log.ts";
 import type { PartName } from "./part-name.ts";
 import type { PartStore } from "./part-store.ts";
 import { hasTtl, knowsAllTtl } from "./ttl.ts";
@@ -30,12 +31,14 @@ export interface PartWork {
 	readonly isMutation: boolean;
 	/** Milliseconds since 1970. */
 	readonly started: number;
+	readonly reason: MergeReason;
+	readonly progress: PartProgress;
 }
 
 interface Selected {
 	readonly parts: readonly DataPart[];
-	/** Rows are removed because of a `TTL`. */
-	readonly forTtl?: boolean;
+	/** Rows are removed or compressed in another way because of a `TTL`. */
+	readonly mergeReason?: MergeReason;
 }
 
 /** Why there is nothing to merge. It counts as a success if everything is merged already. */
@@ -56,7 +59,7 @@ export interface MergeOrder {
 }
 
 /** Changes a part as a mutation says. The table supplies it, since that needs to know about queries. */
-export type MutatePart = (part: DataPart, name: PartName, pause: () => void | Promise<void>) => Promise<DataPart>;
+export type MutatePart = (part: DataPart, name: PartName, progress: PartProgress, pause: () => void | Promise<void>) => Promise<DataPart>;
 
 export interface MaintenanceOptions {
 	readonly store: PartStore;
@@ -64,7 +67,7 @@ export interface MaintenanceOptions {
 	/** Applies the waiting mutations up to the version in the name. */
 	readonly mutate: MutatePart;
 	/** Records of the log that need no longer be known, for the parts of a stream. */
-	readonly committedSequence?: () => number;
+	readonly committedSequence?: (() => number) | undefined;
 }
 
 /** Looks after the parts of a table: merges them, applies mutations and removes what is old. */
@@ -324,7 +327,7 @@ export class Maintenance {
 		const mayExpire = this.#ttlStops === 0 && this.#pool.ttlMerges < settings.number("max_number_of_merges_with_ttl_in_pool");
 		if (hasTtl(metadata) && mayExpire) {
 			const expired = this.#selectExpired(ranges, now, maxBytes);
-			if (expired.length > 0) return { parts: expired, forTtl: true };
+			if (expired.parts.length > 0) return expired;
 		}
 		const limits: MergeLimits = { maxBytes, maxParts: settings.number("max_parts_to_merge_at_once"), aggressive, now };
 		const best = selectParts(ranges, limits);
@@ -335,7 +338,7 @@ export class Maintenance {
 		return { reason: "There is no need to merge parts according to merge selector algorithm" };
 	}
 
-	#selectExpired(ranges: readonly PartRange[], now: number, maxBytes: number): PartRange {
+	#selectExpired(ranges: readonly PartRange[], now: number, maxBytes: number): Selected {
 		const { settings, metadata } = this.#store.schema;
 		const pause = settings.number("merge_with_ttl_timeout");
 		const toDelete = { now, dueTimes: this.#dueToDelete, pause };
@@ -345,14 +348,15 @@ export class Maintenance {
 			found = selectExpired(ranges, { ...toDelete, ...expiredRows(false), maxBytes });
 		}
 		const recompression = metadata.ttl?.recompression ?? [];
-		if (found.length > 0 || recompression.length === 0) return found;
-		return selectExpired(ranges, {
+		if (found.length > 0 || recompression.length === 0) return { parts: found, mergeReason: "ttl_delete" };
+		const parts = selectExpired(ranges, {
 			now,
 			maxBytes,
 			dueTimes: this.#dueToRecompress,
 			pause: settings.number("merge_with_recompression_ttl_timeout"),
 			...oldCompression(recompression, now),
 		});
+		return { parts, mergeReason: "ttl_recompress" };
 	}
 
 	/** The partition that has not changed for the longest time, if that is long enough for merging all of it. */
@@ -421,13 +425,24 @@ export class Maintenance {
 	}
 
 	/** Marks parts as taken while something is done with them. */
-	async #work<T>(work: PartWork, run: () => Promise<T>): Promise<T> {
+	async #work(work: PartWork, run: () => Promise<DataPart>): Promise<void> {
 		const pool = this.#pool;
+		const { name, parts: sources, isMutation, reason, progress } = work;
+		const type = isMutation ? "mutate" : "merge";
+		const started = performance.now();
+		const record = (result: Partial<PartEvent>): void => {
+			const milliseconds = Math.floor(performance.now() - started);
+			this.#store.record({ type, name, sources, reason, progress, milliseconds, ...result });
+		};
 		for (const part of work.parts) this.#busy.add(part);
 		this.#works.add(work);
 		pool.busy++;
+		record({ type: `${type}_start`, milliseconds: 0 });
 		try {
-			return await run();
+			record({ part: await run() });
+		} catch (error) {
+			record({ error: toDbError(error) });
+			throw error;
 		} finally {
 			pool.busy--;
 			this.#works.delete(work);
@@ -436,13 +451,15 @@ export class Maintenance {
 		}
 	}
 
-	#merge({ parts, forTtl = false }: Selected, { context, deduplicateBy }: MergeOrder): Promise<void> {
+	#merge({ parts, mergeReason: reason = "regular" }: Selected, { context, deduplicateBy }: MergeOrder): Promise<void> {
 		const store = this.#store;
 		const { files, folder, schema, rules } = store;
 		const name = mergedName(parts);
 		const temporary = `tmp_merge_${name}`;
 		const pool = this.#pool;
-		return this.#work({ name, parts, isMutation: false, started: Date.now() }, async () => {
+		const forTtl = reason !== "regular";
+		const progress = newProgress();
+		return this.#work({ name, parts, isMutation: false, started: Date.now(), reason, progress }, async () => {
 			store.temporary.add(temporary);
 			if (forTtl) pool.ttlMerges++;
 			try {
@@ -460,10 +477,12 @@ export class Maintenance {
 					deduplicateBy,
 					uuid: schema.settings.bool("assign_part_uuids") ? randomUuid() : undefined,
 					committedSequence: this.#options.committedSequence?.(),
+					progress,
 					pause: this.#pause(),
 				});
 				store.commit(part);
 				store.log("debug", `Merged ${parts.length} parts into ${name}`);
+				return part;
 			} catch (error) {
 				files.remove(`${folder}/${temporary}`);
 				throw error;
@@ -494,11 +513,14 @@ export class Maintenance {
 	async #mutate(part: DataPart, name: PartName): Promise<void> {
 		const store = this.#store;
 		const temporary = `tmp_mut_${name}`;
-		await this.#work({ name, parts: [part], isMutation: true, started: Date.now() }, async () => {
+		const progress = newProgress();
+		await this.#work({ name, parts: [part], isMutation: true, started: Date.now(), reason: "not_a_merge", progress }, async () => {
 			store.temporary.add(temporary);
 			try {
-				store.commit(await this.#options.mutate(part, name, this.#pause()));
+				const result = await this.#options.mutate(part, name, progress, this.#pause());
+				store.commit(result);
 				this.#mutations.report(part, name.mutation);
+				return result;
 			} catch (error) {
 				store.files.remove(`${store.folder}/${temporary}`);
 				const failure = toDbError(error);

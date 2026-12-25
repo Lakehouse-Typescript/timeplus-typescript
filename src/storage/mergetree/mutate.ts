@@ -10,20 +10,22 @@ import { type DataType, isNullable, isVariant } from "../../types/index.ts";
 import { escapeFileName } from "../file-name.ts";
 import type { TableId } from "../table.ts";
 import { addComputed } from "./blocks.ts";
-import { Checksums } from "./checksums.ts";
+import { Checksums, filesWithoutChecksum } from "./checksums.ts";
 import { indexFileName, type SkipIndex } from "./indexes/index.ts";
 import { markExtension } from "./marks.ts";
 import { codecForPart } from "./merge-task.ts";
 import type { MergingRules } from "./merging-rules.ts";
 import { MinMaxIndex } from "./minmax.ts";
 import { conditionOf, contextFor, MutationPlan, nameOf, type RowCommand } from "./mutation-plan.ts";
-import { DataPart, filesOfColumn, fileOfStream, filesWithoutChecksum } from "./part.ts";
+import { DataPart, fileOfStream, filesOfColumn } from "./part.ts";
+import type { PartProgress } from "./part-log.ts";
 import type { PartName } from "./part-name.ts";
 import { finishPart, type PartEnding, PartOutput, type PartOutputOptions } from "./part-output.ts";
+import { bytesOf } from "./part-stream.ts";
 import { PartTable } from "./part-table.ts";
 import type { PartSchema } from "./schema.ts";
 import { ColumnSparsity, PartSparsity, supportsSparse } from "./sparse.ts";
-import { hashedName, hasDynamicStreams, streamFileName } from "./streams.ts";
+import { hasDynamicStreams, hashedName, streamFileName } from "./streams.ts";
 import { TtlTransform } from "./ttl.ts";
 import { ROW_EXISTS } from "./virtuals.ts";
 
@@ -44,6 +46,7 @@ export interface MutationRequest {
 	/** Seconds since 1970. */
 	readonly time: number;
 	readonly uuid?: string | undefined;
+	readonly progress: PartProgress;
 	/** Called now and then. Gives the thread away, and throws if the mutation has to stop. */
 	readonly pause: () => void | Promise<void>;
 }
@@ -116,7 +119,9 @@ function splitCommands(
 ): { rows: RowCommand[]; files: FileCommand[] } {
 	const rows: RowCommand[] = [];
 	const files: FileCommand[] = [];
+	/** Columns that commands take care of, by the names in the table, and dropped ones by their names in the part. */
 	const changed = new Set<string>();
+	const dropped = new Set<string>();
 	for (const command of commands) {
 		const name = columnOf(command);
 		switch (command.kind) {
@@ -145,7 +150,7 @@ function splitCommands(
 				for (const column of source.columns) {
 					if (column.name !== name && !column.name.startsWith(`${name}.`)) continue;
 					files.push({ kind: "drop_column", name: column.name });
-					changed.add(column.name);
+					dropped.add(column.name);
 				}
 				break;
 		}
@@ -156,7 +161,7 @@ function splitCommands(
 		for (const column of source.columns) {
 			const name = newNames.get(column.name) ?? column.name;
 			// Columns that the table does not have any more are left out.
-			if (changed.has(column.name) || changed.has(name) || (name !== ROW_EXISTS && !schema.metadata.columns.get(name))) continue;
+			if (dropped.has(column.name) || changed.has(name) || (name !== ROW_EXISTS && !schema.metadata.columns.get(name))) continue;
 			rows.push({ kind: "read_column", name });
 		}
 	}
@@ -338,7 +343,7 @@ async function* mutatedBlocks(
 	finish: (ending: Pick<PartEnding, "ttl" | "expired">) => void,
 	withKey: boolean,
 ): AsyncGenerator<Block, void> {
-	const { source, schema, time, pause } = request;
+	const { source, schema, time, pause, progress } = request;
 	const context = contextFor(request.context);
 	const run = await startPlan(steps, context);
 	const actions = withKey ? schema.keyActions(indexes) : [...new Set(indexes.map(({ description }) => description.actions))];
@@ -358,6 +363,13 @@ async function* mutatedBlocks(
 		);
 		const left = ttl ? ttl.run(all) : all;
 		if (left && left.rows > 0) yield complete(left);
+		const { readRows, readBytes } = context.progress;
+		progress.rowsRead = readRows;
+		progress.bytesRead = readBytes;
+		if (left) {
+			progress.rowsWritten += left.rows;
+			progress.bytesWritten += bytesOf(left);
+		}
 		await pause();
 	}
 	const last = ttl?.run();

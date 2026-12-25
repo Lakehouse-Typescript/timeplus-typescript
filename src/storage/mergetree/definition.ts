@@ -1,8 +1,8 @@
 import { DbError, toDbError } from "../../common/errors.ts";
-import type { QueryContext } from "../../interpreter/context.ts";
 import { evaluateLiteral } from "../../interpreter/constant.ts";
+import type { QueryContext } from "../../interpreter/context.ts";
 import { call } from "../../interpreter/tree.ts";
-import { cloneNode, type ColumnsDefinition, type Expression, type SettingChange, type StorageDefinition } from "../../parser/index.ts";
+import { type ColumnsDefinition, cloneNode, type Expression, type SettingChange, type StorageDefinition } from "../../parser/index.ts";
 import { isFloat } from "../../types/index.ts";
 import type { ColumnsDescription } from "../columns.ts";
 import { TableDescriber } from "../describe.ts";

@@ -1,7 +1,7 @@
-import { BlockFile, limitOf } from "./part-reader.ts";
+import { indexFileName, type SkipIndex } from "./indexes/index.ts";
 import type { Marks } from "./marks.ts";
 import type { DataPart } from "./part.ts";
-import { indexFileName, type SkipIndex } from "./indexes/index.ts";
+import { BlockFile, limitOf } from "./part-reader.ts";
 
 /** Reads the granules of a skipping index of one part. */
 export class IndexReader<Granule = unknown> {

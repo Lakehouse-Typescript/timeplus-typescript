@@ -66,6 +66,15 @@ function checkSame(name: string, a: FileChecksum, b: FileChecksum, uncompressed:
 	if (!equalBytes(a.hash, b.hash)) throw new DbError("CHECKSUM_DOESNT_MATCH", `Checksum mismatch for file ${name} in data part`);
 }
 
+/** Names of files that hold no values and are not in `checksums.txt`. */
+export const filesWithoutChecksum: ReadonlySet<string> = new Set([
+	"checksums.txt",
+	"columns.txt",
+	"default_compression_codec.txt",
+	"txn_version.txt",
+	"metadata_version.txt",
+]);
+
 /** Compresses and decompresses the body of `checksums.txt`. */
 export interface BlockCompression {
 	compress(bytes: Uint8Array): Uint8Array;

@@ -29,6 +29,8 @@ export interface PartSource {
 	readonly parts: readonly DataPart[];
 	/** Number of the shard if the table is part of a stream. */
 	readonly shard?: number | undefined;
+	/** A stream with a key. `compact_kv_stream` reads it like `FINAL` does. */
+	readonly keyed?: boolean | undefined;
 	/** The last block of each partition that is read. */
 	readonly lastBlocks?: ReadonlyMap<string, number> | undefined;
 	/** New names of columns that a part has under older names. */
@@ -131,6 +133,11 @@ export class ReadFromMergeTree extends FilterableSource {
 		return this.#selection;
 	}
 
+	/** Whether only the last row of each key is wanted. */
+	#isFinal({ settings }: QueryContext): boolean {
+		return this.#request.final || (this.source.keyed === true && settings.bool("compact_kv_stream"));
+	}
+
 	/** How many streams Proton would read with. */
 	#streams({ settings }: QueryContext, inOrder: boolean): number {
 		let streams = this.#request.singleStream ? 1 : Math.max(1, settings.number("max_threads"));
@@ -169,7 +176,8 @@ export class ReadFromMergeTree extends FilterableSource {
 		checkPartitions(this.selection, schema, context.settings);
 		if (parts.length === 0) return new ChunksSource("NullSource", this.#header, []);
 
-		const { final, columns: names, limit, maxBlockSize } = this.#request;
+		const { columns: names, limit, maxBlockSize } = this.#request;
+		const final = this.#isFinal(context);
 		const { metadata } = schema;
 		const { inputOrder } = this;
 		const isMerged = final || (inputOrder !== undefined && parts.length > 1);
@@ -225,7 +233,7 @@ export class ReadFromMergeTree extends FilterableSource {
 
 	#sourceName(context: QueryContext): string {
 		const { inputOrder } = this;
-		const { final } = this.#request;
+		const final = this.#isFinal(context);
 		const isPooled = !final && !inputOrder && this.#plainStreams(this.selection.parts, context) > 1;
 		const [pool, algorithm] = isPooled
 			? ["ReadPool", "Thread"]
@@ -267,7 +275,8 @@ export class ReadFromMergeTree extends FilterableSource {
 		const header = this.#header;
 		if (parts.length === 0) return new PipelineModel(header).source("NullSource", 1);
 		const name = this.#sourceName(context);
-		const { final, prewhere, columns } = this.#request;
+		const { prewhere, columns } = this.#request;
+		const final = this.#isFinal(context);
 		const model = new PipelineModel(header);
 		let projects = columns.includes("_sample_factor") || sampleFactor !== 1 || sample !== undefined;
 		if (final) {

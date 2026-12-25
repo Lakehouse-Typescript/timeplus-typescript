@@ -32,6 +32,15 @@ const targetNames: Record<string, string> = {
 	Milliseconds: "unsigned long",
 };
 
+/** Reads a whole number that may end with a unit: `10M` is 10,000,000 and `10Mi` is 10,485,760. */
+function parseSize(text: string, signed: boolean): number {
+	if (!signed && text.startsWith("-")) throw new DbError("CANNOT_PARSE_NUMBER", "Unsigned type must not contain '-' symbol");
+	const [, digits = "", unit = "", binary = ""] = /^([+-]?\d+)?(?:([kKMGT])(i?))?/.exec(text)!;
+	const rest = text.slice(digits.length + unit.length + binary.length);
+	if (digits === "" || rest !== "") throw unparsed(digits === "" ? text : rest);
+	return Number(digits) * (binary ? 1024 : 1000) ** (unit ? "KMGT".indexOf(unit.toUpperCase()) + 1 : 0);
+}
+
 /** Brings the value of a setting into the form in which it is kept: text for `String`, and a number for all else. */
 function normalize(type: string, value: LiteralValue): string | number {
 	if (type === "String") {
@@ -48,10 +57,13 @@ function normalize(type: string, value: LiteralValue): string | number {
 			if (lower === "0" || lower === "false") return 0;
 			throw new DbError("CANNOT_PARSE_BOOL", `Cannot parse bool from string '${text}'`);
 		}
-		const pattern = type === "Float" ? /^[+-]?(\d+\.?\d*([eE][+-]?\d+)?|\.\d+|nan|inf)/ : type === "Int64" ? /^[+-]?\d+/ : /^\+?\d+/;
-		const rest = text.slice(pattern.exec(text)?.[0].length ?? 0);
-		if (rest !== "" || text === "") throw unparsed(rest);
-		return Number(text);
+		if (text === "") throw new DbError("ATTEMPT_TO_READ_AFTER_EOF", "Attempt to read after eof");
+		if (type === "Float") {
+			const rest = text.slice(/^[+-]?(\d+\.?\d*([eE][+-]?\d+)?|\.\d+|nan|inf)/.exec(text)?.[0].length ?? 0);
+			if (rest !== "") throw unparsed(rest);
+			return Number(text);
+		}
+		return parseSize(text, type === "Int64");
 	}
 	if (value.type === "bool") return Number(value.value);
 	if (value.type === "array" || value.type === "tuple" || value.type === "map") {

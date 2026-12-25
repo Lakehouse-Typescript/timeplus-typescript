@@ -3,7 +3,7 @@ import { checkCodec } from "../../common/compression/index.ts";
 import { DbError } from "../../common/errors.ts";
 import { hintsSuffix } from "../../common/hints.ts";
 import { type AlterCommand, type AnyNode, backQuote, type CreateQuery, type SelectQuery, walk } from "../../parser/index.ts";
-import { alterName, applyCommands, hasNested, hasOwnPrimaryKey } from "../../storage/alter-commands.ts";
+import { alterName, applyCommands, hasNested, hasOwnPrimaryKey, partitionCommandName } from "../../storage/alter-commands.ts";
 import type { Database } from "../../storage/catalog.ts";
 import { type ColumnDescription, ColumnsDescription } from "../../storage/columns.ts";
 import { type ColumnDefault, checkDefaults } from "../../storage/make-columns.ts";
@@ -357,18 +357,6 @@ async function alterDefinition(table: Table, commands: readonly AlterCommand[], 
 	await table.alter({ commands, metadata, save }, context);
 }
 
-const partitionWords: Record<PartitionCommand["kind"], (command: PartitionCommand) => string> = {
-	drop_partition: (command) => ("detach" in command && command.detach ? "DETACH PARTITION" : "DROP PARTITION"),
-	drop_detached_partition: (command) => `DROP DETACHED ${isPart(command) ? "PART" : "PARTITION"}`,
-	attach_partition: (command) => `ATTACH ${isPart(command) ? "PART" : "PARTITION"}`,
-	move_partition: () => "MOVE PARTITION",
-	replace_partition: () => "REPLACE PARTITION",
-	fetch_partition: (command) => `FETCH ${isPart(command) ? "PART" : "PARTITION"}`,
-	freeze: ({ partition }) => (partition ? "FREEZE PARTITION" : "FREEZE ALL"),
-	unfreeze: ({ partition }) => (partition ? "UNFREEZE PARTITION" : "UNFREEZE ALL"),
-};
-const isPart = ({ partition }: PartitionCommand): boolean => partition?.kind === "part";
-
 const resultColumns: readonly (readonly [name: string, field: keyof PartitionResult, isAlways?: true])[] = [
 	["command_type", "command", true],
 	["partition_id", "partitionId", true],
@@ -384,7 +372,7 @@ async function alterPartitions(table: Table, commands: readonly PartitionCommand
 	if (!table.features.partitions) {
 		throw new DbError(
 			"NOT_IMPLEMENTED",
-			`Unsupported ${partitionWords[first!.kind](first!)} alter type for storage ${table.engine}, only support to drop partition for Stream or MergeTree now`,
+			`Unsupported ${partitionCommandName(first!)} alter type for storage ${table.engine}, only support to drop partition for Stream or MergeTree now`,
 		);
 	}
 	const results = await table.alterPartitions(commands, context);

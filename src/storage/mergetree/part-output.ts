@@ -3,12 +3,12 @@ import { stringToBytes } from "../../common/bstr.ts";
 import type { Settings } from "../../common/settings.ts";
 import type { Files } from "../files.ts";
 import { Checksums } from "./checksums.ts";
-import { type PartCodec, writePartCodec } from "./codecs.ts";
+import { checksumsCompression, type PartCodec, writePartCodec } from "./codecs.ts";
 import { writeColumnList } from "./column-list.ts";
 import type { SkipIndex } from "./indexes/index.ts";
 import { type Granularity, type MarkType, markExtension } from "./marks.ts";
 import { MinMaxIndex } from "./minmax.ts";
-import { checksumsCompression, DataPart, filesOfColumn } from "./part.ts";
+import { DataPart, filesOfColumn } from "./part.ts";
 import type { PartName } from "./part-name.ts";
 import { CompactPartWriter, type PartWriter, WidePartWriter, type WriterSettings, type WrittenPart } from "./part-writer.ts";
 import { type PartitionValues, writePartition } from "./partition.ts";
@@ -153,6 +153,9 @@ export function finishPart(
 	for (const [name, projection] of projections) {
 		checksums.add(`${name}.proj`, { size: projection.bytes, hash: projection.content.checksums.totalHash() });
 	}
+	const { granularity } = written;
+	// Marks without row counts stand for full granules, but the last one has fewer rows.
+	if (!markType.adaptive && granularity.marks > 0) granularity.addToLast(rows - granularity.rows);
 	let columns = ending.columns ?? options.columns;
 	const sparsity = options.sparsity;
 	if (ending.sparsity) sparsity.replaceCounts(ending.sparsity);
@@ -195,7 +198,7 @@ export function finishPart(
 			rows,
 			checksums,
 			markType,
-			granularity: written.granularity,
+			granularity,
 			partition,
 			ranges,
 			ttl,

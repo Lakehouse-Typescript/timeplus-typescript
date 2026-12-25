@@ -12,7 +12,7 @@ import { type IndexAggregator, indexFileName, type SkipIndex } from "./indexes/i
 import { Granularity, markExtension, writeWord } from "./marks.ts";
 import { type BlockCodec, CompressedOutput, FileOutput, MaybeCompressedOutput } from "./output.ts";
 import type { BulkSerialization, PartSparsity } from "./sparse.ts";
-import { hashedName, hasDynamicStreams, holdsValues, memorySize, streamFileName, typeOfStream } from "./streams.ts";
+import { hasDynamicStreams, hashedName, holdsValues, memorySize, streamFileName, typeOfStream } from "./streams.ts";
 import { storageFormat, writeCell } from "./values.ts";
 
 /** Settings that shape the files of a part. */

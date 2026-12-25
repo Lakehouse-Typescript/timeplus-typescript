@@ -6,7 +6,7 @@ import { QueryRewriteContext } from "../interpreter/rewrite-context.ts";
 import { call } from "../interpreter/tree.ts";
 import type { ColumnDeclaration } from "../parser/ast.ts";
 import { cloneNode, type Expression, parseColumns } from "../parser/index.ts";
-import { ArrayType, type DataType, isArray, isNullable, isTuple, makeNullable, makeType, types } from "../types/index.ts";
+import { ArrayType, type DataType, isArray, isNullable, isTuple, makeNullable, makeType, type TupleType, types } from "../types/index.ts";
 import { type ColumnDescription, ColumnsDescription } from "./columns.ts";
 
 export interface MakeColumnsOptions {
@@ -59,8 +59,8 @@ export async function checkDefaults(defaults: readonly ColumnDefault[], source: 
 		if (actions.hasArrayJoin) {
 			throw new DbError("THERE_IS_NO_DEFAULT_VALUE", "Unsupported default value that requires ARRAY JOIN action");
 		}
-		const values = actions.nodes.findLast((node) => node.kind === "function" && node.children.length === expressions.length)!;
-		return defaults.map(({ type }, i) => type ?? values.children[i]!.type);
+		const { elements } = actions.outputs.at(-1)!.type as TupleType;
+		return defaults.map(({ type }, i) => type ?? elements[i]!);
 	} catch (error) {
 		const failure = toDbError(error);
 		failure.addMessage("default expression and column type are incompatible.");
