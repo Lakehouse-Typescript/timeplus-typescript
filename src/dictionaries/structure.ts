@@ -137,7 +137,8 @@ export class DictionaryStructure {
 	readonly hasExpressions: boolean;
 	/** The attribute with the key of the parent. */
 	readonly hierarchy: DictionaryAttribute | undefined;
-	readonly #keyIsReadable: boolean;
+	/** The key can be asked for like an attribute. */
+	readonly keyIsReadable: boolean;
 	readonly #byName: ReadonlyMap<string, number>;
 
 	/** `name` is that of the dictionary, for messages. */
@@ -158,7 +159,7 @@ export class DictionaryStructure {
 			}
 			if (key) throw new DbError("BAD_ARGUMENTS", "Dictionary with complex key does not support hierarchy");
 		}
-		this.#keyIsReadable = keyIsReadable;
+		this.keyIsReadable = keyIsReadable;
 		const computed = [id, range?.min, range?.max, ...(this.key ?? []), ...this.attributes];
 		this.hasExpressions = computed.some((column) => column !== undefined && column.expression !== "");
 	}
@@ -185,7 +186,7 @@ export class DictionaryStructure {
 	attribute(name: string): DictionaryAttribute {
 		const index = this.indexOf(name);
 		if (index >= 0) return this.attributes[index]!;
-		if (!this.#keyIsReadable) throw new DbError("BAD_ARGUMENTS", `No such attribute '${name}'`);
+		if (!this.keyIsReadable) throw new DbError("BAD_ARGUMENTS", `No such attribute '${name}'`);
 		const part = this.key!.find((one) => one.name === name);
 		if (part) return part;
 		throw new DbError("BAD_ARGUMENTS", `No such attribute '${name}' in keys`);

@@ -181,7 +181,7 @@ export abstract class RowsDictionary extends Dictionary {
 
 	/** The keys as bytes, if they are not just numbers. */
 	protected writtenKeys(): Column | undefined {
-		return this.isSimple ? undefined : serializeKeys(this.keys, this.keys[0]!.size);
+		return this.isSimple ? undefined : serializeKeys(this.keys.slice(0, this.structure.keyNames.length), this.keys[0]!.size);
 	}
 
 	protected get valueSizes(): number[] {

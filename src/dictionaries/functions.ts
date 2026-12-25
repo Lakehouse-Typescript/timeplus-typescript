@@ -93,7 +93,7 @@ function keyParts(
 }
 
 /** Values that take up to eight bytes and are whole numbers inside. */
-const rangeTypes = /^(u?int(8|16|32|64)|bool|date|date32|datetime|datetime64|enum8|enum16|decimal32|decimal64|ipv4|interval.*)$/;
+const rangeTypes = /^(u?int(8|16|32|64)|bool|date|date32|datetime|enum8|enum16|ipv4|interval.*)$/;
 
 /** The columns of a lookup in the types of the dictionary. */
 function convertedKeys(name: string, dictionary: Dictionary, key: Argument, range: Argument | undefined, context: QueryContext): Column[] {

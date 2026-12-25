@@ -1,6 +1,8 @@
 import "./layouts/flat.ts";
 import "./layouts/hashed.ts";
 import "./layouts/hashed-array.ts";
+import "./layouts/ip-trie.ts";
+import "./layouts/range-hashed.ts";
 import "./sources/databases.ts";
 import "./sources/formatted.ts";
 import "./sources/null.ts";
