@@ -43,6 +43,11 @@ export class Wire {
 		return true;
 	}
 
+	/** The next bytes without taking them, if all of them have come already. */
+	peek(length: number): Uint8Array | undefined {
+		return this.#chunk.length - this.#at < length ? undefined : this.#chunk.subarray(this.#at, this.#at + length);
+	}
+
 	/** The next bytes, if all of them have come already. */
 	takeNow(length: number): Uint8Array | undefined {
 		if (this.#chunk.length - this.#at < length) return undefined;

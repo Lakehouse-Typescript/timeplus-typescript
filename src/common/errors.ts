@@ -55,18 +55,23 @@ export function markTextError(error: unknown, place = ""): unknown {
 	return error;
 }
 
+/** An error that another library reports. Its text stays as it is, whatever happens on the way. */
+export abstract class ForeignError extends DbError {
+	override addMessage(_text: string): this {
+		return this;
+	}
+
+	abstract override display(): string;
+}
+
 /** An error of the network or of the operating system, which a server passes on as it is. */
-export class SystemError extends DbError {
+export class SystemError extends ForeignError {
 	readonly number: number;
 
 	/** `number` is the one of the operating system, or 0. */
 	constructor(number: number, message: string, options?: { cause?: unknown }) {
 		super("POCO_EXCEPTION", message, options);
 		this.number = number;
-	}
-
-	override addMessage(_text: string): this {
-		return this;
 	}
 
 	override display(): string {

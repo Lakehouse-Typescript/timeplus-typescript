@@ -11,9 +11,9 @@ import { ByteReader, ByteWriter } from "../../../common/bytes.ts";
 import { readDateTimeText } from "../../../common/date-text.ts";
 import { daysFromCivil } from "../../../common/days.ts";
 import { DbError } from "../../../common/errors.ts";
+import { Settings } from "../../../common/settings.ts";
 import { TimeZone } from "../../../common/time-zone.ts";
 import { Chunk } from "../../../processors/chunk.ts";
-import { Settings } from "../../../common/settings.ts";
 import { formatSettingsFrom, serializationOf } from "../../../serialization/index.ts";
 import { type DataType, type DateTimeType, type EnumType, isNullable } from "../../../types/index.ts";
 
@@ -22,7 +22,8 @@ import { type DataType, type DateTimeType, type EnumType, isNullable } from "../
 /** Puts the text in the bytes `[start, end)` into a column. */
 export type ReadValue = (bytes: Uint8Array, start: number, end: number, output: ColumnBuilder) => void;
 
-const settings = formatSettingsFrom(new Settings());
+/** Texts for other databases do not depend on the settings of a query. */
+export const plainFormat = formatSettingsFrom(new Settings());
 
 const textOf = (bytes: Uint8Array, start: number, end: number): string => bytesToString(bytes, start, end);
 
@@ -84,7 +85,7 @@ const readDay: ReadValue = (bytes, start, end, output) => output.append(dayOf(by
 /** Reads values as the text formats do. */
 function readerOf(type: DataType): ReadValue {
 	const serialization = serializationOf(type);
-	return (bytes, start, end, output) => serialization.readText("plain", new ByteReader(bytes, start, end), output, settings);
+	return (bytes, start, end, output) => serialization.readText("plain", new ByteReader(bytes, start, end), output, plainFormat);
 }
 
 /** How values of a type are read, which must not be nullable. Throws for types that other databases do not have. */
@@ -136,6 +137,14 @@ export function valueReader(type: DataType): ReadValue {
 	}
 }
 
+/** Puts a text that is no `NULL` into a column that may be nullable. */
+export function appendText(read: ReadValue, bytes: Uint8Array, start: number, end: number, output: ColumnBuilder): void {
+	if (output instanceof NullableBuilder) {
+		read(bytes, start, end, output.nested);
+		output.commit(false);
+	} else read(bytes, start, end, output);
+}
+
 /** Collects rows of values that come as text. */
 export class TextRows {
 	readonly #types: readonly DataType[];
@@ -160,12 +169,8 @@ export class TextRows {
 	}
 
 	append(column: number, bytes: Uint8Array, start: number, end: number): void {
-		const builder = this.#builders[column]!;
 		this.bytes += end - start;
-		if (builder instanceof NullableBuilder) {
-			this.#readers[column]!(bytes, start, end, builder.nested);
-			builder.commit(false);
-		} else this.#readers[column]!(bytes, start, end, builder);
+		appendText(this.#readers[column]!, bytes, start, end, this.#builders[column]!);
 	}
 
 	/** Columns that cannot have it get the default value. */
@@ -192,6 +197,6 @@ export const plainType = (type: DataType): DataType => (isNullable(type) ? type.
 /** A value as other databases take it in quotes. */
 export function textOfValue(value: Value, type: DataType): string {
 	const output = new ByteWriter();
-	serializationOf(type).writeText("plain", type.columnOf([value]), 0, output, settings);
+	serializationOf(type).writeText("plain", type.columnOf([value]), 0, output, plainFormat);
 	return output.toString();
 }

@@ -1,0 +1,40 @@
+import { type Address, type Connection, ConnectionError, type Host } from "../../src/connectors/host.ts";
+import { Wire } from "../../src/connectors/wire.ts";
+import { MemoryFiles } from "../../src/storage/files.ts";
+import { pipe } from "./pipe.ts";
+
+/** A machine where somebody listens on one port. */
+export abstract class FakeHost implements Host {
+	readonly files = new MemoryFiles();
+	readonly environment = {};
+	readonly name = "test";
+	readonly #port: number;
+	/** How many connections there were. */
+	connections = 0;
+
+	constructor(port: number) {
+		this.#port = port;
+	}
+
+	fetchWith(): typeof fetch {
+		return () => Promise.reject(new Error("There is no HTTP"));
+	}
+
+	fullPath(path: string): string {
+		return path;
+	}
+
+	async connect({ port }: Address): Promise<Connection> {
+		if (port !== this.#port) throw new ConnectionError("refused", "Nobody is there");
+		this.connections++;
+		const [client, server] = pipe();
+		// It ends when the client has gone.
+		this.serve(new Wire(server)).catch(() => server.close());
+		return client;
+	}
+
+	protected abstract serve(wire: Wire): Promise<void>;
+}
+
+/** Rows for the text of a query, or an error. */
+export type Answer = (query: string) => readonly (readonly (string | null)[])[] | Error;

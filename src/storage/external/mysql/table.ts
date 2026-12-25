@@ -1,6 +1,5 @@
 import type { NameAndType } from "../../../common/block.ts";
 import { DbError } from "../../../common/errors.ts";
-import type { Host } from "../../../connectors/host.ts";
 import type { QueryContext } from "../../../interpreter/context.ts";
 import type { PlanStep } from "../../../processors/plan.ts";
 import { formatSettingsFrom } from "../../../serialization/index.ts";
@@ -9,6 +8,7 @@ import type { ColumnsDescription } from "../../columns.ts";
 import { pickColumns, readWithSources } from "../../rows-table.ts";
 import type { ReadRequest, Sink, Table } from "../../table.ts";
 import { databaseAddresses } from "../databases/addresses.ts";
+import { DEFAULT_POOL_SIZE, networkOf } from "../databases/network.ts";
 import { type Dialect, queryFor } from "../databases/push-down.ts";
 import { plainType } from "../databases/values.ts";
 import { ExternalTable, registerExternalTableType } from "../table.ts";
@@ -16,8 +16,6 @@ import { fetchColumns, quoteText } from "./columns.ts";
 import { MySqlPool } from "./pool.ts";
 import { MySqlSource } from "./rows.ts";
 import { backQuoteForMySql, MySqlSink } from "./sink.ts";
-
-export const DEFAULT_POOL_SIZE = 16;
 
 const dialect: Dialect = { name: backQuoteForMySql, text: quoteText };
 
@@ -74,12 +72,6 @@ export async function writeTo(place: MySqlPlace, header: readonly NameAndType[],
 		maxRows: settings.number("mysql_max_rows_to_insert"),
 		settings: formatSettingsFrom(settings),
 	});
-}
-
-/** The connector of the engine; browsers have none. */
-export function networkOf({ engine: { host } }: QueryContext, what: string): Host {
-	if (!host) throw new DbError("NOT_IMPLEMENTED", `There is no network to reach ${what} with`);
-	return host;
 }
 
 class MySqlTable extends ExternalTable {

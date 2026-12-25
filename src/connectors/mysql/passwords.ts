@@ -23,7 +23,7 @@ export function nativeAnswer(password: string, salt: string): Uint8Array {
 export function cachedAnswer(password: string, salt: string): Uint8Array {
 	if (password === "") return new Uint8Array();
 	const once = digest(sha256, stringToBytes(password));
-	return xor(once, digest(sha256, join(digest(sha256, digest(sha256, once)), stringToBytes(salt))));
+	return xor(once, digest(sha256, join(digest(sha256, once), stringToBytes(salt))));
 }
 
 /** The password with a zero behind it, which only encrypted connections may carry. */
