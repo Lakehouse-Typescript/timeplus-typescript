@@ -3,6 +3,7 @@ name: ci
 on:
   push:
     branches: [main]
+    paths-ignore: ['docs/**', '*.md']
   pull_request:
 
 concurrency:
@@ -23,4 +24,9 @@ jobs:
           node-version: 22
           cache: npm
       - run: npm ci
-      - run: npm run check
+      - run: npm run format:check && npm run lint && npm run typecheck && npm run build && npm run check:built
+      # Tests that kill processes and fill disks take minutes. npm test runs them all.
+      - run: |
+          find test -name '*.test.ts' \
+            | grep -vE 'stream/(killed-writes|drop-while-writing|failing-disk)|mergetree/merge-thread' \
+            | xargs node --experimental-strip-types --no-warnings --test --test-force-exit

@@ -8,7 +8,7 @@ types, the same column names and the same errors.
 
 | | |
 |---|---|
-| Proton's SQL tests | 1,753 of 1,755 give the same output |
+| Proton's SQL tests | 1,771 of 1,773 give the same output |
 | The same tests in Chromium | 1,746 of 1,755, see [In the browser](#in-the-browser) |
 | Proton's tests with shell scripts | 254 of 257, run with the real `proton client` |
 | Proton's streaming tests | 820 of 828: the same rows, rows in another order where the order is free, or the rows that the test expects |
