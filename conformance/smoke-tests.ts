@@ -126,6 +126,9 @@ function reasonToSkip({ steps }: SmokeTest): string | undefined {
 	return undefined;
 }
 
+/** Reads billions of numbers. This engine has one thread, so other queries would get their rows late and show fewer steps on the way. */
+const isHeavy = ({ steps }: SmokeTest): boolean => /\bnumbers\(\d{10,}\)/.test(JSON.stringify(steps));
+
 /** Functions of users belong to no database, so they get names of their own. */
 function functionNames({ steps }: SmokeTest): string[] {
 	const names = new Set<string>();
@@ -420,11 +423,13 @@ async function main(): Promise<void> {
 		return results;
 	};
 
+	const light = tests.filter((test) => !isHeavy(test));
+	const ordered = [...light, ...tests.filter(isHeavy)];
 	let next = 0;
-	const work = async (): Promise<void> => {
-		while (next < tests.length) {
+	const work = async (end: number): Promise<void> => {
+		while (next < end) {
 			const index = next++;
-			const test = tests[index]!;
+			const test = ordered[index]!;
 			const database = `s2_smoke_${process.pid}_${index}`;
 			const [own, real] = await Promise.all([runOwn(test, database), has("own") ? undefined : runReal(test, database)]);
 			const verdict = compare(test, own, real);
@@ -436,11 +441,12 @@ async function main(): Promise<void> {
 	};
 	const workers = Number(option("workers") ?? 60);
 	await Promise.all(
-		Array.from({ length: Math.min(workers, tests.length) }, async (_, i) => {
+		Array.from({ length: Math.min(workers, light.length) }, async (_, i) => {
 			await sleep(i * 0.05);
-			await work();
+			await work(light.length);
 		}),
 	);
+	await work(ordered.length);
 	console.log(`different: ${counts.different.sort().join("\n           ")}`);
 	const numbers = Object.entries(counts).map(([verdict, keys]) => `${keys.length} ${verdict}`);
 	console.log(
