@@ -199,7 +199,7 @@ query_log: { partition_by: to_YYYYMM(event_date), ttl: event_date + INTERVAL 30 
 query_masking_rules: { rule: { name: cards, regexp: '[0-9]{16}', replace: '****' } }
 ```
 
-```sql
+```sql ignore
 SELECT query, query_duration_ms, read_rows, exception FROM system.query_log
 WHERE type != 'QueryStart' ORDER BY query_duration_ms DESC LIMIT 10
 ```
