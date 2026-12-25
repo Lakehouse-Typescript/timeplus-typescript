@@ -1,0 +1,183 @@
+import { type Column, type ColumnLowCardinality, ColumnNullable, type ColumnTuple } from "../../columns/index.ts";
+import { type Compare, dictionaryRanks, keyCompare, type SortKey } from "./compare.ts";
+import { radixKeys, radixSort } from "./radix.ts";
+import { partialSort, trySort, unstableSort } from "./unstable.ts";
+
+/** Columns of numbers from this size on are sorted digit by digit. */
+const RADIX_FROM = 256;
+
+/** Places `[from, to)` whose rows are equal so far. */
+type Range = readonly [from: number, to: number];
+
+function identity(rows: number): Uint32Array {
+	const order = new Uint32Array(rows);
+	for (let i = 0; i < rows; i++) order[i] = i;
+	return order;
+}
+
+/** Sorts places `[from, to)` by one column in the way in which Proton does it for its type. */
+function sortRange(key: SortKey, compare: Compare, order: Uint32Array, from: number, to: number): void {
+	const less = (a: number, b: number): boolean => compare(a, b) < 0;
+	const keys = to - from >= RADIX_FROM ? radixKeys(key.column, key.nullsDirection) : undefined;
+	if (!keys) {
+		unstableSort(order, from, to, less);
+		return;
+	}
+	if (trySort(order, from, to, less)) return;
+	radixSort(order, from, to, keys);
+	if (key.direction < 0) order.subarray(from, to).reverse();
+}
+
+/** Moves nulls to one end of a range. The order of other rows does not change, but that of nulls may. Returns where the nulls begin or end. */
+function moveNulls(nulls: Uint8Array, order: Uint32Array, from: number, to: number, last: boolean, limit: number): number {
+	if (last) {
+		let read = from;
+		while (read < limit && nulls[order[read]!] === 0) read++;
+		let write = read++;
+		for (; read < to && write < limit; read++) {
+			const row = order[read]!;
+			if (nulls[row] !== 0) continue;
+			order[read] = order[write]!;
+			order[write++] = row;
+		}
+		return Math.min(write, to);
+	}
+	let read = to - 1;
+	while (read >= from && nulls[order[read]!] === 0) read--;
+	let write = read--;
+	for (; read >= from && write >= from; read--) {
+		const row = order[read]!;
+		if (nulls[row] !== 0) continue;
+		order[read] = order[write]!;
+		order[write--] = row;
+	}
+	return write + 1;
+}
+
+const nullsLast = ({ direction, nullsDirection }: SortKey): boolean => nullsDirection > 0 === direction > 0;
+
+/** Ranges of rows that are equal in all columns so far are sorted by one more column. Gives the ranges that are left. */
+function sortRanges(key: SortKey, order: Uint32Array, ranges: readonly Range[], limit: number): Range[] {
+	if (ranges.length === 0) return [];
+	const { column } = key;
+	if (column.isConst) return [...ranges];
+	if (column instanceof ColumnNullable) {
+		const last = nullsLast(key);
+		const filled: Range[] = [];
+		const empty: Range[] = [];
+		for (const [from, to] of ranges) {
+			if (limit > 0 && from > limit) break;
+			const edge = moveNulls(column.nulls, order, from, to, last, to);
+			if (last) {
+				if (from !== edge) filled.push([from, edge]);
+				if (edge !== to) empty.push([edge, to]);
+			} else {
+				if (edge - 1 !== to) filled.push([edge, to]);
+				if (from !== edge - 1) empty.push([from, edge]);
+			}
+		}
+		const rest = sortRanges({ ...key, column: column.nested }, order, filled, limit);
+		return last || empty.length === 0 ? [...rest, ...empty] : [...empty, ...rest];
+	}
+	if (column.kind === "tuple") {
+		let rest: Range[] = [...ranges];
+		for (const element of (column as ColumnTuple).elements) {
+			while (rest.length > 0 && limit > 0 && limit <= rest[rest.length - 1]![0]) rest.pop();
+			rest = sortRanges({ ...key, column: element }, order, rest, limit);
+			if (rest.length === 0) break;
+		}
+		return rest;
+	}
+	const compare = keyCompare(key);
+	if (limit >= column.size || limit > ranges[ranges.length - 1]![1]) limit = 0;
+	const result: Range[] = [];
+	const split = (from: number, to: number): number => {
+		let first = from;
+		for (let i = from + 1; i < to; i++) {
+			if (compare(order[i]!, order[first]!) === 0) continue;
+			if (i - first > 1) result.push([first, i]);
+			first = i;
+		}
+		return first;
+	};
+	const whole = limit > 0 ? ranges.length - 1 : ranges.length;
+	for (const [from, to] of ranges.slice(0, whole)) {
+		sortRange(key, compare, order, from, to);
+		const first = split(from, to);
+		if (to - first > 1) result.push([first, to]);
+	}
+	if (limit > 0) {
+		const [from, to] = ranges[whole]!;
+		if (limit < from || limit > to) return result;
+		partialSort(order, from, limit, to, (a, b) => compare(a, b) < 0);
+		const first = split(from, limit);
+		let end = limit;
+		for (let i = limit; i < to; i++) {
+			if (compare(order[i]!, order[first]!) !== 0) continue;
+			const row = order[i]!;
+			order[i] = order[end]!;
+			order[end++] = row;
+		}
+		if (end - first > 1) result.push([first, end]);
+	}
+	return result;
+}
+
+/** Rows with equal values stay in their order here. */
+function sortDictionary({ dictionary, indexes }: ColumnLowCardinality, key: SortKey): Uint32Array {
+	const ranks = dictionaryRanks(dictionary, key);
+	const starts = new Uint32Array(dictionary.size + 1);
+	for (const index of indexes) starts[ranks[index]! + 1]!++;
+	for (let i = 1; i < starts.length; i++) starts[i]! += starts[i - 1]!;
+	const order = new Uint32Array(indexes.length);
+	for (let row = 0; row < order.length; row++) order[starts[ranks[indexes[row]!]!]!++] = row;
+	return order;
+}
+
+function sortOne(key: SortKey, rows: number, limit: number): Uint32Array {
+	const { column } = key;
+	if (limit >= rows) limit = 0;
+	if (column.kind === "low_cardinality") return sortDictionary(column as ColumnLowCardinality, key);
+	if (column instanceof ColumnNullable) {
+		const order = sortOne({ ...key, column: column.nested }, rows, 0);
+		moveNulls(column.nulls, order, 0, rows, nullsLast(key), limit || rows);
+		return order;
+	}
+	const order = identity(rows);
+	if (column.kind === "tuple") {
+		sortRanges(key, order, [[0, rows]], limit);
+		return order;
+	}
+	const compare = keyCompare(key);
+	if (limit > 0) partialSort(order, 0, limit, rows, (a, b) => compare(a, b) < 0);
+	else sortRange(key, compare, order, 0, rows);
+	return order;
+}
+
+/**
+ * The numbers of rows in sorted order. With a `limit` only that many are given, except 0, which means all. The order of rows with equal
+ * keys is that of Proton for a block. Nothing if all columns are constant, so that rows stay as they are.
+ */
+export function sortPermutation(keys: readonly SortKey[], rows: number, limit = 0): Uint32Array | undefined {
+	const list = keys.filter(({ column }) => !column.isConst);
+	if (list.length === 0) return undefined;
+	let order: Uint32Array;
+	if (keys.length === 1) order = sortOne(list[0]!, rows, limit);
+	else {
+		order = identity(rows);
+		if (limit >= rows) limit = 0;
+		let ranges: Range[] = [[0, rows]];
+		for (const key of list) {
+			while (ranges.length > 0 && limit > 0 && limit <= ranges[ranges.length - 1]![0]) ranges.pop();
+			if (ranges.length === 0) break;
+			ranges = sortRanges(key, order, ranges, limit);
+		}
+	}
+	return limit > 0 && limit < rows ? order.subarray(0, limit) : order;
+}
+
+/** Sorts columns by some of them. */
+export function sortColumns(columns: readonly Column[], keys: readonly SortKey[], rows: number, limit = 0): readonly Column[] {
+	const order = sortPermutation(keys, rows, limit);
+	return order ? columns.map((column) => column.gather(order)) : columns;
+}

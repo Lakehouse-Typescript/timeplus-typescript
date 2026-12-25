@@ -1,0 +1,323 @@
+/**
+ * The open hash tables of Proton, from keys to the numbers of groups. Rows leave `GROUP BY` and some joins in the order in which keys lie
+ * in these tables, so sizes, collisions and growth have to be the same. A key of zeros is kept apart and comes first.
+ */
+import type { StringBuilder } from "../../columns/index.ts";
+import { crc32cWords } from "../../common/hash/index.ts";
+import { bytesHash } from "./hashes.ts";
+
+/** Up to this degree most tables grow four times at once. */
+const FAST_GROWTH_DEGREE = 23;
+const FIRST_DEGREE = 8;
+
+/** How a table grows: four times at once while it is small, or always by two, as tables of strings do. */
+export type Growth = "fast" | "smooth";
+
+function nextDegree(degree: number, growth: Growth): number {
+	return degree + (growth === "smooth" || degree >= FAST_GROWTH_DEGREE ? 1 : 2);
+}
+
+/** The size that Proton takes if it knows the number of keys before. */
+export function degreeFor(count: number): number {
+	return count <= 1 ? FIRST_DEGREE : Math.max(FIRST_DEGREE, 31 - Math.clz32(count - 1) + 2);
+}
+
+/** The hash of the words of a key. */
+export type WordsHash = (words: Int32Array, at: number) => number;
+
+/**
+ * Keys of a fixed number of 32-bit words. Each cell is the words of the key, the hash, and the number of the group plus one; a cell
+ * whose number is 0 is empty.
+ */
+export class WordsMap {
+	readonly width: number;
+	readonly #hash: WordsHash;
+	readonly #growth: Growth;
+	#degree = FIRST_DEGREE;
+	#cells: Int32Array;
+	#zero = -1;
+	/** Number of keys. */
+	size = 0;
+
+	constructor(width: number, hash: WordsHash, growth: Growth = "fast") {
+		this.width = width;
+		this.#hash = hash;
+		this.#growth = growth;
+		this.#cells = new Int32Array((width + 2) << FIRST_DEGREE);
+	}
+
+	get byteSize(): number {
+		return this.#cells.byteLength;
+	}
+
+	#isZero(words: Int32Array, at: number): boolean {
+		for (let i = 0; i < this.width; i++) if (words[at + i] !== 0) return false;
+		return true;
+	}
+
+	/** Where the cell of a key begins, or the empty cell where it belongs. */
+	#seek(words: Int32Array, at: number, hash: number): number {
+		const cells = this.#cells;
+		const width = this.width;
+		const step = width + 2;
+		const mask = (1 << this.#degree) - 1;
+		let place = hash & mask;
+		search: for (; ; place = (place + 1) & mask) {
+			const cell = place * step;
+			if (cells[cell + width + 1] === 0) return cell;
+			if (cells[cell + width] !== hash) continue;
+			for (let i = 0; i < width; i++) if (cells[cell + i] !== words[at + i]) continue search;
+			return cell;
+		}
+	}
+
+	/** The group of a key. A new key gets the group `next`. */
+	add(words: Int32Array, at: number, next: number): number {
+		const width = this.width;
+		if (words[at] === 0 && this.#isZero(words, at)) {
+			if (this.#zero < 0) {
+				this.#zero = next;
+				this.size++;
+			}
+			return this.#zero;
+		}
+		const hash = this.#hash(words, at) | 0;
+		const cell = this.#seek(words, at, hash);
+		const cells = this.#cells;
+		const known = cells[cell + width + 1]!;
+		if (known !== 0) return known - 1;
+		for (let i = 0; i < width; i++) cells[cell + i] = words[at + i]!;
+		cells[cell + width] = hash;
+		cells[cell + width + 1] = next + 1;
+		if (++this.size > 1 << (this.#degree - 1)) this.#grow(nextDegree(this.#degree, this.#growth));
+		return next;
+	}
+
+	/** The group of a key, or -1. */
+	find(words: Int32Array, at: number): number {
+		if (words[at] === 0 && this.#isZero(words, at)) return this.#zero;
+		return this.#cells[this.#seek(words, at, this.#hash(words, at) | 0) + this.width + 1]! - 1;
+	}
+
+	#grow(degree: number): void {
+		const width = this.width;
+		const step = width + 2;
+		const old = step << this.#degree;
+		this.#degree = degree;
+		const cells = new Int32Array(step << degree);
+		cells.set(this.#cells);
+		this.#cells = cells;
+		// keys move to the right where they have to; those that had wrapped around to the start follow at the end
+		for (let cell = 0; cell < old || cells[cell + width + 1] !== 0; cell += step) {
+			const group = cells[cell + width + 1]!;
+			if (group === 0) continue;
+			const target = this.#seek(cells, cell, cells[cell + width]!);
+			if (cells[target + width + 1] !== 0) continue;
+			for (let i = 0; i < step; i++) {
+				cells[target + i] = cells[cell + i]!;
+				cells[cell + i] = 0;
+			}
+		}
+	}
+
+	reserve(count: number): void {
+		const degree = degreeFor(count);
+		if (degree > this.#degree) this.#grow(degree);
+	}
+
+	/** Writes the groups in the order of the table to `out`, beginning at `at`. Returns the place after the last. */
+	order(out: Uint32Array, at: number): number {
+		if (this.#zero >= 0) out[at++] = this.#zero;
+		const cells = this.#cells;
+		const step = this.width + 2;
+		for (let i = step - 1; i < cells.length; i += step) if (cells[i] !== 0) out[at++] = cells[i]! - 1;
+		return at;
+	}
+}
+
+/** Keys of one 64-bit word. Each cell is the two halves of the key and the number of the group plus one. */
+export class NumberMap {
+	readonly #growth: Growth;
+	#degree = FIRST_DEGREE;
+	#cells = new Int32Array(3 << FIRST_DEGREE);
+	#zero = -1;
+	size = 0;
+
+	constructor(growth: Growth = "fast") {
+		this.#growth = growth;
+	}
+
+	get byteSize(): number {
+		return this.#cells.byteLength;
+	}
+
+	#seek(low: number, high: number): number {
+		const cells = this.#cells;
+		const mask = (1 << this.#degree) - 1;
+		let place = crc32cWords(-1, low, high) & mask;
+		for (;;) {
+			const cell = 3 * place;
+			if (cells[cell] === low && cells[cell + 1] === high) return cell;
+			if (cells[cell + 2] === 0) return cell;
+			place = (place + 1) & mask;
+		}
+	}
+
+	/** The group of a key. A new key gets the group `next`. */
+	add(low: number, high: number, next: number): number {
+		if ((low | high) === 0) {
+			if (this.#zero < 0) {
+				this.#zero = next;
+				this.size++;
+			}
+			return this.#zero;
+		}
+		const cell = this.#seek(low, high);
+		const cells = this.#cells;
+		const known = cells[cell + 2]!;
+		if (known !== 0) return known - 1;
+		cells[cell] = low;
+		cells[cell + 1] = high;
+		cells[cell + 2] = next + 1;
+		if (++this.size > 1 << (this.#degree - 1)) this.#grow(nextDegree(this.#degree, this.#growth));
+		return next;
+	}
+
+	/** The group of a key, or -1. */
+	find(low: number, high: number): number {
+		if ((low | high) === 0) return this.#zero;
+		return this.#cells[this.#seek(low, high) + 2]! - 1;
+	}
+
+	#grow(degree: number): void {
+		const old = 3 << this.#degree;
+		this.#degree = degree;
+		const cells = new Int32Array(3 << degree);
+		cells.set(this.#cells);
+		this.#cells = cells;
+		// keys move to the right where they have to; those that had wrapped around to the start follow at the end
+		for (let cell = 0; cell < old || cells[cell + 2] !== 0; cell += 3) {
+			const group = cells[cell + 2]!;
+			if (group === 0) continue;
+			const low = cells[cell]!;
+			const high = cells[cell + 1]!;
+			const target = this.#seek(low, high);
+			if (cells[target + 2] !== 0) continue;
+			cells[target] = low;
+			cells[target + 1] = high;
+			cells[target + 2] = group;
+			cells[cell] = 0;
+			cells[cell + 1] = 0;
+			cells[cell + 2] = 0;
+		}
+	}
+
+	reserve(count: number): void {
+		const degree = degreeFor(count);
+		if (degree > this.#degree) this.#grow(degree);
+	}
+
+	/** Writes the groups in the order of the table to `out`, beginning at `at`. Returns the place after the last. */
+	order(out: Uint32Array, at: number): number {
+		if (this.#zero >= 0) out[at++] = this.#zero;
+		const cells = this.#cells;
+		for (let i = 2; i < cells.length; i += 3) if (cells[i] !== 0) out[at++] = cells[i]! - 1;
+		return at;
+	}
+}
+
+/** Strings, or values written as bytes. Each cell is the hash and the number of the group plus one. The bytes lie elsewhere. */
+export class BytesMap {
+	/** The key of each group. Who adds a key to the map has to append it here. */
+	readonly keys: StringBuilder;
+	readonly #growth: Growth;
+	#degree = FIRST_DEGREE;
+	#cells = new Int32Array(2 << FIRST_DEGREE);
+	#zero = -1;
+	size = 0;
+
+	constructor(keys: StringBuilder, growth: Growth = "fast") {
+		this.keys = keys;
+		this.#growth = growth;
+	}
+
+	get byteSize(): number {
+		return this.#cells.byteLength;
+	}
+
+	#seek(bytes: Uint8Array, start: number, end: number, hash: number): number {
+		const cells = this.#cells;
+		const { offsets, chars } = this.keys;
+		const mask = (1 << this.#degree) - 1;
+		const length = end - start;
+		let place = hash & mask;
+		search: for (; ; place = (place + 1) & mask) {
+			const group = cells[2 * place + 1]! - 1;
+			if (group < 0) return place;
+			if (cells[2 * place] !== hash) continue;
+			const from = offsets[group]!;
+			if (offsets[group + 1]! - from !== length) continue;
+			for (let i = 0; i < length; i++) if (chars[from + i] !== bytes[start + i]) continue search;
+			return place;
+		}
+	}
+
+	/** The group of bytes `[start, end)`. New ones get the group `next`. */
+	add(bytes: Uint8Array, start: number, end: number, next: number): number {
+		if (start === end) {
+			if (this.#zero < 0) {
+				this.#zero = next;
+				this.size++;
+			}
+			return this.#zero;
+		}
+		const hash = bytesHash(bytes, start, end);
+		const place = this.#seek(bytes, start, end, hash);
+		const cells = this.#cells;
+		const known = cells[2 * place + 1]!;
+		if (known !== 0) return known - 1;
+		cells[2 * place] = hash;
+		cells[2 * place + 1] = next + 1;
+		if (++this.size > 1 << (this.#degree - 1)) this.#grow(nextDegree(this.#degree, this.#growth));
+		return next;
+	}
+
+	/** The group of bytes `[start, end)`, or -1. */
+	find(bytes: Uint8Array, start: number, end: number): number {
+		if (start === end) return this.#zero;
+		return this.#cells[2 * this.#seek(bytes, start, end, bytesHash(bytes, start, end)) + 1]! - 1;
+	}
+
+	#grow(degree: number): void {
+		const old = 1 << this.#degree;
+		this.#degree = degree;
+		const cells = new Int32Array(2 << degree);
+		cells.set(this.#cells);
+		this.#cells = cells;
+		const mask = (1 << degree) - 1;
+		for (let place = 0; place < old || cells[2 * place + 1] !== 0; place++) {
+			const group = cells[2 * place + 1]!;
+			if (group === 0) continue;
+			const hash = cells[2 * place]!;
+			let target = hash & mask;
+			while (cells[2 * target + 1] !== 0 && cells[2 * target + 1] !== group) target = (target + 1) & mask;
+			if (cells[2 * target + 1] === group) continue;
+			cells[2 * target] = hash;
+			cells[2 * target + 1] = group;
+			cells[2 * place] = 0;
+			cells[2 * place + 1] = 0;
+		}
+	}
+
+	reserve(count: number): void {
+		const degree = degreeFor(count);
+		if (degree > this.#degree) this.#grow(degree);
+	}
+
+	order(out: Uint32Array, at: number): number {
+		if (this.#zero >= 0) out[at++] = this.#zero;
+		const cells = this.#cells;
+		for (let i = 1; i < cells.length; i += 2) if (cells[i] !== 0) out[at++] = cells[i]! - 1;
+		return at;
+	}
+}
