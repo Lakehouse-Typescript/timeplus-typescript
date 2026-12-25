@@ -25,6 +25,9 @@ export type Shape =
 	| { readonly kind: "array"; readonly of: Shape }
 	| { readonly kind: "nullable"; readonly of: Shape }
 	| { readonly kind: "tuple"; readonly names: readonly string[]; readonly of: readonly Shape[] }
+	/** Values that cannot be made out of those of JavaScript. Each becomes the default of the type. */
+	| { readonly kind: "unknown" }
+	/** Nobody looks at what the function returns. */
 	| { readonly kind: "none" };
 
 /** A function of the code that is called before all others. */

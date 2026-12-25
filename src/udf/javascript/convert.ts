@@ -107,7 +107,7 @@ export function shapeOf(type: DataType): Shape {
 			return { kind: "tuple", names: names.map(decodeUtf8), of: elements.map(shapeOf) };
 		}
 	}
-	return { kind: "none" };
+	return { kind: type.id === "nothing" ? "none" : "unknown" };
 }
 
 /** Milliseconds as a 64-bit integer; what does not fit becomes the least one. */

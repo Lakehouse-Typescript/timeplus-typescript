@@ -35,6 +35,30 @@ test("a function gets whole blocks", async () => {
 	);
 });
 
+test("a type that JavaScript has nothing for gives its default", async () => {
+	const client = new TestClient();
+	for (const [type, value] of Object.entries({ int128: "0", uuid: "00000000-0000-0000-0000-000000000000", "map(string, int32)": "{}" })) {
+		const result = await client.run(scalar("other", "x int32", type, "(x) { return x.map(() => 1); }"), "SELECT other(1), other(2)");
+		assert.equal(result, `${value}\t${value}`);
+	}
+	assert.match(await client.run(scalar("other", "x int32", "int128", "(x) { return 1; }"), "SELECT other(1)"), /should return Array/);
+});
+
+test("64-bit integers go in and out", async () => {
+	const client = new TestClient();
+	const values = ["0", "-1", "4294967296", "-4294967297", "9007199254740991", "-9223372036854775808"];
+	await client.run(scalar("same", "x int64", "int64", "(x) { return x; }"));
+	assert.equal(
+		await client.run(`SELECT same(array_join([${values.map((value) => `to_int64('${value}')`).join(", ")}]))`),
+		values.join("\n"),
+	);
+	await client.run(scalar("cut", "x int64", "uint64", "(x) { return x.flatMap(() => [-1.9, 2 ** 53, 2 ** 64, NaN]).slice(0, x.length); }"));
+	assert.equal(
+		await client.run("SELECT cut(number::int64) FROM numbers(4)"),
+		"18446744073709551615\n9007199254740992\n9223372036854775807\n0",
+	);
+});
+
 test("a function does not reach the process", async () => {
 	const client = new TestClient();
 	const source =

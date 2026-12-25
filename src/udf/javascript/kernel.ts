@@ -424,6 +424,7 @@ export function javascriptKernel(host: KernelHost): (request: CodeRequest) => Co
 				return new ArrayTarget(shape.of, capacity);
 			case "tuple":
 				return new TupleTarget(shape.names, shape.of, capacity);
+			case "unknown":
 			case "none":
 				return new NoTarget();
 		}
