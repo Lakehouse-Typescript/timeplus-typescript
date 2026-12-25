@@ -1,3 +1,4 @@
+import { LibcxxMap } from "../aggregates/hash-map-order.ts";
 import type { Header, NameAndType } from "../common/block.ts";
 import { DbError } from "../common/errors.ts";
 import { cloneNode, type Expression, type FunctionCall, type SelectQuery } from "../parser/ast.ts";
@@ -293,8 +294,8 @@ export class QueryAnalyzer {
 
 		if (streaming?.partitionFirst) this.#appendPartitionBy(chain, result, true);
 		if (select.prewhere) {
-			prewhereStep = chain.lastStep(this.input.sourceColumns);
 			result.prewhere = this.#appendPrewhere(chain, select.prewhere, options.neededAfterPrewhere ?? []);
+			prewhereStep = chain.steps[0] as ExpressionChainStep;
 		}
 		this.#appendArrayJoin(chain, result);
 		this.#appendJoin(chain, result, options);
@@ -384,9 +385,11 @@ export class QueryAnalyzer {
 		alone.removeUnused(false, false);
 		const required = new Set([...alone.requiredNames, ...firstNames]);
 		for (const name of neededLater) if (required.has(name)) step.require(name);
-		const names = new Set(actions.names);
-		for (const { name } of sourceColumns) if (!required.has(name)) names.delete(name);
-		actions.keepOutputs(names);
+		// The order is that of a hash set.
+		const names = new LibcxxMap<true>();
+		for (const name of actions.names) if (!names.get(name)) names.add(name, true);
+		const unused = new Set(sourceColumns.map(({ name }) => name).filter((name) => !required.has(name)));
+		actions.keepOutputs(Array.from(names.entries(), ([name]) => name as string).filter((name) => !unused.has(name)));
 		actions.removeUnused();
 
 		// Columns that the condition does not need are read next to its result.

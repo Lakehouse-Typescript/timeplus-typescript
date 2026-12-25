@@ -98,7 +98,7 @@ function half33to64(al: number, ah: number, bl: number, bh: number, cl: number, 
 	pair[at + 3] = high;
 }
 
-function hash33to64(view: DataView, start: number, length: number): number {
+function hash33to64(view: DataView, start: number, length: number, isLibcxx = false): number {
 	const end = start + length;
 	let al = add(view.getInt32(end - 16, true), view.getInt32(end - 12, true), length, 0);
 	al = mul(al, high, K0L, K0H);
@@ -120,6 +120,12 @@ function hash33to64(view: DataView, start: number, length: number): number {
 	const vfh = pair[1]!;
 	const vsl = pair[2]!;
 	const vsh = pair[3]!;
+	let zl = view.getInt32(end - 8, true);
+	let zh = view.getInt32(end - 4, true);
+	if (isLibcxx) {
+		zl = add(zl, zh, view.getInt32(start + 24, true), view.getInt32(start + 28, true));
+		zh = high;
+	}
 	al = add(cl, ch, view.getInt32(end - 32, true), view.getInt32(end - 28, true));
 	half33to64(
 		al,
@@ -128,8 +134,8 @@ function hash33to64(view: DataView, start: number, length: number): number {
 		view.getInt32(end - 20, true),
 		view.getInt32(end - 16, true),
 		view.getInt32(end - 12, true),
-		view.getInt32(end - 8, true),
-		view.getInt32(end - 4, true),
+		zl,
+		zh,
 		0,
 	);
 	let rl = add(vfl, vfh, pair[2]!, pair[3]!);
@@ -401,13 +407,15 @@ function hashLongNew(view: DataView, start: number, length: number): number {
 	return hash128to64(ul, uh, add(vl, high, xl, xh), high);
 }
 
-/** `std::hash` of libc++ for strings: CityHash64 1.0.3, which differs from 1.0.2 for more than 64 bytes. */
+/** `std::hash` of libc++ for strings: CityHash64 as it differs from 1.0.2 for more than 32 bytes. */
 export const cityHash64New: (bytes: Uint8Array) => bigint = toBigInt64((bytes, start, end, out, at) => {
-	if (end - start <= 64) {
+	const length = end - start;
+	if (length <= 32) {
 		cityHash64Into(bytes, start, end, out, at);
 		return;
 	}
-	out[at] = hashLongNew(viewOf(bytes), start, end - start);
+	const view = viewOf(bytes);
+	out[at] = length <= 64 ? hash33to64(view, start, length, true) : hashLongNew(view, start, length);
 	out[at + 1] = high;
 });
 
