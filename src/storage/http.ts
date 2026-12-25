@@ -2,8 +2,8 @@ import { encodeUtf8 } from "../common/bstr.ts";
 import { DbError, SystemError, toDbError } from "../common/errors.ts";
 import { NetError } from "../common/remote-errors.ts";
 import type { Settings } from "../common/settings.ts";
-import type { PatientFetch, PatientInit } from "../connectors/patient-fetch.ts";
 import { VERSION } from "../common/version.ts";
+import type { PatientFetch, PatientInit } from "../connectors/patient-fetch.ts";
 
 /** Requests to other servers, for the engine `URL`. */
 
@@ -104,6 +104,9 @@ const systemErrors: Readonly<Record<string, readonly [number: number, text: stri
 const certificateErrors =
 	/^(UNABLE_TO_|CERT_(?!ALTNAME)|SELF_SIGNED|DEPTH_ZERO|INVALID_(CA|PURPOSE)|PATH_LENGTH|HOSTNAME_MISMATCH|ERROR_IN_|CRL_)/;
 
+/** What Chromium, Firefox and Safari say when there is no answer. The reason is only in their console. */
+const browserErrors = /^(Failed to fetch|NetworkError when attempting|Load failed)/;
+
 /** Says in the words of the server why there was no answer. */
 export function networkError(error: unknown, url: string): DbError {
 	if (error instanceof DbError) return error;
@@ -120,6 +123,10 @@ export function networkError(error: unknown, url: string): DbError {
 		const address = /attempted address(?:es)?: ([^,)]+)/.exec(String((cause as Error).message))?.[1];
 		const own = `${hostname}:${port || (protocol === "https:" ? 443 : 80)}`;
 		return new SystemError(0, `Timeout: connect timed out: ${address ?? own}`, { cause: error });
+	}
+	if (error instanceof TypeError && browserErrors.test(error.message)) {
+		const text = `${error.message}: no answer from ${new URL(url).origin} that this page may read. The server has to allow it (CORS), and a Content-Security-Policy has to name it in connect-src`;
+		return new SystemError(0, text, { cause: error });
 	}
 	const [number, text] = systemErrors[code] ?? [0, (error as Error).name === "TimeoutError" ? "Timeout" : String((error as Error).message)];
 	return new SystemError(number, text, { cause: error });
