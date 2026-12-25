@@ -148,14 +148,15 @@ export class ColumnVector extends Column {
 		if (a < b) return -1;
 		if (a > b) return 1;
 		if (a === b) return 0;
-		const aNan = a !== a;
-		const bNan = b !== b;
+		const aNan = Number.isNaN(a);
+		const bNan = Number.isNaN(b);
 		if (aNan && bNan) return 0;
 		return aNan ? nullsLast : -nullsLast;
 	}
 
 	isDefaultAt(row: number): boolean {
-		return this.data[row] == 0;
+		const value = this.data[row]!;
+		return value === 0 || value === 0n;
 	}
 
 	byteSize(): number {
