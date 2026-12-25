@@ -8,7 +8,8 @@ import {
 	mergeTreeSettings,
 	streamSettings as ownStreamSettings,
 } from "../../src/storage/mergetree/settings-list.ts";
-import { type NamesByReason, querySettings, streamSettings } from "./without-effect.ts";
+import { serverSettings as knownServerSettings } from "../../src/storage/system/lists.ts";
+import { type NamesByReason, querySettings, serverSettings, streamSettings } from "./without-effect.ts";
 
 const source = join(import.meta.dirname, "../../src");
 
@@ -46,6 +47,7 @@ const streamNames = [...mergeTreeSettings, ...ownStreamSettings, ...configurable
 const kinds: readonly (readonly [kind: string, names: readonly string[], withoutEffect: NamesByReason])[] = [
 	["queries", settingsList.map(([name]) => name), querySettings],
 	["streams", streamNames, streamSettings],
+	["the server", knownServerSettings.map(([name]) => name), serverSettings],
 ];
 
 for (const [kind, names, withoutEffect] of kinds) {

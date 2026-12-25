@@ -164,3 +164,53 @@ export const streamSettings: NamesByReason = {
 		use_minimalistic_checksums_in_zookeeper use_minimalistic_part_header_in_zookeeper zookeeper_session_expiration_check_period
 	`),
 };
+
+/** Settings of the server, which are in its configuration. */
+export const serverSettings: NamesByReason = {
+	"Proton does not look at it": words(`
+		allow_use_jemalloc_memory asynchronous_heavy_metrics_update_period_s background_merges_mutations_scheduling_policy
+		cgroup_memory_watcher_hard_limit_ratio cgroup_memory_watcher_soft_limit_ratio concurrent_threads_soft_limit_num
+		concurrent_threads_soft_limit_ratio_to_cores disable_insertion_and_mutation dns_max_consecutive_failures
+		mark_cache_size_ratio max_replicated_fetches_network_bandwidth_for_server max_replicated_sends_network_bandwidth_for_server
+		max_threads_for_connection_collector s3_credentials_provider_max_cache_size uncompressed_cache_size_ratio
+	`),
+	// Proton counts the queries in its list, and an INSERT is never in it.
+	"can never be reached in Proton": words(`
+		max_concurrent_insert_queries
+	`),
+	"BACKUP, which is being built": words(`
+		backup_threads backups_io_thread_pool_queue_size max_backup_bandwidth_for_server max_backups_io_thread_pool_free_size
+		max_backups_io_thread_pool_size restore_threads
+	`),
+	"Node.js has the threads": words(`
+		background_buffer_flush_schedule_pool_size background_common_pool_size background_distributed_schedule_pool_size
+		background_fetches_pool_size background_message_broker_schedule_pool_size background_move_pool_size
+		background_schedule_pool_size io_thread_pool_queue_size max_io_thread_pool_free_size max_io_thread_pool_size
+		max_thread_pool_free_size max_thread_pool_size thread_pool_queue_size
+	`),
+	"Node.js has the connections to other servers": words(`
+		bg_reconnect_mysql_dict_interval disk_connections_hard_limit disk_connections_soft_limit disk_connections_store_limit
+		disk_connections_warn_limit http_connections_hard_limit http_connections_soft_limit http_connections_store_limit
+		http_connections_warn_limit storage_connections_hard_limit storage_connections_soft_limit storage_connections_store_limit
+		storage_connections_warn_limit
+	`),
+	"names of hosts are not kept": words(`
+		disable_internal_dns_cache dns_cache_update_period
+	`),
+	"marks stay as long as their part, and the system keeps what was read of files": words(`
+		cache_size_to_ram_max_ratio index_mark_cache_size index_uncompressed_cache_size mark_cache_policy mark_cache_size
+		mmap_cache_size uncompressed_cache_policy uncompressed_cache_size
+	`),
+	"computed when somebody reads them": words(`
+		asynchronous_metrics_update_period_s
+	`),
+	"about the allocator of Proton": words(`
+		cgroups_memory_usage_observer_wait_time jemalloc_flush_profile_interval_bytes jemalloc_flush_profile_on_memory_exceeded
+		memory_worker_correct_memory_tracker memory_worker_period_ms memory_worker_purge_dirty_pages_threshold_ratio
+		memory_worker_purge_total_memory_threshold_ratio memory_worker_use_cgroup total_memory_profiler_sample_max_allocation_size
+		total_memory_profiler_sample_min_allocation_size total_memory_profiler_step total_memory_tracker_sample_probability
+	`),
+	"no addresses in the stacks of JavaScript": words(`
+		show_addresses_in_stack_traces
+	`),
+};
