@@ -34,6 +34,8 @@ export interface FunctionContext {
 	readonly queryId: string;
 	/** Values that live as long as the query, for functions that keep something between blocks. */
 	readonly storage: Map<string, unknown>;
+	/** Values that belong to one call in the text of the query, and live as long as the query. */
+	readonly call?: Map<string, unknown>;
 	/** Things of the server that some functions reach for, such as dictionaries. Absent in the plain engine. */
 	readonly services?: FunctionServices;
 }
@@ -41,6 +43,16 @@ export interface FunctionContext {
 /** Filled in by the parts of the server that own these things. */
 // biome-ignore lint/suspicious/noEmptyInterface: other modules add members by declaration merging
 export interface FunctionServices {}
+
+/** How a function treats arguments that it does not need for all rows. */
+export interface ShortCircuit {
+	/** True for arguments that are needed for all rows, such as the first condition. */
+	alwaysComputed(argument: number, count: number): boolean;
+	/** An expression that is part of several arguments may be put off too. */
+	readonly sharedArguments?: boolean;
+	/** Put arguments off even if they are cheap. */
+	readonly force?: boolean;
+}
 
 /** An argument while types are being worked out. */
 export interface ArgumentInfo {
@@ -100,8 +112,12 @@ export interface FunctionDefinition {
 		right: Value,
 		args: readonly ArgumentInfo[],
 	): { increasing: boolean; always?: boolean } | undefined;
-	/** `if`, `multi_if`, `and`, `or`: arguments that are only needed for some rows, handed over as {@link ColumnFunction} without parameters. */
-	readonly shortCircuit?: boolean;
+	/** For `if`, `multi_if`, `and`, `or`: some arguments are only needed for some rows, and come as {@link ColumnFunction} without parameters. */
+	readonly shortCircuit?: ShortCircuit;
+	/** Computing the function for all rows costs no more than picking the rows that need it, and it never throws. */
+	readonly cheap?: boolean;
+	/** The result if it is the same for all rows although not all arguments are constant, as for `x or 1`. */
+	constantResult?(args: readonly ArgumentInfo[], resultType: DataType, context: FunctionContext): Column | undefined;
 	/** Shown in `system.functions`. */
 	readonly category?: string;
 }

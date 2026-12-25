@@ -4,6 +4,8 @@ import type { DataType } from "../types/index.ts";
 export interface NameAndType {
 	readonly name: string;
 	readonly type: DataType;
+	/** One row, if the column is known to have the same value in all rows. */
+	readonly constant?: Column | undefined;
 }
 
 /** The names and types of the columns of a table or of a result. */

@@ -1,0 +1,723 @@
+import { type Column, ColumnArray, ColumnConst, ColumnMap } from "../columns/index.ts";
+import type { Header, NameAndType } from "../common/block.ts";
+import { DbError } from "../common/errors.ts";
+import {
+	type Argument,
+	ColumnFunction,
+	executeFunction,
+	type FunctionContext,
+	type FunctionDefinition,
+	resolveReturnType,
+} from "../functions/function.ts";
+import { type DataType, isArray, isMap } from "../types/index.ts";
+
+export type ActionKind = "input" | "constant" | "alias" | "array_join" | "function";
+
+/** One column of an {@link ActionsDag}: something read, or worked out from other columns. */
+export interface ActionNode {
+	readonly kind: ActionKind;
+	name: string;
+	readonly type: DataType;
+	readonly children: readonly ActionNode[];
+	/** One row, if the value is known ahead: for constants and for functions of constants. */
+	readonly constant?: Column | undefined;
+	readonly function?: FunctionDefinition | undefined;
+	/** False if the value can be another one in the next query, as for `now()`, also when it has become a constant. */
+	readonly deterministic: boolean;
+}
+
+/** The type that `array_join` takes apart: an array, or a map as an array of tuples. */
+export function arrayJoinElement(type: DataType): DataType | undefined {
+	if (isArray(type)) return type.nested;
+	if (isMap(type)) return type.nested.nested;
+	return undefined;
+}
+
+function toArray(column: Column): ColumnArray {
+	const full = column.full();
+	return full instanceof ColumnMap ? full.nested : (full as ColumnArray);
+}
+
+/** Expressions as a graph: each node is a column with a name and a type. */
+export class ActionsDag {
+	readonly context: FunctionContext;
+	nodes: ActionNode[] = [];
+	inputs: ActionNode[] = [];
+	/** What comes out, in order. */
+	outputs: ActionNode[] = [];
+	/** Columns of the input that are not among {@link inputs} are left out of the result. */
+	projectsInput = false;
+
+	constructor(context: FunctionContext, inputs: Header = []) {
+		this.context = context;
+		for (const { name, type, constant } of inputs) {
+			const input = this.addInput(name, type, constant);
+			this.outputs.push(constant ? this.addConstant(name, type, constant) : input);
+		}
+	}
+
+	#add(node: ActionNode): ActionNode {
+		this.nodes.push(node);
+		if (node.kind === "input") this.inputs.push(node);
+		return node;
+	}
+
+	addInput(name: string, type: DataType, constant?: Column): ActionNode {
+		return this.#add({ kind: "input", name, type, children: [], constant, deterministic: true });
+	}
+
+	addConstant(name: string, type: DataType, constant: Column, deterministic = true): ActionNode {
+		const column = constant instanceof ColumnConst ? constant.data : constant;
+		return this.#add({ kind: "constant", name, type, children: [], constant: column, deterministic });
+	}
+
+	addAlias(child: ActionNode, name: string): ActionNode {
+		const { type, constant } = child;
+		return this.#add({ kind: "alias", name, type, children: [child], constant, deterministic: child.deterministic });
+	}
+
+	addArrayJoin(child: ActionNode, name = `array_join(${child.name})`): ActionNode {
+		const type = arrayJoinElement(child.type);
+		if (!type) throw new DbError("TYPE_MISMATCH", "ARRAY JOIN requires array argument");
+		return this.#add({ kind: "array_join", name, type, children: [child], deterministic: true });
+	}
+
+	/** Adds a call. If all arguments are known, so is the result. */
+	addFunction(definition: FunctionDefinition, children: readonly ActionNode[], name?: string): ActionNode {
+		const infos = children.map((child) => ({ type: child.type, name: child.name, constant: child.constant }));
+		const type = resolveReturnType(definition, infos, this.context);
+		let constant: Column | undefined;
+		if (definition.foldable !== false && !definition.stateful && definition.deterministicInQuery !== false) {
+			if (children.every((child) => child.constant)) {
+				const args = children.map(
+					(child): Argument => ({ type: child.type, name: child.name, column: new ColumnConst(child.constant!, 1) }),
+				);
+				constant = executeFunction(definition, args, type, 1, this.context).full();
+			} else constant = definition.constantResult?.(infos, type, this.context);
+		}
+		return this.#add({
+			kind: "function",
+			name: name ?? `${definition.name}(${children.map((child) => child.name).join(", ")})`,
+			type,
+			children: [...children],
+			constant,
+			function: definition,
+			deterministic: definition.deterministic !== false && (!constant || children.every((child) => child.deterministic)),
+		});
+	}
+
+	find(name: string): ActionNode | undefined {
+		return this.outputs.find((node) => node.name === name);
+	}
+
+	/** Like {@link find}, but throws if there is no such output. */
+	get(name: string): ActionNode {
+		const node = this.find(name);
+		if (!node) throw new DbError("UNKNOWN_IDENTIFIER", `Unknown identifier: '${name}'`);
+		return node;
+	}
+
+	/** Puts a node in the place of the output with the same name, or behind the last one. */
+	setOutput(node: ActionNode): void {
+		const index = this.outputs.findIndex((output) => output.name === node.name);
+		if (index < 0) this.outputs.push(node);
+		else this.outputs[index] = node;
+	}
+
+	/** The inputs as a header. */
+	get required(): Header {
+		return this.inputs;
+	}
+
+	get requiredNames(): string[] {
+		return this.inputs.map((node) => node.name);
+	}
+
+	get names(): string[] {
+		return this.outputs.map((node) => node.name);
+	}
+
+	/** Gives outputs other names and leaves out all others. */
+	project(names: Iterable<readonly [name: string, alias: string]>): void {
+		const byName = new Map<string, ActionNode>();
+		for (const node of this.outputs) if (!byName.has(node.name)) byName.set(node.name, node);
+		const outputs: ActionNode[] = [];
+		for (const [name, alias] of names) {
+			const node = byName.get(name);
+			if (!node) throw new DbError("UNKNOWN_IDENTIFIER", `Unknown column: ${name}, there are only columns ${this.names.join(", ")}`);
+			outputs.push(alias !== "" && alias !== name ? this.addAlias(node, alias) : node);
+		}
+		this.outputs = outputs;
+		this.projectsInput = true;
+		this.removeUnused();
+	}
+
+	/** Keeps only outputs with these names, in the order that they have now. */
+	keepOutputs(names: ReadonlySet<string> | readonly string[]): void {
+		if (Array.isArray(names)) this.outputs = names.map((name) => this.get(name));
+		else {
+			const wanted = new Set(names as ReadonlySet<string>);
+			this.outputs = this.outputs.filter((node) => wanted.delete(node.name));
+			for (const name of wanted)
+				throw new DbError("UNKNOWN_IDENTIFIER", `Unknown column: ${name}, there are only columns ${this.names.join(", ")}`);
+		}
+	}
+
+	/** Drops nodes that no output needs. `array_join` stays, since it changes the number of rows. */
+	removeUnused(keepInputs = false, foldConstants = true): void {
+		const used = new Map<ActionNode, ActionNode>();
+		const visit = (node: ActionNode): ActionNode => {
+			const known = used.get(node);
+			if (known) return known;
+			let kept = node;
+			if (foldConstants && node.children.length > 0 && node.constant) {
+				const deterministic = node.deterministic && node.children.every((child) => child.deterministic);
+				kept = { kind: "constant", name: node.name, type: node.type, children: [], constant: node.constant, deterministic };
+			} else {
+				const children = node.children.map(visit);
+				if (children.some((child, i) => child !== node.children[i])) kept = { ...node, children };
+			}
+			used.set(node, kept);
+			return kept;
+		};
+		this.outputs = this.outputs.map(visit);
+		for (const node of this.nodes) if (node.kind === "array_join") visit(node);
+		if (keepInputs) for (const node of this.inputs) visit(node);
+		this.nodes = this.nodes.filter((node) => used.has(node)).map((node) => used.get(node)!);
+		this.inputs = this.inputs.filter((node) => used.has(node)).map((node) => used.get(node)!);
+	}
+
+	clone(): ActionsDag {
+		const copy = new ActionsDag(this.context);
+		const map = new Map<ActionNode, ActionNode>();
+		const visit = (node: ActionNode): ActionNode => {
+			let same = map.get(node);
+			if (!same) {
+				same = { ...node, children: node.children.map(visit) };
+				map.set(node, same);
+			}
+			return same;
+		};
+		copy.nodes = this.nodes.map(visit);
+		copy.inputs = this.inputs.map(visit);
+		copy.outputs = this.outputs.map(visit);
+		copy.projectsInput = this.projectsInput;
+		return copy;
+	}
+
+	/** Just what the given nodes need, with them as outputs. */
+	subgraph(outputs: readonly ActionNode[], removeAliases = false): ActionsDag {
+		const result = new ActionsDag(this.context);
+		const map = new Map<ActionNode, ActionNode>();
+		const visit = (node: ActionNode): ActionNode => {
+			const known = map.get(node);
+			if (known) return known;
+			const children = node.children.map(visit);
+			const copy = removeAliases && node.kind === "alias" ? children[0]! : result.#add({ ...node, children });
+			map.set(node, copy);
+			return copy;
+		};
+		result.outputs = outputs.map(visit);
+		return result;
+	}
+
+	/** Expressions that do `first` and then `second`. Outputs of `first` that `second` does not take stay, unless `second` projects its input. */
+	static merge(first: ActionsDag, second: ActionsDag): ActionsDag {
+		const result = first.clone();
+		const available = new Map<string, ActionNode[]>();
+		for (const node of result.outputs) {
+			const list = available.get(node.name);
+			if (list) list.push(node);
+			else available.set(node.name, [node]);
+		}
+		const map = new Map<ActionNode, ActionNode>();
+		const taken = new Set<ActionNode>();
+		for (const input of second.inputs) {
+			const found = available.get(input.name)?.shift();
+			if (found) {
+				taken.add(found);
+				map.set(input, found);
+			} else {
+				if (first.projectsInput) {
+					throw new DbError("NOT_FOUND_COLUMN_IN_BLOCK", `Cannot find column ${input.name} in ActionsDAG result ${first.names.join(", ")}`);
+				}
+				map.set(input, result.#add({ ...input }));
+			}
+		}
+		const visit = (node: ActionNode): ActionNode => {
+			let copy = map.get(node);
+			if (!copy) {
+				copy = result.#add({ ...node, children: node.children.map(visit) });
+				map.set(node, copy);
+			}
+			return copy;
+		};
+		for (const node of second.nodes) visit(node);
+		const outputs = second.outputs.map(visit);
+		if (!second.projectsInput) for (const node of result.outputs) if (!taken.has(node)) outputs.push(node);
+		result.outputs = outputs;
+		result.projectsInput = first.projectsInput || second.projectsInput;
+		return result;
+	}
+
+	/**
+	 * Splits in two: the first part computes `nodes` and all they need, the second the rest.
+	 * Doing both one after the other is the same as doing the whole.
+	 */
+	split(nodes: ReadonlySet<ActionNode>): [first: ActionsDag, second: ActionsDag] {
+		const inFirst = new Set<ActionNode>();
+		const mark = (node: ActionNode): void => {
+			if (inFirst.has(node)) return;
+			inFirst.add(node);
+			node.children.forEach(mark);
+		};
+		nodes.forEach(mark);
+
+		const first = new ActionsDag(this.context);
+		const second = new ActionsDag(this.context);
+		const firstCopies = new Map<ActionNode, ActionNode>();
+		const secondCopies = new Map<ActionNode, ActionNode>();
+		const firstOutputs = new Set<ActionNode>();
+		const names = new Set<string>();
+
+		const visitFirst = (node: ActionNode): ActionNode => {
+			let copy = firstCopies.get(node);
+			if (!copy) {
+				copy = first.#add({ ...node, children: node.children.map(visitFirst) });
+				firstCopies.set(node, copy);
+			}
+			return copy;
+		};
+		for (const node of this.nodes) if (inFirst.has(node)) visitFirst(node);
+
+		const visitSecond = (node: ActionNode): ActionNode => {
+			let copy = secondCopies.get(node);
+			if (copy) return copy;
+			if (!inFirst.has(node) || node.kind === "input" || (node.kind === "constant" && node.children.length === 0)) {
+				if (node.kind === "input" && inFirst.has(node)) firstOutputs.add(firstCopies.get(node)!);
+				copy = second.#add({ ...node, children: node.children.map(visitSecond) });
+			} else {
+				// Comes from the first part; needs a name that nothing else there has.
+				let made = firstCopies.get(node)!;
+				if (names.has(made.name)) {
+					let index = 0;
+					while (names.has(`${node.name}_${index}`)) index++;
+					made = first.addAlias(made, `${node.name}_${index}`);
+				}
+				names.add(made.name);
+				firstOutputs.add(made);
+				copy = second.addInput(made.name, made.type, made.constant);
+			}
+			secondCopies.set(node, copy);
+			return copy;
+		};
+		for (const node of this.inputs) names.add(node.name);
+		for (const node of this.nodes) if (!inFirst.has(node)) visitSecond(node);
+		second.outputs = this.outputs.map(visitSecond);
+		for (const node of this.inputs) if (secondCopies.has(node) && !inFirst.has(node)) firstOutputs.add(visitFirst(node));
+		first.inputs = this.inputs.map(visitFirst);
+		first.outputs = [...firstOutputs];
+		first.projectsInput = this.projectsInput;
+		second.projectsInput = this.projectsInput;
+		return [first, second];
+	}
+
+	get hasArrayJoin(): boolean {
+		return this.nodes.some((node) => node.kind === "array_join");
+	}
+
+	get hasStateful(): boolean {
+		return this.nodes.some((node) => node.function?.stateful);
+	}
+
+	/** Nothing is computed: columns are only left out, renamed or put in another order. */
+	get isTrivial(): boolean {
+		return this.nodes.every((node) => node.kind !== "function" && node.kind !== "array_join");
+	}
+
+	/** Names, types and constants of what comes out for a given input. */
+	resultHeader(input: Header): Header {
+		return new CompiledActions(this, input).header;
+	}
+
+	/** Changes columns to the types and names of `target`, by position or by name. */
+	static converting(
+		context: FunctionContext,
+		source: Header,
+		target: Header,
+		mode: "position" | "name",
+		cast: FunctionDefinition,
+		stringType: DataType,
+		options: { ignoreConstants?: boolean } = {},
+	): ActionsDag {
+		if (mode === "position" && source.length !== target.length) {
+			throw new DbError(
+				"NUMBER_OF_COLUMNS_DOESNT_MATCH",
+				`Number of columns doesn't match (source: ${source.length} and result: ${target.length})`,
+			);
+		}
+		const dag = new ActionsDag(context, source);
+		const nodes = [...dag.outputs];
+		const byName = new Map<string, ActionNode[]>();
+		if (mode === "name") for (const node of nodes) byName.set(node.name, [...(byName.get(node.name) ?? []), node]);
+		const outputs: ActionNode[] = [];
+		target.forEach((wanted, i) => {
+			let node: ActionNode | undefined = mode === "position" ? nodes[i] : byName.get(wanted.name)?.shift();
+			if (!node) {
+				if (wanted.constant) node = dag.addConstant(wanted.name, wanted.type, wanted.constant);
+				else {
+					throw new DbError(
+						"THERE_IS_NO_COLUMN",
+						`Cannot find column '${wanted.name}' in source stream, there are only columns: [${source.map(({ name }) => name).join(", ")}]`,
+					);
+				}
+			}
+			if (wanted.constant && !options.ignoreConstants) {
+				if (!node.constant) {
+					throw new DbError(
+						"ILLEGAL_COLUMN",
+						`Cannot convert column '${wanted.name}' because it is non constant in source stream but must be constant in result`,
+					);
+				}
+				if (node.type.equals(wanted.type) && node.constant.compare(0, wanted.constant, 0, 1) !== 0) {
+					throw new DbError(
+						"ILLEGAL_COLUMN",
+						`Cannot convert column '${wanted.name}' because it is constant but values of constants are different in source and result`,
+					);
+				}
+			}
+			if (!node.type.equals(wanted.type)) {
+				const typeName = dag.addConstant(`'${wanted.type.name}'`, stringType, stringType.columnOf([wanted.type.name]));
+				node = dag.addFunction(cast, [node, typeName], `cast(${node.name}, '${wanted.type.name}')`);
+			} else if (node.type.name !== wanted.type.name) node = { ...dag.addAlias(node, node.name), type: wanted.type };
+			if (node.name !== wanted.name) node = dag.addAlias(node, wanted.name);
+			outputs.push(node);
+		});
+		dag.outputs = outputs;
+		dag.projectsInput = true;
+		dag.removeUnused();
+		return dag;
+	}
+}
+
+interface Step {
+	readonly node: ActionNode;
+	readonly args: readonly number[];
+	/** Where the result goes. */
+	readonly target: number;
+	/** Computed only for rows where a function like `if` asks for it. */
+	readonly lazy: boolean;
+	/** Places that nothing needs after this step. */
+	readonly release: readonly number[];
+	/** Position of the column in the input. */
+	readonly inputPosition: number;
+	readonly context: FunctionContext;
+}
+
+/** An {@link ActionsDag} made ready to run on chunks with a given header. */
+export class CompiledActions {
+	/** What comes out: the outputs, and behind them the columns of the input that were not taken, unless the input is projected. */
+	readonly header: Header;
+	readonly #steps: readonly Step[];
+	readonly #places: number;
+	readonly #outputs: readonly number[];
+	readonly #rest: readonly number[];
+	readonly #expands: boolean;
+
+	constructor(dag: ActionsDag, input: Header) {
+		const byName = new Map<string, number[]>();
+		input.forEach(({ name }, position) => {
+			const list = byName.get(name);
+			if (list) list.push(position);
+			else byName.set(name, [position]);
+		});
+		const positions = new Map<ActionNode, number>();
+		const taken = new Set<number>();
+		for (const node of dag.inputs) {
+			const position = byName.get(node.name)?.shift();
+			if (position === undefined) continue;
+			positions.set(node, position);
+			taken.add(position);
+		}
+
+		const wanted = new Set<ActionNode>();
+		const order: ActionNode[] = [];
+		const joins: ActionNode[] = [];
+		const visit = (node: ActionNode): void => {
+			if (wanted.has(node)) return;
+			wanted.add(node);
+			node.children.forEach(visit);
+			(node.kind === "array_join" ? joins : order).push(node);
+		};
+		// Nodes that do not depend on array_join run before it, on fewer rows.
+		const afterJoin = new Map<ActionNode, boolean>();
+		const isAfterJoin = (node: ActionNode): boolean => {
+			let after = afterJoin.get(node);
+			if (after === undefined) {
+				after = node.kind === "array_join" || node.children.some(isAfterJoin);
+				afterJoin.set(node, after);
+			}
+			return after;
+		};
+		dag.outputs.forEach(visit);
+		for (const node of dag.nodes) if (node.kind === "array_join") visit(node);
+		this.#expands = joins.length > 0;
+		const ordered = this.#expands ? orderWithJoins([...wanted], isAfterJoin) : order;
+
+		const lazy = findLazyNodes(ordered, new Set(dag.outputs), dag.context);
+		const place = new Map<ActionNode, number>();
+		ordered.forEach((node, i) => {
+			place.set(node, i);
+		});
+		const outputNodes = new Set(dag.outputs);
+		const lastUse = new Map<ActionNode, number>();
+		ordered.forEach((node, i) => {
+			for (const child of node.children) lastUse.set(child, i);
+		});
+		const releases: number[][] = ordered.map(() => []);
+		for (const [node, step] of lastUse) if (!outputNodes.has(node)) releases[step]!.push(place.get(node)!);
+		this.#steps = ordered.map((node, i): Step => {
+			const inputPosition = positions.get(node) ?? -1;
+			if (node.kind === "input" && inputPosition < 0) {
+				throw new DbError(
+					"NOT_FOUND_COLUMN_IN_BLOCK",
+					`Not found column ${node.name} in block. There are only columns: ${input.map(({ name }) => name).join(", ")}`,
+				);
+			}
+			return {
+				node,
+				args: node.children.map((child) => place.get(child)!),
+				target: i,
+				lazy: lazy.has(node),
+				release: releases[i]!,
+				inputPosition,
+				context: node.kind === "function" ? callContext(dag.context) : dag.context,
+			};
+		});
+		this.#places = ordered.length;
+		this.#outputs = dag.outputs.map((node) => place.get(node)!);
+		this.#rest = dag.projectsInput ? [] : input.map((_, i) => i).filter((i) => !taken.has(i));
+		const constants = new Map<ActionNode, Column | undefined>();
+		const constantOf = (node: ActionNode): Column | undefined => {
+			if (node.constant || node.kind === "constant") return node.constant;
+			if (constants.has(node)) return constants.get(node);
+			let constant: Column | undefined;
+			if (node.kind === "input") constant = input[positions.get(node)!]!.constant;
+			else if (node.kind === "alias") constant = constantOf(node.children[0]!);
+			constants.set(node, constant);
+			return constant;
+		};
+		this.header = [
+			...dag.outputs.map((node): NameAndType => {
+				const constant = constantOf(node);
+				return constant ? { name: node.name, type: node.type, constant } : { name: node.name, type: node.type };
+			}),
+			...this.#rest.map((i) => input[i]!),
+		];
+	}
+
+	/** Computes the outputs. Only `array_join` changes the number of rows. */
+	run(columns: readonly Column[], rows: number): { columns: Column[]; rows: number } {
+		const places: (Column | undefined)[] = new Array(this.#places);
+		let rest = this.#rest.map((i) => columns[i]!);
+		let inputs = columns;
+		let count = rows;
+		for (const { node, args, target, lazy, release, inputPosition, context } of this.#steps) {
+			switch (node.kind) {
+				case "input":
+					places[target] = inputs[inputPosition]!;
+					break;
+				case "constant":
+					places[target] = new ColumnConst(node.constant!, count);
+					break;
+				case "alias":
+					places[target] = places[args[0]!];
+					break;
+				case "function": {
+					if (node.constant) {
+						places[target] = new ColumnConst(node.constant, count);
+						break;
+					}
+					const values = args.map((place, i): Argument => {
+						const child = node.children[i]!;
+						return { column: places[place]!, type: child.type, name: child.name };
+					});
+					places[target] = lazy
+						? new ColumnFunction(count, values, 0, node.type, (inner, size) => executeLazy(node, inner, size, context))
+						: executeFunction(node.function!, values, node.type, count, context);
+					break;
+				}
+				case "array_join": {
+					const array = toArray(places[args[0]!]!);
+					const { offsets } = array;
+					const total = offsets[offsets.length - 1]! - offsets[0]!;
+					for (const place of release) places[place] = undefined;
+					for (let i = 0; i < places.length; i++) {
+						const column = places[i];
+						if (column) places[i] = column instanceof ColumnConst ? new ColumnConst(column.data, total) : column.replicate(offsets);
+					}
+					rest = rest.map((column) => column.replicate(offsets));
+					inputs = inputs.map((column) => column.replicate(offsets));
+					places[target] = array.data.slice(offsets[0]!, offsets[offsets.length - 1]!);
+					count = total;
+					break;
+				}
+			}
+			for (const place of release) places[place] = undefined;
+		}
+		const result = this.#outputs.map((place) => places[place]!);
+		result.push(...rest);
+		return { columns: result, rows: count };
+	}
+}
+
+/** Runs a call that was put off; its arguments may have been put off as well. */
+function executeLazy(node: ActionNode, args: readonly Argument[], rows: number, context: FunctionContext): Column {
+	const values = node.function!.shortCircuit
+		? args
+		: args.map((arg) =>
+				arg.column instanceof ColumnFunction && arg.column.parameterCount === 0 && arg.type.id !== "function"
+					? { ...arg, column: arg.column.call([]).column }
+					: arg,
+			);
+	return executeFunction(node.function!, values, node.type, rows, context);
+}
+
+/** Gives a call a place of its own to keep things in between chunks. */
+function callContext(context: FunctionContext): FunctionContext {
+	return Object.create(context, { call: { value: new Map<string, unknown>(), enumerable: true } }) as FunctionContext;
+}
+
+function orderWithJoins(nodes: readonly ActionNode[], isAfterJoin: (node: ActionNode) => boolean): ActionNode[] {
+	const before = nodes.filter((node) => !isAfterJoin(node));
+	const done = new Set<ActionNode>();
+	const ordered: ActionNode[] = [];
+	const visit = (node: ActionNode): void => {
+		if (done.has(node)) return;
+		done.add(node);
+		node.children.forEach(visit);
+		ordered.push(node);
+	};
+	before.forEach(visit);
+	nodes.forEach(visit);
+	return ordered;
+}
+
+/** Nodes that are only needed by some rows of functions such as `if`. */
+function findLazyNodes(nodes: readonly ActionNode[], outputs: ReadonlySet<ActionNode>, context: FunctionContext): Set<ActionNode> {
+	const lazy = new Set<ActionNode>();
+	const mode = context.settings.string("short_circuit_function_evaluation");
+	const shortCircuits = nodes.filter((node) => node.function?.shortCircuit && !node.constant);
+	if (mode === "disable" || shortCircuits.length === 0) return lazy;
+
+	const parents = new Map<ActionNode, ActionNode[]>();
+	for (const node of nodes) {
+		if (node.constant) continue;
+		for (const child of new Set(node.children)) {
+			const list = parents.get(child);
+			if (list) list.push(node);
+			else parents.set(child, [node]);
+		}
+	}
+
+	interface Info {
+		canBeLazy: boolean;
+		/** For each function like `if` above the node: the arguments that it is part of. */
+		ancestors: Map<ActionNode, Set<number>>;
+	}
+	const infos = new Map<ActionNode, Info>();
+	const inspect = (node: ActionNode): Info => {
+		const known = infos.get(node);
+		if (known) return known;
+		const info: Info = { canBeLazy: true, ancestors: new Map() };
+		infos.set(node, info);
+		const above = parents.get(node);
+		if (outputs.has(node) || !above || (node.kind !== "function" && node.kind !== "alias") || node.constant) {
+			info.canBeLazy = false;
+			return info;
+		}
+		for (const parent of above) {
+			const parentInfo = inspect(parent);
+			const shortCircuit = parent.function?.shortCircuit;
+			if (shortCircuit) {
+				const indexes = info.ancestors.get(parent) ?? new Set<number>();
+				parent.children.forEach((child, i) => {
+					if (child !== node) return;
+					if (shortCircuit.alwaysComputed(i, parent.children.length)) {
+						if (!parentInfo.canBeLazy) info.canBeLazy = false;
+					} else indexes.add(i);
+				});
+				info.ancestors.set(parent, indexes);
+			} else info.canBeLazy &&= parentInfo.canBeLazy;
+			for (const [ancestor, indexes] of parentInfo.ancestors) {
+				const own = info.ancestors.get(ancestor) ?? new Set<number>();
+				for (const index of indexes) own.add(index);
+				info.ancestors.set(ancestor, own);
+			}
+		}
+		if (info.canBeLazy) {
+			for (const [ancestor, indexes] of info.ancestors) {
+				if (inspect(ancestor).canBeLazy) continue;
+				if (!ancestor.function!.shortCircuit!.sharedArguments && indexes.size > 1) {
+					info.canBeLazy = false;
+					break;
+				}
+			}
+		}
+		return info;
+	};
+	nodes.forEach(inspect);
+
+	const collect = (children: readonly ActionNode[], force: boolean): boolean => {
+		let found = false;
+		for (const child of children) {
+			if (lazy.has(child)) {
+				found = true;
+				continue;
+			}
+			if (!infos.get(child)?.canBeLazy) continue;
+			if (child.kind === "alias") found = collect(child.children, force) || found;
+			else if (child.kind === "function") {
+				const inner = collect(child.children, force);
+				if (force || inner || !child.function!.cheap) {
+					found = true;
+					lazy.add(child);
+				}
+			}
+		}
+		return found;
+	};
+	for (const node of shortCircuits) collect(node.children, mode === "force_enable" || Boolean(node.function!.shortCircuit!.force));
+	return lazy;
+}
+
+/** A lambda as a function of the columns that it captures. Its value is a {@link ColumnFunction}. */
+export function lambdaFunction(
+	body: ActionsDag,
+	parameters: readonly NameAndType[],
+	captured: readonly NameAndType[],
+	name: string,
+	type: DataType,
+): FunctionDefinition {
+	const result = body.outputs[0]!;
+	let compiled: CompiledActions | undefined;
+	return {
+		name,
+		ownNulls: true,
+		ownLowCardinality: true,
+		ownConstants: true,
+		foldable: false,
+		cheap: true,
+		returnType: () => type,
+		execute(args, _resultType, rows) {
+			compiled ??= new CompiledActions(body, [...captured, ...parameters]);
+			const actions = compiled;
+			return new ColumnFunction(rows, args, parameters.length, result.type, (inner, size) => {
+				return actions.run(
+					inner.map((arg) => arg.column),
+					size,
+				).columns[0]!;
+			});
+		},
+	};
+}

@@ -1,0 +1,179 @@
+import type { Block } from "../common/block.ts";
+import { DbError } from "../common/errors.ts";
+import { Settings } from "../common/settings.ts";
+import type { FunctionContext, FunctionServices } from "../functions/function.ts";
+import type { Catalog } from "../storage/catalog.ts";
+import type { Files } from "../storage/files.ts";
+import type { Table, TableId } from "../storage/table.ts";
+
+/** Counts what a query has done so far; sent to clients while it runs. */
+export class Progress {
+	readRows = 0;
+	readBytes = 0;
+	totalRowsToRead = 0;
+	writtenRows = 0;
+	writtenBytes = 0;
+	resultRows = 0;
+	resultBytes = 0;
+}
+
+/** Work that goes on beside queries: merges, flushes, materialized views, tasks. */
+export interface Background {
+	/** Runs `work` in `milliseconds` or later. The returned function calls it off. */
+	schedule(work: () => void | Promise<void>, milliseconds: number, name: string): () => void;
+	/** Calls everything off and waits for what is running. */
+	stop(): Promise<void>;
+}
+
+/** What one database server, or one embedded database, shares among all of its sessions. */
+export interface Engine {
+	readonly files: Files;
+	readonly catalog: Catalog;
+	/** Settings that new sessions start with. */
+	readonly settings: Settings;
+	readonly background: Background;
+	readonly services: FunctionServices;
+	/** Name of the time zone of the server. */
+	readonly timeZone: string;
+	/** Queries that run now, by their id. */
+	readonly queries: Map<string, QueryContext>;
+	/** Milliseconds since 1970. */
+	readonly startTime: number;
+	readonly macros: ReadonlyMap<string, string>;
+	log(level: "error" | "warning" | "information" | "debug" | "trace", source: string, message: string): void;
+}
+
+export interface ClientInfo {
+	readonly interface: "tcp" | "http" | "postgres" | "embedded" | "background";
+	readonly address?: string;
+	readonly clientName?: string;
+	/** Revision of the native protocol that both sides understand. */
+	readonly revision?: number;
+	readonly httpUserAgent?: string;
+}
+
+/** What one client keeps between its queries. */
+export class Session {
+	readonly engine: Engine;
+	readonly client: ClientInfo;
+	settings: Settings;
+	user: string;
+	currentDatabase: string;
+	currentRoles: string[] | undefined;
+	/** `CREATE TEMPORARY TABLE` and data that came along with a query, by name. */
+	readonly temporaryTables = new Map<string, Table>();
+	/** `SET param_name = …` */
+	readonly parameters = new Map<string, string>();
+
+	constructor(engine: Engine, user = "default", client: ClientInfo = { interface: "embedded" }) {
+		this.engine = engine;
+		this.client = client;
+		this.user = user;
+		this.settings = engine.settings.clone();
+		this.currentDatabase = "default";
+	}
+}
+
+export interface QueryOptions {
+	readonly queryId?: string;
+	readonly settings?: Settings;
+	readonly parameters?: ReadonlyMap<string, string>;
+	/** Not asked for by a client but by the engine itself. */
+	readonly internal?: boolean;
+}
+
+let counter = 0;
+
+/** One query while it runs. Subqueries have contexts of their own, made with {@link child}, that share most of it. */
+export class QueryContext implements FunctionContext {
+	readonly engine: Engine;
+	readonly session: Session;
+	settings: Settings;
+	readonly queryId: string;
+	readonly queryStart: bigint;
+	/** Values of `{name:type}`. */
+	readonly parameters: ReadonlyMap<string, string>;
+	readonly storage: Map<string, unknown>;
+	readonly progress: Progress;
+	readonly internal: boolean;
+	readonly abort: AbortController;
+	/** Results of scalar subqueries by the hash of their text. */
+	readonly scalars: Map<string, Block>;
+	/** Results of table functions, so that each runs once in a query. */
+	readonly tableFunctions: Map<string, Table>;
+	/** The table of the running INSERT and its columns. */
+	insertTable: { readonly id: TableId; readonly columns?: readonly string[] } | undefined;
+	/** The text of the query, a byte string. */
+	text = "";
+	/** 0 for the query itself. */
+	readonly depth: number;
+	readonly #parent: QueryContext | undefined;
+
+	constructor(session: Session, options: QueryOptions = {}, parent?: QueryContext) {
+		this.engine = session.engine;
+		this.session = session;
+		this.settings = options.settings ?? parent?.settings.clone() ?? session.settings.clone();
+		this.queryId = options.queryId ?? parent?.queryId ?? `query-${++counter}`;
+		this.queryStart = parent?.queryStart ?? now();
+		this.parameters = options.parameters ?? parent?.parameters ?? session.parameters;
+		this.storage = parent?.storage ?? new Map();
+		this.progress = parent?.progress ?? new Progress();
+		this.internal = options.internal ?? parent?.internal ?? false;
+		this.abort = parent?.abort ?? new AbortController();
+		this.scalars = parent?.scalars ?? new Map();
+		this.tableFunctions = parent?.tableFunctions ?? new Map();
+		this.insertTable = parent?.insertTable;
+		this.text = parent?.text ?? "";
+		this.depth = parent ? parent.depth + 1 : 0;
+		this.#parent = parent;
+	}
+
+	/** The context of a subquery. Settings are copied, so the subquery can change them. */
+	child(settings?: Settings): QueryContext {
+		return new QueryContext(this.session, settings ? { settings } : {}, this);
+	}
+
+	/** The context of the whole query. */
+	get root(): QueryContext {
+		return this.#parent?.root ?? this;
+	}
+
+	get catalog(): Catalog {
+		return this.engine.catalog;
+	}
+
+	get services(): FunctionServices {
+		return this.engine.services;
+	}
+
+	get currentDatabase(): string {
+		return this.session.currentDatabase;
+	}
+
+	get currentUser(): string {
+		return this.session.user;
+	}
+
+	/** `session_timezone`, or that of the server. */
+	get timeZone(): string {
+		return this.settings.string("session_timezone") || this.engine.timeZone;
+	}
+
+	get cancelled(): boolean {
+		return this.abort.signal.aborted;
+	}
+
+	/** Throws if the query was cancelled or ran out of time. */
+	checkCancelled(): void {
+		if (!this.abort.signal.aborted) return;
+		const { reason } = this.abort.signal;
+		throw reason instanceof DbError ? reason : new DbError("QUERY_WAS_CANCELLED", "Query was cancelled");
+	}
+}
+
+const origin = BigInt(Math.round(performance.timeOrigin * 1000)) * 1000n;
+
+/** Nanoseconds since 1970, as exactly as the platform has them. */
+export function now(): bigint {
+	return origin + BigInt(Math.round(performance.now() * 1e6));
+}
