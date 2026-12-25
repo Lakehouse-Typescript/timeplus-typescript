@@ -772,9 +772,7 @@ function executeLazy(node: ActionNode, args: readonly Argument[], rows: number, 
 	const values = node.function!.shortCircuit
 		? args
 		: args.map((arg) =>
-				arg.column instanceof ColumnFunction && arg.column.parameterCount === 0
-					? { ...arg, column: arg.column.call([]).column }
-					: arg,
+				arg.column instanceof ColumnFunction && arg.column.parameterCount === 0 ? { ...arg, column: arg.column.call([]).column } : arg,
 			);
 	return executeFunction(node.function!, values, node.type, rows, context);
 }
