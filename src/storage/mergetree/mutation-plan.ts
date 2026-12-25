@@ -471,3 +471,21 @@ export function contextFor(context: QueryContext, withDeleted = true): QueryCont
 	for (const [name, value] of Object.entries(changes)) inner.settings.set(name, value);
 	return inner;
 }
+
+/** Limits that could end a query with only some of its rows. The others would be lost. */
+const limits = [
+	"max_rows_to_read",
+	"max_bytes_to_read",
+	"max_rows_to_read_leaf",
+	"max_bytes_to_read_leaf",
+	"max_execution_time",
+	"min_execution_speed",
+	"min_execution_speed_bytes",
+];
+
+/** For the run of a plan with {@link contextFor}. */
+export function runningContextFor(context: QueryContext, withDeleted = true): QueryContext {
+	const inner = contextFor(context, withDeleted);
+	for (const name of limits) inner.settings.set(name, "0");
+	return inner;
+}

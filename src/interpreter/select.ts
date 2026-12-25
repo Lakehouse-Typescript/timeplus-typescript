@@ -57,7 +57,7 @@ export interface SelectInput {
 	readonly required?: readonly string[];
 	/** Rows to work on in place of the first table. */
 	readonly rows?: PlanStep | undefined;
-	/** The table to read, whatever `FROM` says. */
+	/** The table to read, whatever `FROM` says. A mutation gives it, which gets all rows: those that a policy hides have to stay. */
 	readonly table?: Table | undefined;
 }
 
@@ -256,9 +256,11 @@ class SelectAnalysis {
 		if (this.#streaming && !rows) await this.#trackChanges();
 		this.#seek();
 		this.#join = this.#tables.makeJoin(this.#select);
-		if (this.#table) this.#checkTable(this.#table);
-		if (this.#tables.tables.length > 1) this.#settings.set("parallel_replicas_custom_key", "");
-		else this.#replicaCondition = await customKeyFilter(this.#table, this.#context, this.#rewrite);
+		if (!this.#input.table) {
+			if (this.#table) this.#checkTable(this.#table);
+			if (this.#tables.tables.length > 1) this.#settings.set("parallel_replicas_custom_key", "");
+			else this.#replicaCondition = await customKeyFilter(this.#table, this.#context, this.#rewrite);
+		}
 		this.#prepareStreamingFunctions();
 
 		const movesToPrewhere = this.#movesToPrewhere();

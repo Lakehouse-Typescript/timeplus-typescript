@@ -16,7 +16,7 @@ import { markExtension } from "./marks.ts";
 import { codecForPart, syncsMerged } from "./merge-task.ts";
 import type { MergingRules } from "./merging-rules.ts";
 import { MinMaxIndex } from "./minmax.ts";
-import { conditionOf, contextFor, MutationPlan, nameOf, type RowCommand } from "./mutation-plan.ts";
+import { conditionOf, contextFor, MutationPlan, nameOf, type RowCommand, runningContextFor } from "./mutation-plan.ts";
 import { DataPart, fileOfStream, filesOfColumn } from "./part.ts";
 import type { PartProgress } from "./part-log.ts";
 import type { PartName } from "./part-name.ts";
@@ -105,7 +105,7 @@ async function touchesRows(request: MutationRequest, commands: readonly AlterCom
 	const where = conditions.length > 1 ? call("or", ...conditions) : conditions[0]!;
 	const options = { ...defaultOptions, ignoreLimits: true, limitSettingsDone: true };
 	const count = await SelectInterpreter.create({ kind: "select", select: [call("count")], where }, context, options, { table });
-	const run = await startPlan(await count.plan(), context);
+	const run = await startPlan(await count.plan(), runningContextFor(request.context, false));
 	let found = false;
 	for await (const chunk of run) if (chunk.rows > 0) found ||= Number(chunk.columns[0]!.get(0)) > 0;
 	return found;
@@ -352,7 +352,7 @@ async function* mutatedBlocks(
 ): AsyncGenerator<Block, void> {
 	const { source, schema, time, pause, progress } = request;
 	const context = contextFor(request.context);
-	const run = await startPlan(steps, context);
+	const run = await startPlan(steps, runningContextFor(request.context));
 	const actions = withKey ? schema.keyActions(indexes) : [...new Set(indexes.map(({ description }) => description.actions))];
 	const { metadata } = schema;
 	let ttl: TtlTransform | undefined;

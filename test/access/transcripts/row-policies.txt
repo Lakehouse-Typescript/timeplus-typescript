@@ -76,3 +76,38 @@ acl_u> EXPLAIN SELECT a FROM acl_d.t SETTINGS optimize_move_to_prewhere = 0
 	    ReadFromStorageShard (Stream(Dedicated))
 proton> SELECT count() FROM table(acl_d.t)
 	0
+## mutations keep the rows that a policy or a limit hides
+proton> CREATE DATABASE acl_d
+proton> CREATE USER acl_u
+proton> CREATE STREAM acl_d.m(a int, b int) ENGINE = Memory
+proton> CREATE STREAM acl_d.j(a int, b int) ENGINE = Join(any, left, a)
+proton> CREATE STREAM acl_d.g(a int, b int) ENGINE = MergeTree ORDER BY a
+proton> INSERT INTO acl_d.m(a, b) SELECT number, number FROM numbers(2)
+proton> INSERT INTO acl_d.m(a, b) SELECT number + 2, number FROM numbers(2)
+proton> INSERT INTO acl_d.j(a, b) SELECT a, b FROM acl_d.m
+proton> INSERT INTO acl_d.g(a, b) SELECT a, b FROM acl_d.m
+proton> CREATE ROW POLICY acl_m ON acl_d.m USING a = 0 TO acl_u
+proton> CREATE ROW POLICY acl_j ON acl_d.j USING a = 0 TO acl_u
+proton> CREATE ROW POLICY acl_g ON acl_d.g USING a = 0 TO acl_u
+proton> ALTER STREAM acl_d.m DELETE WHERE a = 1
+proton> ALTER STREAM acl_d.m UPDATE b = 5 WHERE a = 3
+proton> ALTER STREAM acl_d.m DELETE WHERE a = 2 SETTINGS max_rows_to_read = 1, read_overflow_mode = 'break'
+proton> ALTER STREAM acl_d.j DELETE WHERE a = 1 SETTINGS max_rows_to_read = 1, read_overflow_mode = 'break'
+proton> ALTER STREAM acl_d.g UPDATE b = 5 WHERE a = 3 SETTINGS mutations_sync = 2
+proton> SELECT count() FROM acl_d.m
+	0
+proton> DROP ROW POLICY acl_m ON acl_d.m
+proton> DROP ROW POLICY acl_j ON acl_d.j
+proton> DROP ROW POLICY acl_g ON acl_d.g
+proton> SELECT a, b FROM acl_d.m ORDER BY a
+	0	0
+	3	5
+proton> SELECT a, b FROM acl_d.j ORDER BY a
+	0	0
+	2	0
+	3	1
+proton> SELECT a, b FROM acl_d.g ORDER BY a
+	0	0
+	1	1
+	2	0
+	3	5

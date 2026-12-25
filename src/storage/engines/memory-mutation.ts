@@ -3,7 +3,7 @@ import { Block } from "../../common/block.ts";
 import type { QueryContext } from "../../interpreter/context.ts";
 import { startPlan } from "../../interpreter/run-query.ts";
 import { ordinaryMerging } from "../mergetree/merging-rules.ts";
-import { contextFor, MutationPlan, type RowCommand } from "../mergetree/mutation-plan.ts";
+import { MutationPlan, type RowCommand, runningContextFor } from "../mergetree/mutation-plan.ts";
 import { PartSchema } from "../mergetree/schema.ts";
 import { StorageSettings } from "../mergetree/settings.ts";
 import type { Table } from "../table.ts";
@@ -17,7 +17,7 @@ export async function mutateBlocks(
 ): Promise<readonly Block[]> {
 	const schema = new PartSchema(table.metadata, new StorageSettings());
 	const plan = await MutationPlan.create(commands, { id: table.id, schema, rules: ordinaryMerging, context, partitionId: String });
-	const run = await startPlan(await plan.steps(table), contextFor(context));
+	const run = await startPlan(await plan.steps(table), runningContextFor(context));
 	const made: Block[] = [];
 	for await (const { columns, rows } of run) {
 		if (rows > 0)
