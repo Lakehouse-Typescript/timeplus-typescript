@@ -62,7 +62,7 @@ default of Proton than the time of the processor does.
   `/proc/<pid>/stat`. It counts in steps of 10 ms, so small numbers are rough.
 - Machine: 4 virtual processors (Intel Xeon, 2.1 GHz), 15 GB of memory, Linux,
   Node.js 22.24.
-- The machine was not idle: the load was between 7 and 18 while these numbers
+- The machine was not idle: the load was between 7 and 24 while these numbers
   were taken. That makes the clock slower for both sides, and single rows differ
   by up to a third between two measurements.
 - The insert goes into a table whose parts are merged meanwhile. These merges
