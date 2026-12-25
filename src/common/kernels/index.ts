@@ -1,0 +1,59 @@
+/**
+ * Loops that are much faster in WebAssembly than in JavaScript. Their source is in `scripts/kernels`. Whoever uses one also has to be able
+ * to do without it, since some pages do not allow WebAssembly and old browsers do not know all of its instructions.
+ */
+import { module } from "./module.ts";
+
+interface Exports {
+	readonly memory: { readonly buffer: ArrayBuffer; grow(pages: number): number };
+	city_mix(state: number, start: number, end: number): void;
+	lz4_decode(start: number, end: number, at: number, limit: number): number;
+}
+
+declare const WebAssembly: {
+	readonly Module: new (bytes: Uint8Array) => object;
+	readonly Instance: new (module: object) => { readonly exports: unknown };
+};
+
+const PAGE = 1 << 16;
+
+export interface Kernels {
+	readonly run: Exports;
+	/** The memory of the kernels with at least `size` bytes. All of them use the same, so nothing stays there for long. */
+	bytes(size: number): Uint8Array;
+}
+
+function makeKernels(): Kernels {
+	const code = Uint8Array.from(atob(module), (char) => char.charCodeAt(0));
+	const run = new WebAssembly.Instance(new WebAssembly.Module(code)).exports as Exports;
+	let memory = new Uint8Array(run.memory.buffer);
+	return {
+		run,
+		bytes(size) {
+			if (memory.length < size) {
+				run.memory.grow(Math.ceil((size - memory.length) / PAGE));
+				memory = new Uint8Array(run.memory.buffer);
+			}
+			return memory;
+		},
+	};
+}
+
+let made: Kernels | undefined;
+let isTried = false;
+
+/** Undefined where WebAssembly cannot be used. */
+export function kernels(): Kernels | undefined {
+	if (!isTried) useKernels(true);
+	return made;
+}
+
+/** Tests use this to compare results with and without kernels. */
+export function useKernels(use: boolean): void {
+	isTried = true;
+	made = undefined;
+	if (!use) return;
+	try {
+		made = makeKernels();
+	} catch {}
+}

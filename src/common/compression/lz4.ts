@@ -1,5 +1,6 @@
 /** Blocks of LZ4: a fast compressor, a thorough one, and the decompressor. */
 import { viewOf } from "../hash/words.ts";
+import { type Kernels, kernels } from "../kernels/index.ts";
 
 /** Matches are at least 4 bytes long and at most 64 KB back. */
 const MIN_MATCH = 4;
@@ -8,9 +9,34 @@ const MAX_DISTANCE = 0xffff;
 const MATCH_LIMIT = 12;
 const LAST_LITERALS = 5;
 
+/** Blocks of these sizes are decompressed by a kernel. For smaller ones it is not worth it, larger ones would take a lot of memory. */
+const LEAST_FOR_KERNEL = 256;
+const MOST_FOR_KERNEL = 1 << 24;
+/** What the kernel may write or read behind the end. */
+const SPARE = 32;
+
 /** The most bytes that {@link lz4Compress} can write for so many bytes. */
 export function lz4Bound(size: number): number {
 	return size + Math.floor(size / 255) + 16;
+}
+
+/** Gives false for bytes that are no valid block of this size. */
+function decodeInKernel(
+	{ run, bytes }: Kernels,
+	source: Uint8Array,
+	start: number,
+	end: number,
+	out: Uint8Array,
+	at: number,
+	limit: number,
+): boolean {
+	const size = limit - at;
+	const from = size + SPARE;
+	const memory = bytes(from + end - start + SPARE);
+	memory.set(source.subarray(start, end), from);
+	if (run.lz4_decode(from, from + end - start, 0, size) !== size) return false;
+	out.set(memory.subarray(0, size), at);
+	return true;
 }
 
 /**
@@ -26,6 +52,8 @@ export function lz4DecompressInto(
 	limit: number,
 	floor: number = at,
 ): boolean {
+	const quick = floor === at && limit - at >= LEAST_FOR_KERNEL && limit - at <= MOST_FOR_KERNEL ? kernels() : undefined;
+	if (quick && decodeInKernel(quick, source, start, end, out, at, limit)) return true;
 	return lz4Decode(source, start, end, out, at, limit, floor) === limit;
 }
 

@@ -1,4 +1,5 @@
 /** CityHash 1.0.2. Later versions give other results; this is the one in checksums of blocks. */
+import { kernels } from "../kernels/index.ts";
 import { add, carry, give, type HashInto, high, mul, mulHigh, rotr, sub, toBigInt64, toBigInt128, viewOf, xorShift } from "./words.ts";
 
 const K0L = 0x97cb3127 | 0;
@@ -183,8 +184,30 @@ function weakHash32(view: DataView, p: number, al: number, ah: number, bl: numbe
 	state[to + 3] = high;
 }
 
-/** Mixes blocks of 64 bytes into {@link state}. Written out by hand, since checksums of whole blocks go through here. */
+/** From this size on bytes are hashed by a kernel, in pieces of the second size, behind the state in its memory. */
+const LEAST_FOR_KERNEL = 512;
+const PIECE = 1 << 16;
+const stateBytes = new Uint8Array(state.buffer);
+
+/** Mixes blocks of 64 bytes into {@link state}. */
 function mixBlocks(view: DataView, start: number, end: number): void {
+	const quick = end - start >= LEAST_FOR_KERNEL ? kernels() : undefined;
+	if (!quick) {
+		mixSlowly(view, start, end);
+		return;
+	}
+	const memory = quick.bytes(64 + PIECE);
+	memory.set(stateBytes);
+	for (let p = start; p < end; p += PIECE) {
+		const size = Math.min(PIECE, end - p);
+		memory.set(new Uint8Array(view.buffer, view.byteOffset + p, size), 64);
+		quick.run.city_mix(0, 64, 64 + size);
+	}
+	stateBytes.set(memory.subarray(0, stateBytes.length));
+}
+
+/** Written out by hand, since checksums of whole blocks go through here where there are no kernels. */
+function mixSlowly(view: DataView, start: number, end: number): void {
 	let xl = state[X]!;
 	let xh = state[X + 1]!;
 	let yl = state[Y]!;

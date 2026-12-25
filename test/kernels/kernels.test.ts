@@ -1,0 +1,82 @@
+import assert from "node:assert/strict";
+import { after, test } from "node:test";
+import { assembleKernels } from "../../scripts/generate-kernels.ts";
+import { lz4Bound, lz4CompressInto, lz4Decode, lz4DecompressInto } from "../../src/common/compression/lz4.ts";
+import { cityHash64, cityHash128Into } from "../../src/common/hash/city.ts";
+import { kernels, useKernels } from "../../src/common/kernels/index.ts";
+import { module } from "../../src/common/kernels/module.ts";
+
+let seed = 1;
+/** A whole number below `end`. */
+function random(end: number): number {
+	seed = (Math.imul(seed, 1103515245) + 12345) | 0;
+	return ((seed >>> 8) * end) >>> 24;
+}
+
+/** Bytes that repeat now and then, some of them from very near, so that all ways to copy them are used. */
+function randomBytes(size: number): Uint8Array {
+	const bytes = new Uint8Array(size);
+	for (let at = 0; at < size; ) {
+		const length = Math.min(1 + random(random(4) === 0 ? 400 : 24), size - at);
+		const distance = 1 + random(random(2) === 0 ? 20 : 5000);
+		const repeats = distance <= at && random(3) > 0;
+		for (let i = 0; i < length; i++, at++) bytes[at] = repeats ? bytes[at - distance]! : random(256);
+	}
+	return bytes;
+}
+
+after(() => useKernels(true));
+
+test("the module is made from its source", () => {
+	assert.equal(module, Buffer.from(assembleKernels()).toString("base64"), "run scripts/generate-kernels.ts");
+	assert.ok(kernels(), "WebAssembly can be used here");
+});
+
+test("LZ4 blocks are decompressed as without kernels, broken ones too", () => {
+	let refused = 0;
+	for (let round = 0; round < 1500; round++) {
+		const data = randomBytes(round % 50 === 0 ? 200_000 : 256 + random(6000));
+		const packed = new Uint8Array(lz4Bound(data.length) + 7);
+		const end = lz4CompressInto(data, 0, data.length, packed, 7);
+		const isBroken = round % 3 === 0;
+		if (isBroken) for (let i = random(3); i >= 0; i--) packed[7 + random(Math.min(end - 7, 1 << 20))] = random(256);
+		const limit = data.length + (round % 7 === 0 ? random(9) - 4 : 0);
+
+		const expected = new Uint8Array(limit + 10);
+		const fits = lz4Decode(packed, 7, end, expected, 5, 5 + limit, 5) === 5 + limit;
+		const found = new Uint8Array(limit + 10);
+		assert.equal(lz4DecompressInto(packed, 7, end, found, 5, 5 + limit), fits);
+		if (!fits) refused++;
+		else assert.deepEqual(found.subarray(5, 5 + limit), expected.subarray(5, 5 + limit));
+		if (!isBroken && limit === data.length) assert.deepEqual(found.subarray(5, 5 + limit), data);
+		assert.deepEqual([...found.subarray(5 + limit)], [0, 0, 0, 0, 0], "nothing is written behind the block");
+	}
+	assert.ok(refused > 100, `${refused} blocks are refused`);
+});
+
+test("checksums are the same as without kernels", () => {
+	const bytes = randomBytes(300_000);
+	const sizes = [
+		...Array.from({ length: 1500 }, (_, i) => i),
+		65_535,
+		65_536,
+		65_680,
+		65_681,
+		131_072 + 144,
+		131_073 + 144,
+		262_144,
+		299_990,
+	];
+	const sums = (): string[] =>
+		sizes.map((size, i) => {
+			const words = new Int32Array(4);
+			const start = i % 10;
+			cityHash128Into(bytes, start, start + size, words, 0);
+			return `${size}: ${words.join()} ${cityHash64(bytes.subarray(start, start + size))}`;
+		});
+	const quick = sums();
+	useKernels(false);
+	assert.equal(kernels(), undefined);
+	assert.deepEqual(quick, sums());
+	useKernels(true);
+});
