@@ -79,6 +79,15 @@ export function floatReader(type: DataType, column: Column): (row: number) => nu
 	return (row) => (data as NumberArray)[row]!;
 }
 
+/** Reads numbers of a column as floats, decimals with their scale (`getFloat64`). */
+export function scaledReader(type: DataType, column: Column): (row: number) => number {
+	const read = floatReader(type, column);
+	const scale = decimalScale(type);
+	if (scale === 0) return read;
+	const power = wideToNumber(POWERS_OF_TEN[scale]!);
+	return (row) => read(row) / power;
+}
+
 export const CHUNK = 16384;
 const scratch = new Float64Array(CHUNK);
 const signedScratch = new Float64Array(CHUNK);

@@ -435,6 +435,47 @@ function* moments(): Generator<Case> {
 	}
 }
 
+function* statisticalTests(): Generator<Case> {
+	const values = [...numbers, "real32", "real64", "small", ...decimals, "bool", "enum8", "date", "string"];
+	const second = named(`cast(${hash(9)} % 2, 'uint8')`, "second");
+	const groups = named(`cast(${hash(9)} % 5, 'uint32')`, "groups");
+	const tests: [string, string[]][] = [
+		["student_ttest", ["", "0.95", "0.5", "0.999", "0.", "1.", "1", "nan", "0.9, 0.9"]],
+		["welch_ttest", ["", "0.95", "0.5", "0.999", "-0.5"]],
+		["mean_ztest", ["1.5, 2., 0.95", "0., 0., 0.95", "100., 200., 0.7", "1., 1.", "1., 1., 1.", "-1., 1., 0.5", "inf, 1., 0.5"]],
+		["mann_whitney_utest", ["", "'two-sided'", "'less'", "'greater'", "'less', 0", "'two-sided', 0", "'other'", "1", "'less', 0.5"]],
+	];
+	for (const [name, parameters] of tests) {
+		const [first] = parameters;
+		for (const type of values) yield { name, parameters: first!, args: [v(type), second] };
+		for (const type of values) yield { name, parameters: first!, args: [v("real64"), v(type, 2)] };
+		for (const parameter of parameters) {
+			for (const type of ["real64", "real32", "small", "decimal64"]) {
+				for (const rows of [2, 3, 5, 20, 300, 5000]) yield { name, parameters: parameter, args: [v(type), second], rows };
+			}
+			yield { name, parameters: parameter, args: [nullable(v("real64")), nullable(second)] };
+			yield { name: `${name}_if`, parameters: parameter, args: [v("real64"), second, condition] };
+			yield { name, parameters: parameter, args: [v("real64"), second], rows: 0 };
+		}
+		yield { name, args: [v("real64")] };
+	}
+	for (const type of values) {
+		yield { name: "rank_corr", args: [v(type), v("real64", 2)] };
+		yield { name: "rank_corr", args: [v("small"), v(type, 2)] };
+		yield { name: "analysis_of_variance", args: [v(type), groups] };
+		yield { name: "analysis_of_variance", args: [v("real64"), named(`cast(${v(type, 2)} % 10, '${type}')`, `${type} below 10`)] };
+	}
+	for (const rows of [0, 1, 2, 3, 5, 20, 300, 5000]) {
+		yield { name: "rank_corr", args: [v("real64"), v("small")], rows };
+		yield { name: "analysis_of_variance", args: [v("real64"), groups], rows };
+		yield { name: "analysis_of_variance", args: [v("small"), second], rows };
+		yield { name: "anova", args: [v("real32"), v("small", 2)], rows };
+	}
+	yield { name: "rank_corr", args: [nullable(v("real64")), v("small")] };
+	yield { name: "analysis_of_variance", args: [nullable(v("real64")), groups] };
+	yield { name: "analysis_of_variance", args: [v("real64"), v("uint64")] };
+}
+
 /** The order of values in tables of uuids shows whether their two halves are hashed in the order of Proton. */
 function* uuids(): Generator<Case> {
 	const key = "reinterpret_as_uuid(sip_hash128(number % 300, 9))";
@@ -489,6 +530,7 @@ function* unique(): Generator<Case> {
 
 export function* cases(): Generator<Case> {
 	yield* moments();
+	yield* statisticalTests();
 	yield* quantiles();
 	yield* uuids();
 	yield* unique();

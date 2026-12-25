@@ -6,6 +6,7 @@ import { registerOtherGroupArrays } from "./group-array-others.ts";
 import { registerUniqueArrays } from "./group-array-unique.ts";
 import { registerMoments } from "./moments.ts";
 import { registerQuantiles } from "./quantiles.ts";
+import { registerStatisticalTests } from "./statistical-tests.ts";
 import { registerSums } from "./sums.ts";
 import { registerUnique } from "./unique.ts";
 
@@ -19,6 +20,7 @@ registerUniqueArrays();
 registerUnique();
 registerQuantiles();
 registerMoments();
+registerStatisticalTests();
 
 export * from "./aggregate-function.ts";
 export {

@@ -1,9 +1,9 @@
 /** Functions whose states are a few floats, which lie side by side for all groups. */
 import type { Column, ColumnVector } from "../columns/index.ts";
 import type { ByteReader, ByteWriter } from "../common/bytes.ts";
-import type { DataType } from "../types/index.ts";
+import { type DataType, isDecimal } from "../types/index.ts";
 import type { GroupedStates } from "./aggregate-function.ts";
-import { floatReader } from "./numbers.ts";
+import { scaledReader } from "./numbers.ts";
 import { BoundAggregate, BoundStates, grown, type MaskedStates, type RowStep } from "./support.ts";
 
 /** Which rows to add and where. Row `i` belongs to group `groups[i]`, or all of them to `group`. */
@@ -69,8 +69,8 @@ export abstract class SlotsFunction extends BoundAggregate<Float64Array> {
 function floatsOfColumn(type: DataType, column: Column): Float64Array {
 	const { data } = column as ColumnVector;
 	if (data instanceof Float64Array) return data;
-	if (data.BYTES_PER_ELEMENT < 8) return new Float64Array(data as Float32Array);
-	const read = floatReader(type, column);
+	if (data.BYTES_PER_ELEMENT < 8 && !isDecimal(type)) return new Float64Array(data as Float32Array);
+	const read = scaledReader(type, column);
 	const floats = new Float64Array(column.size);
 	for (let i = 0; i < floats.length; i++) floats[i] = read(i);
 	return floats;
