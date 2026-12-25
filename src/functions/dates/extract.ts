@@ -293,7 +293,7 @@ export function hoursOf(times: Seconds, zone: TimeZone): Uint8Array {
 	for (let row = 0; row < clocks.length; row++) {
 		const clock = clocks[row]!;
 		if (clock < 0) result[row] = clock <= -3600 ? 23 : 0;
-		else result[row] = (clock - Math.floor(clock / secondsPerDay) * secondsPerDay) / 3600;
+		else result[row] = ((clock / 3600) | 0) % 24;
 	}
 	return result;
 }
