@@ -3,7 +3,7 @@ import type { NameAndType } from "../../../common/block.ts";
 import { bytesToString } from "../../../common/bstr.ts";
 import { DbError } from "../../../common/errors.ts";
 import { type MessageRange, type Messages, readHeaders } from "../../../connectors/kafka/records.ts";
-import { type DataType, isMap, isNullable, parseType, types } from "../../../types/index.ts";
+import { type DataType, type FixedStringType, isMap, isNullable, parseType, types } from "../../../types/index.ts";
 
 /** Columns that say something about a message besides its content. */
 
@@ -156,15 +156,14 @@ export function keyCheck(type: DataType, decode?: KeyDecoder): ((list: MessageLi
 	const plain = isNullable(type) ? type.nested : type;
 	if (plain.id === "string" && !decode) return undefined;
 	const size = isText(plain) ? 0 : allocateVector((plain.defaults(0) as ColumnVector).kind, 1).byteLength;
-	const builder = plain.id === "fixed_string" ? plain.defaults(0).builder(1) : undefined;
+	const mostBytes = plain.id === "fixed_string" ? (plain as FixedStringType).width : Number.POSITIVE_INFINITY;
 	return (list, message) => {
 		const [{ bytes, keys }, row] = list.at(message);
 		const key = bytes.subarray(Math.max(0, keys[2 * row]!), Math.max(0, keys[2 * row + 1]!));
 		if (key.length === 0) return;
 		const text = decode?.(key);
-		if (builder) {
-			builder.append(text ?? bytesToString(key));
-			builder.pop(1);
+		if ((text ?? key).length > mostBytes) {
+			throw new DbError("TOO_LARGE_STRING_SIZE", `Too large string '${text ?? bytesToString(key)}' for fixed_string column`);
 		}
 		if (key.length < size) {
 			throw new DbError("CANNOT_READ_ALL_DATA", `Cannot read all data. Bytes read: ${key.length}. Bytes expected: ${size}.`);

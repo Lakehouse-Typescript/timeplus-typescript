@@ -107,6 +107,10 @@ export abstract class ExternalStream extends Table {
 		throw new DbError("NOT_IMPLEMENTED", `Method write is not supported by storage ${this.kind}`);
 	}
 
+	override optimize(): boolean {
+		throw new DbError("NOT_IMPLEMENTED", `Method optimize is not supported by storage ${this.kind}`);
+	}
+
 	override checkAlter(commands: readonly AlterCommand[], context: QueryContext): void {
 		let changes = [...this.metadata.settings];
 		let isChanged = false;

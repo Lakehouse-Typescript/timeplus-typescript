@@ -45,6 +45,8 @@ export interface SystemTableDefinition<Item> {
 	readonly processor?: string;
 	/** The things that the table has a row for. */
 	items(context: QueryContext): Iterable<Item> | Promise<Iterable<Item>>;
+	/** Finds out what takes waiting for the columns that a query wants. */
+	prepare?(items: readonly Item[], columns: ReadonlySet<string>, context: QueryContext): Promise<void>;
 }
 
 /** `part_log` → `PartLog` */
@@ -171,6 +173,7 @@ class ReadSystemTableStep<Item> extends FilterableSource {
 			const { column } = columns.at(-1)!;
 			items = Array.from({ length: rows }, (_, row) => items[column.get(row) as number]!);
 		}
+		await table.table.prepare?.(items, new Set(this.#header.map(({ name }) => name)), context);
 		this.#block = table.blockOf(this.#header, items, context);
 	}
 

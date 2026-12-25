@@ -136,6 +136,16 @@ class KafkaStream extends ExternalStream {
 	}
 
 	override checkSettings(settings: ExternalSettings): void {
+		this.#checkSettings(settings);
+		const { columns } = this.metadata;
+		if (!columns.has(messageKey) && !columns.has(messageHeaders)) return;
+		if (settings.isChanged("one_message_per_row") && !settings.bool("one_message_per_row")) {
+			const names = [messageTime, messageKey, messageHeaders].map((name) => `\`${name}\``).join(" / ");
+			invalid(`\`one_message_per_row\` cannot be set to \`false\` when the ${names} column is defined`);
+		}
+	}
+
+	#checkSettings(settings: ExternalSettings): void {
 		const type = settings.string("type");
 		if (settings.string("topic") === "") invalid(`Empty \`topic\` setting for ${type} external stream`);
 		if (settings.string("message_key") !== "") {
@@ -150,17 +160,11 @@ class KafkaStream extends ExternalStream {
 			);
 		}
 		if (keySchema !== "" && url === "") invalid("`message_key_schema_name` is only supported when `kafka_schema_registry_url` is set");
-		const { columns } = this.metadata;
-		if (columns.has(messageTime)) {
+		if (this.metadata.columns.has(messageTime)) {
 			throw new DbError(
 				"ILLEGAL_COLUMN",
 				`Column \`${messageTime}\` is a reserved virtual column for Kafka/Redpanda external streams and cannot be defined as a physical column`,
 			);
-		}
-		if (!columns.has(messageKey) && !columns.has(messageHeaders)) return;
-		if (settings.isChanged("one_message_per_row") && !settings.bool("one_message_per_row")) {
-			const names = [messageTime, messageKey, messageHeaders].map((name) => `\`${name}\``).join(" / ");
-			invalid(`\`one_message_per_row\` cannot be set to \`false\` when the ${names} column is defined`);
 		}
 	}
 
@@ -170,7 +174,8 @@ class KafkaStream extends ExternalStream {
 	}
 
 	override async validate(): Promise<void> {
-		this.checkSettings(this.settings);
+		// A stream with a column for keys or headers has one row per message, whatever the setting says.
+		this.#checkSettings(this.settings);
 		const { columns } = this.metadata;
 		const headers = columns.get(messageHeaders);
 		if (headers) checkHeadersType(headers.type);

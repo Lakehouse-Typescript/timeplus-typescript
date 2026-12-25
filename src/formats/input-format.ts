@@ -283,7 +283,7 @@ export abstract class RowInput extends InputFormat {
 			return goesOn;
 		} catch (error) {
 			if (this.isPartial && !this.isLastPiece && isEndOfInput(error)) {
-				this.#dropRow();
+				this.dropRow();
 				this.totalRows--;
 				// The caller finds what is left by the position, and brings it again with more behind it.
 				this.input.position = start;
@@ -294,7 +294,8 @@ export abstract class RowInput extends InputFormat {
 		}
 	}
 
-	#dropRow(): void {
+	/** Takes back what was read of a row. */
+	protected dropRow(): void {
 		for (const { builder } of this.cells) if (builder.size > this.rows) builder.pop(builder.size - this.rows);
 		this.missing.truncate(this.rows);
 	}
@@ -316,7 +317,7 @@ export abstract class RowInput extends InputFormat {
 		}
 		if (!this.canSync) throw error.addMessage("(Input format doesn't allow to skip errors)");
 		this.syncAfterError();
-		this.#dropRow();
+		this.dropRow();
 	}
 
 	#withPlace(error: unknown): unknown {
@@ -358,8 +359,8 @@ export abstract class RowInput extends InputFormat {
 			this.readSuffix();
 		} catch (error) {
 			this.rows = rows;
-			this.#dropRow();
-			throw error;
+			this.dropRow();
+			throw this.#withPlace(error);
 		}
 		return this.rows - rows;
 	}
@@ -374,8 +375,10 @@ export abstract class RowInput extends InputFormat {
 	}
 
 	override reset(): void {
+		const { missing } = this;
 		super.reset();
-		if (!this.#keepsRows) this.dropBlock();
+		if (this.#keepsRows) this.missing = missing;
+		else this.dropBlock();
 		this.totalRows = 0;
 		this.#errors = 0;
 		this.#prefixRead = false;

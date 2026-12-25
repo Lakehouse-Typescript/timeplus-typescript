@@ -196,18 +196,26 @@ export abstract class ExplainingRowInput extends RowInput {
 		if (this.#current < 0) return "Could not print diagnostic info because parsing of data hasn't started.\n";
 		if (this.isGone) return "Could not print diagnostic info because two last rows aren't in buffer (rare case)\n";
 		const out: string[] = [];
-		for (const { builder } of this.cells) if (builder.size > 0) builder.finish();
+		this.dropRow();
 		this.beforeExplaining();
 		if (withPrevious && this.#previous >= 0) {
 			this.input.position = this.#previous;
 			out.push(`\nRow ${this.rowNumber - 1}:\n`);
-			if (!this.explainAt(out)) return out.join("");
+			if (!this.#explainRow(out)) return out.join("");
 		}
 		this.input.position = this.#current;
 		out.push(`\nRow ${this.rowNumber}:\n`);
-		this.explainAt(out);
+		this.#explainRow(out);
 		out.push("\n");
 		return out.join("");
+	}
+
+	#explainRow(out: string[]): boolean {
+		try {
+			return this.explainAt(out);
+		} finally {
+			this.dropRow();
+		}
 	}
 
 	/** Reads a field again and writes what it was read as. */

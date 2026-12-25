@@ -13,6 +13,17 @@ interface TableItem {
 	readonly table: Table;
 	/** Absent for temporary tables, of which only a few things are told. */
 	readonly database?: Database;
+	totalRows?: number | undefined;
+}
+
+/** Nobody has to be there for a list of tables, so errors do not matter. */
+async function countRows(items: readonly TableItem[], columns: ReadonlySet<string>, { settings }: QueryContext): Promise<void> {
+	if (!columns.has("total_rows")) return;
+	await Promise.all(
+		items.map(async (item) => {
+			if (item.database) item.totalRows = await item.table.countRows(settings).catch(() => undefined);
+		}),
+	);
 }
 
 const isMaterialized = ({ engine }: Table): boolean => engine === "MaterializedView";
@@ -107,7 +118,7 @@ export const tableTables = [
 				({ table, database }) => (database && table.metadata.samplingKey ? formatNode(table.metadata.samplingKey.definition) : ""),
 			],
 			storage_policy: ["string", ({ table, database }) => (database && hasOwnData(table) ? "default" : "")],
-			total_rows: ["nullable(uint64)", ({ table, database }, context) => (database && table.totalRows(context.settings)) ?? null],
+			total_rows: ["nullable(uint64)", ({ totalRows }) => totalRows ?? null],
 			total_bytes: [
 				"nullable(uint64)",
 				({ table, database }, context) => (isMaterialized(table) ? null : ((database && table.totalBytes(context.settings)) ?? null)),
@@ -129,6 +140,7 @@ export const tableTables = [
 		aliases: { table: ["string", "name"] },
 		filterBy: ["database", "name", "table", "uuid", "engine", "is_temporary"],
 		items: tables,
+		prepare: countRows,
 	}),
 	defineTable<Database>({
 		name: "databases",

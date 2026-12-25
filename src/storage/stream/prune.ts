@@ -28,10 +28,10 @@ type Conjunction = readonly Equality[];
 export function parseShards(setting: string, count: number): number[] {
 	const invalid = (message: string): DbError => new DbError("INVALID_SHARD_ID", message);
 	const shards = setting.split(",").map((text) => {
-		const digits = /^\s*\+?(\d+)/.exec(text)?.[1];
+		const [, sign, digits] = /^\s*([+-]?)(\d+)/.exec(text) ?? [];
 		if (digits === undefined) throw invalid(`Invalid shard : ${text}`);
 		if (BigInt(digits) >= 2n ** 64n) throw invalid(`Shard ${text} is too big`);
-		if (Number(digits) > 1000) throw invalid(`Invalid shard: ${text}, too big shard ID`);
+		if (Number(digits) > 1000 || (sign === "-" && Number(digits) > 0)) throw invalid(`Invalid shard: ${text}, too big shard ID`);
 		return Number(digits);
 	});
 	for (const shard of shards) {
