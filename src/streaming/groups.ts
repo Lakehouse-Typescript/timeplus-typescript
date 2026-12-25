@@ -22,6 +22,8 @@ export interface GroupLayout {
 	readonly tracking: "none" | "updates" | "retractions";
 	/** Count the rows of each group, to know which have none left. `retractions` need it. */
 	readonly counts: boolean;
+	/** The states of the last result are kept as they are even if no rows are left. Otherwise they are new ones then. */
+	readonly copiesEmpty?: boolean;
 	/** At most so many rows and one more go into a chunk. */
 	readonly maxBlockSize: number;
 	/** The keys only keep groups apart, and are not among the columns of results. */
@@ -414,7 +416,7 @@ export class Groups {
 			for (const group of groups) {
 				states.reset(group);
 				// Without rows it is a new state, which has no value for `max` of nulls where the old one still has 0.
-				if (this.#counts[group] !== 0) states.merge(group, this.#states[i]!.get(group));
+				if (this.#counts[group] !== 0 || this.#layout.copiesEmpty) states.merge(group, this.#states[i]!.get(group));
 			}
 		}
 	}
@@ -528,14 +530,22 @@ export class Groups {
 		return this.#changes > 0 || (this.#cold !== undefined && this.#cold.changed.length > 0);
 	}
 
-	/** Groups that still have rows. */
+	/** Groups that still have rows. Those from which more rows were taken than they had count as well, as in Proton. */
 	filled(groups: Uint32Array): Uint32Array {
-		return groups.filter((group) => this.#counts[group]! > 0);
+		return groups.filter((group) => this.#counts[group]! !== 0);
 	}
 
 	/** Groups that had rows at the last result. */
 	filledBefore(groups: Uint32Array): Uint32Array {
-		return this.#previous ? groups.filter((group) => this.#previousCounts[group]! > 0) : new Uint32Array(0);
+		return this.#previous ? groups.filter((group) => this.#previousCounts[group]! !== 0) : new Uint32Array(0);
+	}
+
+	/** Forgets the states of groups that have no rows left. `view` is this or one of {@link views}. */
+	forgetEmpty(view: Groups, groups: Uint32Array): void {
+		const empty = groups.filter((group) => view.#counts[group] === 0);
+		if (empty.length === 0) return;
+		if (view !== this) this.#cold!.store.find(view.#keysOf(empty), empty.length, true);
+		else for (const states of this.#states) for (const group of empty) states.reset(group);
 	}
 
 	/** Whether the states of the last result are known. */

@@ -207,7 +207,9 @@ export class GlobalState extends AggregationState {
 
 	constructor(layout: AggregationLayout, inputs: number) {
 		super(layout);
-		this.#parts = Array.from({ length: inputs }, () => new Groups(layout.groups));
+		const { hybrid, keys } = layout.params;
+		const groups = inputs === 1 && hybrid && keys.length === 0 ? { ...layout.groups, copiesEmpty: true } : layout.groups;
+		this.#parts = Array.from({ length: inputs }, () => new Groups(groups));
 	}
 
 	get isEmpty(): boolean {
@@ -313,15 +315,20 @@ export class GlobalState extends AggregationState {
 
 	#changes(): { before: Iterable<Chunk>; now: Iterable<Chunk> } {
 		const { keys, hybrid } = this.layout.params;
+		const [part] = this.#parts;
 		const before: Chunk[] = [];
 		const now: Chunk[] = [];
+		const seen: PickedGroups[] = [];
 		for (const { groups, picked } of this.#changed()) {
 			// The one group without keys is there even if it has no rows.
 			const [old, filled] = keys.length > 0 ? [groups.filledBefore(picked), groups.filled(picked)] : [picked, picked];
 			if (keys.length > 0 || groups.hasPrevious) before.push(...chunksOf(groups, old, true));
 			now.push(...chunksOf(groups, filled));
+			if (hybrid && keys.length > 0 && part!.keepsPrevious) seen.push({ groups, picked });
 		}
-		// The hybrid table of Proton says nothing at all if none of the changed groups has rows any more.
+		// The hybrid table of Proton removes groups without rows, but not yet at the first result.
+		for (const { groups, picked } of seen) part!.forgetEmpty(groups, picked);
+		// It says nothing at all if none of the changed groups has rows any more.
 		return hybrid && now.length === 0 ? { before: [], now: [] } : { before, now };
 	}
 

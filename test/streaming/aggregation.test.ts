@@ -166,6 +166,40 @@ test("a change that a filter takes away can give the last result once more", asy
 	assert.deepEqual(await results(`${groups} ${hybrid}`, 1), ["b 7 1", "b 7 1", "a 3 1"]);
 });
 
+test("groups that lost more rows than they had stay, and those without any start anew in the hybrid table", async () => {
+	const steps: Row[][] = [
+		[
+			[5, "a", -1],
+			[3, "b", 1],
+		],
+		[[4, "a", -1]],
+		[
+			[5, "a", 1],
+			[4, "a", 1],
+		],
+		[[1, "a", 1]],
+		[[3, "b", -1]],
+		[[3, "b", -1]],
+	];
+	const results = async (select: string) => {
+		const query = await streams.start(`select ${select}`, { shards: 1 });
+		const texts: string[] = [];
+		for (const rows of steps) texts.push(...(await query.send(rows, { input: 0 })));
+		return rowsOf(texts).map((row) => row.replace("184467440737095516", "-"));
+	};
+	const hybrid = "settings default_hash_table = 'hybrid'";
+	const all = "count(), sum(i), _tp_delta from c emit changelog on update";
+	const rest = ["-15 -6 1", "-15 -6 -1", "1 3 1", "1 3 -1", "2 4 1", "2 4 -1", "1 1 1", "1 1 -1", "0 -2 1"];
+	assert.deepEqual(await results(all), ["0 -2 1", "0 0 -1", ...rest]);
+	assert.deepEqual(await results(`${all} ${hybrid}`), ["0 -2 1", "0 -2 -1", ...rest]);
+	const sums = "k, count(), sum(i), _tp_delta from c group by k emit changelog on update";
+	const changes = ["b 1 3 1", "a -15 -5 1", "a -15 -5 -1", "a -14 -9 1", "a -14 -9 -1", "a 1 1 1", "b 1 3 -1", "b -15 -3 1"];
+	assert.deepEqual(await results(sums), changes);
+	const largest = "k, max(i), _tp_delta from c group by k emit changelog on update";
+	assert.deepEqual(await results(largest), ["b 3 1", "a 0 1", "a 0 -1", "a 0 1", "a 0 -1", "a 5 1", "b 3 -1", "b 0 1"]);
+	assert.deepEqual(await results(`${largest} ${hybrid}`), ["b 3 1", "a 0 1", "a 0 -1", "a 0 1", "a 1 1", "b 0 1"]);
+});
+
 test("a window adds floating point numbers one after the other, as if it were any other key", async () => {
 	const chunks = [
 		[78, 50, 192],
