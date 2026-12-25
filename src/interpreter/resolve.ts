@@ -45,6 +45,8 @@ import {
 } from "./rewrite/index.ts";
 import { deltaColumn } from "./rewrite/walk.ts";
 import { replaceScalarSubqueries } from "./scalars.ts";
+import { PreparedSets } from "./set.ts";
+import { prepareSets } from "./subquery.ts";
 import type { TableJoin } from "./table-join.ts";
 import { type Aliases, type TableColumns, tablePrefix } from "./tables.ts";
 import { call } from "./tree.ts";
@@ -378,7 +380,9 @@ export async function resolveExpressions(
 	const extra = [...needed].filter((name) => !names.has(name));
 	const virtuals = (options.table?.virtuals ?? []).filter(({ name }) => extra.includes(name));
 	const required = [...available, ...virtuals].filter(({ name }) => needed.has(name));
-	const { sets, noSubqueries = false, parameterizedView = false, aliases = false, project = false } = options;
+	const { sets = new PreparedSets(), noSubqueries = false, parameterizedView = false, aliases = false, project = false } = options;
+	// Nothing fills the sets of these subqueries, so that computing `IN` with one of them is an error, as in Proton.
+	if (!noSubqueries && !parameterizedView) await prepareSets(whole, sets, context, 0);
 	const actions = buildExpressions(expressions, required, context, { sets, noSubqueries, parameterizedView, aliases, project });
 	return { actions, required, expressions };
 }

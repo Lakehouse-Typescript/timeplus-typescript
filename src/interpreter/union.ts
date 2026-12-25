@@ -7,6 +7,7 @@ import { cloneNode, columnName, parseExpression } from "../parser/index.ts";
 import { sizeLimits } from "../processors/limits.ts";
 import type { PlanStep } from "../processors/plan.ts";
 import {
+	DelayedCreatingSetsStep,
 	DistinctStep,
 	ExpressionStep,
 	FilterStep,
@@ -25,6 +26,7 @@ import type { QueryContext } from "./context.ts";
 import { defaultOptions, interpretQuery, type QueryInterpreter, type QueryNode, type SelectOptions } from "./query.ts";
 import { resolveExpressions } from "./resolve.ts";
 import { QueryRewriteContext } from "./rewrite-context.ts";
+import { PreparedSets } from "./set.ts";
 
 const namesOf = (header: Header): string => header.map(({ name }) => name).join(", ");
 
@@ -135,10 +137,12 @@ abstract class CombinedInterpreter implements QueryInterpreter {
 		if (this.options.depth !== 0 || text === "") return step;
 		const columns = step.header.map(({ name, type }) => ({ name, type }));
 		const rewriteContext = new QueryRewriteContext(this.context);
-		const { actions, expressions } = await resolveExpressions([parseExpression(text)], columns, this.context, rewriteContext);
+		const sets = new PreparedSets();
+		const { actions, expressions } = await resolveExpressions([parseExpression(text)], columns, this.context, rewriteContext, { sets });
 		const column = columnName(expressions[0]!);
 		actions.outputs = [...actions.inputs, actions.get(column)];
-		return new FilterStep(step, actions, column, true, "Additional result filter");
+		const filter = new FilterStep(step, actions, column, true, "Additional result filter");
+		return sets.subqueries.length > 0 ? new DelayedCreatingSetsStep(filter, sets.subqueries) : filter;
 	}
 }
 

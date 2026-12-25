@@ -45,3 +45,10 @@ test("lambdas that are put off, and that stay among the columns", async () => {
 	assert.equal(await run("SELECT if(number > 1, array_map(x -> x + 1, range(number)), []) FROM numbers(3)", settings), "[]\n[]\n[1,2]");
 	assert.equal(await run("SELECT number AS c FROM numbers(2) ARRAY JOIN array_map(x -> 1, [1, 2]) AS e LIMIT 1 BY c"), "0\n1");
 });
+
+test("additional filters with IN", async () => {
+	const filtered = (additional_result_filter: string): Promise<string> =>
+		run("SELECT n FROM (SELECT number AS n FROM numbers(5))", { additional_result_filter });
+	assert.equal(await filtered("n IN (1, 2)"), "1\n2");
+	assert.equal(await filtered("n IN (SELECT 3)"), "3");
+});
