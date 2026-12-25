@@ -318,7 +318,10 @@ export class LocalEngine implements Engine {
 			this.tasks.stop();
 			await this.alerts.stop();
 			await this.checkpoints.stop();
-			if (this.files.root !== undefined && this.#systemLogs.some(({ hasRows }) => hasRows)) await this.flushLogs();
+			if (this.files.root !== undefined && this.#systemLogs.some(({ hasRows }) => hasRows)) {
+				// Without these rows the rest can still end as it should, for example if the disk is full.
+				await this.flushLogs().catch((error) => this.log("error", "SystemLog", String(error)));
+			}
 			await this.catalog.shutdown();
 			await this.merges.close();
 			this.logs.stop();
