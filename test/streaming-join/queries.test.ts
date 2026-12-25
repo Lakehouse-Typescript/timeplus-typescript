@@ -6,8 +6,9 @@ import { joinCases } from "./cases.ts";
 import { LiveQuery } from "./live.ts";
 
 for (const { name, create, steps, quiet = 0, queries } of joinCases) {
-	test(name, async () => {
+	test(name, async (t) => {
 		const client = await StreamClient.start();
+		t.after(() => client.engine.stop());
 		const run = async (sql: string): Promise<void> => {
 			if (sql !== "flush") assert.equal(await client.run(sql), "", sql);
 			else for (const stream of ["a", "b"]) await client.stream(stream).flush();
@@ -26,6 +27,5 @@ for (const { name, create, steps, quiet = 0, queries } of joinCases) {
 		for (let i = 0; i < 25 && !isDeepStrictEqual(answers(), { ...queries }); i++) await LiveQuery.settle(live, 100);
 		assert.deepEqual(answers(), queries);
 		for (const query of live) if (!query.error) await query.stop();
-		await client.engine.stop();
 	});
 }
