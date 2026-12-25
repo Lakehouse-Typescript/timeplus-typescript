@@ -93,7 +93,7 @@ export interface PreparedSelect {
 	readonly header: Header;
 }
 
-/** If the storage of a context has a list under this name, all queries of a statement are added to it after their analysis. */
+/** If the storage of a context has a list under this name, all queries of a statement but those of views are added to it after their analysis. */
 export const analyzedKey = "analyzed queries";
 
 /** Only over streams there is something to say about when results are given. */
@@ -312,7 +312,7 @@ class SelectAnalysis {
 			reading,
 			...rest,
 		};
-		(this.#context.storage.get(analyzedKey) as PreparedSelect[] | undefined)?.push(this.prepared);
+		if (!this.#options.isOfView) (this.#context.storage.get(analyzedKey) as PreparedSelect[] | undefined)?.push(this.prepared);
 	}
 
 	/** Finds the tables and their columns, and makes subqueries of all but the last two if there are more. */

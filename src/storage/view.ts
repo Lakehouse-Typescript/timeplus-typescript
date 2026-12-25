@@ -64,14 +64,17 @@ export class ViewTable extends Table {
 
 	override async facts(context: QueryContext): Promise<StreamFacts> {
 		const parameterizedView = this.withParameters !== undefined;
-		const { facts } = await describeQuery(this.inlineQuery, formatNode(this.inlineQuery), context, { parameterizedView });
+		const { facts } = await describeQuery(this.inlineQuery, formatNode(this.inlineQuery), context, {
+			parameterizedView,
+			isOfView: true,
+		});
 		return facts;
 	}
 
 	override async read({ columns, context, viewQuery, changes }: ReadRequest): Promise<PlanStep> {
 		const query = cloneNode(viewQuery ?? this.inlineQuery);
 		if (changes) rewriteAsChangelogQuery(query);
-		const options = { depth: 1, isSubquery: true, limitSettingsDone: context.settings.number("limit") === 0 };
+		const options = { depth: 1, isSubquery: true, isOfView: true, limitSettingsDone: context.settings.number("limit") === 0 };
 		const interpreter = await interpretQuery(query, context, options, columns);
 		let step = await interpreter.plan();
 		const plain = new ActionsDag(context, step.header);

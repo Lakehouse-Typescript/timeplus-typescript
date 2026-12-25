@@ -2,6 +2,7 @@ import { cpus, totalmem } from "node:os";
 import { decodeUtf8, encodeUtf8 } from "../../common/bstr.ts";
 import { DbError, toDbError } from "../../common/errors.ts";
 import { VERSION } from "../../common/version.ts";
+import type { Engine } from "../../interpreter/context.ts";
 import { sourcesOf } from "../../interpreter/sources.ts";
 import { latest } from "../../storage/definition-store.ts";
 import type { Files } from "../../storage/files.ts";
@@ -97,7 +98,7 @@ function folderSize(files: Files, path: string): number {
 /** Engines whose streams are counted even if they have no data. */
 const counted: ReadonlySet<string> = new Set(["Null", "View", "MaterializedView", "Stream", "ExternalStream", "ExternalTable", "Random"]);
 
-function spaceOf(table: Table, files: Files): StreamSpace | undefined {
+function spaceOf(table: Table, { files, checkpoints }: Engine): StreamSpace | undefined {
 	const space: StreamSpace = { id: table.id, streamingBytes: 0, streamingPaths: [], historicalBytes: 0, historicalPaths: [] };
 	const addParts = (parts: MergeTreeTable | undefined): void => {
 		if (!parts) return;
@@ -113,6 +114,11 @@ function spaceOf(table: Table, files: Files): StreamSpace | undefined {
 			addParts(storage);
 		}
 	} else if (!counted.has(table.engine)) return undefined;
+	if (table instanceof MaterializedViewTable) {
+		const query = `.mv-${table.id.uuid}`;
+		space.streamingBytes += checkpoints.storageSize(query);
+		space.streamingPaths.push(query);
+	}
 	return space;
 }
 
@@ -136,7 +142,7 @@ export function storageInfo(request: RestRequest): Promise<Answer> {
 	const [database, stream] = [path.get("database") ?? "", path.get("stream") ?? ""];
 	return guarded(request, () => {
 		const exists = database === "" || context.catalog.database(encodeUtf8(database)) !== undefined;
-		const spaces = [...(exists ? tablesOf(request, database, stream) : [])].flatMap((table) => spaceOf(table, files) ?? []);
+		const spaces = [...(exists ? tablesOf(request, database, stream) : [])].flatMap((table) => spaceOf(table, context.engine) ?? []);
 		if (spaces.length === 0 && stream !== "") throw notFound("Failed to list streams in streaming store: NotFound: ");
 		if (spaces.length === 0 && database !== "") {
 			throw notFound(`Failed to get stats info for namespace '${encodeUtf8(database)}' in streaming store`);

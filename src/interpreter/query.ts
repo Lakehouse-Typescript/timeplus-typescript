@@ -33,6 +33,8 @@ export interface SelectOptions {
 	readonly isExplain: boolean;
 	/** `{name:type}` may have no value. */
 	readonly parameterizedView: boolean;
+	/** The query of a view, or a part of one. */
+	readonly isOfView: boolean;
 	/** The settings `limit` and `offset` are taken care of. */
 	readonly limitSettingsDone: boolean;
 	/** The tree may be changed. */
@@ -52,6 +54,7 @@ export const defaultOptions: SelectOptions = {
 	ignoreQuota: false,
 	isExplain: false,
 	parameterizedView: false,
+	isOfView: false,
 	limitSettingsDone: false,
 	modifyInPlace: false,
 };

@@ -3,17 +3,8 @@ import { DbError } from "../../common/errors.ts";
 import { prepareStatement } from "../../interpreter/execute.ts";
 import { interpretQuery, type QueryInterpreter } from "../../interpreter/query.ts";
 import { analyzedKey, type PreparedSelect } from "../../interpreter/select.ts";
-import type {
-	DropObjectQuery,
-	SelectUnion,
-	ShowCreateObjectQuery,
-	ShowCreateQuery,
-	ShowQuery,
-	Statement,
-	TableExpression,
-} from "../../parser/ast.ts";
+import type { DropObjectQuery, SelectUnion, ShowCreateObjectQuery, ShowCreateQuery, ShowQuery, Statement } from "../../parser/ast.ts";
 import { cloneNode, columnName, formatNode, parseStatement, walk } from "../../parser/index.ts";
-import { nameOf } from "../../storage/table.ts";
 import { errorMessage } from "../error-text.ts";
 import { checkSchema, type Json, type Schema, textOf } from "./json.ts";
 import type { Answer, RestRequest } from "./request.ts";
@@ -80,23 +71,11 @@ function groupsOf({ select, resolved }: PreparedSelect): string[] {
 	});
 }
 
-/** The names of all tables that stand in a query. */
-function tablesIn(statement: Statement, currentDatabase: string): ReadonlySet<string> {
-	const names = new Set<string>();
-	walk(statement, (node) => {
-		if (node.kind !== "table_expression") return undefined;
-		const [name, database = currentDatabase] = (node as TableExpression).table?.parts.toReversed() ?? [];
-		if (name !== undefined) names.add(nameOf({ database, name }));
-		return undefined;
-	});
-	return names;
-}
-
 /** The columns that a query reads of its tables, but not those that views read of theirs. */
-function columnsRead(selects: readonly PreparedSelect[], tables: ReadonlySet<string>): Json[] {
+function columnsRead(selects: readonly PreparedSelect[]): Json[] {
 	const found = new Map<string, Json>();
 	for (const { table, resolved } of selects) {
-		if (!table || !tables.has(nameOf(table.id))) continue;
+		if (!table) continue;
 		const { database, name } = table.id;
 		const isView = table.engine === "View" || table.engine === "MaterializedView";
 		for (const column of [...resolved.columnsWithAliases, ...resolved.columns.map((read) => read.name)]) {
@@ -150,7 +129,7 @@ export async function analyzeQuery(request: RestRequest): Promise<Answer> {
 			has_aggr: interpreter?.hasAggregation ?? false,
 			...shape,
 			is_streaming: interpreter?.facts.streaming ?? true,
-			required_columns: columnsRead(analyzed, tablesIn(statement, context.currentDatabase)),
+			required_columns: columnsRead(analyzed),
 			group_by_columns: [...new Set(analyzed.filter(isOuter).flatMap(groupsOf))].sort().map(decodeUtf8),
 			result_columns: (interpreter?.header ?? []).map(({ name, type }) => ({
 				column: decodeUtf8(name),

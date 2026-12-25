@@ -83,13 +83,22 @@ describe("REST interface", () => {
 			is_streaming: false,
 			original_query: query,
 			query_type: "SELECT",
-			required_columns: [],
+			required_columns: [{ column: "number", column_type: "uint64", database: "_table_function", is_view: false, table: "numbers" }],
 			result_columns: [
 				{ column: "n", column_type: "uint64" },
 				{ column: "count()", column_type: "uint64" },
 			],
 			rewritten_query: query,
 		});
+		// What a view reads itself does not count.
+		await ask("POST", "v1/ddl/streams", { name: "read", columns: [{ name: "a", type: "int32" }] });
+		await fetch(`http://127.0.0.1:${server.http}/`, {
+			method: "POST",
+			headers: { Authorization: auth },
+			body: "CREATE VIEW reader AS SELECT a, a + 1 AS b FROM read",
+		});
+		const ofView = JSON.parse((await ask("POST", "v1/sqlanalyzer", { query: "select b from reader" })).text);
+		assert.deepEqual(ofView.required_columns, [{ column: "b", column_type: "int64", database: "default", is_view: true, table: "reader" }]);
 		const refused = await ask("POST", "v1/sqlanalyzer", { query: "CREATE EXTERNAL TABLE x (a int)" });
 		assert.match(
 			refused.text,
