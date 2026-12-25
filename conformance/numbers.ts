@@ -111,11 +111,11 @@ const groups: Record<string, () => Promise<void>> = {
 			"asin",
 			"acos",
 		];
-		names.push("atan", "sinh", "cosh", "tanh", "asinh", "acosh", "atanh", "degrees", "radians");
+		names.push("atan", "sinh", "cosh", "tanh", "asinh", "acosh", "atanh", "degrees", "radians", "erf", "erfc", "lgamma", "tgamma");
 		for (const name of names) {
 			await everyType(name, [], tolerance);
 			await compare(name, [column("float64", small())], tolerance);
-			await compare(name, [column("float32", small())], { tolerance: 1e-5 });
+			await compare(name, [column("float32", small())], tolerance);
 			await compare(name, []);
 		}
 		for (const name of ["pow", "power", "atan2", "hypot"]) {

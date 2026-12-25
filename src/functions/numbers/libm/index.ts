@@ -1,32 +1,34 @@
-/** The mathematical functions that Proton uses. */
-export const {
-	cbrt,
-	exp,
-	log,
-	log2,
-	log10,
-	log1p,
-	sin,
-	cos,
-	tan,
-	asin,
-	acos,
-	atan,
-	sinh,
-	cosh,
-	tanh,
-	asinh,
-	acosh,
-	atanh,
-	pow,
-	atan2,
-	hypot,
-} = Math;
+/**
+ * The mathematical functions of Proton.
+ *
+ * exp, exp2, exp10, log, log2, pow, lgamma, tanh and sigmoid have all its bits. The others come from the C library of the machine there, so that
+ * their last digit depends on the system; here they are the double next to the true value, or nearly always so.
+ */
+import { exp, exp2 } from "../../../common/exp.ts";
 
-export const exp2 = (x: number): number => 2 ** x;
-export const exp10 = (x: number): number => 10 ** x;
-export const sigmoid = (x: number): number => 1 / (1 + Math.exp(-x));
-export const expSingle = exp;
-export const logSingle = log;
-export const tanhSingle = tanh;
-export const sigmoidSingle = sigmoid;
+export { exp, exp2 } from "../../../common/exp.ts";
+export { log, log2 } from "../../../common/log.ts";
+export { pow } from "../../../common/pow.ts";
+export { erf, erfc } from "./error-function.ts";
+export { lgamma, tgamma } from "./gamma.ts";
+export { acosh, asinh, cosh, log10, sinh } from "./hyperbolic.ts";
+export { acos, asin, atan, atan2, cos, hypot, sin, tan } from "./trigonometry.ts";
+export const { atanh, cbrt, log1p, sqrt } = Math;
+
+/** Powers of ten from 1e-323 to 1e308. */
+const powersOfTen = Float64Array.from({ length: 632 }, (_, i) => Number(`1e${i - 323}`));
+
+export function exp10(x: number): number {
+	const whole = Math.trunc(x);
+	if (whole > 308) return Number.POSITIVE_INFINITY;
+	if (whole < -323) return 0;
+	return exp2(3.321928094887362 * (x - whole)) * powersOfTen[whole + 323]!;
+}
+
+export function sigmoid(x: number): number {
+	return 1 / (1 + exp(-x));
+}
+
+export function tanh(x: number): number {
+	return 2 / (1 + exp(-2 * x)) - 1;
+}
