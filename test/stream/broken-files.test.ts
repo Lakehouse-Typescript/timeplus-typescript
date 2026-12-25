@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { stringToBytes } from "../../src/common/bstr.ts";
+import { bytesToString, stringToBytes } from "../../src/common/bstr.ts";
 import type { Files } from "../../src/storage/files.ts";
 import { StreamClient } from "./client.ts";
 
@@ -27,6 +27,36 @@ test("a part that does not know its records comes from the log again", async () 
 	await client.fill("a", "insert into a (id) values (4)");
 	assert.equal(await client.run("select array_sort(group_array(id)) from table(a)"), "[1,2,3,4]");
 	assert.equal(await client.run("select count() from system.detached_parts where table = 'a'"), "1");
+	await client.engine.stop();
+});
+
+test("only what the parts do not have comes from the log again after a crash", async () => {
+	const client = await StreamClient.start();
+	const inserts = [1, 2, 3, 4].map((id) => `(id) values (${id}), (${id + 11})`);
+	for (const name of ["broken", "gone", "mixed"]) {
+		const create = `create stream ${name} (id int32) partition by id % 2`;
+		await client.fill(name, create, ...inserts.map((rows) => `insert into ${name} ${rows}`));
+	}
+	const folders = Object.fromEntries(["broken", "gone", "mixed"].map((name) => [name, `store/${client.stream(name).id.uuid}/0`]));
+	await client.restart((files) => {
+		const sequences = (name: string, change: (text: string) => string | undefined): void => {
+			for (const path of allFiles(files, folders[name]!).filter((path) => path.endsWith("sn.txt") && !path.includes("committed"))) {
+				const text = bytesToString(files.read(path));
+				const changed = change(text);
+				if (changed === undefined) files.remove(path.slice(0, path.lastIndexOf("/")));
+				else files.write(path, stringToBytes(changed));
+			}
+			files.remove(`${folders[name]}/committed_sn.txt`);
+		};
+		// The first number is behind the second one, so that nothing says which record it is.
+		sequences("broken", (text) => text.replace("seqs:1,1,0,2", "seqs:9,1,0,2"));
+		sequences("gone", (text) => (text.includes("seqs:1,1,1,2") ? undefined : text));
+		sequences("mixed", (text) => text.replace("seqs:2,2,0,2", "seqs:2,2,0,3"));
+	});
+	const ids = (name: string): Promise<string> => client.run(`select array_sort(group_array(id)) from table(${name})`);
+	assert.equal(await ids("broken"), "[1,1,2,3,4,12,13,14,15]");
+	assert.equal(await ids("gone"), "[1,2,3,4,12,13,14,15]");
+	assert.equal(await ids("mixed"), "[1,2,2,3,4,12,13,13,14,15]");
 	await client.engine.stop();
 });
 

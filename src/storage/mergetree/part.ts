@@ -346,8 +346,8 @@ function readGranularity(
 	return new Granularity(type.adaptive ? rows : Array.from({ length: marks.count }, () => settings.number("index_granularity")));
 }
 
-const missing = (what: string, path: string): DbError =>
-	new DbError("NO_FILE_IN_DATA_PART", `No ${what} in part ${path.split("/").at(-1)}`);
+const missing = (file: string, part: PartName, path: string): DbError =>
+	new DbError("NO_FILE_IN_DATA_PART", `No ${file} in part ${part}, expected path ${path.replace(/^\//, "")}/${file}`);
 
 /** The codec of the first block of a file, for old parts that do not say which one is theirs. */
 function guessCodec(files: Files, path: string, checksums: Checksums): PartCodec {
@@ -360,16 +360,24 @@ function guessCodec(files: Files, path: string, checksums: Checksums): PartCodec
 /** Loads what is known about a part without reading its rows. */
 export function loadPart(files: Files, path: string, name: PartName, schema: PartSchema, parent?: DataPart): DataPart {
 	const names = files.list(path);
-	if (names.length === 0) throw missing("columns.txt", path);
 	const has = new Set(names);
 	const read = (file: string): Uint8Array => files.read(`${path}/${file}`);
 	const text = (file: string): string => bytesToString(read(file));
 	const { settings } = schema;
 
-	if (!has.has("columns.txt")) throw missing("columns.txt", path);
+	const foundType = findMarkType(names.filter((file) => !file.startsWith("skp_idx_"))) ?? findMarkType(names);
+	if (!has.has("columns.txt")) {
+		if (!foundType || foundType.compact) throw missing("columns.txt", name, path);
+		// Proton tries to find the columns of wide parts by their files, but that fails for the first one already.
+		const [first] = schema.metadata.columns.physical;
+		throw new DbError("NO_SUCH_COLUMN_IN_STREAM", `There is no column or subcolumn ${first!.name} in part ${name}`);
+	}
 	const columns = readColumnList(read("columns.txt"));
-	const markType = findMarkType(names.filter((file) => !file.startsWith("skp_idx_"))) ??
-		findMarkType(names) ?? { adaptive: settings.number("index_granularity_bytes") > 0, compressed: false, compact: has.has("data.bin") };
+	const markType = foundType ?? {
+		adaptive: settings.number("index_granularity_bytes") > 0,
+		compressed: false,
+		compact: has.has("data.bin"),
+	};
 	const sparsity = new PartSparsity(columns, settings.number("ratio_of_defaults_for_sparse_serialization"));
 	if (has.has("serialization.json")) sparsity.fromJson(text("serialization.json"));
 	let checksums: Checksums;
@@ -390,7 +398,7 @@ export function loadPart(files: Files, path: string, name: PartName, schema: Par
 		anyFile ??= names.find((file) => file.endsWith(extension) && !file.startsWith("skp_idx_"))?.slice(0, -extension.length);
 	}
 	const granularity = readGranularity(files, path, markType, anyFile, markType.compact ? columns.length : 1, settings);
-	if (granularity.marks > 0 && !has.has("count.txt")) throw missing("count.txt", path);
+	if (granularity.marks > 0 && !has.has("count.txt")) throw missing("count.txt", name, path);
 	const rows = has.has("count.txt") ? Number(text("count.txt")) : 0;
 	// Without the rows of each granule all of them count as full, also the last one.
 	if (!markType.adaptive && granularity.marks > 0) granularity.addToLast(rows - granularity.rows);

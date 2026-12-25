@@ -2,9 +2,10 @@ import assert from "node:assert/strict";
 import { test } from "node:test";
 import { MemoryFiles } from "../../src/storage/files.ts";
 import type { SequenceRange } from "../../src/storage/mergetree/sequence-info.ts";
-import { CommittedSequence, missingRanges, newestKeys, SeenKeys } from "../../src/storage/stream/sequences.ts";
+import { CommittedSequence, type MissingRange, missingRanges, newestKeys, SeenKeys } from "../../src/storage/stream/sequences.ts";
 
 const range = (start: number, end: number, index = 0, parts = 1): SequenceRange => ({ start, end, index, parts });
+const part = (start: number, end: number, count: number, missing: number[]): MissingRange => ({ start, end, parts: { count, missing } });
 
 test("nothing is missing if the ranges follow each other", () => {
 	assert.deepEqual(missingRanges([], 3), { ranges: [], committed: 3, last: 3 });
@@ -42,6 +43,39 @@ test("ranges that do not fit together count as missing", () => {
 	assert.deepEqual(missingRanges([range(1, 3, 0, 2), range(1, 3, 0, 2)], 0).ranges, [
 		{ start: 1, end: 3, parts: { count: 2, missing: [1] } },
 	]);
+});
+
+/** [ranges of the parts, committed before, missing, committed, last], as in the unit tests of Proton. */
+const cases: readonly (readonly [ranges: SequenceRange[], before: number, missing: MissingRange[], committed: number, last: number])[] = [
+	[[range(2, 2), range(3, 3), range(4, 4)], 1, [], 4, 4],
+	[[range(3, 3), range(4, 4)], 1, [{ start: 2, end: 2 }], 1, 4],
+	[[range(2, 2, 0, 2), range(4, 4)], 1, [part(2, 2, 2, [1]), { start: 3, end: 3 }], 1, 4],
+	[
+		[range(8, 8, 3, 5), range(8, 8, 1, 5), range(2, 2, 0, 3), range(3, 3), range(4, 5, 0, 3)],
+		1,
+		[part(2, 2, 3, [1, 2]), part(4, 5, 3, [1, 2]), { start: 6, end: 7 }, part(8, 8, 5, [0, 2, 4])],
+		1,
+		8,
+	],
+	// The number that was saved is in the middle of a range.
+	[[range(10, 20, 2, 3)], 15, [part(10, 20, 3, [0, 1])], 15, 20],
+	[[range(6, 10)], 8, [], 8, 10],
+	// Files that are broken.
+	[[range(10, 20, 0, 2_000_000)], 9, [{ start: 10, end: 20 }], 9, 20],
+	[[range(10, 20, 5, 3)], 9, [{ start: 10, end: 20 }], 9, 20],
+	[[range(10, 20, 0, 3), range(10, 20, 1, 5)], 9, [{ start: 10, end: 20 }], 9, 20],
+	[[range(10, 20, 0, 2), range(10, 10, 1, 2)], 9, [{ start: 10, end: 20 }], 9, 20],
+	[[range(10, 20), range(10, 20)], 9, [], 20, 20],
+	[[range(4, 4, 1, 2)], 3, [part(4, 4, 2, [0])], 3, 4],
+	[[range(1, 3, 0, 2), range(1, 1, 1, 2), range(2, 2, 1, 2)], 0, [{ start: 1, end: 3 }], 0, 3],
+	// Records that were written twice. Proton would write those from 8 to 10 once more.
+	[[range(2, 10), range(5, 7), range(12, 12)], 1, [{ start: 11, end: 11 }], 10, 12],
+];
+
+test("records that are missing after a crash", () => {
+	for (const [ranges, before, missing, committed, last] of cases) {
+		assert.deepEqual(missingRanges(ranges, before), { ranges: missing, committed, last }, JSON.stringify(ranges));
+	}
 });
 
 test("the oldest keys are forgotten first", () => {

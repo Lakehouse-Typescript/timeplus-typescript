@@ -6,7 +6,7 @@ import type { QueryContext } from "../../interpreter/context.ts";
 import { DefaultsFiller } from "../defaults.ts";
 import { concatBlocks } from "../mergetree/blocks.ts";
 import { writeParts } from "../mergetree/insert-sink.ts";
-import { formatSequenceInfo, type IdempotentKey, parseSequenceInfo } from "../mergetree/sequence-info.ts";
+import { formatSequenceInfo, type IdempotentKey, isValidRange, parseSequenceInfo, type SequenceInfo } from "../mergetree/sequence-info.ts";
 import type { StorageSettings } from "../mergetree/settings.ts";
 import { MergeTreeTable } from "../mergetree/table.ts";
 import type { LogEntry } from "../nativelog/entry.ts";
@@ -189,9 +189,7 @@ export class StreamShard {
 	/** Finds out what is not in the parts after a restart, and moves it there. */
 	async #recover(): Promise<void> {
 		const log = this.#log!;
-		const infos = this.storage!.store.parts.active.flatMap(({ content }) =>
-			content.sequences ? [parseSequenceInfo(bytesToString(content.sequences))] : [],
-		);
+		const infos = this.#sequencesOfParts();
 		this.#seen = new SeenKeys(
 			this.#mostKeys,
 			newestKeys(
@@ -214,6 +212,19 @@ export class StreamShard {
 		}
 		this.#reader = log.reader(last + 1);
 		this.#save();
+	}
+
+	/** Which records are in the parts. What makes no sense is left out, so that these records are read again. */
+	#sequencesOfParts(): SequenceInfo[] {
+		return this.storage!.store.parts.active.flatMap(({ content, name }) => {
+			if (!content.sequences) return [];
+			const { ranges, keys } = parseSequenceInfo(bytesToString(content.sequences));
+			const valid = ranges.filter(isValidRange);
+			for (const { start, end, index, parts } of ranges.filter((range) => !isValidRange(range))) {
+				this.#logMessage("error", `Part ${name} has a broken range of records (${start}, ${end}, ${index}, ${parts})`);
+			}
+			return [{ ranges: valid, keys }];
+		});
 	}
 
 	/** The record that a shard without parts begins with. */

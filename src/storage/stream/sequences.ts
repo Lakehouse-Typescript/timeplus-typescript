@@ -19,7 +19,7 @@ export interface MissingRanges {
 }
 
 /** More partitions than any one block is split into. A larger number is a sign of a broken file. */
-const mostParts = 100_000;
+const mostParts = 1 << 16;
 
 /** What of a range is not there, if anything. `group` has the ranges with the same start. */
 function missingOf(group: readonly SequenceRange[]): MissingRange | undefined {
@@ -41,15 +41,20 @@ export function missingRanges(ranges: readonly SequenceRange[], committed: numbe
 	const missing: MissingRange[] = [];
 	let next = committed + 1;
 	let end = committed;
+	// All rows of the records up to this one are read again.
+	let readAgain = committed;
 	for (let i = 0; i < sorted.length; ) {
 		const { start } = sorted[i]!;
 		const group: SequenceRange[] = [];
 		while (sorted[i]?.start === start) group.push(sorted[i++]!);
 		if (end + 1 < start) missing.push({ start: end + 1, end: start - 1 });
 		const found = missingOf(group);
-		if (found) missing.push(found);
-		else if (start === next) next = group[0]!.end + 1;
-		end = group[0]!.end;
+		if (found) {
+			if (found.end > readAgain) missing.push(found);
+			if (!found.parts) readAgain = Math.max(readAgain, found.end);
+		} else if (start === next) next = group[0]!.end + 1;
+		// Ranges overlap if records were written twice. Those of the longer one are there.
+		end = Math.max(end, group[0]!.end);
 	}
 	return { ranges: missing, committed: next - 1, last: Math.max(end, committed) };
 }
