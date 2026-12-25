@@ -1,6 +1,7 @@
 import { bytesToString } from "../../common/bstr.ts";
 import { ByteReader } from "../../common/bytes.ts";
 import { DbError } from "../../common/errors.ts";
+import { NetError } from "../../common/remote-errors.ts";
 
 /** The socket is told to wait when this many bytes are here that nobody has read. */
 const HIGH_WATER = 4 << 20;
@@ -34,6 +35,8 @@ export class ByteInput {
 	#wake: (() => void) | undefined;
 	/** Called when bytes come or the input ends, while nobody waits for bytes. */
 	onChange: (() => void) | undefined;
+	/** After so many milliseconds without a byte, {@link wait} throws if it was given no time of its own. */
+	patience: { readonly milliseconds: number; readonly address: string } | undefined;
 
 	constructor(flow: ByteFlow) {
 		this.#flow = flow;
@@ -101,6 +104,7 @@ export class ByteInput {
 	async wait(count: number, idle?: number): Promise<boolean> {
 		if (this.available >= count) return true;
 		if (this.#hasEnded) return false;
+		const pause = idle ?? (this.patience?.milliseconds || undefined);
 		this.#wanted = count;
 		if (this.#isPaused) {
 			this.#isPaused = false;
@@ -111,19 +115,24 @@ export class ByteInput {
 			let isIdle = false;
 			await new Promise<void>((resolve) => {
 				const timer =
-					idle === undefined
+					pause === undefined
 						? undefined
 						: setTimeout(() => {
 								isIdle = this.available === before;
 								resolve();
-							}, idle);
+							}, pause);
 				this.#wake = () => {
 					clearTimeout(timer);
 					resolve();
 				};
 			});
 			this.#wake = undefined;
-			if (this.available >= count || this.#hasEnded || isIdle) break;
+			if (this.available >= count || this.#hasEnded) break;
+			if (!isIdle) continue;
+			if (idle !== undefined) break;
+			this.#wanted = 0;
+			const { address, milliseconds } = this.patience!;
+			throw new NetError("SOCKET_TIMEOUT", `Timeout exceeded while reading from socket (${address}, ${milliseconds} ms)`);
 		}
 		this.#wanted = 0;
 		return this.available >= count;

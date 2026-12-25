@@ -57,6 +57,19 @@ describe("encrypted connections", () => {
 		assert.equal(await talk(server.http, "GET /proton/ping HTTP/1.1\r\n\r\n"), "");
 	});
 
+	it("tells browsers to come back over encrypted connections only", async () => {
+		const field = (): Promise<string | undefined> =>
+			new Promise((done, failed) => {
+				const call = request({ port: server.http, path: "/proton/ping", ca: own.certificate, agent: false }, (answer) => {
+					done(answer.resume().headers["strict-transport-security"]);
+				});
+				call.on("error", failed).end();
+			});
+		assert.equal(await field(), undefined);
+		server.server.engine.settings.set("hsts_max_age", "31536000");
+		assert.equal(await field(), "max-age=31536000");
+	});
+
 	it("sends an alert to a native client that does not encrypt", async () => {
 		assert.equal(await talk(server.tcp, "\0\x0dproton client\x03\0"), "\x15\x03\x03\0\x02\x02\x16");
 	});

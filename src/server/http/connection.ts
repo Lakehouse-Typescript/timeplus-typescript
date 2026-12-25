@@ -24,6 +24,9 @@ export async function serveHttp(core: ServerCore, socket: Socket, routes: readon
 	const output = new ByteOutput(socket);
 	const { remoteAddress: address = "", remotePort: port = 0 } = socket;
 	const { settings } = core.engine;
+	input.patience = { milliseconds: settings.number("http_receive_timeout") * 1000, address: `${address}:${port}` };
+	output.timeout = settings.number("http_send_timeout") * 1000;
+	const secureAge = "encrypted" in socket ? settings.number("hsts_max_age") : 0;
 	const limits: RequestLimits = {
 		uriSize: settings.number("http_max_uri_size"),
 		fields: settings.number("http_max_fields"),
@@ -53,6 +56,7 @@ export async function serveHttp(core: ServerCore, socket: Socket, routes: readon
 				keepAliveTimeout,
 				requestsLeft: left,
 			});
+			if (secureAge > 0) response.set("Strict-Transport-Security", `max-age=${secureAge}`);
 			await answer(request, response);
 			if (!response.hasEnded || !response.keepAlive || !output.isOpen) return;
 			// What was not read of the body would be taken for the next request.

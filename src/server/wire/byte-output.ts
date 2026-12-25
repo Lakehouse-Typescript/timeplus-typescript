@@ -4,6 +4,8 @@ import type { Socket } from "node:net";
 export class ByteOutput {
 	readonly #socket: Socket;
 	#drained: Promise<void> | undefined;
+	/** Milliseconds after which the connection ends if the other side takes nothing. 0 is no limit. */
+	timeout = 0;
 
 	constructor(socket: Socket) {
 		this.#socket = socket;
@@ -33,7 +35,16 @@ export class ByteOutput {
 	send(bytes: Uint8Array): Promise<void> | undefined {
 		if (!this.isOpen || this.#socket.write(bytes)) return undefined;
 		this.#drained ??= new Promise((resolve) => {
+			const { timeout } = this;
+			let left = this.#socket.writableLength;
+			const look = (): void => {
+				const { writableLength } = this.#socket;
+				if (writableLength >= left) this.#socket.destroy();
+				left = writableLength;
+			};
+			const timer = timeout > 0 ? setInterval(look, timeout) : undefined;
 			const done = () => {
+				clearInterval(timer);
 				this.#drained = undefined;
 				this.#socket.off("drain", done);
 				this.#socket.off("close", done);
