@@ -1,9 +1,10 @@
 import type { TypeNode } from "../types/factory.ts";
 
 /**
- * The syntax tree. Nodes are plain objects told apart by `kind`, so a tree can be copied with {@link cloneNode}.
- * Names and string values are byte strings.
+ * The syntax tree of queries; statements other than `SELECT` are in `ast-statements.ts`, which this file exports too.
+ * Nodes are plain objects told apart by `kind`, so a tree can be copied with {@link cloneNode}. Names and string values are byte strings.
  */
+export type * from "./ast-statements.ts";
 
 /** A constant as it was written. */
 export type LiteralValue =
@@ -40,6 +41,8 @@ export interface Literal extends WithAlias {
 	value: LiteralValue;
 	/** Name of the column if it is not the printed value. */
 	columnName?: string;
+	/** Name the column of a tuple as `tuple(1, 2)` and not as `(1, 2)`. */
+	legacyTupleName?: boolean;
 }
 
 export interface FunctionCall extends WithAlias {
@@ -106,7 +109,27 @@ export interface QueryParameter extends WithAlias {
 	type: string;
 }
 
-export type Expression = Identifier | Literal | FunctionCall | Asterisk | QualifiedAsterisk | ColumnsMatcher | Subquery | QueryParameter;
+/** `SETTINGS a = 1` as the last argument of a table function or of an engine. */
+export interface SettingsArgument extends WithAlias {
+	kind: "settings";
+	changes: SettingChange[];
+}
+
+/**
+ * A query can be an argument without brackets of its own: `view(SELECT 1)`, `exists(SELECT 1)`.
+ * Settings are only found among the arguments of table functions and engines.
+ */
+export type Expression =
+	| Identifier
+	| Literal
+	| FunctionCall
+	| Asterisk
+	| QualifiedAsterisk
+	| ColumnsMatcher
+	| Subquery
+	| QueryParameter
+	| (SelectUnion & WithAlias)
+	| SettingsArgument;
 
 export interface WindowDefinition {
 	kind: "window_definition";
@@ -191,8 +214,8 @@ export interface SettingChange {
 	value: LiteralValue;
 	/** `name = DEFAULT` */
 	isDefault?: boolean;
-	/** `name = {parameter:type}` */
-	parameter?: QueryParameter;
+	/** `disk = disk(type = 's3', …)`; then `value` is null. */
+	functionValue?: FunctionCall;
 }
 
 export interface InterpolateElement {
@@ -242,38 +265,16 @@ export interface SelectUnion {
 	kind: "union";
 	queries: (SelectQuery | SelectUnion)[];
 	modes: UnionMode[];
+	output?: QueryOutput;
+	/** `SUBSCRIBE TO SELECT …` and `RECOVER FROM …`. */
+	executeMode?: "subscribe" | "recover";
 }
 
 /** `INTO OUTFILE`, `FORMAT` and `SETTINGS` behind a query. */
 export interface QueryOutput {
 	format?: string;
-	outfile?: Expression;
-	compression?: Expression;
-	compressionLevel?: Expression;
-	outfileMode?: "append" | "truncate" | "and_stdout";
-	settings?: SettingChange[];
-}
-
-export interface TableName {
-	database?: string;
-	table: string;
-	uuid?: string;
-	/** Set if the names are `{name:identifier}`. */
-	parameters?: { database?: QueryParameter; table?: QueryParameter };
-}
-
-export interface ColumnDeclaration {
-	kind: "column";
-	name: string;
-	type?: TypeNode;
-	nullable?: boolean;
-	default?: { type: "default" | "materialized" | "alias" | "ephemeral"; expression?: Expression };
-	comment?: string;
-	codec?: FunctionCall;
-	statistics?: FunctionCall;
-	ttl?: Expression;
-	collation?: string;
-	primaryKey?: boolean;
+	outfile?: string;
+	compression?: string;
 	settings?: SettingChange[];
 }
 
