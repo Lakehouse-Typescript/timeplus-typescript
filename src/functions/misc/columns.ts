@@ -246,6 +246,7 @@ register(
 			}
 			const { type } = value!;
 			if (!isDecimal(type)) throw illegalType("is_decimal_overflow", type);
+			if (rows === 0) return new ColumnVector("u8", new Uint8Array(0));
 			const digits = precision ? Number(precision.column.get(0)) : type.precision;
 			if (digits > maxDecimalPrecision[type.id]) return new ColumnVector("u8", new Uint8Array(rows));
 			const limit = 10n ** BigInt(digits);
