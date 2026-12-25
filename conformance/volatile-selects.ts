@@ -9,8 +9,8 @@ import { compareAll, compareRandom, type Random, type RandomQuery, runEverywhere
 /** So many rows that a share is known well enough. */
 const rows = 40_000;
 
-/** Shares are told in 32nds: conditions depend on five random bits at most. */
-const share = (count: string): string => `round(${count} * 32 / ${rows})`;
+/** Shares are told in 64ths: rows depend on five random bits at most, and the values that are counted on one more. */
+const share = (count: string): string => `round(${count} * 64 / ${rows})`;
 
 /** Expressions that are 0 for half of the rows and 1 for the others, by chance. */
 const bits = [
