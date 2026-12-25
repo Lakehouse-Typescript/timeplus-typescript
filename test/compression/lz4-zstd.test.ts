@@ -1,6 +1,7 @@
 import assert from "node:assert/strict";
 import { describe, it } from "node:test";
 import * as zlib from "node:zlib";
+import { compressBlock, defaultCodec } from "../../src/common/compression/index.ts";
 import { lz4Bound, lz4CompressHighInto, lz4CompressInto, lz4DecompressInto } from "../../src/common/compression/lz4.ts";
 import { transformAll } from "../../src/common/compression/transform.ts";
 import { ZstdDecompressor, zstdDecompressInto } from "../../src/common/compression/zstd-decode.ts";
@@ -44,6 +45,35 @@ describe("LZ4 blocks", () => {
 				assert.ok(same(out, data));
 				if (end > 5) assert.ok(!lz4DecompressInto(packed, 0, end - 3, out, 0, out.length));
 			}
+		}
+	});
+
+	it("are the bytes that a server writes", () => {
+		const repeats = (i: number): number => (i % 13) * (Math.floor(i / 100) % 7) + Math.floor((i % 1000) / 333) + 1;
+		const noise = (i: number): number => Math.imul(i, 0x9e3779b1) >>> 24;
+		const mixed = (i: number): number => (i % 97 < 60 ? (i * i) % 251 : i % 7);
+		// Sizes and checksums of the blocks of a column that Proton 3.0.33 stored. From 65547 bytes on it searches in another way.
+		const expected: [bytes: number, value: (i: number) => number, size: number, checksum: string][] = [
+			[12, repeats, 38, "cc31ef2ae5d68f61234b3bf28dc27ef8"],
+			[13, repeats, 35, "91f42f1557a0e193f1156529a5e631e4"],
+			[300, repeats, 70, "da78604d4f2a7e0b358e0fceaba8e747"],
+			[300, noise, 328, "94401955e33b7b03e7941314f3ed11d0"],
+			[300, mixed, 243, "262e5f75bcd8e32f5afb1b82e21289d3"],
+			[65546, repeats, 6139, "e019ac1a8fa3e5c334c7fe817c6e10e6"],
+			[65546, noise, 7599, "096ff4e95799eab6dd61169add518b03"],
+			[65546, mixed, 10473, "d195a8cee6759ed1e000b1f7adf1975c"],
+			[65547, repeats, 5809, "4f6d4eba1374d31ed446655c1d65e7a3"],
+			[65547, noise, 6291, "e61af7523532ec93325fb277cb50217a"],
+			[65547, mixed, 10829, "a4f301789706f409f26ac6264b480903"],
+			[200000, mixed, 31302, "b44826587d4b4b8cd043f6b3f977d2cd"],
+		];
+		for (const [bytes, value, size, checksum] of expected) {
+			const block = compressBlock(
+				defaultCodec,
+				Uint8Array.from({ length: bytes }, (_, i) => value(i)),
+			);
+			assert.equal(block.length, size, `${bytes} bytes of ${value.name}`);
+			assert.equal(Buffer.from(block.subarray(0, 16)).toString("hex"), checksum, `${bytes} bytes of ${value.name}`);
 		}
 	});
 });

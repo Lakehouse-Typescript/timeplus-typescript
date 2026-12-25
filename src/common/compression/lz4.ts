@@ -110,10 +110,24 @@ export function lz4Decode(
 	return o;
 }
 
-const HASH_BITS = 14;
-const table = new Int32Array(1 << HASH_BITS);
+/** Blocks with fewer bytes find their matches by a hash of 4 bytes, all others by one of 5 bytes and with half as many slots. */
+const LARGE_BLOCK = 0x10000 + MATCH_LIMIT - 1;
+const table = new Int32Array(1 << 13);
 /** Positions in the table count from here, so that it need not be cleared for each block. */
-let tableBase = 1;
+let tableBase = 0;
+
+/** The low and the high word of 889523592379, by which 5 bytes are multiplied. */
+const PRIME_LOW = 0x1bbcdcbb;
+const PRIME_HIGH = 0xcf;
+
+const hashSmall = (word: number): number => Math.imul(word, 0x9e3779b1) >>> 19;
+
+/** The top 12 of 64 bits of the product of the prime and of 5 bytes, which are the high bytes of the other factor. `rest` has the last 4 of them. */
+function hashLarge(first: number, rest: number): number {
+	const low = first << 8;
+	const carry = Math.imul(low, PRIME_LOW >>> 16) + (Math.imul(low, PRIME_LOW & 0xffff) >>> 16);
+	return (Math.imul(rest, PRIME_LOW) + (Math.imul(low, PRIME_HIGH) << 16) + carry) >>> 20;
+}
 
 function writeLength(out: Uint8Array, o: number, length: number): number {
 	for (; length >= 255; length -= 255) out[o++] = 255;
@@ -167,46 +181,66 @@ function matchEnd(from: DataView, p: number, m: number, limit: number): number {
 	return p;
 }
 
-/** Compresses `source[start, end)` to `out` from `at`, which needs {@link lz4Bound} bytes of room, and gives the end of the output. */
+/**
+ * Compresses `source[start, end)` to `out` from `at`, which needs {@link lz4Bound} bytes of room, and gives the end of the output. Writes the
+ * same bytes as `LZ4_compress_default` of the C library on 64-bit machines.
+ */
 export function lz4CompressInto(source: Uint8Array, start: number, end: number, out: Uint8Array, at: number): number {
 	const from = viewOf(source);
 	const to = new DataView(out.buffer, out.byteOffset, out.byteLength);
+	const size = end - start;
 	let o = at;
 	let anchor = start;
-	if (end - start > MATCH_LIMIT) {
-		if (tableBase + end - start > 0x7fff0000) {
-			table.fill(0);
-			tableBase = 1;
-		}
-		const base = tableBase - start;
-		tableBase += end - start + MAX_DISTANCE + 1;
-		const lastMatch = end - MATCH_LIMIT;
-		const matchLimit = end - LAST_LITERALS;
-		let p = start;
-		table[Math.imul(from.getInt32(p, true), 0x9e3779b1) >>> (32 - HASH_BITS)] = p + base;
-		p++;
+	if (size <= MATCH_LIMIT) return writeSequence(source, from, anchor, size, 0, 0, out, to, o);
+	const small = size < LARGE_BLOCK;
+	if (tableBase + size > 0x7fff0000) {
+		table.fill(0);
+		tableBase = 0;
+	}
+	const base = tableBase - start;
+	tableBase += size;
+	const limit = end - MATCH_LIMIT + 1;
+	const matchLimit = end - LAST_LITERALS;
+	let p = start;
+	let word = from.getInt32(p, true);
+	table[small ? hashSmall(word) : hashLarge(word & 0xff, from.getInt32(p + 1, true))] = p + base;
+	p++;
+	search: while (true) {
+		// Bytes without matches are skipped faster and faster.
 		let tries = 1 << 6;
-		while (p <= lastMatch) {
-			const word = from.getInt32(p, true);
-			const slot = Math.imul(word, 0x9e3779b1) >>> (32 - HASH_BITS);
-			let m = table[slot]! - base;
+		let next = p + 1;
+		let m: number;
+		while (true) {
+			if (next > limit) break search;
+			word = from.getInt32(p, true);
+			const slot = small ? hashSmall(word) : hashLarge(word & 0xff, from.getInt32(p + 1, true));
+			// A slot that was not used in this block means its first byte.
+			m = Math.max(table[slot]! - base, start);
 			table[slot] = p + base;
-			if (m < start || p - m > MAX_DISTANCE || from.getInt32(m, true) !== word) {
-				// Bytes without matches are skipped faster and faster.
-				p += tries++ >>> 6;
-				continue;
-			}
-			tries = 1 << 6;
-			while (p > anchor && m > start && source[p - 1] === source[m - 1]) {
-				p--;
-				m--;
-			}
+			if (from.getInt32(m, true) === word && p - m <= MAX_DISTANCE) break;
+			p = next;
+			next += tries++ >>> 6;
+		}
+		while (p > anchor && m > start && source[p - 1] === source[m - 1]) {
+			p--;
+			m--;
+		}
+		while (true) {
 			const stop = matchEnd(from, p + MIN_MATCH, m + MIN_MATCH, matchLimit);
 			o = writeSequence(source, from, anchor, p - anchor, p - m, stop - p, out, to, o);
 			p = stop;
 			anchor = p;
-			if (p <= lastMatch) table[Math.imul(from.getInt32(p - 2, true), 0x9e3779b1) >>> (32 - HASH_BITS)] = p - 2 + base;
+			if (p >= limit) break search;
+			word = from.getInt32(p - 2, true);
+			table[small ? hashSmall(word) : hashLarge(word & 0xff, from.getInt32(p - 1, true))] = p - 2 + base;
+			// The next match may follow at once.
+			word = from.getInt32(p, true);
+			const slot = small ? hashSmall(word) : hashLarge(word & 0xff, from.getInt32(p + 1, true));
+			m = Math.max(table[slot]! - base, start);
+			table[slot] = p + base;
+			if (from.getInt32(m, true) !== word || p - m > MAX_DISTANCE) break;
 		}
+		p++;
 	}
 	return writeSequence(source, from, anchor, end - anchor, 0, 0, out, to, o);
 }
