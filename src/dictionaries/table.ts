@@ -12,12 +12,13 @@ import { GeneratorOperator } from "../processors/operator.ts";
 import type { PlanStep } from "../processors/plan.ts";
 import { ColumnsDescription } from "../storage/columns.ts";
 import { type EngineArguments, registerTableEngine } from "../storage/engines/registry.ts";
-import { metadataOf, pickColumns, readWithSources } from "../storage/rows-table.ts";
+import { metadataOf, pickColumns, readFromStorage } from "../storage/rows-table.ts";
 import {
 	type ControlAction,
 	type JoinSideAnswer,
 	type JoinSideRequest,
 	type ReadRequest,
+	streamsOf,
 	Table,
 	type TableFeatures,
 	type TableId,
@@ -27,7 +28,7 @@ import { registerTableFunctions } from "../storage/table-functions/registry.ts";
 import { functionId } from "../storage/table-functions/simple.ts";
 import { makeNullableSafe } from "../types/index.ts";
 import { type DictionaryConfig, readDefinition } from "./definition.ts";
-import type { Dictionary } from "./dictionary.ts";
+import { type Dictionary, defaultReader } from "./dictionary.ts";
 import type { DictionaryEntry } from "./loader.ts";
 import type { DictionaryStructure } from "./structure.ts";
 
@@ -74,9 +75,12 @@ abstract class DictionaryView extends Table {
 		if (missing !== undefined) {
 			throw new DbError("NO_SUCH_COLUMN_IN_STREAM", `No such column name ${missing} in dictionary ${dictionary.fullName}`);
 		}
+		dictionary.checkRead();
 		const header = pickColumns(this, columns);
 		const processor = dictionary.readerName;
-		return readWithSources(this, request, header, (own) => new DictionaryReader(header, dictionary, maxBlockSize, own), { processor });
+		const streams = processor === defaultReader ? streamsOf(request) : 1;
+		const source = (own: QueryContext) => new DictionaryReader(header, dictionary, maxBlockSize, own);
+		return readFromStorage(this.engine, header, source, { processor, streams });
 	}
 
 	override get features(): TableFeatures {

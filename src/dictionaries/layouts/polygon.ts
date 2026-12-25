@@ -69,6 +69,7 @@ const hasPoint = ({ outer, holes }: Polygon, x: number, y: number): boolean =>
 
 /** Keys are polygons, and a point finds the smallest one that it is in. */
 class PolygonDictionary extends Dictionary {
+	override readonly readerName = "SourceFromSingleChunk";
 	readonly typeName = "polygon";
 	readonly #isSimple: boolean;
 	readonly #keepsKey: boolean;
@@ -150,16 +151,13 @@ class PolygonDictionary extends Dictionary {
 		return { places, column: (attribute) => this.#columns[attribute]! };
 	}
 
-	read(names: readonly string[]): Iterable<Block> {
-		if (!this.#keepsKey) {
-			const message =
-				"Set `store_polygon_key_column` setting in dictionary configuration to true to support reading from PolygonDictionary.";
-			throw new DbError("UNSUPPORTED_METHOD", message);
-		}
-		return this.#rows(names);
+	override checkRead(): void {
+		if (this.#keepsKey) return;
+		const message = "Set `store_polygon_key_column` setting in dictionary configuration to true to support reading from PolygonDictionary.";
+		throw new DbError("UNSUPPORTED_METHOD", message);
 	}
 
-	*#rows(names: readonly string[]): Iterable<Block> {
+	*read(names: readonly string[]): Iterable<Block> {
 		const [key] = this.structure.keyHeader;
 		const columns = names.map((name) => {
 			if (name === key!.name) return { ...key!, column: this.#key };

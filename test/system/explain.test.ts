@@ -121,3 +121,16 @@ test("EXPLAIN looks into the parts only if it tells about them", async () => {
 	const filtered = "SELECT a FROM t WHERE a > 2 SETTINGS additional_table_filters = {'t': 'b = 7'}";
 	assert.equal(await key(`indexes = 1 ${filtered}`), "and((b in [7, 7]), (a in [3, +inf)))");
 });
+
+test("only dictionaries in memory are read by many threads", async () => {
+	const client = new TestClient();
+	const end = "PRIMARY KEY id SOURCE(NULL())";
+	await client.run(
+		`CREATE DICTIONARY kept (id uint64, v string) ${end} LAYOUT(FLAT()) LIFETIME(0)`,
+		`CREATE DICTIONARY asked (id uint64, v string) ${end} LAYOUT(DIRECT())`,
+	);
+	const pipeline = (name: string): Promise<string> =>
+		client.run(`EXPLAIN PIPELINE SELECT number, v FROM numbers(3) JOIN ${name} ON number = id SETTINGS max_threads = 4 FORMAT TSVRaw`);
+	assert.match(await pipeline("kept"), /ExpressionTransform × 4\n +\(ReadFromStorage\)\n +DictionarySource × 4 0 → 1$/);
+	assert.match(await pipeline("asked"), /ExpressionTransform\n +\(ReadFromStorage\)\n +SourceFromQueryPipeline 0 → 1$/);
+});

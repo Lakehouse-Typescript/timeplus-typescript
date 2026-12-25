@@ -51,6 +51,8 @@ function foundMask(places: Int32Array): Uint8Array {
 	return mask;
 }
 
+export const defaultReader = "DictionarySource";
+
 /** Rows that can be looked up by key. Each layout keeps them in another way. */
 export abstract class Dictionary {
 	readonly #table: DictionaryArguments["table"];
@@ -144,8 +146,11 @@ export abstract class Dictionary {
 		return !this.hasRange;
 	}
 
-	/** The operator that reads all rows. */
-	readonly readerName: string = "DictionarySource";
+	/** The operator that reads all rows. Proton has as many of these as there are threads, but only one of any other. */
+	readonly readerName: string = defaultReader;
+
+	/** Throws if the rows cannot be read. */
+	checkRead(): void {}
 
 	/** Throws if lookups are bound to fail, or `NotReady` until that is known. */
 	checkJoin(_context: QueryContext): void {}

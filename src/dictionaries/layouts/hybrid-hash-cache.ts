@@ -25,6 +25,8 @@ const MOST_UNUSED = 4096;
 
 /** Keeps all rows that queries have asked for, each for a fixed time. Proton puts some of them on disk, here they stay in memory. */
 class HybridHashCacheDictionary extends FetchingDictionary {
+	/** Its rows cannot be read. */
+	override readonly readerName = "NullSource";
 	readonly typeName = "HybridHashCache";
 	readonly #lifetime: number;
 	readonly #fetches = new Fetches<Found>();
