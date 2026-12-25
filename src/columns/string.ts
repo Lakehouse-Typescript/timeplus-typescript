@@ -133,12 +133,23 @@ export class StringBuilder implements ColumnBuilder {
 
 	/** Ends the row that was started with {@link reserve}. */
 	commit(end: number): void {
-		if (this.size + 1 === this.offsets.length) {
-			const grown = new Uint32Array(this.offsets.length * 2);
-			grown.set(this.offsets);
-			this.offsets = grown;
-		}
+		if (this.size + 1 === this.offsets.length) this.#growRows(this.offsets.length * 2);
 		this.offsets[++this.size] = end;
+	}
+
+	#growRows(length: number): void {
+		const grown = new Uint32Array(length);
+		grown.set(this.offsets);
+		this.offsets = grown;
+	}
+
+	expect(columns: readonly Column[]): void {
+		let bytes = this.offsets[this.size]!;
+		for (const column of columns) if (column instanceof ColumnString) bytes += column.offsets[column.size]! - column.offsets[0]!;
+		if (bytes <= this.chars.length) return;
+		const chars = new Uint8Array(bytes);
+		chars.set(this.chars.subarray(0, this.offsets[this.size]!));
+		this.chars = chars;
 	}
 
 	append(value: Value): void {
@@ -171,7 +182,11 @@ export class StringBuilder implements ColumnBuilder {
 		const from = column.offsets[start]!;
 		const position = this.reserve(column.offsets[end]! - from);
 		this.chars.set(column.chars.subarray(from, column.offsets[end]!), position);
-		for (let row = start; row < end; row++) this.commit(column.offsets[row + 1]! - from + position);
+		const { size } = this;
+		if (size + end - start >= this.offsets.length) this.#growRows(Math.max(this.offsets.length * 2, size + end - start + 1));
+		const { offsets } = this;
+		for (let row = start; row < end; row++) offsets[size + 1 + row - start] = column.offsets[row + 1]! - from + position;
+		this.size += end - start;
 	}
 
 	pop(count: number): void {

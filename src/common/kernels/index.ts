@@ -8,6 +8,7 @@ interface Exports {
 	readonly memory: { readonly buffer: ArrayBuffer; grow(pages: number): number };
 	city_mix(state: number, start: number, end: number): void;
 	lz4_decode(start: number, end: number, at: number, limit: number): number;
+	lz4_encode(start: number, end: number, table: number, at: number): number;
 	texts_read(start: number, end: number, rows: number, base: number, ends: number, at: number, result: number): number;
 }
 

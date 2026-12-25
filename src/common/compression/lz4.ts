@@ -9,11 +9,14 @@ const MAX_DISTANCE = 0xffff;
 const MATCH_LIMIT = 12;
 const LAST_LITERALS = 5;
 
-/** Blocks of these sizes are decompressed by a kernel. For smaller ones it is not worth it, larger ones would take a lot of memory. */
+/** Blocks of these sizes go through a kernel. For smaller ones it is not worth it, larger ones would take a lot of memory. */
 const LEAST_FOR_KERNEL = 256;
+const LEAST_TO_COMPRESS = 1024;
 const MOST_FOR_KERNEL = 1 << 24;
 /** What the kernel may write or read behind the end. */
 const SPARE = 32;
+/** Bytes that the kernel needs to remember where it has seen what. */
+const TABLE = 1 << 15;
 
 /** The most bytes that {@link lz4Compress} can write for so many bytes. */
 export function lz4Bound(size: number): number {
@@ -242,6 +245,21 @@ function matchEnd(from: DataView, p: number, m: number, limit: number): number {
  * same bytes as `LZ4_compress_default` of the C library on 64-bit machines.
  */
 export function lz4CompressInto(source: Uint8Array, start: number, end: number, out: Uint8Array, at: number): number {
+	const size = end - start;
+	const quick = size >= LEAST_TO_COMPRESS && size <= MOST_FOR_KERNEL ? kernels() : undefined;
+	return quick ? compressInKernel(quick, source, start, end, out, at) : compressSlowly(source, start, end, out, at);
+}
+
+function compressInKernel({ run, bytes }: Kernels, source: Uint8Array, start: number, end: number, out: Uint8Array, at: number): number {
+	const from = TABLE + lz4Bound(end - start) + SPARE;
+	const memory = bytes(from + end - start + SPARE);
+	memory.set(source.subarray(start, end), from);
+	const stop = run.lz4_encode(from, from + end - start, 0, TABLE);
+	out.set(memory.subarray(TABLE, stop), at);
+	return at + stop - TABLE;
+}
+
+function compressSlowly(source: Uint8Array, start: number, end: number, out: Uint8Array, at: number): number {
 	const from = viewOf(source);
 	const to = new DataView(out.buffer, out.byteOffset, out.byteLength);
 	const size = end - start;

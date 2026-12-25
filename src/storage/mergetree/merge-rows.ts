@@ -111,17 +111,27 @@ class PickedRows {
 		const count = this.size;
 		const blocks = this.#blocks;
 		const rows = new Int32Array(count);
-		if (blocks.length <= 1) rows.set(this.#rows.subarray(0, count));
-		else {
-			const starts = new Uint32Array(blocks.length);
-			for (let i = 1; i < blocks.length; i++) starts[i] = starts[i - 1]! + blocks[i - 1]!.rows;
-			for (let i = 0; i < count; i++) rows[i] = starts[this.#from[i]!]! + this.#rows[i]!;
+		// Only a small range of the rows of each block is needed when there are many of them.
+		const firsts = new Uint32Array(blocks.length).fill(0xffffffff);
+		const ends = new Uint32Array(blocks.length);
+		for (let i = 0; i < count; i++) {
+			const place = this.#from[i]!;
+			const row = this.#rows[i]!;
+			if (row < firsts[place]!) firsts[place] = row;
+			if (row >= ends[place]!) ends[place] = row + 1;
 		}
+		/** What to add to the number of a row in its block for its place among the ranges of all blocks. */
+		const shifts = new Int32Array(blocks.length);
+		for (let i = 0, start = 0; i < blocks.length; i++) {
+			shifts[i] = start - firsts[i]!;
+			start += ends[i]! - firsts[i]!;
+		}
+		for (let i = 0; i < count; i++) rows[i] = shifts[this.#from[i]!]! + this.#rows[i]!;
 		const isRun = count > 0 && blocks.length === 1 && rows[count - 1]! - rows[0]! === count - 1;
 		const columns = this.#header.map(({ name, type }, i) => {
 			if (count === 0) return { name, type, column: type.createColumn() };
 			if (groups && type instanceof AggregateFunctionType) return { name, type, column: groups.merge(i, type) };
-			const whole = concatColumns(blocks.map((block) => block.columns[i]!.column.full()));
+			const whole = concatColumns(blocks.map((block, place) => block.columns[i]!.column.full().slice(firsts[place]!, ends[place]!)));
 			return { name, type, column: isRun ? whole.slice(rows[0]!, rows[0]! + count) : whole.gather(rows) };
 		});
 		this.#blocks = [];

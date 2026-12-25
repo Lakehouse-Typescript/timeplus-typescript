@@ -59,6 +59,23 @@ test("LZ4 blocks are decompressed as without kernels, broken ones too", () => {
 	assert.ok(refused > 100, `${refused} blocks are refused`);
 });
 
+test("LZ4 blocks have the same bytes as without kernels", () => {
+	const sizes = [256, 257, 300, 65_535, 65_546, 65_547, 65_548, 200_000, 1 << 20, ...Array.from({ length: 700 }, () => 256 + random(9000))];
+	for (const [round, size] of sizes.entries()) {
+		const data = round % 25 === 0 ? new Uint8Array(size).fill(round) : randomBytes(size + 3).subarray(round % 4);
+		const start = round % 3;
+		const pack = (): Uint8Array => {
+			const out = new Uint8Array(lz4Bound(data.length) + 9);
+			return out.slice(0, lz4CompressInto(data, start, data.length, out, 9));
+		};
+		useKernels(true);
+		const quick = pack();
+		useKernels(false);
+		assert.deepEqual(quick, pack(), `size ${size}`);
+	}
+	useKernels(true);
+});
+
 test("checksums are the same as without kernels", () => {
 	const bytes = randomBytes(300_000);
 	const sizes = [

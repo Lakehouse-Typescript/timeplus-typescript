@@ -143,6 +143,8 @@ export interface ColumnBuilder {
 	appendFrom(source: Column, row: number): void;
 	/** Appends rows `[start, end)` of a column of the same structure. */
 	appendRange(source: Column, start: number, end: number): void;
+	/** Makes room for the rows of some columns, which will be appended next. */
+	expect?(columns: readonly Column[]): void;
 	/** Takes the last `count` rows away. */
 	pop(count: number): void;
 	/** Gives the column and leaves the builder empty. */
@@ -162,7 +164,9 @@ export function concatColumns(columns: readonly Column[]): Column {
 	if (filled.length === 1) return filled[0]!;
 	let total = 0;
 	for (const column of filled) total += column.size;
-	const builder = filled[0]!.full().builder(total);
-	for (const column of filled) builder.appendRange(column.full(), 0, column.size);
+	const full = filled.map((column) => column.full());
+	const builder = full[0]!.builder(total);
+	builder.expect?.(full);
+	for (const column of full) builder.appendRange(column, 0, column.size);
 	return builder.finish();
 }
