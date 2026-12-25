@@ -13,7 +13,7 @@ export interface Database {
 	readonly definition: CreateQuery;
 	/** Tables by name. A plain map for databases that hold them all; others look them up when asked. */
 	table(name: string): Table | undefined;
-	/** Names in the order that they were added. */
+	/** Names in the order of the alphabet. */
 	tableNames(): Iterable<string>;
 	/** Absent for databases whose tables are made somewhere else. */
 	readonly changes?: DatabaseChanges;

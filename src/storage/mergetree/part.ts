@@ -226,7 +226,8 @@ export class DataPart {
 		return filesOfColumn(column, this.serialization(column), this.content.checksums, sample);
 	}
 
-	#sizeOfFile(file: string): StoredSize {
+	/** Bytes of one stream; `file` is its name without the extension. */
+	sizeOfFile(file: string): StoredSize {
 		const { checksums, markType } = this.content;
 		const data = checksums.get(`${file}.bin`);
 		return {
@@ -248,7 +249,7 @@ export class DataPart {
 				// Columns of a nested one share the sizes of their arrays; the first column counts them.
 				if (seen.has(file)) continue;
 				seen.add(file);
-				addSize(total, this.#sizeOfFile(file));
+				addSize(total, this.sizeOfFile(file));
 			}
 			this.#columnSizes.set(column.name, total);
 		}
@@ -256,7 +257,7 @@ export class DataPart {
 	}
 
 	get totalSize(): StoredSize {
-		if (this.isCompact) return this.#sizeOfFile("data");
+		if (this.isCompact) return this.sizeOfFile("data");
 		const total: StoredSize = { compressed: 0, uncompressed: 0, marks: 0 };
 		for (const size of this.columnSizes.values()) addSize(total, size);
 		return total;

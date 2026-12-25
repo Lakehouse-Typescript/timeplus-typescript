@@ -3,20 +3,23 @@ import "./functions/arrays/index.ts";
 import "./functions/core/index.ts";
 import "./functions/dates/index.ts";
 import "./functions/hashing/index.ts";
+import "./functions/json/index.ts";
 import "./functions/misc/index.ts";
 import "./functions/numbers/index.ts";
 import "./functions/text/index.ts";
 import "./formats/inputs.ts";
 import "./formats/outputs.ts";
 import "./interpreter/statements/index.ts";
+import "./storage/engines/join.ts";
+import "./storage/engines/join-get.ts";
 import "./storage/engines/memory.ts";
 import "./storage/engines/merge-tree.ts";
 import "./storage/engines/null.ts";
+import "./storage/engines/set.ts";
 import "./storage/engines/view.ts";
 import "./storage/table-functions/simple.ts";
 import "./storage/table-functions/streaming.ts";
 import "./storage/view.ts";
-import { Block } from "./common/block.ts";
 import { ErrorCounts, EventCounters } from "./common/counters.ts";
 import { Settings } from "./common/settings.ts";
 import type { FunctionServices } from "./functions/function.ts";
@@ -26,11 +29,7 @@ import { databaseDefinition } from "./storage/catalog.ts";
 import type { Files } from "./storage/files.ts";
 import { MemoryFiles } from "./storage/files.ts";
 import { LocalCatalog } from "./storage/local-catalog.ts";
-import { RowsTable } from "./storage/rows-table.ts";
-import { SystemDatabase } from "./storage/system/database.ts";
-import { NumbersTable } from "./storage/system/numbers.ts";
-import { ZerosTable } from "./storage/system/zeros.ts";
-import { types } from "./types/index.ts";
+import { systemTables } from "./storage/system/index.ts";
 
 class TimerBackground implements Background {
 	readonly #timers = new Set<ReturnType<typeof setTimeout>>();
@@ -75,18 +74,6 @@ export interface EngineOptions {
 	readonly log?: Engine["log"];
 }
 
-function systemTables(): SystemDatabase {
-	const id = (name: string) => ({ database: "system", name });
-	const dummy = new Block([{ name: "dummy", type: types.uint8, column: types.uint8.columnOf([0]) }], 1);
-	return new SystemDatabase("system", [
-		RowsTable.of(id("one"), dummy, "SystemOne"),
-		new NumbersTable(id("numbers")),
-		new NumbersTable(id("numbers_mt"), { manyThreads: true }),
-		new ZerosTable(id("zeros"), undefined, false),
-		new ZerosTable(id("zeros_mt"), undefined, true),
-	]);
-}
-
 /** One database with its streams, settings and running queries. */
 export class LocalEngine implements Engine {
 	readonly files: Files;
@@ -116,7 +103,7 @@ export class LocalEngine implements Engine {
 		this.background = new TimerBackground((name, error) => this.log("error", name, String(error)));
 		this.catalog = new LocalCatalog(this.files);
 		this.catalog.load();
-		this.catalog.add(systemTables());
+		this.catalog.addBuiltIn(databaseDefinition("system"), systemTables);
 		if (!this.catalog.database("default")) this.catalog.createDatabase(databaseDefinition("default"));
 	}
 
@@ -127,9 +114,7 @@ export class LocalEngine implements Engine {
 
 	/** Ends all work and writes down what is only in memory. */
 	async stop(): Promise<void> {
-		for (const database of this.catalog.databases()) {
-			for (const name of database.tableNames()) await database.table(name)?.shutdown();
-		}
+		await this.catalog.shutdown();
 		await this.background.stop();
 	}
 }

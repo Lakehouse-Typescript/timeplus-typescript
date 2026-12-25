@@ -227,15 +227,19 @@ export class Checksums {
 		const hex = (hash: SipHash): string => {
 			const words = new Int32Array(4);
 			hash.finish128(words);
-			return toHex(new Uint8Array(words.buffer));
+			// Two numbers of 64 bits, the lower one first.
+			const bytes = new Uint8Array(words.buffer);
+			return toHex(bytes.slice(0, 8).reverse()) + toHex(bytes.slice(8).reverse());
 		};
 		return { all: hex(all), uncompressed: hex(uncompressed), insideCompressed: hex(inside) };
 	}
 
 	/** Hash of all files as 16 bytes; stands for a projection among the files of the part. */
 	totalHash(): Uint8Array {
-		const words = Uint8Array.from(this.totals().all.match(/../g)!, (pair) => Number.parseInt(pair, 16));
-		return words;
+		const bytes = Uint8Array.from(this.totals().all.match(/../g)!, (pair) => Number.parseInt(pair, 16));
+		bytes.subarray(0, 8).reverse();
+		bytes.subarray(8).reverse();
+		return bytes;
 	}
 }
 

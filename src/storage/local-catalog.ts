@@ -41,6 +41,8 @@ class LocalDatabase implements Database, DatabaseChanges {
 	/** Folder with the definitions of the tables; undefined if they are not kept. */
 	readonly #folder: string | undefined;
 	readonly #tables = new Map<string, Table>();
+	/** Tables of the engine itself that nobody has asked for yet. */
+	readonly #builtIn = new Map<string, () => Table>();
 
 	constructor(files: Files, definition: CreateQuery) {
 		this.#files = files;
@@ -61,11 +63,21 @@ class LocalDatabase implements Database, DatabaseChanges {
 	}
 
 	table(name: string): Table | undefined {
+		const make = this.#builtIn.get(name);
+		if (make) {
+			this.#builtIn.delete(name);
+			this.attach(make());
+		}
 		return this.#tables.get(name);
 	}
 
 	tableNames(): Iterable<string> {
-		return this.#tables.keys();
+		return [...this.#tables.keys(), ...this.#builtIn.keys()].sort();
+	}
+
+	/** Tables that somebody has used or made. */
+	get loaded(): Iterable<Table> {
+		return this.#tables.values();
 	}
 
 	dataPath({ name, uuid }: TableId): string {
@@ -77,7 +89,7 @@ class LocalDatabase implements Database, DatabaseChanges {
 	}
 
 	savedDefinition(name: string): CreateQuery | undefined {
-		const table = this.#tables.get(name);
+		const table = this.table(name);
 		if (table) return table.definition;
 		const path = this.definitionPath(name);
 		if (!path || !this.#files.exists(path)) return undefined;
@@ -95,6 +107,11 @@ class LocalDatabase implements Database, DatabaseChanges {
 			if (!file.endsWith(".sql") || names.includes(file + DETACHED)) continue;
 			yield this.savedDefinition(unescapeFileName(file.slice(0, -4)))!;
 		}
+	}
+
+	/** Adds a table of the engine itself, which is made when it is needed. */
+	addBuiltIn(name: string, make: () => Table): void {
+		this.#builtIn.set(name, make);
 	}
 
 	/** Adds a table that has its definition already. */
@@ -116,12 +133,14 @@ class LocalDatabase implements Database, DatabaseChanges {
 
 	detach(name: string, permanently: boolean): void {
 		this.#tables.delete(name);
+		this.#builtIn.delete(name);
 		const path = this.definitionPath(name);
 		if (permanently && path) this.#files.write(path + DETACHED, new Uint8Array());
 	}
 
 	remove(name: string): void {
 		this.#tables.delete(name);
+		this.#builtIn.delete(name);
 		const path = this.definitionPath(name);
 		if (path) this.#files.remove(path);
 	}
@@ -130,7 +149,6 @@ class LocalDatabase implements Database, DatabaseChanges {
 		const old = table.id;
 		const [from, to] = [this.definitionPath(old.name), this.definitionPath(name)];
 		if (from && this.#files.exists(from)) this.#files.rename(from, to);
-		// Tables are listed in the order in which they came under their present name.
 		this.#tables.delete(old.name);
 		table.rename({ ...old, database: this.name, name });
 		if (table.definition) {
@@ -161,7 +179,7 @@ export class LocalCatalog implements Catalog {
 		this.#files = files;
 	}
 
-	/** Adds a database that is not kept in files, such as `system`. */
+	/** Adds a database that is not kept in files. */
 	add(database: Database): void {
 		this.#databases.set(database.name, database);
 	}
@@ -173,6 +191,13 @@ export class LocalCatalog implements Catalog {
 	/** In the order of their names. */
 	databases(): Iterable<Database> {
 		return [...this.#databases.values()].sort((a, b) => (a.name < b.name ? -1 : 1));
+	}
+
+	/** Ends the work of all tables. */
+	async shutdown(): Promise<void> {
+		for (const database of this.#databases.values()) {
+			if (database instanceof LocalDatabase) for (const table of [...database.loaded]) await table.shutdown();
+		}
 	}
 
 	getDatabase(name: string): Database {
@@ -217,7 +242,14 @@ export class LocalCatalog implements Catalog {
 		if (database instanceof LocalDatabase) database.attach(table);
 	}
 
-	createDatabase(definition: CreateQuery): Database {
+	/** Puts tables of the engine itself into a database, which is made if it is not there. */
+	addBuiltIn(definition: CreateQuery, tables: Iterable<readonly [name: string, make: () => Table]>): void {
+		const found = this.#databases.get(definition.database!);
+		const database = found instanceof LocalDatabase ? found : this.createDatabase(definition);
+		for (const [name, make] of tables) database.addBuiltIn(name, make);
+	}
+
+	createDatabase(definition: CreateQuery): LocalDatabase {
 		const database = new LocalDatabase(this.#files, cloneNode(definition));
 		if (database.engine !== "Memory") this.#save(database);
 		this.add(database);

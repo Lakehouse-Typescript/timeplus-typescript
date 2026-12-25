@@ -1,0 +1,199 @@
+import type { Value } from "../../columns/index.ts";
+import { Block, type NameAndType } from "../../common/block.ts";
+import { randomUuid } from "../../common/uuid.ts";
+import type { QueryContext } from "../../interpreter/context.ts";
+import { parseValue } from "../../interpreter/convert-value.ts";
+import type { CreateQuery } from "../../parser/ast.ts";
+import { backQuote, parseExpression, parseStatement } from "../../parser/index.ts";
+import { Chunk } from "../../processors/chunk.ts";
+import type { Operator } from "../../processors/operator.ts";
+import { ChunksSource } from "../../processors/operators/sources.ts";
+import { PipelineModel } from "../../processors/pipeline-model.ts";
+import { FilterableSource, type PlanOutput } from "../../processors/plan.ts";
+import { type DataType, type DateTime64Type, isArray, isMap, isNullable, isTuple, parseType, types } from "../../types/index.ts";
+import { type ColumnDescription, ColumnsDescription } from "../columns.ts";
+import { filterOf } from "../filter-of.ts";
+import { metadataOf, pickColumns } from "../rows-table.ts";
+import { type ReadRequest, Table } from "../table.ts";
+import { filterBlock, splitFilter } from "../virtual-filter.ts";
+
+/**
+ * What a cell may be given as. Texts are read as values of the type of the column, so enums, uuids and addresses can be texts. Times
+ * are in milliseconds since 1970. Nothing at all stands for the default of the type.
+ */
+export type Cell = Value | undefined | boolean | readonly Cell[] | ReadonlyMap<string, Cell>;
+
+/** The type of a column, and what it has for the thing that a row is about. */
+export type SystemColumn<Item> = readonly [type: string, cell?: (item: Item, context: QueryContext) => Cell];
+
+export type SystemColumns<Item> = Readonly<Record<string, SystemColumn<Item>>>;
+
+export interface SystemTableDefinition<Item> {
+	readonly name: string;
+	/** Name of the engine if it is not `System` with the name of the table. */
+	readonly engine?: string;
+	readonly columns: SystemColumns<Item>;
+	/** `ALIAS` columns, which come after the others. */
+	readonly aliases?: Readonly<Record<string, readonly [type: string, expression: string]>>;
+	readonly comments?: Readonly<Record<string, string>>;
+	/** Columns that are not listed. */
+	readonly virtuals?: SystemColumns<Item>;
+	/** Cheap columns. Rows that do not meet the conditions on them are left out before the other columns are worked out. */
+	readonly filterBy?: readonly string[];
+	/** Name of the step or of the processor if it has one of its own. */
+	readonly step?: string;
+	readonly processor?: string;
+	/** The things that the table has a row for. */
+	items(context: QueryContext): Iterable<Item> | Promise<Iterable<Item>>;
+}
+
+/** `part_log` → `PartLog` */
+const camelCase = (name: string): string => name.replace(/(?:^|_)(\w)/g, (_, letter: string) => letter.toUpperCase());
+
+function valueOf(cell: Cell, type: DataType): Value {
+	if (cell === undefined) return type.defaultValue();
+	if (cell === null) return null;
+	if (isNullable(type)) return valueOf(cell, type.nested);
+	if (isMap(type)) return Array.from(cell as ReadonlyMap<string, Cell>, ([key, one]) => [valueOf(key, type.key), valueOf(one, type.value)]);
+	if (Array.isArray(cell)) {
+		if (isTuple(type)) return cell.map((element, i) => valueOf(element, type.elements[i]!));
+		return isArray(type) ? cell.map((element) => valueOf(element, type.nested)) : cell;
+	}
+	switch (typeof cell) {
+		case "string":
+			return type.id === "string" || type.id === "fixed_string" ? cell : parseValue(cell, type);
+		case "boolean":
+			return cell ? 1 : 0;
+		case "number":
+			break;
+		default:
+			return cell as Value;
+	}
+	switch (type.id) {
+		case "datetime":
+			return Math.floor(cell / 1000);
+		case "date":
+			return Math.floor(cell / 86400000);
+		case "datetime64":
+			return (BigInt(Math.round(cell * 1000)) * 10n ** BigInt((type as DateTime64Type).scale)) / 1000000n;
+		case "int64":
+		case "uint64":
+			return BigInt(Math.trunc(cell));
+		default:
+			return cell;
+	}
+}
+
+/** A table that shows what the engine knows about itself. Its rows are made anew for each query. */
+class SystemTable<Item> extends Table {
+	readonly engine: string;
+	readonly table: SystemTableDefinition<Item>;
+	readonly #virtuals: readonly NameAndType[];
+
+	constructor(table: SystemTableDefinition<Item>) {
+		const { name, columns, aliases = {}, comments = {}, virtuals = {} } = table;
+		const list: ColumnDescription[] = [];
+		for (const [column, [type]] of Object.entries(columns)) {
+			list.push({ name: column, type: parseType(type), comment: comments[column] ?? "" });
+		}
+		for (const [column, [type, expression]] of Object.entries(aliases)) {
+			const defaultExpression = parseExpression(expression);
+			list.push({ name: column, type: parseType(type), defaultKind: "alias", defaultExpression, comment: "" });
+		}
+		super({ database: "system", name, uuid: randomUuid() }, metadataOf(new ColumnsDescription(list)));
+		this.engine = table.engine ?? `System${camelCase(name)}`;
+		this.table = table;
+		this.#virtuals = Object.entries(virtuals).map(([column, [type]]) => ({ name: column, type: parseType(type) }));
+	}
+
+	override get features() {
+		return { system: true };
+	}
+
+	override get virtuals(): readonly NameAndType[] {
+		return this.#virtuals;
+	}
+
+	override read({ columns }: ReadRequest): ReadSystemTableStep<Item> {
+		return new ReadSystemTableStep(this, columns);
+	}
+
+	/** Cells of some columns for some items. */
+	blockOf(header: readonly NameAndType[], items: readonly Item[], context: QueryContext): Block {
+		const { columns, virtuals } = this.table;
+		const cells = header.map(({ name, type }) => {
+			const cell = (columns[name] ?? virtuals?.[name])?.[1];
+			return { name, type, column: type.columnOf(items.map((item) => valueOf(cell?.(item, context), type))) };
+		});
+		return new Block(cells, items.length);
+	}
+}
+
+/** Makes a table when it is needed. */
+export type TableMaker = readonly [name: string, make: () => Table];
+
+export const defineTable = <Item>(definition: SystemTableDefinition<Item>): TableMaker => [
+	definition.name,
+	() => new SystemTable(definition),
+];
+
+class ReadSystemTableStep<Item> extends FilterableSource {
+	readonly name: string;
+	readonly #table: SystemTable<Item>;
+	readonly #header: NameAndType[];
+	#block: Block | undefined;
+
+	constructor(table: SystemTable<Item>, columns: readonly string[]) {
+		super();
+		this.name = table.table.step ?? "ReadFromStorage";
+		if (!table.table.step) this.description = table.engine;
+		this.#table = table;
+		this.#header = pickColumns(table, columns);
+	}
+
+	protected override computeOutput(): PlanOutput {
+		return { header: this.#header, streaming: false, singleStream: true };
+	}
+
+	override async prepare(context: QueryContext): Promise<void> {
+		const table = this.#table;
+		const { filterBy = [] } = table.table;
+		let items = [...(await table.table.items(context))];
+		const filter = filterBy.length > 0 ? filterOf(this.filters, context) : undefined;
+		const cheap = filter && splitFilter(filter, new Set(filterBy));
+		if (cheap) {
+			const names = cheap.inputs.map(({ name }) => name);
+			const keys = table.blockOf(pickColumns(table, names), items, context);
+			const places = { name: "", type: types.uint32, column: types.uint32.columnOf(items.keys()) };
+			const { rows, columns } = await filterBlock(new Block([...keys.columns, places], items.length), cheap, context);
+			const { column } = columns.at(-1)!;
+			items = Array.from({ length: rows }, (_, row) => items[column.get(row) as number]!);
+		}
+		this.#block = table.blockOf(this.#header, items, context);
+	}
+
+	get #processor(): string {
+		return this.#table.table.processor ?? "SourceFromSingleChunk";
+	}
+
+	build(): Operator {
+		const { columns, rows } = this.#block!;
+		const data = columns.map(({ column }) => column);
+		return new ChunksSource(this.#processor, this.#header, rows > 0 ? [new Chunk(data, rows)] : []);
+	}
+
+	override modelPipeline(): PipelineModel {
+		const model = new PipelineModel(this.#header);
+		if (!this.#table.table.step) return model.source(this.#processor, 1);
+		// Proton does not list the processors of steps that keep them for themselves.
+		model.streams = 1;
+		return model;
+	}
+}
+
+/** The statement that would make a table of the engine, for `SHOW CREATE`. */
+export function definitionOfSystemTable({ id, engine, metadata }: Table): CreateQuery {
+	const columns = Array.from(metadata.columns, ({ name, type }) => `${backQuote(name)} ${type.name}`);
+	const text = `CREATE STREAM system.${id.name} (${columns.join(", ")}) ENGINE = ${engine}() COMMENT 'SYSTEM TABLE is built on the fly.'`;
+	return parseStatement(text, { maxDepth: 0, maxSize: 0 }) as CreateQuery;
+}
