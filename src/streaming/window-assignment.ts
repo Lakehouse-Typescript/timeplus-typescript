@@ -1,6 +1,5 @@
-import type { Column } from "../columns/index.ts";
+import type { Column, ColumnVector } from "../columns/index.ts";
 import type { Header } from "../common/block.ts";
-import { windowsOf } from "../functions/dates/windows.ts";
 import { type ActionsDag, CompiledActions } from "../interpreter/actions.ts";
 import type { Chunk } from "../processors/chunk.ts";
 import { type Operator, Transform } from "../processors/operator.ts";
@@ -8,6 +7,7 @@ import type { PipelineModel } from "../processors/pipeline-model.ts";
 import type { PlanOutput, PlanStep } from "../processors/plan.ts";
 import { TransformStep } from "../processors/steps/step.ts";
 import { windowEnd, windowStart } from "./names.ts";
+import { WindowRuns } from "./window-runs.ts";
 import type { StreamingWindow } from "./windows.ts";
 
 const titles = { tumble: "Tumble", hop: "Hop", session: "Session" } as const;
@@ -18,7 +18,8 @@ const titles = { tumble: "Tumble", hop: "Hop", session: "Session" } as const;
  */
 export class WindowAssignmentTransform extends Transform {
 	readonly name: string;
-	readonly #window: StreamingWindow;
+	/** Nothing for `session`. */
+	readonly #runs: WindowRuns | undefined;
 	readonly #actions: CompiledActions;
 	/** Position of the time among the computed columns. */
 	readonly #time: number;
@@ -29,7 +30,9 @@ export class WindowAssignmentTransform extends Transform {
 	constructor(header: Header, input: Operator, window: StreamingWindow, actions: ActionsDag) {
 		super(header, input);
 		this.name = `${titles[window.kind]}WindowAssignmentTransform`;
-		this.#window = window;
+		if (window.kind !== "session") {
+			this.#runs = new WindowRuns(window.unit, window.kind === "hop" ? window.piece : window.size, window.zone, window.scale);
+		}
 		this.#actions = new CompiledActions(actions, input.header);
 		const computed = this.#actions.header;
 		this.#time = computed.findIndex(({ name }) => name === window.timeColumn);
@@ -56,10 +59,8 @@ export class WindowAssignmentTransform extends Transform {
 	}
 
 	#windows(times: Column): { starts: Column; ends: Column } {
-		const window = this.#window;
-		if (window.kind === "session") return { starts: times, ends: times };
-		const { name, type } = this.#actions.header[this.#time]!;
-		return windowsOf({ name, type, column: times }, window.unit, window.kind === "hop" ? window.piece : window.size, window.zone);
+		if (!this.#runs) return { starts: times, ends: times };
+		return this.#runs.windows(this.#actions.header[this.#time]!.type, times as ColumnVector);
 	}
 }
 

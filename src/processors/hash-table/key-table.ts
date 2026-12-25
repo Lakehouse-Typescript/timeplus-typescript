@@ -13,7 +13,7 @@ import type { DataType } from "../../types/index.ts";
 import { betterBytesHash, betterHashOfWords4, betterHashOfWords8, bytesHash, crcOfWords4, crcOfWords8, firstWord } from "./hashes.ts";
 import { BytesMap, NumberMap, WordsMap } from "./maps.ts";
 import { numberWords, type PackedLayout, packKeys, serializeKeys } from "./packing.ts";
-import { StringMap } from "./strings-map.ts";
+import { RecentStrings, StringMap } from "./strings-map.ts";
 
 /** Stands in lists of groups for rows that have none. */
 export const NO_GROUP = 0xffffffff;
@@ -238,22 +238,26 @@ class BytesTable extends KeyTable {
 	/** The string of each group. */
 	readonly keys = new StringBuilder(64);
 	readonly #map: BytesMap | StringMap;
+	readonly #recent: RecentStrings;
 	readonly #strings: (columns: readonly Column[], rows: number) => ColumnString;
 
 	constructor(kind: StringTableKind, strings: (columns: readonly Column[], rows: number) => ColumnString) {
 		super();
 		if (kind === "string") this.#map = new StringMap(this.keys);
 		else this.#map = new BytesMap(this.keys, "fast", kind === "better" ? betterBytesHash : bytesHash);
+		this.#recent = new RecentStrings(this.keys);
 		this.#strings = strings;
 	}
 
 	get byteSize(): number {
-		return this.#map.byteSize + this.keys.chars.length + this.keys.offsets.byteLength;
+		return this.#map.byteSize + this.#recent.byteSize + this.keys.chars.length + this.keys.offsets.byteLength;
 	}
 
 	protected take(columns: readonly Column[], rows: number, groups: Uint32Array, skip: Uint8Array | undefined): void {
 		const { offsets, chars } = this.#strings(columns, rows);
 		const map = this.#map;
+		const recent = this.#recent;
+		const usesRecent = recent.prepare(chars, this.size);
 		for (let row = 0; row < rows; row++) {
 			if (skip !== undefined && skip[row] !== 0) {
 				groups[row] = NO_GROUP;
@@ -261,13 +265,22 @@ class BytesTable extends KeyTable {
 			}
 			const start = offsets[row]!;
 			const end = offsets[row + 1]!;
+			if (usesRecent) {
+				const known = recent.find(start, end);
+				if (known >= 0) {
+					groups[row] = known;
+					continue;
+				}
+			}
 			const group = map.add(chars, start, end, this.size);
 			if (group === this.size) {
 				this.keys.appendBytes(chars, start, end);
 				this.note(row);
 			}
+			if (usesRecent) recent.keep(group);
 			groups[row] = group;
 		}
+		recent.release();
 	}
 
 	find(columns: readonly Column[], rows: number, groups: Uint32Array, skip?: Uint8Array): void {

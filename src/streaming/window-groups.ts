@@ -9,7 +9,8 @@ import type { WindowOfBuckets } from "./window-times.ts";
 
 /** Rows that go into different buckets, in the order of the buckets. */
 interface Split {
-	readonly rows: Uint32Array;
+	/** Nothing if the rows of each bucket follow each other already. */
+	readonly rows: Uint32Array | undefined;
 	/** Where the rows of each bucket begin, and the number of all. */
 	readonly starts: Uint32Array;
 }
@@ -23,21 +24,38 @@ function splitByTime(column: ColumnVector, rows: number): Split | undefined {
 	let row = 1;
 	while (row < rows && data[row * step] === data[0] && data[row * step + high] === data[high]) row++;
 	if (row >= rows) return undefined;
+	const pieces = [0];
+	const map = new NumberMap();
+	map.add(data[0]! | 0, isLong ? data[1]! : 0, 0);
+	for (; row < rows; row++) {
+		const at = row * step;
+		if (data[at] === data[at - step] && data[at + high] === data[at - step + high]) continue;
+		if (map.add(data[at]! | 0, isLong ? data[at + 1]! : 0, map.size) !== pieces.length) return sortByTime(data, rows, isLong);
+		pieces.push(row);
+	}
+	pieces.push(rows);
+	return { rows: undefined, starts: Uint32Array.from(pieces) };
+}
+
+/** The same if rows with the same time lie apart. */
+function sortByTime(data: ArrayLike<number>, rows: number, isLong: boolean): Split {
+	const step = isLong ? 2 : 1;
+	const high = isLong ? 1 : 0;
 	const map = new NumberMap();
 	const numbers = new Uint32Array(rows);
 	let last = map.add(data[0]! | 0, isLong ? data[1]! : 0, 0);
-	for (; row < rows; row++) {
+	for (let row = 1; row < rows; row++) {
 		const at = row * step;
 		if (data[at] !== data[at - step] || data[at + high] !== data[at - step + high])
 			last = map.add(data[at]! | 0, isLong ? data[at + 1]! : 0, map.size);
 		numbers[row] = last;
 	}
 	const starts = new Uint32Array(map.size + 1);
-	for (row = 0; row < rows; row++) starts[numbers[row]! + 1]!++;
+	for (let row = 0; row < rows; row++) starts[numbers[row]! + 1]!++;
 	for (let i = 0; i < map.size; i++) starts[i + 1]! += starts[i]!;
 	const next = starts.slice();
 	const order = new Uint32Array(rows);
-	for (row = 0; row < rows; row++) order[next[numbers[row]!]!++] = row;
+	for (let row = 0; row < rows; row++) order[next[numbers[row]!]!++] = row;
 	return { rows: order, starts };
 }
 
@@ -108,10 +126,10 @@ export class WindowGroups {
 			this.addToBucket(BigInt(times!.get(0) as number | bigint), () => window.map((column) => column.gather(Uint32Array.of(0))), input);
 			return;
 		}
-		const sorted = pickRows(input, split.rows);
+		const sorted = split.rows ? pickRows(input, split.rows) : input;
 		for (let i = 0; i + 1 < split.starts.length; i++) {
 			const start = split.starts[i]!;
-			const first = split.rows[start]!;
+			const first = split.rows ? split.rows[start]! : start;
 			this.addToBucket(
 				BigInt(times!.get(first) as number | bigint),
 				() => window.map((column) => column.gather(Uint32Array.of(first))),

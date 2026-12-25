@@ -3,6 +3,8 @@ import { viewOf } from "../../common/hash/index.ts";
 import { crcOfWords4, crcOfWords6 } from "./hashes.ts";
 import { BytesMap, NumberMap, WordsMap } from "./maps.ts";
 
+const noBytes = new DataView(new ArrayBuffer(0));
+
 /** The bytes `[start, end)` of a key, at most 24, as words filled up with zeros. */
 const key = new Int32Array(6);
 
@@ -97,5 +99,86 @@ export class StringMap {
 		if (this.#empty >= 0) out[at++] = this.#empty;
 		for (const map of [this.#to8, this.#to16, this.#to24, this.#long]) at = map.order(out, at);
 		return at;
+	}
+}
+
+/** With more keys than this they do not come again soon enough. */
+const MOST_RECENT = 8192;
+
+/**
+ * Finds strings that came lately by a few of their bytes, which is much faster than the hash that the table of Proton needs. Each place
+ * holds one group, the last that was looked for there.
+ */
+export class RecentStrings {
+	readonly #keys: StringBuilder;
+	/** Numbers of groups plus one. */
+	#places = new Uint32Array(256);
+	#shift = 24;
+	/** Where the string of the last {@link find} belongs. */
+	#place = 0;
+	#view: DataView = noBytes;
+	#keyBytes: Uint8Array | undefined;
+	#keyView: DataView = noBytes;
+
+	/** `keys` are the strings of all groups. */
+	constructor(keys: StringBuilder) {
+		this.#keys = keys;
+	}
+
+	get byteSize(): number {
+		return this.#places.byteLength;
+	}
+
+	/** Has to be called before strings in these bytes are looked for, and {@link release} after that. Gives false if there are too many groups for this to be of use. */
+	prepare(bytes: Uint8Array, groups: number): boolean {
+		if (groups > MOST_RECENT) {
+			this.#places = new Uint32Array(0);
+			return false;
+		}
+		if (4 * groups > this.#places.length) {
+			this.#shift = Math.clz32(4 * groups - 1);
+			this.#places = new Uint32Array(2 ** (32 - this.#shift));
+		}
+		this.#view = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength);
+		return true;
+	}
+
+	/** The group of bytes `[start, end)`, or -1 if it has to be looked for in the table. */
+	find(start: number, end: number): number {
+		const view = this.#view;
+		const size = end - start;
+		if (size < 4) {
+			this.#place = -1;
+			return -1;
+		}
+		let hash = Math.imul(view.getInt32(start, true) ^ Math.imul(view.getInt32(end - 4, true), 0x85ebca6b), 0x9e3779b1);
+		if (size > 8) {
+			hash ^= view.getInt32(start + 4, true) ^ Math.imul(view.getInt32(end - 8, true), 0xc2b2ae35);
+			hash = Math.imul(hash ^ (hash >>> 15), 0x9e3779b1);
+		}
+		const place = hash >>> this.#shift;
+		this.#place = place;
+		const group = this.#places[place]! - 1;
+		if (group < 0) return -1;
+		const { offsets, chars } = this.#keys;
+		const from = offsets[group]!;
+		if (offsets[group + 1]! - from !== size) return -1;
+		if (chars !== this.#keyBytes) {
+			this.#keyBytes = chars;
+			this.#keyView = new DataView(chars.buffer, chars.byteOffset, chars.byteLength);
+		}
+		const keys = this.#keyView;
+		for (let i = 0; i < size - 4; i += 4) if (view.getInt32(start + i, true) !== keys.getInt32(from + i, true)) return -1;
+		return view.getInt32(end - 4, true) === keys.getInt32(from + size - 4, true) ? group : -1;
+	}
+
+	/** Lets go of the bytes of {@link prepare}. */
+	release(): void {
+		this.#view = noBytes;
+	}
+
+	/** Notes the group of the string that {@link find} did not know. */
+	keep(group: number): void {
+		if (this.#place >= 0) this.#places[this.#place] = group + 1;
 	}
 }
