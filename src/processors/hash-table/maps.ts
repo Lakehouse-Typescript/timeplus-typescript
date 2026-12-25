@@ -9,6 +9,8 @@ import { bytesHash } from "./hashes.ts";
 /** Up to this degree most tables grow four times at once. */
 const FAST_GROWTH_DEGREE = 23;
 const FIRST_DEGREE = 8;
+/** Keys that are looked for together. */
+const BATCH = 256;
 
 /** Tables of dictionaries are filled up to this part of their cells, and grow in smaller steps from this degree on. */
 export interface LoadLimit {
@@ -165,6 +167,9 @@ export class NumberMap {
 	#limit: number;
 	#cells = new Int32Array(3 << FIRST_DEGREE);
 	#zero = -1;
+	readonly #places = new Int32Array(BATCH);
+	/** Something out of the cells that were read ahead, so that this is not left out as useless. */
+	readAhead = 0;
 	size = 0;
 
 	/** `better` takes a hash that spreads keys more evenly. */
@@ -215,10 +220,93 @@ export class NumberMap {
 		return next;
 	}
 
+	/**
+	 * The groups of many keys with two words each. New ones get the groups from `next` on, and their rows go to `fresh`. Returns the
+	 * number of new keys.
+	 */
+	addAll(words: Int32Array, rows: number, groups: Uint32Array, next: number, fresh: Uint32Array): number {
+		let added = 0;
+		for (let start = 0; start < rows; start += BATCH) {
+			const end = Math.min(rows, start + BATCH);
+			if (this.size + BATCH <= this.#limit) {
+				added = this.#addBatch(words, start, end, groups, next, fresh, added);
+				continue;
+			}
+			// the table may grow meanwhile
+			for (let row = start; row < end; row++) {
+				const group = this.add(words[2 * row]!, words[2 * row + 1]!, next + added);
+				groups[row] = group;
+				if (group === next + added) fresh[added++] = row;
+			}
+		}
+		return added;
+	}
+
+	#addBatch(words: Int32Array, start: number, end: number, groups: Uint32Array, next: number, fresh: Uint32Array, added: number): number {
+		const cells = this.#cells;
+		const places = this.#touch(words, start, end);
+		for (let row = start; row < end; row++) {
+			const low = words[2 * row]!;
+			const high = words[2 * row + 1]!;
+			if ((low | high) === 0) {
+				groups[row] = this.add(0, 0, next + added);
+				if (groups[row] === next + added) fresh[added++] = row;
+				continue;
+			}
+			for (let cell = places[row - start]!; ; cell = cell + 3 === cells.length ? 0 : cell + 3) {
+				const known = cells[cell + 2]!;
+				if (known === 0) {
+					cells[cell] = low;
+					cells[cell + 1] = high;
+					cells[cell + 2] = next + added + 1;
+					groups[row] = next + added;
+					fresh[added++] = row;
+					this.size++;
+					break;
+				}
+				if (cells[cell] === low && cells[cell + 1] === high) {
+					groups[row] = known - 1;
+					break;
+				}
+			}
+		}
+		return added;
+	}
+
+	/** Finds where the search for each key starts, and reads these cells: when they are needed they are in the cache of the processor. */
+	#touch(words: Int32Array, start: number, end: number): Int32Array {
+		const cells = this.#cells;
+		const places = this.#places;
+		const mask = (1 << this.#degree) - 1;
+		if (this.#better)
+			for (let row = start; row < end; row++) places[row - start] = 3 * (intHash64Words(words[2 * row]!, words[2 * row + 1]!) & mask);
+		else for (let row = start; row < end; row++) places[row - start] = 3 * (crc32cWords(-1, words[2 * row]!, words[2 * row + 1]!) & mask);
+		let read = 0;
+		for (let i = 0; i < end - start; i++) read ^= cells[places[i]!]!;
+		this.readAhead = read;
+		return places;
+	}
+
 	/** The group of a key, or -1. */
 	find(low: number, high: number): number {
 		if ((low | high) === 0) return this.#zero;
 		return this.#cells[this.#seek(low, high) + 2]! - 1;
+	}
+
+	/** Writes the group of each key to `groups`, or -1 as a number without a sign. */
+	findAll(words: Int32Array, rows: number, groups: Uint32Array): void {
+		const cells = this.#cells;
+		for (let start = 0; start < rows; start += BATCH) {
+			const end = Math.min(rows, start + BATCH);
+			const places = this.#touch(words, start, end);
+			for (let row = start; row < end; row++) {
+				const low = words[2 * row]!;
+				const high = words[2 * row + 1]!;
+				let cell = places[row - start]!;
+				while (cells[cell + 2] !== 0 && (cells[cell] !== low || cells[cell + 1] !== high)) cell = cell + 3 === cells.length ? 0 : cell + 3;
+				groups[row] = (low | high) === 0 ? this.#zero : cells[cell + 2]! - 1;
+			}
+		}
 	}
 
 	#grow(degree: number): void {

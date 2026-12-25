@@ -144,11 +144,16 @@ class NumberTable extends KeyTable {
 	protected take(columns: readonly Column[], rows: number, groups: Uint32Array, skip: Uint8Array | undefined): void {
 		const words = this.#words(columns, rows);
 		const map = this.#map;
+		if (!skip) {
+			this.added = map.addAll(words, rows, groups, this.size, this.fresh);
+			this.size += this.added;
+			return;
+		}
 		let lastLow = 0;
 		let lastHigh = 0;
 		let last = -1;
 		for (let row = 0; row < rows; row++) {
-			if (skip !== undefined && skip[row] !== 0) {
+			if (skip[row] !== 0) {
 				groups[row] = NO_GROUP;
 				continue;
 			}
@@ -166,10 +171,8 @@ class NumberTable extends KeyTable {
 
 	find(columns: readonly Column[], rows: number, groups: Uint32Array, skip?: Uint8Array): void {
 		const words = this.#words(columns, rows);
-		const map = this.#map;
-		for (let row = 0; row < rows; row++) {
-			groups[row] = skip !== undefined && skip[row] !== 0 ? NO_GROUP : map.find(words[2 * row]!, words[2 * row + 1]!);
-		}
+		this.#map.findAll(words, rows, groups);
+		if (skip) for (let row = 0; row < rows; row++) if (skip[row] !== 0) groups[row] = NO_GROUP;
 	}
 
 	walk(out: Uint32Array, at: number): number {
