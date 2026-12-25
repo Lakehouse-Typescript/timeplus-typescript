@@ -231,12 +231,12 @@ function timedOf(random: Random, feed: Feed): string {
 			"after window close and timeout 1s",
 			"after window close with delay 2s and timeout 1s",
 			"timeout 1s",
-			"on update with batch 1s",
-			"changelog on update with batch 1s",
-			"periodic 1s",
 			"on update with delay 1s and timeout 1s",
-			// With two shards it is chance whether the timer for intervals or the one for the timeout of the other shard is first.
-			...(feed.shards === 1 ? ["on update with batch 1s with delay 1s and timeout 1s"] : []),
+			"periodic 1s",
+			// With two shards it is chance whose timer is first, and with it whether a window has ended before a late row comes.
+			...(feed.shards === 1
+				? ["on update with batch 1s", "changelog on update with batch 1s", "on update with batch 1s with delay 1s and timeout 1s"]
+				: []),
 		]);
 		const delta = emit.startsWith("changelog") ? ", _tp_delta" : "";
 		return (
@@ -274,21 +274,22 @@ function viewsOf(random: Random, feed: Feed): { creates: string[]; queries: stri
 		if (random.once(2)) queries.push(`select k, count(), max(a) from ${name} group by k emit on update`);
 		finals.push(`select ${columns} from table(${name}) order by ${columns}`);
 	};
+	// Proton cannot leave out repeated keys of these types, and so a view would fail.
+	const isHard = /nullable|tuple|array/.test(feed.keyType);
+	const withoutHardKeys = (sql: string): string => (isHard ? sql.replaceAll(`dedup(${feed.name}, k`, `dedup(${feed.name}, id`) : sql);
 	for (let i = 0; i < 2; i++) {
 		// A view that fails before its first checkpoint goes on with the newest rows in Proton, and with the ones from its start here.
 		// `EMIT PER EVENT` fails as soon as a row is taken back.
 		const { sql, isWindowed, changes } = groupsOf(random, feed, feed.mode === "append");
 		const columns = `${isWindowed ? "ws, " : ""}k, a${changes ? ", _tp_delta" : ""}`;
-		creates.push(`create materialized view m${i} as ${sql}`);
+		creates.push(`create materialized view m${i} as ${withoutHardKeys(sql)}`);
 		read(`m${i}`, columns);
 	}
 	const { sql: source, takesBack } = sourceOf(random, feed);
-	// Proton cannot leave out repeated keys of these types, and so the view would fail.
-	const rows = source.startsWith("dedup") && /nullable|tuple|array/.test(feed.keyType) ? `dedup(${feed.name}, id, v)` : source;
 	const delta = takesBack ? ", _tp_delta" : "";
 	creates.push(
 		`create stream target (id int32, k ${feed.keyType}, a int32)${takesBack ? " settings mode='changelog'" : random.once(3) ? " primary key id settings mode='versioned_kv'" : ""}`,
-		`create materialized view m2 into target as select id, k, v as a${delta} from ${rows}${whereOf(random)}`,
+		`create materialized view m2 into target as select id, k, v as a${delta} from ${withoutHardKeys(source)}${whereOf(random)}`,
 		`create materialized view m3 as select k, max(a) as a, count() as b from m0 group by k emit on update`,
 		`create view w as select id, k, v as a, v % 3 as b${feed.mode === "append" ? "" : ", _tp_delta"} from ${feed.name} where v > 0`,
 	);

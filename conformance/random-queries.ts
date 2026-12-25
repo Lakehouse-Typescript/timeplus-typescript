@@ -97,7 +97,7 @@ const mistakes: readonly (readonly [error: RegExp, name: string, query?: RegExp]
 	[
 		/Argument of GROUPING function .* is not a part of GROUP BY/,
 		"grouping() in a query of WITH, looked at for a table with parts",
-		/^WITH [\s\S]*FROM random_(sorted|tree)/,
+		/^WITH [\s\S]*FROM (random_(sorted|tree)|table\(random_stream\))/,
 	],
 	[/Argument of GROUPING function in\(NULL, /, "grouping() of `null in …`"],
 	[/Serialization is not implemented for data type Function/, "a lambda among the columns that a sort writes to the disk"],
@@ -235,9 +235,15 @@ export async function compareAll(queries: Iterable<RandomQuery>, prepare?: () =>
 		let name = mistakes.find(([error, , query]) => error.test(theirs.text) && (!query || query.test(sql)))?.[1];
 		if (code === 0 && theirs.code !== 0 && hasIdleQuery(sql)) name ??= "a constant in a query of WITH that nobody reads";
 		if (code === 0 && theirs.code === 0) {
-			if (/\brar (NOT )?IN \([\s\S]* GROUP BY /.test(sql)) name = IN_DICTIONARY;
-			else if (await mixesNulls({ sql, settings }, ours)) name = "GROUP BY of nulls and one other key";
-			else if (await cutsUnion({ sql, settings }, ours, theirs.text)) name = "a LIMIT over inputs of a union that come in another order";
+			try {
+				if (/\brar (NOT )?IN \([\s\S]* GROUP BY /.test(sql)) name = IN_DICTIONARY;
+				else if (await mixesNulls({ sql, settings }, ours)) name = "GROUP BY of nulls and one other key";
+				else if (await cutsUnion({ sql, settings }, ours, theirs.text)) name = "a LIMIT over inputs of a union that come in another order";
+			} catch {
+				console.log("   A question about this query ends the server");
+				await serverIsBack();
+				await prepare?.();
+			}
 		}
 		if (name) {
 			known.set(name, (known.get(name) ?? 0) + 1);
