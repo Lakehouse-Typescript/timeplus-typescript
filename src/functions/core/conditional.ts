@@ -240,6 +240,8 @@ const ifFunction: FunctionDefinition = {
 			for (let row = 0; row < rows; row++) count += mask[row]!;
 			return computedWhere(branch, mask, count);
 		}) as [Argument, Argument];
+		// The same constant in both branches leaves nothing to pick, but Proton makes tuples new.
+		if (first.column === second.column && first.column.isConst && !(first.type instanceof TupleType)) return first.column;
 		return pick(holds, choice, first, second, resultType, context);
 	},
 	shortCircuit: { alwaysComputed: (position) => position === 0 },

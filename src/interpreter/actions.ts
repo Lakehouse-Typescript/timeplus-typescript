@@ -18,7 +18,7 @@ import {
 import { NotReady } from "../functions/not-ready.ts";
 import { describeAction } from "../processors/explain-actions.ts";
 import { ColumnSet } from "../processors/sets.ts";
-import { type DataType, isArray, isLowCardinality, isMap, isNullable } from "../types/index.ts";
+import { type DataType, isArray, isLowCardinality, isMap, isNullable, isTuple } from "../types/index.ts";
 
 export type ActionKind = "input" | "constant" | "alias" | "array_join" | "function";
 
@@ -73,9 +73,10 @@ function constantResult(node: ActionNode, values: readonly (Column | undefined)[
 	return result instanceof ColumnConst ? result.data : undefined;
 }
 
-/** The branch of `if` that a constant condition picks, if that is a constant too. */
+/** The branch of `if` that a constant condition picks, if that is a constant too, or the constant that both branches are. */
 function pickedConstant(node: ActionNode, values: readonly (Column | undefined)[], context: FunctionContext): Column | undefined {
-	const [condition] = values;
+	const [condition, then] = values;
+	if (then && node.children[1] === node.children[2] && !isTuple(node.type)) return then;
 	if (!condition || !values[condition.isNullAt(0) || Number(condition.get(0)) === 0 ? 2 : 1]) return undefined;
 	const known = values.map((value, i) => value ?? node.children[i]!.type.defaults(1));
 	return constantResult(node, known, context);
