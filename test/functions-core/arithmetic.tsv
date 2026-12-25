@@ -38,3 +38,6 @@ null + number	nullable(nothing)	\N
 to_nullable(number) + 1	nullable(uint64)	1	2	3	4
 'a' + 1	43	Illegal types string and uint8 of arguments of function plus
 1 + 1::dynamic	43	Illegal types uint8 and string of arguments of function plus
+to_type_name(to_date('2020-01-01') + to_int256(number))	string	date
+to_date('2020-01-01') + to_int256(number)	43	Second argument for function add_days (delta) must be a number
+1.5::decimal(10, 2) + to_date('2020-01-01')	43	Second argument for function add_days (delta) must be a number

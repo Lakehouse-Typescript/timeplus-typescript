@@ -284,7 +284,7 @@ function specialAddition(sign: "plus" | "minus") {
 			const date = leftDate ? left : right;
 			const other = leftDate ? right : left;
 			const order = leftDate ? [0, 1] : [1, 0];
-			if (isInterval(other) || other.isNumber) {
+			if (isInterval(other) || other.isNumber || isDecimal(other)) {
 				if (rightDate && sign === "minus") {
 					throw new DbError(
 						"ILLEGAL_TYPE_OF_ARGUMENT",
@@ -292,7 +292,8 @@ function specialAddition(sign: "plus" | "minus") {
 					);
 				}
 				const unit = isInterval(other) ? other.unit : date.id === "date" || date.id === "date32" ? "day" : "second";
-				const infos = args.map((arg) => (isInterval(arg.type) ? { ...arg, type: types.int64 } : arg));
+				// Whether the number is fit for that is checked when there are rows.
+				const infos = args.map((arg) => (arg.type === other ? { name: arg.name, type: types.int64 } : arg));
 				const special = delegate(`${verb}_${unit}s`, infos, order, context);
 				return {
 					type: special.type,
