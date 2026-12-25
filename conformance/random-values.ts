@@ -31,7 +31,9 @@ function randomBig(bits: number, signed: boolean): bigint {
 function randomInteger(bits: number, signed: boolean): string {
 	const limit = signed ? 1n << BigInt(bits - 1) : 1n << BigInt(bits);
 	const odd = [0n, 1n, 2n, 10n, limit - 1n, limit - 2n, ...(signed ? [-1n, -limit, 1n - limit] : [])];
-	return String(Math.random() < 0.3 ? pick(odd) : randomBig(bits, signed));
+	const text = String(Math.random() < 0.3 ? pick(odd) : randomBig(bits, signed));
+	// Larger ones would become floats on their way.
+	return bits > 64 ? `'${text}'` : text;
 }
 
 function randomFloat(): string {
@@ -90,7 +92,8 @@ export function randomLiteral(type: DataType): string {
 	if (type instanceof LowCardinalityType) return randomLiteral(type.nested);
 	if (type instanceof IntegerType) return randomInteger(type.bits, type.signed);
 	if (type instanceof DecimalType) {
-		const digits = String(randomBig(255, false)).slice(0, 1 + random(type.precision));
+		// Proton reads no more than 38 digits here.
+		const digits = String(randomBig(255, false)).slice(0, 1 + random(Math.min(type.precision, 38)));
 		const padded = digits.padStart(type.scale + 1, "0");
 		const whole = padded.slice(0, padded.length - type.scale);
 		return `'${Math.random() < 0.4 ? "-" : ""}${whole}${type.scale > 0 ? `.${padded.slice(whole.length)}` : ""}'`;
