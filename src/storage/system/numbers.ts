@@ -91,14 +91,17 @@ class ReadNumbersStep extends FilterableSource {
 			ranges = all.flatMap((range) => intersect(wanted, [range]));
 		}
 		if (limitAfterFilter > 0 && (isFiltered || (!query?.where && !query?.prewhere))) ranges = firstOf(ranges, BigInt(limitAfterFilter));
-		const total = ranges.reduce((sum, { first, last }) => sum + last - first + 1n, 0n);
+		const total = countOf(ranges);
 		checkRows(total, context);
 		this.#ranges = ranges;
 		this.#streams = Math.max(1, Math.min(threads, Number(total / BigInt(maxBlockSize))));
 	}
 
-	build(): Operator {
-		const { maxBlockSize, onlyCount } = this.#request;
+	build(_inputs: readonly Operator[], { progress }: QueryContext): Operator {
+		const { maxBlockSize, onlyCount, limitAfterFilter } = this.#request;
+		const all = this.#ranges ? countOf(this.#ranges) : (this.#table.limit ?? 0n);
+		const total = Number(BigInt.asUintN(64, all));
+		progress.totalRowsToRead += !this.#ranges && limitAfterFilter > 0 ? Math.min(total, limitAfterFilter) : total;
 		return new NumbersSource(this.#ranges ?? this.#table.ranges, maxBlockSize, this.#ranges !== undefined, onlyCount);
 	}
 
@@ -108,6 +111,8 @@ class ReadNumbersStep extends FilterableSource {
 		return this.#ranges || this.#table.limit === undefined ? model : model.simple("Limit");
 	}
 }
+
+const countOf = (ranges: readonly NumberRange[]): bigint => ranges.reduce((sum, { first, last }) => sum + last - first + 1n, 0n);
 
 /** The first `rows` numbers of the ranges. */
 function firstOf(ranges: readonly NumberRange[], rows: bigint): NumberRange[] {

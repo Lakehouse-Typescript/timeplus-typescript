@@ -45,6 +45,17 @@ describe("HTTP interface", () => {
 		);
 	});
 
+	it("tells in the summary how many rows a query was going to read", async () => {
+		const total = async (sql: string): Promise<number> => {
+			const { headers } = await ask(sql, "?wait_end_of_query=1&send_progress_in_http_headers=1");
+			return Number(JSON.parse(headers.get("x-timeplus-summary")!).total_rows_to_read);
+		};
+		assert.equal(await total("select max(number) from numbers(100000)"), 100000);
+		assert.equal(await total("select number from numbers(100000) limit 5"), 5);
+		assert.equal(await total("select number from numbers(100) where number between 5 and 9"), 5);
+		assert.equal(await total("select number from system.numbers limit 3"), 3);
+	});
+
 	it("tells errors with a status", async () => {
 		const unknown = await ask("select nope");
 		assert.equal(unknown.status, 404);
