@@ -24,6 +24,7 @@ import { checkAlter, isSettingChange } from "./alter.ts";
 import { checkPart } from "./check-part.ts";
 import { checksumsCompression } from "./codecs.ts";
 import type { MergeTreeDefinition } from "./definition.ts";
+import { ReadNoPartsStep } from "./empty-source.ts";
 import { InsertSink } from "./insert-sink.ts";
 import { Maintenance, poolTasks } from "./maintenance.ts";
 import { mutatePart } from "./mutate.ts";
@@ -122,7 +123,7 @@ export class MergeTreeTable extends Table {
 		const { columns } = this.metadata;
 		const renames = this.mutations.list.length > 0 ? (part: DataPart) => this.mutations.renamesFor(part) : undefined;
 		const source = { name, schema, columns, rules, parts: parts.active, renames, shard: this.#shard, keyed: this.#keyed };
-		return new ReadFromMergeTree(source, request);
+		return source.parts.length === 0 ? new ReadNoPartsStep(source, request) : new ReadFromMergeTree(source, request);
 	}
 
 	override async write(context: QueryContext): Promise<Sink> {

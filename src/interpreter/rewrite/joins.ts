@@ -379,7 +379,8 @@ export function joinKindAndStrictness(
 	const join = joinsOf(select).findLast((candidate) => candidate !== undefined);
 	if (!join) return undefined;
 	const isCross = join.type === "cross" || join.type === "comma";
-	return { type: join.type, strictness: join.strictness === "unspecified" && !isCross ? defaultStrictness(context) : join.strictness };
+	const strictness = join.strictness === "unspecified" && !isCross ? defaultStrictness(context) : join.strictness;
+	return { type: join.type, strictness: strictness === "latest" ? "any" : strictness };
 }
 
 /** Fills in `join_default_strictness` and `any_join_distinct_right_table_keys`. */

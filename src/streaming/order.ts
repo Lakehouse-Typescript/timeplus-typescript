@@ -83,14 +83,14 @@ const limitTraits = { distinct: true, sorting: true, singleStream: false, stream
 
 export class StreamingLimitStep extends TransformStep {
 	readonly name = "StreamingLimit";
-	readonly #limit: number;
-	readonly #offset: number;
+	readonly limit: number;
+	readonly offset: number;
 	readonly #behavior: LimitBehavior;
 
 	constructor(input: PlanStep, limit: number, offset: number, behavior: Partial<LimitBehavior> = {}, description = "") {
 		super(input);
-		this.#limit = limit;
-		this.#offset = offset;
+		this.limit = limit;
+		this.offset = offset;
 		this.#behavior = { alwaysReadTillEnd: false, withTies: false, order: [], ...behavior };
 		this.description = description;
 	}
@@ -99,13 +99,17 @@ export class StreamingLimitStep extends TransformStep {
 		return limitTraits;
 	}
 
+	get withTies(): boolean {
+		return this.#behavior.withTies;
+	}
+
 	build([input]: readonly Operator[]): Operator {
-		return new LimitTransform(input!, this.#limit, this.#offset, this.#behavior);
+		return new LimitTransform(input!, this.limit, this.offset, this.#behavior);
 	}
 
 	override describeActions(): string[] {
 		const { withTies, alwaysReadTillEnd } = this.#behavior;
-		const lines = [`StreamingLimit ${this.#limit}`, `Offset ${this.#offset}`];
+		const lines = [`StreamingLimit ${this.limit}`, `Offset ${this.offset}`];
 		if (withTies || alwaysReadTillEnd) {
 			lines.push(withTies ? `WITH TIES${alwaysReadTillEnd ? "Reads all data" : ""}` : ", Reads all data");
 		}
@@ -114,7 +118,7 @@ export class StreamingLimitStep extends TransformStep {
 
 	override describeActionsJson(map: JsonMap): void {
 		const { withTies, alwaysReadTillEnd } = this.#behavior;
-		map.add("StreamingLimit", this.#limit).add("Offset", this.#offset).add("With Ties", withTies).add("Reads All Data", alwaysReadTillEnd);
+		map.add("StreamingLimit", this.limit).add("Offset", this.offset).add("With Ties", withTies).add("Reads All Data", alwaysReadTillEnd);
 	}
 
 	override modelPipeline([input]: readonly PipelineModel[]): PipelineModel {

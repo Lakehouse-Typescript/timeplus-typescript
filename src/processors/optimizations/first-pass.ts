@@ -1,4 +1,5 @@
 import { type ActionNode, ActionsDag } from "../../interpreter/actions.ts";
+import { StreamingLimitStep } from "../../streaming/order.ts";
 import type { PlanOutput, PlanStep } from "../plan.ts";
 import {
 	ArrayJoinStep,
@@ -54,7 +55,7 @@ function sameProperties(a: PlanOutput, b: PlanOutput): boolean {
 
 /** Lets sorts give no more rows than a limit above them lets through, and moves limits below steps that keep the number of rows. */
 export const pushDownLimit: Change = (step) => {
-	if (!(step instanceof LimitStep) || step.withTies) return undefined;
+	if (!(step instanceof LimitStep || step instanceof StreamingLimitStep) || step.withTies) return undefined;
 	const child = step.input;
 	if (!(child instanceof TransformStep)) return undefined;
 	const limit = step.limit + step.offset;
