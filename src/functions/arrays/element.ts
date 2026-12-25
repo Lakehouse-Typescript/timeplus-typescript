@@ -1,10 +1,10 @@
-import { type Column, ColumnConst, type ColumnMap, type RowIndexes, type vectorWidth } from "../../columns/index.ts";
+import { type Column, ColumnConst, type ColumnMap, type ColumnVector, type RowIndexes, type vectorWidth } from "../../columns/index.ts";
 import { DbError } from "../../common/errors.ts";
 import { ArrayType, type DataType, isInteger, type MapType, types } from "../../types/index.ts";
-import { callFunction, register } from "../core/define.ts";
+import { callFunction, dataOf, register } from "../core/define.ts";
 import { convertIntegers } from "../core/numbers.ts";
 import type { Argument, FunctionContext } from "../function.ts";
-import { arraySource, type ArraySource, cannotCreate, fixedRows, integerReader, textsOf } from "./support.ts";
+import { arraySource, type ArraySource, fixedRows, integerReader, textsOf } from "./support.ts";
 
 /** `list[2]`, `map['key']` and `text[1]` for JSON arrays. */
 
@@ -12,12 +12,14 @@ import { arraySource, type ArraySource, cannotCreate, fixedRows, integerReader, 
 function findPositions(array: ArraySource, index: Column, rows: number): Int32Array {
 	const found = new Int32Array(rows);
 	const position = integerReader(index);
+	// Very large positions stand past the end.
+	const isSigned = (dataOf(index) as ColumnVector).kind !== "u64";
 	for (let row = 0; row < rows; row++) {
 		const at = position(row);
 		const start = array.start(row);
 		const end = array.end(row);
 		if (at > 0 && at <= end - start) found[row] = start + at - 1;
-		else found[row] = at < 0 && -at <= end - start ? end + at : -1;
+		else found[row] = isSigned && at < 0 && -at <= end - start ? end + at : -1;
 	}
 	return found;
 }
@@ -117,7 +119,7 @@ register({
 		const array = type.id === "array" ? (type as ArrayType) : new ArrayType(types.string);
 		return index ? array.nested : array;
 	},
-	execute(args, resultType, rows, context: FunctionContext) {
+	execute(args, _resultType, rows, context: FunctionContext) {
 		const [list, index] = args as [Argument, Argument | undefined];
 		if (list.type.id === "map" && index) {
 			const { values, found } = findKeys(list, index, rows, "array_element");
@@ -125,8 +127,6 @@ register({
 		}
 		// Text is read as JSON.
 		const array = list.type.id === "string" ? callFunction("json_extract_array", [list], rows, context) : list;
-		if (!index) return array.column;
-		if (resultType.id === "nothing" && !args.every(({ column }) => column.isConst)) cannotCreate(resultType);
-		return elementOf(array, index, rows);
+		return index ? elementOf(array, index, rows) : array.column;
 	},
 });

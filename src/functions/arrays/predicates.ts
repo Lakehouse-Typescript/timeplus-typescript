@@ -3,7 +3,7 @@ import { DbError } from "../../common/errors.ts";
 import { ArrayType, type DataType, makeNullable, types } from "../../types/index.ts";
 import { register } from "../core/define.ts";
 import { type MappedFunction, mappedFunction } from "./mapped.ts";
-import { cannotCreate, u8Column, u32Column } from "./support.ts";
+import { u8Column, u32Column } from "./support.ts";
 
 /** `array_map` and the functions whose lambda picks elements. */
 
@@ -107,8 +107,7 @@ function pickElement(name: string, find: typeof findFirst, orNull: boolean): Map
 		name,
 		needsLambda: true,
 		resultType: (_mapped, element) => (orNull ? makeNullable(element) : element),
-		execute(array, mapped, { resultType }) {
-			if (resultType.id === "nothing") cannotCreate(resultType);
+		execute(array, mapped) {
 			const taken = new Int32Array(array.size);
 			const flags = flagsOf(mapped);
 			for (let row = 0; row < taken.length; row++) taken[row] = find(flags, array.offsets[row]!, array.offsets[row + 1]!);

@@ -63,11 +63,6 @@ export function offsetsOf(lengths: ArrayLike<number>): Uint32Array {
 export const ordinal = (n: number): string => ["1st", "2nd", "3rd"][n - 1] ?? `${n}th`;
 
 /** Throws the usual error if an argument is not an array. */
-/** What Proton says to columns of the type of the elements of `[]`. */
-export function cannotCreate(type: DataType): never {
-	throw new DbError("ILLEGAL_TYPE_OF_ARGUMENT", `Cannot create column of type ${type.name}`);
-}
-
 export function needArray(definition: { readonly name: string }, type: DataType): ArrayType {
 	if (isArray(type)) return type;
 	throw new DbError(
