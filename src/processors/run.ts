@@ -309,6 +309,7 @@ export class PlanRun implements AsyncIterable<Chunk> {
 				if (this.#pace.due()) await this.#pace.rest();
 				const next = this.#root.next();
 				const chunk = next instanceof Promise ? await next : next;
+				if (!this.#open) return undefined;
 				if (chunk && this.#limits) this.#count(chunk, this.#limits);
 				if (!chunk) {
 					this.#last = await whenReady(() => this.#finish());
@@ -367,7 +368,7 @@ export class PlanRun implements AsyncIterable<Chunk> {
 		return limits.reduce((sum, limit) => sum + limit.rowsRead, 0);
 	}
 
-	/** Ends the query, wherever it is. */
+	/** Ends the query, wherever it is. A call of {@link next} that waits for rows gives nothing then. */
 	close(): void {
 		if (!this.#open) return;
 		this.#open = false;

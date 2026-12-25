@@ -1,5 +1,8 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
+import { encodeUtf8 } from "../../src/common/bstr.ts";
+import { QueryContext, Session } from "../../src/interpreter/context.ts";
+import { executeQuery } from "../../src/interpreter/execute.ts";
 import { StreamClient } from "./client.ts";
 
 const lines = (...rows: readonly string[]): string => rows.join("\n");
@@ -190,5 +193,15 @@ test("a stream of an Ordinary database is there after a restart", async () => {
 	for (let i = 0; i < 100 && (await client.run(query)) !== "2\t2"; i++) await new Promise((resolve) => setTimeout(resolve, 20));
 	assert.equal(await client.run(query), "2\t2");
 	assert.match(await client.run("RENAME STREAM o.s TO o.t"), /cannot be renamed/);
+	await client.engine.stop();
+});
+
+test("a query that waits for rows ends when it is closed", async () => {
+	const client = await StreamClient.start();
+	await client.run("create stream s (a int32)");
+	const { rows } = await executeQuery(encodeUtf8("select a from s"), new QueryContext(new Session(client.engine)));
+	const waits = rows![Symbol.asyncIterator]().next();
+	rows!.close();
+	assert.equal((await waits).done, true);
 	await client.engine.stop();
 });
