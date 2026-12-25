@@ -167,3 +167,11 @@ test("blocks of merged streams", async () => {
 	);
 	assert.equal(await run(`${all} (SELECT 1 AS x UNION ALL SELECT 3 UNION ALL SELECT 2) ORDER BY x)`), "1\t1\t0\n2\t1\t0\n3\t1\t0");
 });
+
+test("a constant key changes the order of equal rows", async () => {
+	const rows = async (order: string): Promise<string> =>
+		(await run(`SELECT number FROM (SELECT 1 AS x, number FROM numbers(12)) ORDER BY ${order}`)).replaceAll("\n", " ");
+	assert.equal(await rows("if(number < 6, null, number % 2) DESC"), "7 9 11 6 8 10 0 2 4 1 3 5");
+	assert.equal(await rows("if(number < 6, null, number % 2) DESC, 1"), "7 9 11 6 8 10 0 1 2 3 4 5");
+	assert.equal(await rows("x + 1 LIMIT 3"), "0 1 2");
+});

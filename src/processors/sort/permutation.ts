@@ -168,13 +168,14 @@ function sortOne(key: SortKey, rows: number, limit: number): Uint32Array {
 
 /**
  * The numbers of rows in sorted order. With a `limit` only that many are given, except 0, which means all. The order of rows with equal
- * keys is that of Proton for a block. Nothing if all columns are constant, so that rows stay as they are.
+ * keys is that of Proton for a block. Nothing if all columns are constant, so that rows stay as they are. `count` is the number of keys if
+ * constant ones are not among `keys`: with a single key equal rows get another order.
  */
-export function sortPermutation(keys: readonly SortKey[], rows: number, limit = 0): Uint32Array | undefined {
+export function sortPermutation(keys: readonly SortKey[], rows: number, limit = 0, count = keys.length): Uint32Array | undefined {
 	const list = keys.filter(({ column }) => !column.isConst);
 	if (list.length === 0) return undefined;
 	let order: Uint32Array;
-	if (keys.length === 1) order = sortOne(list[0]!, rows, limit);
+	if (count === 1) order = sortOne(list[0]!, rows, limit);
 	else {
 		order = identity(rows);
 		if (limit >= rows) limit = 0;

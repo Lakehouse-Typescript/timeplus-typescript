@@ -20,6 +20,8 @@ const EXACT_UP_TO = 1 << 20;
 interface Rows {
 	readonly columns: readonly Column[];
 	readonly rows: number;
+	/** Columns that have one value in this chunk, though the header does not say so. */
+	readonly constant?: readonly boolean[];
 }
 
 /** `ORDER BY`. Without a known order it sorts chunks as they come and merges them at the end. */
@@ -30,6 +32,8 @@ export class SortingTransform extends GeneratorOperator {
 	readonly #varying: readonly number[];
 	readonly #constants: (Column | undefined)[] = [];
 	readonly #keys: SortKeys;
+	/** The number of keys with those that are constant. */
+	readonly #keyCount: number;
 	readonly #known: SortKeys;
 	readonly #limit: number;
 	readonly #settings: SortingSettings;
@@ -46,6 +50,7 @@ export class SortingTransform extends GeneratorOperator {
 		const varies = ({ name }: { readonly name: string }): boolean => header.find((column) => column.name === name)?.constant === undefined;
 		const rest: Header = this.#varying.map((i) => header[i]!);
 		this.#keys = new SortKeys(order.filter(varies), rest);
+		this.#keyCount = order.length;
 		this.#known = new SortKeys(known.filter(varies), rest);
 		this.#limit = limit;
 		this.#settings = settings;
@@ -64,7 +69,8 @@ export class SortingTransform extends GeneratorOperator {
 			for (const [i, { constant }] of this.header.entries())
 				this.#constants.push(constant ? chunk.columns[i]!.slice(0, 1).full() : undefined);
 		}
-		return { columns: this.#varying.map((i) => chunk.columns[i]!.full()), rows: chunk.rows };
+		const columns = this.#varying.map((i) => chunk.columns[i]!);
+		return { columns: columns.map((column) => column.full()), rows: chunk.rows, constant: columns.map(({ isConst }) => isConst) };
 	}
 
 	#give(columns: readonly Column[], rows: number): Chunk {
@@ -74,8 +80,9 @@ export class SortingTransform extends GeneratorOperator {
 	}
 
 	/** Sorts the rows of one chunk. Only the first ones are kept if there is a limit. */
-	#sort({ columns, rows }: Rows): Rows {
-		const order = sortPermutation(this.#keys.of(columns), rows, this.#limit);
+	#sort({ columns, rows, constant }: Rows): Rows {
+		const keys = this.#keys.of(columns.map((column, i) => (constant?.[i] ? new ColumnConst(column.slice(0, 1), rows) : column)));
+		const order = sortPermutation(keys, rows, this.#limit, this.#keyCount);
 		return order ? { columns: columns.map((column) => column.gather(order)), rows: order.length } : { columns, rows };
 	}
 
@@ -176,7 +183,7 @@ export class SortingTransform extends GeneratorOperator {
 			if (limit > 0 && (filter ?? best)) {
 				const { mask, count: kept } = this.#before((filter ?? best)!, rows);
 				if (kept === 0) continue;
-				if (filter && kept < rows.rows) rows = { columns: rows.columns.map((column) => column.filter(mask, kept)), rows: kept };
+				if (filter && kept < rows.rows) rows = { ...rows, columns: rows.columns.map((column) => column.filter(mask, kept)), rows: kept };
 			}
 			rows = this.#sort(rows);
 			if (limit >= FILTER_FROM && rows.rows >= limit && (!filter || this.#before(filter, last(rows, limit)).count > 0)) filter = rows;
