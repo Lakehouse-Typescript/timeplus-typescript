@@ -6,6 +6,8 @@ export interface ServerCore {
 	readonly engine: Engine;
 	readonly displayName: string;
 	readonly isStopping: boolean;
+	/** The ports that are open. */
+	readonly ports: { readonly http?: number; readonly table_http?: number };
 	/** Gives an answer to a client. A server that is to stop waits for it. */
 	answering<T>(answer: Promise<T>): Promise<T>;
 	/** The value of a key of the configuration, or `undefined`. */

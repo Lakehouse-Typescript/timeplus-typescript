@@ -75,8 +75,8 @@ function passSettings(settings: Settings, passed: readonly WireSetting[], log: (
 const pause = (milliseconds: number): Promise<void> | undefined =>
 	milliseconds > 0 ? new Promise((done) => setTimeout(done, milliseconds)) : undefined;
 
-const wrongPort = (tcpPort: string, httpPort: string | undefined): string =>
-	`HTTP/1.0 400 Bad Request\r\n\r\nPort ${tcpPort} is for clickhouse-client program\r\n${
+const wrongPort = (tcpPort: number | undefined, httpPort: number | undefined): string =>
+	`HTTP/1.0 400 Bad Request\r\n\r\nPort ${tcpPort} is for the native protocol, which the client and the drivers speak.\r\n${
 		httpPort ? `You must use port ${httpPort} for HTTP.\r\n` : ""
 	}`;
 
@@ -146,8 +146,8 @@ export class TcpConnection {
 		if (packet !== ClientPacket.hello) {
 			// The first letter of `GET` or `POST`.
 			if (packet === 0x47 || packet === 0x50) {
-				const { option } = this.#core;
-				const text = wrongPort(option("node.tcp.port") ?? option("tcp_port") ?? "", option("node.http.port") ?? option("http_port"));
+				const { http, table_http } = this.#core.ports;
+				const text = wrongPort(this.#socket.localPort, this.#mode.isSnapshot ? table_http : http);
 				this.#send((output) => output.text(text));
 				return false;
 			}

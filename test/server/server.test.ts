@@ -12,7 +12,7 @@ import { QueryContext, Session } from "../../src/interpreter/context.ts";
 import { executeQuery } from "../../src/interpreter/execute.ts";
 import { Server } from "../../src/server/server.ts";
 import { MemoryFiles } from "../../src/storage/files.ts";
-import { startServer } from "./support.ts";
+import { startServer, talk } from "./support.ts";
 
 it("gives Prometheus all numbers with their kinds and descriptions", async () => {
 	const server = await startServer();
@@ -127,6 +127,20 @@ it("goes on with views where they were when it stopped", async () => {
 	await second.stop();
 	rmSync(folder, { recursive: true, force: true });
 	assert.equal(rows, "3\n");
+});
+
+it("tells browsers that open a port of the native protocol where HTTP is", async () => {
+	const server = await startServer();
+	try {
+		const request = "GET / HTTP/1.1\r\nHost: localhost\r\n\r\n";
+		assert.match(
+			await talk(server.tcp, request),
+			new RegExp(`400 [^]*Port ${server.tcp} is for the native .*[^]*port ${server.http} for HTTP`),
+		);
+		assert.match(await talk(server.tableTcp, request), new RegExp(`Port ${server.tableTcp} [^]*port ${server.tableHttp} for HTTP`));
+	} finally {
+		await server.stop();
+	}
 });
 
 it("keeps the states of queries and the schemas of formats where the configuration wants them", async () => {
