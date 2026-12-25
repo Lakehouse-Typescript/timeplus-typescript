@@ -1,6 +1,6 @@
 import type { Header } from "../common/block.ts";
 import { ByteReader } from "../common/bytes.ts";
-import { DbError } from "../common/errors.ts";
+import { DbError, toDbError } from "../common/errors.ts";
 import type { FormatSettings } from "../serialization/index.ts";
 import type { InputBlock, InputFormat, InputParams } from "./input-format.ts";
 import { createInput, findFormat } from "./registry.ts";
@@ -26,6 +26,34 @@ export function joinBytes(parts: readonly Uint8Array[]): Uint8Array {
 	return joined;
 }
 
+/** Names of the classes in Proton that differ from the names of the formats. */
+const classNames: Readonly<Record<string, string>> = {
+	Values: "ValuesBlockInputFormat",
+	Native: "Native",
+	RowBinary: "BinaryRowInputFormat",
+	MsgPack: "MagPackRowInputFormat",
+	JSONColumns: "JSONColumnsBlockInputFormatBase",
+	JSONCompactColumns: "JSONColumnsBlockInputFormatBase",
+	JSONColumnsWithMetadata: "JSONColumnsBlockInputFormatBase",
+	JSONObjectEachRow: "JSONObjectEachRowInputFormat",
+	Arrow: "ArrowBlockInputFormat",
+	ArrowStream: "ArrowBlockInputFormat",
+	ORC: "ORCBlockInputFormat",
+	Parquet: "ParquetBlockInputFormat",
+	ProtobufList: "ProtobufListInputFormat",
+};
+
+/** What messages say about who has read the rows. */
+function readerName(format: string, isInPieces: boolean): string {
+	// These are read by one thread in any case.
+	if (isInPieces && format !== "Values" && format !== "Native") return "ParallelParsingBlockInputFormat";
+	const name = format
+		.replace(/WithNames(AndTypes)?$/, "")
+		.replace(/^(TSV|TabSeparated)(Raw)?$/, "TabSeparated")
+		.replace(/Strings/, "");
+	return classNames[name] ?? `${name}RowInputFormat`;
+}
+
 /**
  * Reads data in a format. They can be there as a whole, or come in chunks that end anywhere, from the network or from files.
  * Only what one block needs is kept in memory, except for formats that are one document. The blocks get `max_insert_block_size` rows.
@@ -38,9 +66,11 @@ export async function* readBlocks(
 	options: ReadOptions = {},
 ): AsyncGenerator<InputBlock, void, undefined> {
 	const { findRowsEnd } = findFormat(name);
-	const format = createInput(name, header, settings, { isInPieces: findRowsEnd !== undefined && settings.parallelParsing, ...options });
+	const isInPieces = options.isInPieces ?? (findRowsEnd !== undefined && settings.parallelParsing);
+	const reader = readerName(name, isInPieces);
+	const format = createInput(name, header, settings, { ...options, isInPieces });
 	if (source instanceof Uint8Array) {
-		yield* readPiece(format, new ByteReader(source), true);
+		yield* readPiece(format, new ByteReader(source), true, reader);
 		return;
 	}
 	const { pieceSize = usualPiece } = options;
@@ -57,7 +87,7 @@ export async function* readBlocks(
 		let end = findRowsEnd ? findRowsEnd(bytes, size, settings, isFirst) : size;
 		if (end > 0) {
 			const input = new ByteReader(bytes, 0, end);
-			yield* readPiece(format, input, false);
+			yield* readPiece(format, input, false, reader);
 			if (format.isPartial) end = input.position;
 		}
 		if (end > 0) isFirst = false;
@@ -66,14 +96,24 @@ export async function* readBlocks(
 		wanted = end > 0 ? Math.max(pieceSize, 2 * (size - end)) : 2 * size;
 		size -= end;
 	}
-	yield* readPiece(format, new ByteReader(joinBytes(parts)), true);
+	yield* readPiece(format, new ByteReader(joinBytes(parts)), true, reader);
 }
 
-async function* readPiece(format: InputFormat, input: ByteReader, isLast: boolean): AsyncGenerator<InputBlock, void, undefined> {
-	format.feed(input, isLast);
-	for (;;) {
-		const result = format.read();
-		const block = result instanceof Promise ? await result : result;
+async function* readPiece(
+	format: InputFormat,
+	input: ByteReader,
+	isLast: boolean,
+	reader: string,
+): AsyncGenerator<InputBlock, void, undefined> {
+	for (let isFirst = true; ; isFirst = false) {
+		let block: InputBlock | undefined;
+		try {
+			if (isFirst) format.feed(input, isLast);
+			const result = format.read();
+			block = result instanceof Promise ? await result : result;
+		} catch (error) {
+			throw toDbError(error).addMessage(`While executing ${reader}`);
+		}
 		if (!block) return;
 		yield block;
 	}

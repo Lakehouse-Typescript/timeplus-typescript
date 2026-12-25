@@ -1,3 +1,4 @@
+import type { Header } from "../../common/block.ts";
 import { bytesToString, stringToBytes } from "../../common/bstr.ts";
 import {
 	BlockCompressor,
@@ -16,10 +17,9 @@ import { QueryContext, type Session } from "../../interpreter/context.ts";
 import { executeQuery, type QueryResult } from "../../interpreter/execute.ts";
 import { inputParams } from "../../interpreter/input-params.ts";
 import { formatSettingsFrom } from "../../serialization/index.ts";
-import { parseType } from "../../types/index.ts";
 import type { PortMode } from "../core.ts";
 import { errorText } from "../error-text.ts";
-import { ExternalTables } from "../external-tables.ts";
+import { ExternalTables, headerOfStructure } from "../external-tables.ts";
 import { outputOf, writeRows } from "../run-rows.ts";
 import type { HttpExchange } from "./exchange.ts";
 import { Form, partText, readParts } from "./form.ts";
@@ -420,15 +420,9 @@ async function* limited(source: AsyncIterable<Uint8Array>, limit: number): Async
 }
 
 /** The columns of a table in the body, from `t_structure` or `t_types`. */
-function headerOfTable(form: Form, name: string) {
-	const [structure, typeNames] = [form.get(`${name}_structure`), form.get(`${name}_types`)];
-	const words = (text: string): string[] => text.split(/[ ,]+/).filter((word) => word !== "");
-	if (structure !== undefined) {
-		const all = words(structure);
-		if (all.length % 2 !== 0) throw new DbError("BAD_ARGUMENTS", `Odd number of attributes in section structure: ${all.length}`);
-		return all.flatMap((column, i) => (i % 2 === 0 ? [{ name: column, type: parseType(all[i + 1]!) }] : []));
-	}
-	if (typeNames !== undefined) return words(typeNames).map((type, i) => ({ name: `_${i + 1}`, type: parseType(type) }));
+function headerOfTable(form: Form, name: string): Header {
+	const header = headerOfStructure(form.get(`${name}_structure`), form.get(`${name}_types`));
+	if (header) return header;
 	throw new DbError(
 		"BAD_ARGUMENTS",
 		`Neither structure nor types have not been provided for external table ${name}. Use fields ${name}_structure or ${name}_types to do so.`,

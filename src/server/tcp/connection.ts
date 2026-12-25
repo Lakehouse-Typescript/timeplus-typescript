@@ -1,7 +1,6 @@
 import type { Socket } from "node:net";
 import { Block } from "../../common/block.ts";
 import { ByteWriter } from "../../common/bytes.ts";
-import { type CompressionCodec, codecByName } from "../../common/compression/index.ts";
 import { DbError, toDbError } from "../../common/errors.ts";
 import type { Settings } from "../../common/settings.ts";
 import { randomUuid } from "../../common/uuid.ts";
@@ -19,6 +18,7 @@ import { BlockOutput } from "../wire/block-output.ts";
 import { ByteInput } from "../wire/byte-input.ts";
 import { ByteOutput } from "../wire/byte-output.ts";
 import { readClientInfo, type WireClientInfo } from "../wire/client-info.ts";
+import { networkCodec } from "../wire/network-codec.ts";
 import { ClientPacket, INTERSERVER_USER, PROTOCOL_REVISION, revisions, ServerPacket } from "../wire/protocol.ts";
 import { writeTableColumns } from "../wire/table-columns.ts";
 import { readSettings, type WireSetting } from "../wire/wire-settings.ts";
@@ -549,10 +549,4 @@ class TcpQuery {
 		this.#sentProgress = now;
 		this.#sentTime = time;
 	}
-}
-
-/** How blocks are compressed on their way, by `network_compression_method`. */
-export function networkCodec(settings: Settings): CompressionCodec {
-	const method = settings.string("network_compression_method").toUpperCase();
-	return codecByName(method, method === "ZSTD" ? settings.number("network_zstd_compression_level") : undefined);
 }

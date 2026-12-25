@@ -48,6 +48,19 @@ export function findValuesEnd(bytes: Uint8Array, end: number): number {
 	}
 }
 
+/** Finds the end of rows that stand in the text of a script. They go on as long as there are brackets, with or without commas between them. */
+export function endOfInlineValues(bytes: Uint8Array): number {
+	let found = 0;
+	for (;;) {
+		let at = found;
+		while (at < bytes.length && (bytes[at]! <= 32 || (bytes[at] === comma && found > 0))) at++;
+		if (bytes[at] !== open) return found;
+		const next = endOfRow(bytes, at, bytes.length, 0);
+		if (next < 0) return found;
+		found = next;
+	}
+}
+
 /** Expressions of one column that wait until their block is read. */
 interface Waiting {
 	readonly cells: Expression[];
