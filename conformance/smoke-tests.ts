@@ -79,8 +79,11 @@ interface SmokeTest {
 	readonly expected: readonly { readonly query_id: string | number; readonly expected_results: Expected }[];
 }
 
-/** Space in GB that has to be free on the disk of the real server. A stream takes 24 MB there until five minutes after its end. */
-const FREE_SPACE = 15;
+/**
+ * Space in GB that has to be free on the disk of the real server. It refuses rows for streams when less than a tenth of the disk is free, and
+ * with the usual configuration a stream takes 24 MB until several minutes after its end.
+ */
+const freeSpace = Number(process.env.PROTON_FREE_SPACE ?? 32);
 
 const sleep = (seconds: number): Promise<void> => new Promise((resolve) => setTimeout(resolve, seconds * 1000));
 const listOf = (names: string | number | undefined): string[] =>
@@ -389,7 +392,7 @@ async function main(): Promise<void> {
 	const counts: Record<Verdict, string[]> = { same: [], order: [], expected: [], different: [] };
 
 	const waitForSpace = async (): Promise<void> => {
-		while (Number(await admin.run("select min(free_space) from system.disks")) < FREE_SPACE * 1e9) await sleep(2);
+		while (Number(await admin.run("select min(free_space) from system.disks")) < freeSpace * 1e9) await sleep(2);
 	};
 	const runReal = async (test: SmokeTest, database: string): Promise<Results> => {
 		const path = cache && join(cache, `${createHash("sha1").update(JSON.stringify(test)).digest("hex")}.json`);
