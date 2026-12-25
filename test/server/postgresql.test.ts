@@ -16,7 +16,7 @@ function talkPostgres(port: number, messages: readonly Buffer[]): Promise<[type:
 	return new Promise((done, failed) => {
 		const chunks: Buffer[] = [];
 		const socket = connect(port, "127.0.0.1", () => socket.write(Buffer.concat(messages)));
-		socket.on("data", (chunk) => chunks.push(chunk));
+		socket.on("data", (chunk) => chunks.push(chunk as Buffer));
 		socket.on("error", failed);
 		socket.on("end", () => {
 			const all = Buffer.concat(chunks);

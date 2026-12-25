@@ -108,7 +108,7 @@ export function talk(port: number, text: string, quiet = 150): Promise<string> {
 		};
 		let timer = setTimeout(end, 3000);
 		socket.on("data", (chunk) => {
-			chunks.push(chunk);
+			chunks.push(chunk as Buffer);
 			clearTimeout(timer);
 			timer = setTimeout(end, quiet);
 		});

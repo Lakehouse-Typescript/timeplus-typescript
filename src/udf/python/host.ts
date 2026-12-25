@@ -60,7 +60,7 @@ class PythonProcess implements Channel {
 		});
 		const kernel = new TextEncoder().encode(pythonKernel);
 		this.port.postMessage(new Uint8Array(Uint32Array.of(kernel.length).buffer));
-		this.port.postMessage(kernel, [kernel.buffer]);
+		this.port.postMessage(kernel, [kernel.buffer as ArrayBuffer]);
 	}
 
 	send(message: object): void {
