@@ -1,4 +1,6 @@
 import assert from "node:assert/strict";
+import { once } from "node:events";
+import { connect } from "node:net";
 import { after, before, describe, it } from "node:test";
 import { gunzipSync, gzipSync } from "node:zlib";
 import { startServer, type TestServer, talk } from "./support.ts";
@@ -159,6 +161,28 @@ describe("HTTP interface", () => {
 			const first = await body!.getReader().read();
 			assert.deepEqual([status, Buffer.from(first.value!).toString("latin1")], [200, start]);
 			stop.abort();
+		}
+	});
+
+	it("answers a request that came in time while the server was busy", async () => {
+		const busy = await startServer({ keep_alive_timeout: "0.2" });
+		try {
+			const socket = connect(busy.http, "127.0.0.1");
+			await once(socket, "connect");
+			await new Promise((done) => setTimeout(done, 100));
+			// After this the timers run before the socket is read.
+			await new Promise<void>((done) => {
+				setImmediate(() => {
+					socket.write(`GET /?query=select%201 HTTP/1.1\r\nHost: x\r\nAuthorization: ${auth}\r\n\r\n`);
+					for (const end = performance.now() + 200; performance.now() < end; );
+					done();
+				});
+			});
+			const [answer] = await Promise.race([once(socket, "data"), once(socket, "close")]);
+			assert.match(String(answer), /^HTTP\/1\.1 200 OK/);
+			socket.destroy();
+		} finally {
+			await busy.stop();
 		}
 	});
 

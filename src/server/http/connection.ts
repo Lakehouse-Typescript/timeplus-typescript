@@ -13,7 +13,13 @@ const MAX_KEEP_ALIVE_REQUESTS = 100;
 /** Answers the requests of one connection, one after the other. */
 export async function serveHttp(core: ServerCore, socket: Socket, routes: readonly HttpRoute[], sessions: NamedSessions): Promise<void> {
 	socket.setNoDelay(true);
-	socket.on("timeout", () => socket.destroy());
+	socket.on("timeout", () => {
+		// If the thread was busy, the next request may have come in time and is only not read yet.
+		const { bytesRead } = socket;
+		setImmediate(() => {
+			if (socket.bytesRead === bytesRead) socket.destroy();
+		});
+	});
 	const input = new ByteInput(socket);
 	const output = new ByteOutput(socket);
 	const { remoteAddress: address = "", remotePort: port = 0 } = socket;
