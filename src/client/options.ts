@@ -169,11 +169,12 @@ export function readOptions(args: readonly string[], options: readonly OptionInf
 	};
 
 	const findLong = (name: string, written: string): OptionInfo | undefined => {
-		const exact = byName.get(name);
-		if (exact) return exact;
-		const like = options.filter((info) => info.name.startsWith(name));
-		if (like.length > 1) throw new BadArguments(`option '${written}' is ambiguous and matches ${quoted(like.map((info) => info.name))}`);
-		return like[0];
+		const like = options.filter(byName.has(name) ? (info) => info.name === name : (info) => info.name.startsWith(name));
+		if (like.length < 2) return like[0];
+		const names = [...new Set(like.map((info) => info.name))];
+		// `verbose` is an option of the client and a setting, so nobody can use it.
+		const matches = names.length === 1 ? `different versions of '--${names[0]}'` : quoted(names);
+		throw new BadArguments(`option '${written}' is ambiguous and matches ${matches}`);
 	};
 	const unknown = (text: string): never => {
 		const hints = findHints(

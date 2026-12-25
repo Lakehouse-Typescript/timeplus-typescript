@@ -74,6 +74,7 @@ test("options can be short, shortened, joined and settings", () => {
 		["--max_thread=1"],
 		"option '--max_thread=1' is ambiguous and matches '--max_threads', and '--max_threads_for_annoy_index_creation'",
 	);
+	refuses(["--verbose"], "option '--verbose' is ambiguous and matches different versions of '--verbose'");
 });
 
 test("hosts, parameters and external tables are taken out of the arguments", () => {
