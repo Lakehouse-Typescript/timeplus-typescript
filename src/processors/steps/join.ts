@@ -157,6 +157,7 @@ export class CreateSetAndFilterOnTheFlyStep extends TransformStep {
 	readonly name = "CreateSetAndFilterOnTheFlyStep";
 	readonly traits = { distinct: true, sorting: true, singleStream: false, streams: true, rows: false };
 	readonly keyNames: readonly string[];
+	readonly side: "Left" | "Right";
 	readonly #keys: JoinKeys;
 	#otherKeys: JoinKeys | undefined;
 
@@ -164,6 +165,7 @@ export class CreateSetAndFilterOnTheFlyStep extends TransformStep {
 		super(input);
 		this.description = `Create set and filter ${side} joined stream`;
 		this.keyNames = keyNames;
+		this.side = side;
 		this.#keys = new JoinKeys(maxRows);
 	}
 
@@ -173,7 +175,7 @@ export class CreateSetAndFilterOnTheFlyStep extends TransformStep {
 	}
 
 	build([input]: readonly Operator[]): Operator {
-		return new JoinKeyFilterTransform(input!, this.keyNames, this.#keys, this.#otherKeys);
+		return new JoinKeyFilterTransform(input!, this.keyNames, this.#keys, this.#otherKeys, this.side === "Right");
 	}
 
 	override describeActions(): string[] {

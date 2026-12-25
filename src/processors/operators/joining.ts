@@ -136,12 +136,15 @@ export class MergeJoinOperator extends GeneratorOperator {
 		const [left, right] = this.inputs as [Operator, Operator];
 		const leftHeader = joinedLeftHeader(left.header, this.join);
 		const [leftRows, rightRows] = [new RightRows(leftHeader), new RightRows(right.header)];
+		const leftEnds: number[] = [];
+		// first the right side, since its keys can leave out rows of the left one
+		for await (const { columns, rows } of this.chunks(right)) rightRows.add(columns, rows);
 		for await (const { columns, rows } of this.chunks(left)) {
 			const adapted = columns.map((column, i) => adaptColumn(column, left.header[i]!.type, leftHeader[i]!.type));
 			leftRows.add(adapted, rows);
+			leftEnds.push(leftRows.rows);
 		}
-		for await (const { columns, rows } of this.chunks(right)) rightRows.add(columns, rows);
-		for (const chunk of mergeSorted(this.join, leftRows, rightRows)) {
+		for (const chunk of mergeSorted(this.join, leftRows, rightRows, leftEnds)) {
 			yield chunk;
 			await this.breathe();
 		}

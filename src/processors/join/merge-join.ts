@@ -1,6 +1,6 @@
 import { type Column, ColumnLowCardinality, ColumnNullable, ColumnVector } from "../../columns/index.ts";
 import type { Header } from "../../common/block.ts";
-import { types } from "../../types/index.ts";
+import { removeLowCardinality, types } from "../../types/index.ts";
 import { Chunk } from "../chunk.ts";
 import type { JoinDescription, SortDescription } from "../descriptions.ts";
 import { mergeRuns, mergeRunsUnordered, SortKeys } from "../sort/merge-runs.ts";
@@ -32,6 +32,10 @@ interface MergeOptions {
 	readonly leftNone?: number | undefined;
 	/** Rows after which a part of the result ends. */
 	readonly limit: number;
+	/** Called when a part of the result ends within the rows of one key, for {@link PartialMergeSide}. */
+	readonly onCut?: () => void;
+	/** For rows of the left side that come sorted: where their chunks end. Each chunk goes through the rows of a key on its own. */
+	readonly leftEnds?: readonly number[];
 	/** Marks rows of the right side that have a match. */
 	readonly used?: Uint8Array | undefined;
 }
@@ -67,9 +71,12 @@ function sameKeys(keys: readonly Column[]): (a: number, b: number) => boolean {
 	return (a, b) => parts.every((part) => part(a, b));
 }
 
+/** Rows in each sorted block that Proton makes of the right side: `partial_merge_join_rows_in_right_blocks`. */
+const RIGHT_BLOCK = 65536;
+
 /** Walks through both sides at the same time and gives the pairs of rows with equal keys. */
 function* mergePairs(left: SortedSide, right: SortedSide, options: MergeOptions): Generator<Pairs, void> {
-	const { all, once, eachRight, rightNone, leftNone, limit, used } = options;
+	const { all, once, eachRight, rightNone, leftNone, limit, used, onCut, leftEnds } = options;
 	const compare = compareSides(left.keys, right.keys);
 	const [sameLeft, sameRight] = [sameKeys(left.keys), sameKeys(right.keys)];
 	const [leftOrder, rightOrder] = [left.order, right.order];
@@ -83,10 +90,21 @@ function* mergePairs(left: SortedSide, right: SortedSide, options: MergeOptions)
 		[leftRows, rightRows] = [new NumberList(), new NumberList()];
 		return pairs;
 	};
+	/** Puts each of the left rows `[from, to)` together with each of the right rows `[start, end)`. */
+	const addAll = (from: number, to: number, start: number, end: number): void => {
+		const rows = leftOrder.subarray(from, to);
+		if (rows.length < 16) for (let at = start; at < end; at++) for (const row of rows) add(row, rightOrder[at]!);
+		else
+			for (let at = start; at < end; at++) {
+				leftRows.extend(rows.length).set(rows);
+				rightRows.extend(rows.length).fill(rightOrder[at]!);
+			}
+	};
 	let i = 0;
 	let j = 0;
+	let chunk = 0;
 	while (i < leftOrder.length && j < rightOrder.length) {
-		if (leftRows.length > limit) yield take();
+		if (!onCut && leftRows.length > limit) yield take();
 		const [leftRow, rightRow] = [leftOrder[i]!, rightOrder[j]!];
 		const order = compare(leftRow, rightRow);
 		if (order < 0) {
@@ -101,19 +119,35 @@ function* mergePairs(left: SortedSide, right: SortedSide, options: MergeOptions)
 		}
 		let leftEnd = i + 1;
 		while (leftEnd < leftOrder.length && sameLeft(leftRow, leftOrder[leftEnd]!)) leftEnd++;
+		const most = onCut && all ? Math.min((Math.floor(j / RIGHT_BLOCK) + 1) * RIGHT_BLOCK, rightOrder.length) : rightOrder.length;
 		let rightEnd = j + 1;
-		while (rightEnd < rightOrder.length && sameRight(rightRow, rightOrder[rightEnd]!)) rightEnd++;
+		while (rightEnd < most && sameRight(rightRow, rightOrder[rightEnd]!)) rightEnd++;
+		if (onCut && all) {
+			const [size, left] = [leftEnd - i, Math.max(limit - leftRows.length, 0)];
+			const isCut = size * (rightEnd - j) > left;
+			if (isCut) rightEnd = j + Math.max(Math.floor(left / size), 1);
+			addAll(i, leftEnd, j, rightEnd);
+			if (used) for (let at = j; at < rightEnd; at++) used[rightOrder[at]!] = 1;
+			j = rightEnd;
+			if (j === rightOrder.length || !sameRight(rightRow, rightOrder[j]!)) i = leftEnd;
+			if (isCut) {
+				yield take();
+				onCut();
+			}
+			continue;
+		}
 		if (once) add(leftRow, rightRow);
 		else if (eachRight) for (let at = j; at < rightEnd; at++) add(leftRow, rightOrder[at]!);
+		else if (!all) addAll(i, leftEnd, j, j + 1);
 		else {
-			const equal = leftOrder.subarray(i, leftEnd);
-			for (let at = j; at < (all ? rightEnd : j + 1); at++) {
-				if (equal.length < 16) for (const row of equal) add(row, rightOrder[at]!);
-				else {
-					leftRows.extend(equal.length).set(equal);
-					rightRows.extend(equal.length).fill(rightOrder[at]!);
+			for (let from = i; from < leftEnd; ) {
+				while (leftEnds && leftEnds[chunk]! <= from) chunk++;
+				const to = Math.min(leftEnds?.[chunk] ?? leftEnd, leftEnd);
+				for (let at = j; at < rightEnd; at++) {
+					addAll(from, to, at, at + 1);
+					if (leftRows.length > limit) yield take();
 				}
-				if (leftRows.length > limit) yield take();
+				from = to;
 			}
 		}
 		if (used) for (let at = j; at < rightEnd; at++) used[rightOrder[at]!] = 1;
@@ -134,7 +168,7 @@ class SideKeys {
 	constructor(header: Header, keys: readonly string[], condition: string | undefined, hasCondition: boolean) {
 		this.#positions = keys.map((name) => positionOf(header, name));
 		this.#condition = condition ? positionOf(header, condition) : hasCondition ? header.length : -1;
-		const own = keys.map((_, i) => ({ name: String(i), type: header[this.#positions[i]!]!.type }));
+		const own = keys.map((_, i) => ({ name: String(i), type: removeLowCardinality(header[this.#positions[i]!]!.type) }));
 		const all = this.#condition < 0 ? own : [{ name: "", type: types.uint8 }, ...own];
 		const order: SortDescription = all.map(({ name }) => ({ name, direction: 1, nullsDirection: 1 }));
 		this.sorting = new SortKeys(order, all);
@@ -232,12 +266,21 @@ class PartialMergeProbe implements JoinProbe {
 		const { kind, strictness, maxBlockSize } = this.#join;
 		const keys = this.#keys.of(chunk.columns, chunk.rows);
 		const left = { keys, order: this.#keys.sort(keys, chunk.rows) };
+		/** Proton sorts the rest of a chunk again before it goes on, and rows with the same key may change places then. */
+		const onCut = (): void => {
+			const again = this.#keys.sort(
+				keys.map((key) => key.gather(left.order)),
+				chunk.rows,
+			);
+			left.order.set(again.map((at) => left.order[at]!));
+		};
 		const keepsLeft = kind === "full" || (kind === "left" && strictness !== "semi");
 		const pairs = mergePairs(left, this.#side.sorted, {
 			all: strictness === "all",
 			rightNone: keepsLeft ? this.#side.rows.rows : undefined,
 			limit: maxBlockSize || Number.POSITIVE_INFINITY,
 			used: this.#used,
+			onCut,
 		});
 		let given = false;
 		for (const part of pairs) {
@@ -257,7 +300,12 @@ class PartialMergeProbe implements JoinProbe {
 }
 
 /** `join_algorithm = 'full_sorting_merge'`: both sides come sorted by the keys, and the result is sorted by them too. */
-export function* mergeSorted(join: JoinDescription, left: RightRows, right: RightRows): Generator<Chunk, void> {
+export function* mergeSorted(
+	join: JoinDescription,
+	left: RightRows,
+	right: RightRows,
+	leftEnds: readonly number[],
+): Generator<Chunk, void> {
 	const { kind, strictness, clauses, maxBlockSize } = join;
 	const [clause] = clauses;
 	const side = ({ header, columns, rows }: RightRows, names: readonly string[]): SortedSide => {
@@ -273,6 +321,7 @@ export function* mergeSorted(join: JoinDescription, left: RightRows, right: Righ
 		eachRight: strictness === "any" && kind === "right",
 		rightNone: kind === "left" || kind === "full" ? right.rows : undefined,
 		leftNone: kind === "right" || kind === "full" ? left.rows : undefined,
+		leftEnds,
 		limit: maxBlockSize || Number.POSITIVE_INFINITY,
 	});
 	const joiner = new Joiner(right, join, left.header, true);
