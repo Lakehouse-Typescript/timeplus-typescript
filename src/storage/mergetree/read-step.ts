@@ -173,6 +173,9 @@ export class ReadFromMergeTree extends FilterableSource {
 	build(_inputs: readonly Operator[], context: QueryContext): Operator {
 		const { parts, sample, sampleFactor } = this.selection;
 		const { schema, columns, rules, shard = 0, renames } = this.source;
+		context.counters.add("SelectedParts", parts.length);
+		context.counters.add("SelectedRanges", sum(parts, ({ ranges }) => ranges.length));
+		context.counters.add("SelectedMarks", sum(parts, marksOf));
 		checkPartitions(this.selection, schema, context.settings);
 		if (parts.length === 0) return new ChunksSource("NullSource", this.#header, []);
 

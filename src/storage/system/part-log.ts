@@ -1,4 +1,5 @@
 import type { Value } from "../../columns/index.ts";
+import type { EventCounters } from "../../common/counters.ts";
 import { NO_UUID } from "../../common/uuid.ts";
 import { fullHostName } from "../../functions/misc/server.ts";
 import { type Engine, now, QueryContext, Session } from "../../interpreter/context.ts";
@@ -66,6 +67,23 @@ function rowOf(
 		error: error?.code ?? 0,
 		exception: error?.message ?? "",
 	};
+}
+
+/** Counts for `system.events` what a part has cost. */
+export function countPart({ type, part, milliseconds, progress }: PartEvent, counters: EventCounters): void {
+	if (!part) return;
+	if (type === "new") {
+		counters.add(`Inserted${part.type}Parts`);
+		counters.add("MergeTreeDataWriterBlocks");
+		counters.add("MergeTreeDataWriterRows", part.rows);
+		counters.add("MergeTreeDataWriterCompressedBytes", part.bytes);
+	} else if (type === "merge" || type === "mutate") {
+		if (type === "merge") counters.add(`MergedInto${part.type}Parts`);
+		counters.add("Merge");
+		counters.add("MergedRows", progress?.rowsRead ?? 0);
+		counters.add("MergedUncompressedBytes", progress?.bytesRead ?? 0);
+		counters.add("MergesTimeMilliseconds", milliseconds);
+	}
 }
 
 /** Collects what happens to the parts of tables, and writes it into `system.part_log` from time to time. */

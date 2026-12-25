@@ -44,7 +44,7 @@ import { NamedCollections } from "./storage/named-collections.ts";
 import { LogStore } from "./storage/nativelog/log-store.ts";
 import type { Scripts } from "./storage/scripts.ts";
 import { systemTables } from "./storage/system/index.ts";
-import { PartLog } from "./storage/system/part-log.ts";
+import { countPart, PartLog } from "./storage/system/part-log.ts";
 import { schemaViews, storedTables } from "./storage/system/stored.ts";
 import { defaultUserFiles, type UserFiles, userFileFacts } from "./storage/user-files.ts";
 
@@ -160,6 +160,7 @@ export class LocalEngine implements Engine {
 
 	partLog(event: PartEvent): void {
 		this.#partLog.add(event);
+		countPart(event, this.counters);
 	}
 
 	flushLogs(): Promise<void> {
