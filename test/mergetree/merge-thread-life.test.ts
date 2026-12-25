@@ -228,7 +228,7 @@ console.log(await run(engine, "SELECT to_int32(count()) FROM t"));`,
 
 	test("that cannot be started are done without", async (t) => {
 		for (const [file, reason] of [
-			[join(folder, "none.mjs"), /^Cannot find module /],
+			[join(folder, "none.mjs"), /^there is no file .*none\.mjs\. Make it out of timeplus-typescript\/merge-worker$/],
 			[codeOf("broken", `throw new Error("not here");`), /^not here$/],
 		] as const) {
 			const { engine, messages } = await openWith(t, { file });

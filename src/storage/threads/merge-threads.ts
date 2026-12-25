@@ -1,3 +1,4 @@
+import { existsSync } from "node:fs";
 import { availableParallelism } from "node:os";
 import { fileURLToPath } from "node:url";
 import { getHeapStatistics } from "node:v8";
@@ -456,6 +457,8 @@ export class MergeThreads implements MergeRunner {
 	#start({ engine }: QueryContext): MergeThread | undefined {
 		try {
 			if (this.#file === undefined) throw new Error("there is no file with its code");
+			// In a program of one file, which a bundler has made.
+			if (!existsSync(this.#file)) throw new Error(`there is no file ${this.#file}. Make it out of timeplus-typescript/merge-worker`);
 			const start = { timeZone: engine.timeZone, typeTimeZone: getServerTimeZone() };
 			const thread = new MergeThread(this.#file, start, this.#memory, (ended, error) => this.#onEnd(ended, error, engine));
 			this.#threads.add(thread);

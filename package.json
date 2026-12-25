@@ -29,6 +29,7 @@
 			"types": "./dist/server/index.d.ts",
 			"default": "./dist/server/index.js"
 		},
+		"./merge-worker": "./dist/storage/threads/merge-worker.js",
 		"./package.json": "./package.json"
 	},
 	"scripts": {

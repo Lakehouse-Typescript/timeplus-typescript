@@ -64,6 +64,7 @@ for (const workers of [true, false]) {
 	// The program ends although a thread waits for work.
 	if (!workers) await onDisk.close();
 }
+check(import.meta.resolve("timeplus-typescript/merge-worker").endsWith("merge-worker.js"), "the code of a thread, for bundlers");
 console.log("works");
 `;
 
