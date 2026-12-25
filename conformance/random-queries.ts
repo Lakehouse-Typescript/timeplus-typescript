@@ -114,13 +114,21 @@ const hasIdleQuery = (sql: string): boolean =>
 const inAnyOrder = (text: string): string => text.split("\n").sort().join("\n");
 
 /**
- * If a block has one key besides null, Proton takes the rows with null for rows with that key as well. With blocks of one row it cannot
- * happen, and the answer has to be the one from here.
+ * If a block has one key besides null, Proton takes the rows with null for rows with that key as well. With blocks of one row, or with a
+ * second key, it cannot happen, and the answer has to be the one from here.
  */
 async function mixesNulls({ sql, settings }: RandomQuery, ours: string): Promise<boolean> {
-	if (!/null[\s\S]* GROUP BY /i.test(sql)) return false;
-	const { code, text } = await reference(sql, "TSV", { max_execution_time: "20", ...settings, max_block_size: "1" });
-	return code === 0 && inAnyOrder(text) === inAnyOrder(ours);
+	if (!/ GROUP BY /.test(sql)) return false;
+	const isOurs = async (query: string, more: Record<string, string>): Promise<boolean> => {
+		const { code, text } = await reference(query, "TSV", { max_execution_time: "20", ...settings, ...more });
+		return code === 0 && inAnyOrder(text) === inAnyOrder(ours);
+	};
+	if (await isOurs(sql, { max_block_size: "1" })) return true;
+	const withTwoKeys = sql.replaceAll(
+		/ GROUP BY ([\w.]+)(?=\)| (?:WITH TOTALS|HAVING|ORDER|LIMIT|UNION|EXCEPT|INTERSECT)|$)/g,
+		" GROUP BY $1, is_null($1)",
+	);
+	return withTwoKeys !== sql && isOurs(withTwoKeys, { optimize_group_by_function_keys: "0" });
 }
 
 /** Whether the rows of a `LIMIT` over a union are some of those that there are without it: which input comes first is a matter of time. */
