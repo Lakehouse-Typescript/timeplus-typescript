@@ -197,6 +197,11 @@ test("without rows or keys", async () => {
 	assert.equal(await run("SELECT count(), sum(number), max(number) FROM numbers(0)"), "0\t0\t0");
 	assert.equal(await run("SELECT count() FROM numbers(0) GROUP BY number"), "");
 	assert.equal(await run("SELECT count() FROM numbers(0)", { empty_result_for_aggregation_by_empty_set: "1" }), "");
+	assert.equal(await run("SELECT 1 FROM numbers(3) WHERE number > 5 GROUP BY 1"), "");
+	// A block without rows makes a group if the key is constant.
+	assert.equal(await run("SELECT 1 FROM (SELECT range(number) AS a FROM numbers(1)) ARRAY JOIN a GROUP BY 1"), "1");
+	assert.equal(await run("SELECT 1 FROM numbers(3) GROUP BY GROUPING SETS (())"), "");
+	assert.equal(await run("SELECT count() FROM numbers(3) GROUP BY GROUPING SETS (())"), "3");
 });
 
 test("states and their results", async () => {

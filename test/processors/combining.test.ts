@@ -39,6 +39,7 @@ test("distinct rows", async () => {
 		"Code: 191. DB::Exception: Limit for DISTINCT exceeded, max rows: 2.00, current rows: 3.00. (SET_SIZE_LIMIT_EXCEEDED)",
 	);
 	assert.equal(await run("SELECT DISTINCT number % 5 AS n FROM numbers(100) LIMIT 2"), "0\n1");
+	assert.equal(await run("SELECT DISTINCT if(number % 2 = 1, null, 7) FROM numbers(12)"), "7\n\\N");
 });
 
 test("extremes", async () => {
@@ -57,6 +58,7 @@ test("extremes", async () => {
 	);
 	assert.equal(await run("SELECT number FROM numbers(3) EXCEPT SELECT number + 2 FROM numbers(3)", { extremes: "1" }), "0\n1\n\n0\n4");
 	assert.equal(await run("SELECT number FROM numbers(3) LIMIT 1", { extremes: "1" }), "0\n\n0\n0");
+	assert.equal(await run("SELECT grouping(number) FROM numbers(3) GROUP BY number WITH ROLLUP", { extremes: "1" }), "0\n0\n0\n1\n\n0\n1");
 });
 
 test("arrays as rows", async () => {

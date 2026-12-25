@@ -41,7 +41,7 @@ export function finalizeStates(columns: readonly Column[], functions: readonly (
 
 /** The number of a grouping set as a column. */
 export function groupingSetColumn(set: number, rows: number): Column {
-	return new ColumnConst(new ColumnVector("u64", BigUint64Array.of(BigInt(set))), rows);
+	return new ColumnVector("u64", new BigUint64Array(rows).fill(BigInt(set)));
 }
 
 /** The aggregate function of each column of a header; nothing for keys. */
@@ -157,6 +157,13 @@ export class Aggregator {
 		});
 	}
 
+	/** Tells whether a chunk without rows makes a group: Proton takes constant keys for granted if there are no aggregate functions. */
+	addsEmpty(columns: readonly Column[]): boolean {
+		return (
+			this.#functions.length === 0 && this.#keyPositions.length > 0 && this.#keyPositions.every((position) => columns[position]!.isConst)
+		);
+	}
+
 	/** Takes states in, which are in the columns that have the names of the results. */
 	merge(columns: readonly Column[], rows: number): boolean {
 		const args = this.#argumentPositions.map(([position]) => columns[position!]!.full() as ColumnAggregateState);
@@ -197,11 +204,11 @@ export class Aggregator {
 			}
 			return true;
 		}
-		if (rows === 0) return true;
 		const constant = this.#keyPositions.every((position) => columns[position]!.isConst);
+		if (rows === 0 && (!constant || this.#closed || this.#functions.length > 0)) return true;
 		const keys = this.#keyPositions.map((position) => {
 			const column = columns[position]!;
-			return constant ? column.slice(0, 1).full() : column.full();
+			return column instanceof ColumnConst && constant ? column.data : column.full();
 		});
 		if (this.#groups.length < rows) this.#groups = new Uint32Array(rows);
 		const groups = this.#groups;
@@ -276,7 +283,8 @@ export class Aggregator {
 	/** All groups in chunks of up to `maxBlockSize` rows and one more. */
 	*blocks(final: boolean): Generator<Chunk> {
 		if (!this.#table) {
-			yield new Chunk(this.columns(new Uint32Array(1), final), 1);
+			// The number of rows is that of the columns, so without any there are none.
+			if (this.#functions.length > 0) yield new Chunk(this.columns(new Uint32Array(1), final), 1);
 			return;
 		}
 		const order = this.order();

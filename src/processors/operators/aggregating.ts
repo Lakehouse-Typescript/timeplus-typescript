@@ -64,7 +64,7 @@ export class AggregatingTransform extends GeneratorOperator {
 		const aggregator = this.#aggregator();
 		const { onlyMerge } = this.#params;
 		for await (const { columns, rows } of this.chunks(this.#input)) {
-			if (rows === 0) continue;
+			if (rows === 0 && (onlyMerge || !aggregator.addsEmpty(columns))) continue;
 			if (!(onlyMerge ? aggregator.merge(columns, rows) : aggregator.add(columns, rows))) break;
 		}
 		yield* await whenReady(() => repeating(() => [...resultOf(aggregator, this.#final)]));

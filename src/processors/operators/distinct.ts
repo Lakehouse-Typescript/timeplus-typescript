@@ -60,6 +60,8 @@ export class KeyFinder {
 		table.insert(keys, rows, groups);
 		const fresh = table.fresh.subarray(0, table.added);
 		this.#kept?.append(keys, fresh);
+		// The table takes a null before all other keys of the same rows.
+		if (table.hasNull && fresh.length > 1 && fresh[0]! > fresh[1]!) return fresh.slice().sort();
 		return fresh;
 	}
 
