@@ -1,7 +1,8 @@
-import { type Column, ColumnLowCardinality } from "../columns/index.ts";
+import { type Column, ColumnLowCardinality, ColumnString } from "../columns/index.ts";
 import { ByteWriter } from "../common/bytes.ts";
+import { joinBytes } from "../common/compression/transform.ts";
 import { SplitTicks } from "../common/date-text.ts";
-import type { Kernels } from "../common/kernels/index.ts";
+import { type Kernels, kernels } from "../common/kernels/index.ts";
 import {
 	bool,
 	day,
@@ -242,6 +243,35 @@ function plainTexts(source: CellSource, mode: TextMode, settings: FormatSettings
 		default:
 			return undefined;
 	}
+}
+
+/** So many texts of a column are made at once. Fewer than the least are not worth the way to the kernel. */
+const CHUNK = 1 << 12;
+const LEAST = 32;
+
+/** The texts of all values of a column as `to_string` gives them. Nothing if there is no quick way. */
+export function columnTexts(writer: CellWriter, column: Column, settings: FormatSettings): ColumnString | undefined {
+	const rows = column.size;
+	const quick = kernels();
+	if (!quick || rows < LEAST) return undefined;
+	const source = writer.sourceOf("plain", column, settings);
+	if (source.way === string) return undefined;
+	const offsets = new Uint32Array(rows + 1);
+	const pieces: Uint8Array[] = [];
+	let written = 0;
+	for (let start = 0; start < rows; start += CHUNK) {
+		const end = Math.min(start + CHUNK, rows);
+		const texts = plainTexts(source, "plain", settings, start, end);
+		if (!texts) return undefined;
+		quick.bytes(texts.size);
+		const { ends, base, total } = texts.write(quick, 0);
+		const memory = quick.bytes(0);
+		const places = new Uint32Array(memory.buffer, ends, end - start);
+		for (let i = 0; i < places.length; i++) offsets[start + i + 1] = written + places[i]!;
+		pieces.push(memory.slice(base, base + total));
+		written += total;
+	}
+	return new ColumnString(offsets, pieces.length === 1 ? pieces[0]! : joinBytes(pieces));
 }
 
 const stringQuotes: Partial<Record<TextMode, number>> = { csv: 34, json: 34, quoted: 39 };

@@ -81,6 +81,22 @@ for (const list of types) {
 	});
 }
 
+test("columns have the same texts in both ways", async () => {
+	const types =
+		"date, date32, datetime('UTC'), datetime64(6, 'Europe/Berlin'), float32, float64, decimal(18, 7), decimal(9, 2), bool, uuid";
+	const names = types.split(/, (?=[a-z])(?![^()]*\))/).map((type, i) => `c${i} ${type}`);
+	const table = `generate_random('${names.join(", ").replaceAll("'", "\\'")}', 2, 10, 5)`;
+	const sql = `SELECT ${names.map((_, i) => `to_string(c${i}), concat(to_string(c${i}), '!')`).join(", ")} FROM ${table} LIMIT 9000`;
+	const texts: string[] = [];
+	for (const use of [true, false]) {
+		useKernels(use);
+		texts.push(writeLocally("TSVRaw", await ask(sql), {}, ""));
+	}
+	useKernels(true);
+	assert.ok(texts[0]!.length > 1_000_000);
+	assert.equal(texts[0], texts[1]);
+});
+
 test("special values are written alike in both ways", async () => {
 	const texts =
 		"'', 'a\\tb', '\\'', '\"', '\\\\', 'a/b', '\\u2028', 'x\\u2029y', '\\u2027', 'café', '\\0\\x01\\x1f', 'sixteen letters!', 'one more than 16\"'";
