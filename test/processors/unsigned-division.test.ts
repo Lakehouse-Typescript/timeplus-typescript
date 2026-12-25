@@ -19,7 +19,7 @@ const edges = [
 
 test("unsigned numbers of 64 bits are divided exactly, however large they are", () => {
 	const numbers = [0n, ...edges, 12345678901234567890n, 9999999999999999999n];
-	for (const divisor of [...edges, 1000000n]) {
+	for (const divisor of [...edges, 1000000n, 2n ** 21n - 1n, 2n ** 21n, 2n ** 21n + 1n]) {
 		// The first time all numbers are small, and there is a quicker way for them.
 		for (const list of [numbers.filter((value) => value < 2n ** 63n), numbers]) {
 			const a = new BigInt64Array(BigUint64Array.from(list).buffer);
