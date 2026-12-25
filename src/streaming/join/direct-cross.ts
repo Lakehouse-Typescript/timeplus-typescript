@@ -35,7 +35,8 @@ export class TableSnapshot {
 		}
 		const progress = table.shards.map(({ committedSn }) => committedSn);
 		if (this.#isCached && this.#progress?.every((sn, shard) => sn === progress[shard])) return undefined;
-		this.#progress = progress;
+		// Rows that are left come without a new record.
+		this.#progress = table.shards.some(({ hasRowsLeft }) => hasRowsLeft) ? undefined : progress;
 		const chunks: Chunk[] = [];
 		for await (const chunk of await this.#start()) if (chunk.rows > 0) chunks.push(chunk);
 		return chunks;

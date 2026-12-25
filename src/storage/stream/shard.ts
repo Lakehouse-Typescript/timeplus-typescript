@@ -24,9 +24,11 @@ const readSize = 1 << 20;
 /** `committed_sn.txt` may be behind by this many records, and by this many milliseconds. */
 const mostUnsaved = 100;
 const saveInterval = 10_000;
-/** What to do when rows cannot be written into parts: how long to wait, and how often to try again. */
+/** What to do when rows cannot be written into parts: how long to wait, and how often to try again before others have their turn. */
 const retryInterval = 2_000;
 const mostRetries = 10;
+/** The longest time until rows that are left are tried again. */
+const longestInterval = 60_000;
 const tooManyPartsInterval = 1_000;
 
 /** Where the rows of a stream are, besides the memory. */
@@ -88,14 +90,21 @@ export class StreamShard {
 	#records: { readonly version: number; readonly reader: RecordReader } | undefined;
 	readonly #fillers = new Map<string, DefaultsFiller>();
 	#seen: SeenKeys;
-	/** The rows of all records up to this one are in parts. */
+	/** The rows of all records up to this one are in parts, except for those that are {@link StreamShard.#left}. */
 	#committed = 0;
+	/** Records whose rows could not be written, in the order of the log. They stay there and are tried again, also after a restart. */
+	#left: readonly MissingRange[] = [];
+	#leftInterval = retryInterval;
+	#cancelRetry: (() => void) | undefined;
 	#pendingRows = 0;
 	#pendingBytes = 0;
 	#lastCommit = Date.now();
 	#timer: { readonly due: number; readonly cancel: () => void } | undefined;
 	#cancelSave: (() => void) | undefined;
 	#turn: Promise<unknown> = Promise.resolve();
+	/** The shard starts or is about to stop, so that nothing is tried for long. */
+	#isStarting = true;
+	#isEnding = false;
 	#isStopped = false;
 	readonly #stopWaiting = new Set<() => void>();
 	#id: TableId;
@@ -166,6 +175,11 @@ export class StreamShard {
 		return this.#committed;
 	}
 
+	/** Some rows of earlier records could not be written into parts yet. */
+	get hasRowsLeft(): boolean {
+		return this.#left.length > 0;
+	}
+
 	get #name(): string {
 		const { database, name } = this.id;
 		return `${database}.${name}.${this.shard}`;
@@ -184,6 +198,7 @@ export class StreamShard {
 		if (!this.#commits) return;
 		await this.#exclusive(() => this.#recover());
 		await this.flush();
+		this.#isStarting = false;
 	}
 
 	/** Finds out what is not in the parts after a restart, and moves it there. */
@@ -203,8 +218,10 @@ export class StreamShard {
 			saved,
 		);
 		this.#committed = committed;
-		for (const range of ranges) await this.#recoverRange(range);
-		if (ranges.length > 0) this.#logMessage("information", `Recovered ${ranges.length} missing ranges of records up to ${last}`);
+		for (const range of ranges) this.#leave(await this.#recoverRange(range));
+		if (ranges.length > 0 && !this.hasRowsLeft) {
+			this.#logMessage("information", `Recovered ${ranges.length} missing ranges of records up to ${last}`);
+		}
 		this.#committed = last;
 		if (last >= log.nextSn) {
 			this.#logMessage("warning", `The log ends at record ${log.committedSn}, but there are parts with rows up to ${last}`);
@@ -234,25 +251,55 @@ export class StreamShard {
 		return isLatest ? log.nextSn : log.startSn;
 	}
 
-	/** Reads records again whose parts, or some of them, are missing. */
-	async #recoverRange(range: MissingRange): Promise<void> {
+	/** Reads records again whose parts, or some of them, are missing. Gives those that cannot be written. */
+	async #recoverRange(range: MissingRange): Promise<MissingRange[]> {
 		const log = this.#log!;
 		const start = Math.max(range.start, log.startSn);
 		const end = Math.min(range.end, log.committedSn);
 		if (start !== range.start || end !== range.end) {
 			this.#logMessage("warning", `Records from ${range.start} to ${range.end} are missing in the parts, and not all are in the log`);
 		}
-		if (start > end) return;
+		if (start > end) return [];
 		const reader = log.reader(start);
+		const left: MissingRange[] = [];
 		let entries: LogEntry[] = [];
 		while (reader.next <= end) {
 			entries.push(...reader.read(readSize).filter(({ sn }) => sn <= end));
 			// Records of parts that are there have to stay together.
 			if (range.parts) continue;
-			await this.#commit(entries, { ...range, skipsCommands: true });
+			left.push(...(await this.#commit(entries, { ...range, skipsCommands: true })));
 			entries = [];
 		}
-		if (entries.length > 0) await this.#commit(entries, { ...range, skipsCommands: true });
+		if (entries.length > 0) left.push(...(await this.#commit(entries, { ...range, skipsCommands: true })));
+		return left;
+	}
+
+	/** Remembers records whose rows could not be written, and tries them again later. */
+	#leave(ranges: readonly MissingRange[]): void {
+		for (const { start, end } of ranges) {
+			this.#logMessage("warning", `Records from ${start} to ${end} stay in the log until their rows can be written into parts`);
+		}
+		if (ranges.length > 0) this.#left = [...this.#left, ...ranges].sort((a, b) => a.start - b.start);
+		if (this.#left.length === 0 || this.#cancelRetry || this.#isEnding) return;
+		const { background } = this.#options.context.engine;
+		const again = (): Promise<void> => {
+			this.#cancelRetry = undefined;
+			return this.#exclusive(() => this.#writeLeft());
+		};
+		this.#cancelRetry = background.schedule(again, this.#leftInterval, this.#name);
+		this.#leftInterval = Math.min(this.#leftInterval * 2, longestInterval);
+	}
+
+	/** Tries to write the rows that are left. */
+	async #writeLeft(): Promise<void> {
+		for (const range of this.#left) {
+			if (this.#isEnding) return;
+			const still = await this.#recoverRange(range);
+			this.#left = this.#left.flatMap((one) => (one === range ? still : [one]));
+		}
+		if (this.#left.length > 0) return this.#leave([]);
+		this.#leftInterval = retryInterval;
+		this.#save();
 	}
 
 	/** Does something with the parts while nothing else does. */
@@ -333,7 +380,8 @@ export class StreamShard {
 			this.#pendingRows = 0;
 			this.#pendingBytes = 0;
 			const end = this.#log!.committedSn;
-			while (reader.next <= end && !this.#isStopped) await this.#commitSome(reader, end);
+			// What is not written before a stop is read again after the next start.
+			while (reader.next <= end && !this.#isStopped && !(this.#isEnding && this.hasRowsLeft)) await this.#commitSome(reader, end);
 		});
 	}
 
@@ -361,13 +409,19 @@ export class StreamShard {
 		return this.#records.reader.readEntry(entry);
 	}
 
-	/** Moves records to the parts. With a `range` they are those of parts that are gone. */
-	async #commit(entries: readonly LogEntry[], range?: MissingRange & { readonly skipsCommands: boolean }): Promise<void> {
+	/** Moves records to the parts. With a `range` they are those of parts that are gone, and those that cannot be written are given back. */
+	async #commit(entries: readonly LogEntry[], range?: MissingRange & { readonly skipsCommands: boolean }): Promise<MissingRange[]> {
+		const left: MissingRange[] = [];
 		let batch: Batch | undefined;
 		const finish = async (end: number): Promise<void> => {
-			if (batch) await this.#write(batch, end, range);
+			const failed = batch && (await this.#write(batch, end, range));
 			batch = undefined;
-			if (!range) this.#committed = end;
+			if (range) {
+				if (failed) left.push(failed);
+				return;
+			}
+			if (failed) this.#leave([failed]);
+			this.#committed = end;
 		};
 		let last = 0;
 		for (const entry of entries) {
@@ -395,14 +449,18 @@ export class StreamShard {
 			last = sn;
 		}
 		const end = entries.at(-1)?.sn;
-		if (end === undefined) return;
+		if (end === undefined) return left;
 		await finish(end);
 		if (!range) this.#saveLater();
+		return left;
 	}
 
 	async #runCommand(record: LogRecord, sn: number): Promise<void> {
+		// It is about the rows that came before.
+		if (this.hasRowsLeft) await this.#writeLeft();
 		try {
 			await runCommand(this.storage!, record, this.#context);
+			if (record.operation === operations.truncate) this.#left = [];
 		} catch (error) {
 			this.#logMessage("error", `Failed to carry out the statement of record ${sn}: ${error}`);
 		}
@@ -411,11 +469,12 @@ export class StreamShard {
 		this.#save();
 	}
 
-	/** Writes the rows of some records as new parts. */
-	async #write({ start, version, blocks, keys }: Batch, end: number, range?: MissingRange): Promise<void> {
+	/** Writes the rows of some records as new parts. If that does not work, it says what is missing. */
+	async #write({ start, version, blocks, keys }: Batch, end: number, range?: MissingRange): Promise<MissingRange | undefined> {
 		const { store, maintenance } = this.storage!;
 		const [first, last] = range?.parts ? [range.start, range.end] : [start, end];
 		const done = new Set<number>();
+		let count = 0;
 		for (let tries = 0; ; tries++) {
 			await this.#waitForMerges();
 			const started = performance.now();
@@ -425,6 +484,7 @@ export class StreamShard {
 					stringToBytes(formatSequenceInfo({ ranges: [{ start: first, end: last, index, parts }], keys }));
 				const written = writeParts(store, block, this.#context, sequences);
 				await store.settled(written);
+				count = written.length;
 				for (const part of written) {
 					const { index, parts } = parseSequenceInfo(bytesToString(part.content.sequences!)).ranges[0]!;
 					const isThere = range?.parts?.count === parts && !range.parts.missing.includes(index);
@@ -434,23 +494,28 @@ export class StreamShard {
 					}
 					store.assignBlock(part);
 					store.commit(part);
-					store.recordNew([part], started);
 					done.add(index);
+					store.recordNew([part], started);
 				}
 				maintenance.trigger();
-				return;
+				return undefined;
 			} catch (error) {
 				const message = `Failed to write records from ${first} to ${last} into parts: ${error}`;
 				this.#logMessage("error", message);
-				if (this.#isStopped || tries >= mostRetries) return;
 			}
+			// Rows that are tried again anyway do not hold up what comes after them.
+			if (range || this.#isStarting || this.#isEnding || this.hasRowsLeft || tries >= mostRetries) break;
 			await this.#pause(retryInterval);
 		}
+		const isPartial = range?.parts || done.size > 0;
+		if (!isPartial) return { start: first, end: last };
+		const wanted = range?.parts?.missing ?? Array.from({ length: count }, (_, index) => index);
+		return { start: first, end: last, parts: { count: range?.parts?.count ?? count, missing: wanted.filter((index) => !done.has(index)) } };
 	}
 
 	/** Waits while there are too many parts. */
 	async #waitForMerges(): Promise<void> {
-		while (!this.#isStopped) {
+		while (!this.#isEnding) {
 			try {
 				return await this.storage!.store.checkPartCount(this.#context);
 			} catch (error) {
@@ -507,14 +572,19 @@ export class StreamShard {
 		return filler.fill(block);
 	}
 
+	/** The parts have all rows of the records up to this one. */
+	get #allWritten(): number {
+		return Math.min(this.#committed, (this.#left[0]?.start ?? Number.POSITIVE_INFINITY) - 1);
+	}
+
 	#save(): void {
 		this.#cancelSave?.();
 		this.#cancelSave = undefined;
-		if (this.#committed > 0) this.#committedFile!.save(this.#committed);
+		if (this.#allWritten > 0) this.#committedFile!.save(this.#allWritten);
 	}
 
 	#saveLater(): void {
-		if (this.#committed - this.#committedFile!.saved >= mostUnsaved) {
+		if (this.#allWritten - this.#committedFile!.saved >= mostUnsaved) {
 			this.#save();
 			return;
 		}
@@ -529,10 +599,12 @@ export class StreamShard {
 
 	/** Ends all work. Unless the stream goes away, the rest of the log is moved to the parts before. */
 	async shutdown(isDropped = false): Promise<void> {
+		this.#isEnding = true;
+		for (const done of [...this.#stopWaiting]) done();
 		if (!this.isStopped && this.#commits && !isDropped) await this.flush();
 		this.#isStopped = true;
 		this.#timer?.cancel();
-		for (const done of [...this.#stopWaiting]) done();
+		this.#cancelRetry?.();
 		await this.#turn;
 		if (this.#commits && this.#log && !isDropped) this.#save();
 		this.#cancelSave?.();
