@@ -13,7 +13,7 @@ const lines = packed.match(/.{1,140}/g)!;
 writeFileSync(
 	target,
 	`/** The ${words.length} bytes of words that every decoder of brotli knows, as raw deflate in base64. Made by scripts/generate-brotli-dictionary.ts. */
-export const brotliWords = \`
+export const brotliWords: string = \`
 ${lines.join("\n")}
 \`;
 `,

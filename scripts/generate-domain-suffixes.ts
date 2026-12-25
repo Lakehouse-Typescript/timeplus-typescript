@@ -34,7 +34,7 @@ writeFileSync(
  * ${names.length} domains of two parts under which anybody can have a name, such as co.uk, from the list of public suffixes. The parts before the
  * dot stand behind the one after it. Made by scripts/generate-domain-suffixes.ts.
  */
-export const domainSuffixes = \`
+export const domainSuffixes: string = \`
 ${lines.join("\n")}
 \`;
 `,

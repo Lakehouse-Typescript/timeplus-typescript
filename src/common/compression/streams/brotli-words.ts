@@ -1,5 +1,5 @@
 /** The 122784 bytes of words that every decoder of brotli knows, as raw deflate in base64. Made by scripts/generate-brotli-dictionary.ts. */
-export const brotliWords = `
+export const brotliWords: string = `
 XP35c1RXti6K1j69dS+379tVWeeUYW/UuhUS2oGxXXYdNxxD7bp7161wzFxrZuZEK9dcnnMtpZIqR4hGIFpBmcYYMGB6jASYTg1NxNM5v4ufjhTvF8d9WpmpF/f9DefFN8ZcKc6txgYp
 czWzGXOMb3zjG4mqykDXolCVZChLSVH4w74OZCASYSu6pqOwblUifZXUdSyjnalNQjUsS0bKmjbDiRxN6lIYPSJNUQf1UI/IkjbVotbDcSjqoRqRoYpkRYZxRVelVYGsaoPvBqGOyklF
 VkeUrJVUFMSiLANRt6U0DCtSBIk0VSn8ijBSlIyuJiaVVWGGRTGUaayjiipXApHIUERBJGtWjsgokqOJL6ws6qQSa5ukVgZVEciKiIKKNLJWEUkkqvITFQ0XQ122apcsCovnC6piWFaF
