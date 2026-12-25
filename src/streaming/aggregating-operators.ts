@@ -1,7 +1,7 @@
 import type { Header } from "../common/block.ts";
 import type { ByteReader, ByteWriter } from "../common/bytes.ts";
 import { DbError } from "../common/errors.ts";
-import type { CheckpointRequest, CheckpointStates } from "../processors/checkpoint.ts";
+import type { CheckpointRequest, CheckpointStates, SavingSteps } from "../processors/checkpoint.ts";
 import { Chunk, emptyChunk, MIN_WATERMARK, TIMEOUT_WATERMARK, type Watermark } from "../processors/chunk.ts";
 import type { Operator } from "../processors/operator.ts";
 import type { StreamingAggregationParams } from "./aggregation.ts";
@@ -160,7 +160,7 @@ class SharedGroups {
 		return results;
 	}
 
-	*save(output: ByteWriter): Generator<void> {
+	*save(output: ByteWriter): SavingSteps {
 		output.varUInt(this.#watermarks.length);
 		for (const [i, watermark] of this.#watermarks.entries()) {
 			output.u64(watermark);
@@ -190,7 +190,7 @@ export class StreamingAggregatingOperator extends QueueOperator {
 	/** What is sent on instead of a chunk without rows. */
 	readonly #quiet: Chunk;
 	/** For groups that are not in memory. */
-	readonly #files = new StateFiles("Aggregation", this);
+	readonly #files = new StateFiles(this);
 
 	constructor(name: string, header: Header, input: Operator, params: StreamingAggregationParams, isApart: boolean, clock: Clock) {
 		super(header, input);
@@ -342,11 +342,12 @@ export class SubstreamAggregatingOperator extends QueueOperator {
 		return true;
 	}
 
-	*#save(output: ByteWriter): Generator<void> {
+	*#save(output: ByteWriter): SavingSteps {
 		output.varUInt(this.#inputs.length);
 		for (const groups of this.#inputs) {
 			output.varUInt(groups.size);
 			for (const [substream, { state, finalized }] of groups) {
+				yield true;
 				output.string(substream);
 				output.u64(finalized);
 				yield* state.save(output);
@@ -362,6 +363,7 @@ export class SubstreamAggregatingOperator extends QueueOperator {
 			for (const groups of this.#inputs) {
 				for (let left = input.varUInt(); left > 0; left--) {
 					const own = this.#make();
+					input.turnOver();
 					groups.set(input.string(), own);
 					own.finalized = input.i64();
 					own.state.load(input);

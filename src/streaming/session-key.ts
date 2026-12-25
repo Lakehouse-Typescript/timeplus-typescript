@@ -2,6 +2,7 @@ import { createGroups, type GroupedStates, restoreState } from "../aggregates/ag
 import { type Column, type ColumnVector, concatColumns } from "../columns/index.ts";
 import type { ByteReader, ByteWriter } from "../common/bytes.ts";
 import { DbError } from "../common/errors.ts";
+import type { SavingSteps } from "../processors/checkpoint.ts";
 import { Chunk, type Watermark } from "../processors/chunk.ts";
 import { streamingTable } from "../processors/hash-table/choose.ts";
 import { KeyColumns } from "../processors/hash-table/key-table.ts";
@@ -353,7 +354,7 @@ export class SessionKeyState extends AggregationState {
 	}
 
 	/** Open sessions in parts, those in memory first: their keys, what is known about each, and when that was written. */
-	protected *saveGroups(output: ByteWriter): Generator<void> {
+	protected *saveGroups(output: ByteWriter): SavingSteps {
 		const cold = this.#cold;
 		const { keyTypes } = this.layout.groups;
 		cold.prepareToSave((groups) => this.#keys.columns!.map((column) => column.gather(groups)));
@@ -370,7 +371,7 @@ export class SessionKeyState extends AggregationState {
 			}
 		}
 		for (const rows of cold.store.all()) {
-			yield;
+			yield true;
 			output.varUInt(rows.size);
 			for (const [i, column] of rows.keys(keyTypes).entries()) saveColumn(output, keyTypes[i]!, column);
 			for (let row = 0; row < rows.size; row++) {
@@ -412,7 +413,10 @@ export class SessionKeyState extends AggregationState {
 		const { keyTypes } = this.layout.groups;
 		const isSmall = input.varUInt() <= cold.mostHot;
 		this.#waiting.first = input.f64();
-		for (let count = input.varUInt(); count > 0; count = input.varUInt()) {
+		for (;;) {
+			input.turnOver();
+			const count = input.varUInt();
+			if (count === 0) break;
 			const groups = this.#find(
 				keyTypes.map((type) => loadColumn(input, type, count)),
 				count,

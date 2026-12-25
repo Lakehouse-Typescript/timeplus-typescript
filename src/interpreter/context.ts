@@ -72,6 +72,8 @@ export interface Engine {
 	readonly disks: Disks;
 	/** Files for what queries cannot keep in memory. Absent if they have to keep it there. */
 	readonly temporary?: TemporaryStorage | undefined;
+	/** The folder for states of queries over streams that were not used for a while. Absent if they stay in memory. */
+	readonly stateFiles?: Files | undefined;
 	/** What the engine `File` and the function `file` may use. */
 	readonly userFiles: UserFiles;
 	/** Columns of files and addresses that were found in their data. */

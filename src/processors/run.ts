@@ -3,6 +3,7 @@ import { DbError, toDbError } from "../common/errors.ts";
 import { whenReady } from "../functions/not-ready.ts";
 import type { QueryContext } from "../interpreter/context.ts";
 import { now } from "../interpreter/context.ts";
+import type { Files } from "../storage/files.ts";
 import type { TemporaryData, TemporaryPurpose } from "../storage/temporary-data.ts";
 import type { CheckpointRequest, CheckpointStates } from "./checkpoint.ts";
 import type { Chunk } from "./chunk.ts";
@@ -65,6 +66,10 @@ class QueryPace implements Pace {
 	temporaryData(purpose: TemporaryPurpose): TemporaryData | undefined {
 		const { root } = this.#context;
 		return root.engine.temporary?.for(root, purpose);
+	}
+
+	get stateFiles(): Files | undefined {
+		return this.#context.engine.stateFiles;
 	}
 
 	get #elapsed(): number {

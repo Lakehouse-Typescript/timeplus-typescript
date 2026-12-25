@@ -7,8 +7,8 @@ export interface Tape {
 	close(): void;
 }
 
-/** Makes a file for about so many bytes. Gives nothing where there is no disk, so that all stays in memory. */
-export type MakeTape = (bytes: number) => Tape | undefined;
+/** Makes a file. Gives nothing where there is no disk, so that all stays in memory. */
+export type MakeTape = () => Tape | undefined;
 
 /** The start of each record: its length, the hash of the key, when it was written, the length of the key; 32 bits each. */
 export const HEADER = 16;
@@ -67,7 +67,7 @@ export class RecordLog {
 	#open(): Piece {
 		let piece = this.#pieces.get(this.#last);
 		if (!piece || piece.isFull) {
-			piece = { tape: this.#make(SPAN), rest: new ByteWriter(4096), size: 0, live: 0, newest: 0, isFull: false };
+			piece = { tape: this.#make(), rest: new ByteWriter(4096), size: 0, live: 0, newest: 0, isFull: false };
 			this.#pieces.set(++this.#last, piece);
 		}
 		return piece;

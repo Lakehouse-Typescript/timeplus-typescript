@@ -196,7 +196,7 @@ export class TemporaryData {
 	readonly #counters: EventCounters;
 	readonly #keepFree: number;
 	readonly #buffers: Buffers = { plain: new ByteWriter(4096), packed: new ByteWriter(4096) };
-	readonly #open = new Set<{ close(): void }>();
+	readonly #open = new Set<TemporaryFile>();
 	#closed = false;
 
 	constructor(storage: TemporaryStorage, purpose: TemporaryPurpose, usage: Usage, { counters, settings }: TemporaryUser) {
@@ -213,30 +213,6 @@ export class TemporaryData {
 		const file = this.#storage.open(`For${this.#purpose}`, bytes + this.#keepFree);
 		this.#counters.add("ExternalProcessingFilesTotal");
 		const made = new TemporaryFile(file, this.#buffers, this.#usage, codec, () => this.#open.delete(made));
-		this.#open.add(made);
-		return made;
-	}
-
-	/** Makes a file for about so many bytes, for whoever finds the way in it alone. */
-	open(bytes: number): UnnamedFile {
-		if (this.#closed) throw new DbError("QUERY_WAS_CANCELLED", "Query was cancelled");
-		const file = this.#storage.open(`For${this.#purpose}`, bytes + this.#keepFree);
-		const usage = this.#usage;
-		let size = 0;
-		const made: UnnamedFile = {
-			path: file.path,
-			append(added) {
-				usage.take(added.length);
-				size += added.length;
-				file.append(added);
-			},
-			read: (offset, length) => file.read(offset, length),
-			close: () => {
-				if (!this.#open.delete(made)) return;
-				file.close();
-				usage.give(size);
-			},
-		};
 		this.#open.add(made);
 		return made;
 	}

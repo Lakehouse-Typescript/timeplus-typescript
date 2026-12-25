@@ -69,13 +69,13 @@ test("no row comes in between those that belong together", async () => {
 	assert.deepEqual(await readAll(operator), ["1 a1 b1, 1 a2 b1", "1 a1 b2, 1 a2 b2"]);
 });
 
-test("states of another join are refused", () => {
+test("states of another join are refused", async () => {
 	const states = new SavedStates();
-	const save = (from: StreamingHashJoin): void => states.save(1, 2, (writer) => from.save(writer));
+	const save = (from: StreamingHashJoin): Promise<void> => states.saveInSteps(1, 2, (output) => from.save(output));
 	const load = (into: StreamingHashJoin): boolean => states.load(1, (reader, version) => into.load(reader, version));
 	const first = join();
 	first.take(false, r([[1, "b1", 1]]).columns, 1);
-	save(first);
+	await save(first);
 	const second = join();
 	assert.equal(load(second), true);
 	const { joined } = second.take(true, l([[1, "a1", 1]]).columns, 1);

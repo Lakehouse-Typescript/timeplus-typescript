@@ -158,6 +158,7 @@ export function openDatabase({ config, live, configPath, displayName, ports, log
 				cache: encodeUtf8(config.string("temporary_data_in_cache")),
 				limit: config.number("max_temporary_data_on_disk_size"),
 			},
+			stateFiles: new DiskFiles(resolve(config.string("query_state_spill_path") || join(data, "query_states_spilled"))),
 			knownSchemas: {
 				file: config.number("schema_inference_cache_max_elements_for_file", 4096),
 				url: config.number("schema_inference_cache_max_elements_for_url", 4096),

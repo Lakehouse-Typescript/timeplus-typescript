@@ -1,5 +1,6 @@
 import type { Header } from "../common/block.ts";
 import { whenReady } from "../functions/not-ready.ts";
+import type { Files } from "../storage/files.ts";
 import type { TemporaryData, TemporaryPurpose } from "../storage/temporary-data.ts";
 import type { CheckpointStates } from "./checkpoint.ts";
 import type { Chunk } from "./chunk.ts";
@@ -18,6 +19,8 @@ export interface Pace {
 	readonly limitsMemory?: boolean;
 	/** Files for what an operator cannot keep in memory. The operator closes them. Gives nothing where there is no disk for them. */
 	temporaryData?(purpose: TemporaryPurpose): TemporaryData | undefined;
+	/** The folder for the states of streams that are not in memory. */
+	readonly stateFiles?: Files | undefined;
 }
 
 /**

@@ -1,25 +1,37 @@
+import { randomUuid } from "../../common/uuid.ts";
 import type { Operator } from "../../processors/operator.ts";
-import type { TemporaryData, UnnamedFile } from "../../storage/temporary-data.ts";
+import type { OpenFile } from "../../storage/files.ts";
 import type { MakeTape } from "./record-log.ts";
 
 /** The files with the states of an operator that are not in memory. */
 export class StateFiles {
-	readonly #purpose: Parameters<NonNullable<NonNullable<Operator["pace"]>["temporaryData"]>>[0];
 	/** Its query says where the files are. */
 	owner: Operator | undefined;
-	#data: TemporaryData | undefined;
+	readonly #open = new Set<OpenFile>();
 
-	constructor(purpose: "Aggregation" | "Join", owner?: Operator) {
-		this.#purpose = purpose;
+	constructor(owner?: Operator) {
 		this.owner = owner;
 	}
 
-	readonly open: MakeTape = (bytes): UnnamedFile | undefined => {
-		this.#data ??= this.owner?.pace?.temporaryData?.(this.#purpose);
-		return this.#data?.open(bytes);
+	/** Makes a file, which has no name any more, so that nothing of it is left when the program ends. */
+	readonly open: MakeTape = () => {
+		const files = this.owner?.pace?.stateFiles;
+		if (!files) return undefined;
+		const name = randomUuid();
+		const file = files.open(name, "write");
+		files.remove(name);
+		this.#open.add(file);
+		return {
+			append: (bytes) => file.append(bytes),
+			read: (offset, length) => file.read(offset, length),
+			close: () => {
+				if (this.#open.delete(file)) file.close();
+			},
+		};
 	};
 
 	close(): void {
-		this.#data?.close();
+		for (const file of this.#open) file.close();
+		this.#open.clear();
 	}
 }

@@ -1,6 +1,7 @@
 import type { Column } from "../../columns/index.ts";
 import type { Header } from "../../common/block.ts";
 import { type ByteReader, ByteWriter } from "../../common/bytes.ts";
+import type { SavingSteps } from "../../processors/checkpoint.ts";
 import { type JoinMethod, joinTable } from "../../processors/hash-table/choose.ts";
 import { type KeyTable, NO_GROUP } from "../../processors/hash-table/key-table.ts";
 import { serializeKeys } from "../../processors/hash-table/packing.ts";
@@ -48,7 +49,7 @@ export interface SearchedRows {
 }
 
 /** So many keys are written together. */
-const KEYS_AT_ONCE = 2 ** 16;
+const KEYS_AT_ONCE = 2 ** 13;
 
 /** Rows that belong to keys: `groups[i]` is the key of row `i`. The last `idle` ones only keep a key that has no rows now. */
 export interface KeptRows {
@@ -300,10 +301,11 @@ export abstract class SideTable {
 		this.#cold.renumber(old);
 	}
 
-	save(output: ByteWriter): void {
+	*save(output: ByteWriter): SavingSteps {
 		const cold = this.#cold;
+		yield true;
 		if (cold) {
-			this.#saveKeys(cold, output);
+			yield* this.#saveKeys(cold, output);
 			return;
 		}
 		const kept = this.needed();
@@ -313,6 +315,7 @@ export abstract class SideTable {
 
 	/** Takes over what {@link save} has written. */
 	load(input: ByteReader, version: number): void {
+		input.turnOver();
 		if (this.#cold && version > 1) this.#loadKeys(this.#cold, input);
 		else {
 			const { columns, rows } = loadRows(input, this.shape.header);
@@ -327,13 +330,14 @@ export abstract class SideTable {
 	}
 
 	/** Writes each key with when it was written, and everything that is known about it. */
-	#saveKeys(cold: ColdGroups, output: ByteWriter): void {
+	*#saveKeys(cold: ColdGroups, output: ByteWriter): SavingSteps {
 		const { store, recency } = cold;
 		cold.prepareToSave((groups) => this.#pack(groups).keys);
 		output.varUInt(recency.size + store.size);
 		const hot = recency.inOrder().filter((group) => !cold.isOver(group));
 		const scratch = new ByteWriter();
 		for (let start = 0; start < hot.length; start += KEYS_AT_ONCE) {
+			yield true;
 			const groups = hot.subarray(start, start + KEYS_AT_ONCE);
 			const { keys, write } = this.#pack(groups);
 			const texts = serializeKeys(keys, groups.length);
@@ -344,6 +348,7 @@ export abstract class SideTable {
 			}
 		}
 		for (const rows of store.all()) {
+			yield true;
 			for (let i = 0; i < rows.size; i++) {
 				const contents = rows.contents(i);
 				saveKey(output, rows.written[i]!, rows.keyBytes(i), contents.take(contents.remaining));
@@ -355,7 +360,10 @@ export abstract class SideTable {
 
 	#loadKeys(cold: ColdGroups, input: ByteReader): void {
 		const isSmall = input.varUInt() <= cold.mostHot;
-		for (let written = input.u32(); written > 0; written = input.u32()) {
+		for (;;) {
+			input.turnOver();
+			const written = input.u32();
+			if (written === 0) break;
 			const key = input.take(input.varUInt());
 			cold.store.putBytes(written, key, input.take(input.varUInt()));
 		}

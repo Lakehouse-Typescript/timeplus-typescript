@@ -2,11 +2,15 @@
 import assert from "node:assert/strict";
 import { type TestContext, test } from "node:test";
 import { ByteReader, ByteWriter } from "../../src/common/bytes.ts";
+import { MemoryFiles } from "../../src/storage/files.ts";
 import { ColdIndex } from "../../src/streaming/cold/cold-index.ts";
+import { ColdStore } from "../../src/streaming/cold/cold-store.ts";
 import { Buffers, Expiry, fileOptions } from "../../src/streaming/cold/expiry.ts";
 import { KeyRange } from "../../src/streaming/cold/key-range.ts";
 import { Recency } from "../../src/streaming/cold/recency.ts";
+import { StateFiles } from "../../src/streaming/cold/state-files.ts";
 import { WaitingList } from "../../src/streaming/cold/waiting-list.ts";
+import { ChunkSource, headerOf } from "./chunks.ts";
 import { type LiveTest, TestStreams } from "./queries.ts";
 
 const streams = new TestStreams();
@@ -240,4 +244,33 @@ test("sessions that wait keep their numbers wherever they are", () => {
 		next.takeOld(1000, () => false),
 		{ places: [0, 1], since: [50, 70] },
 	);
+});
+
+test("states that are not in memory go to files without a name", (context) => {
+	const files = new MemoryFiles();
+	const open = context.mock.method(files, "open");
+	const owner = new ChunkSource([], []);
+	owner.pace = { due: () => false, rest: async () => {}, stateFiles: files };
+	const states = new StateFiles(owner);
+	const store = new ColdStore({ mostHot: 1, lifetime: 0, options: "", now: () => 5000, makeTape: states.open });
+	const { type } = headerOf({ k: "string" })[0]!;
+	const keysFrom = (first: number, count: number) => [type.columnOf(Array.from({ length: count }, (_, i) => `key ${first + i}`))];
+	for (let first = 0; first < 50_000; first += 10_000) {
+		store.put(
+			keysFrom(first, 10_000),
+			10_000,
+			() => 0,
+			(row, output) => output.u32(first + row),
+		);
+	}
+	assert.ok(open.mock.callCount() > 0);
+	assert.deepEqual(files.list(""), []);
+	const found = store.find(keysFrom(49_990, 20), 20, true);
+	assert.deepEqual(
+		found.wanted.map((wanted, i) => found.contents(i).u32() - wanted),
+		new Array(10).fill(49_990),
+	);
+	assert.equal(store.size, 49_990);
+	store.close();
+	states.close();
 });

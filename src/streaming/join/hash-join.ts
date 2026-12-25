@@ -3,6 +3,7 @@ import type { Header } from "../../common/block.ts";
 import type { ByteReader, ByteWriter } from "../../common/bytes.ts";
 import { DbError } from "../../common/errors.ts";
 import { intHash64Words, updateWeakHash } from "../../common/hash/index.ts";
+import type { SavingSteps } from "../../processors/checkpoint.ts";
 import type { JoinDescription } from "../../processors/descriptions.ts";
 import { joinMethod } from "../../processors/hash-table/choose.ts";
 import { checkJoin, findColumn, positionOf } from "../../processors/join/join.ts";
@@ -170,14 +171,7 @@ export class StreamingHashJoin {
 	readonly files: StateFiles;
 	readonly #cold: ColdRules | undefined;
 
-	constructor(
-		left: Header,
-		right: Header,
-		output: Header,
-		join: JoinDescription,
-		options: HashJoinOptions,
-		files = new StateFiles("Join"),
-	) {
+	constructor(left: Header, right: Header, output: Header, join: JoinDescription, options: HashJoinOptions, files = new StateFiles()) {
 		this.join = join;
 		this.options = options;
 		this.output = output;
@@ -502,15 +496,15 @@ export class StreamingHashJoin {
 		];
 	}
 
-	save(output: ByteWriter): void {
+	*save(output: ByteWriter): SavingSteps {
 		const facts = this.#facts;
 		output.varUInt(facts.length);
 		for (const [name, value] of facts) {
 			output.string(name);
 			output.string(value);
 		}
-		this.#range?.save(output);
-		for (const { table } of [this.#left, this.#right]) table?.save(output);
+		if (this.#range) yield* this.#range.save(output);
+		for (const { table } of [this.#left, this.#right]) if (table) yield* table.save(output);
 	}
 
 	/** `version` is that of the operator, which was 1 before rows could leave the memory. */
@@ -537,7 +531,7 @@ export class StreamingHashJoin {
 /** Several joins side by side, each for a part of the keys. The rows of a chunk come out in the order of the joins. */
 export class ConcurrentHashJoin {
 	readonly joins: readonly StreamingHashJoin[];
-	readonly files = new StateFiles("Join");
+	readonly files = new StateFiles();
 	readonly #keys: readonly [left: readonly number[], right: readonly number[]];
 	readonly #types: readonly [left: Header, right: Header];
 
@@ -603,9 +597,9 @@ export class ConcurrentHashJoin {
 		return this.isRange ? { joined: results.flatMap(({ joined }) => joined) } : concatResults(results);
 	}
 
-	save(output: ByteWriter): void {
+	*save(output: ByteWriter): SavingSteps {
 		output.varUInt(this.joins.length);
-		for (const join of this.joins) join.save(output);
+		for (const join of this.joins) yield* join.save(output);
 	}
 
 	load(input: ByteReader, version: number): void {

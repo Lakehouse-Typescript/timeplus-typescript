@@ -2,12 +2,11 @@
 import assert from "node:assert/strict";
 import { type TestContext, test } from "node:test";
 import type { Value } from "../../src/columns/index.ts";
-import { ByteReader, ByteWriter } from "../../src/common/bytes.ts";
 import { Chunk } from "../../src/processors/chunk.ts";
 import type { JoinDescription } from "../../src/processors/descriptions.ts";
 import type { ColdSettings } from "../../src/streaming/cold/cold-store.ts";
 import { type HashJoinOptions, StreamingHashJoin } from "../../src/streaming/join/hash-join.ts";
-import { chunkOf, headerOf, textOf } from "../streaming/chunks.ts";
+import { chunkOf, headerOf, readPieces, savePieces, textOf } from "../streaming/chunks.ts";
 
 const columns = { k: "nullable(string)", n: "low_cardinality(string)", at: "datetime64(3, 'UTC')", v: "int64", m: "map(string, int32)" };
 const left = headerOf({ ...columns, _tp_delta: "int8" });
@@ -88,12 +87,7 @@ function take(join: StreamingHashJoin, isLeft: boolean, rows: readonly Row[]): s
 	return parts.map((part) => textOf(output, new Chunk(part.columns, part.rows))).join("; ");
 }
 
-function save(join: StreamingHashJoin): Uint8Array {
-	const saved = new ByteWriter();
-	join.save(saved);
-	join.close();
-	return saved.copy();
-}
+const save = (join: StreamingHashJoin): Uint8Array[] => savePieces((output) => join.save(output));
 
 /** Always the same numbers below `limit`. */
 function numbers(seed: number): (limit: number) => number {
@@ -114,8 +108,9 @@ test("rows are found wherever they are", () => {
 			if (step % 40 === 39) {
 				// Each goes on with what the other has saved.
 				const [first, second] = joins.map(save);
+				for (const join of joins) join.close();
 				joins = [makeJoin(shape, all), makeJoin(shape, { ...all, mostHot: 3 })];
-				for (const [i, bytes] of [second!, first!].entries()) joins[i]!.load(new ByteReader(bytes), 2);
+				for (const [i, pieces] of [second!, first!].entries()) joins[i]!.load(readPieces(pieces), 2);
 			}
 			const side = random(2);
 			const known = present[side]!;
@@ -182,7 +177,7 @@ test("a row cannot be taken back when it is forgotten already", (context) => {
 		["a", 1],
 		["b", 1],
 	]);
-	join.save(new ByteWriter());
+	save(join);
 	now += 1000;
 	// To look for a row does not make it younger.
 	assert.equal(take(join, true, [["a", 5]]), "a 5 1 {'m1':1}");
@@ -191,7 +186,7 @@ test("a row cannot be taken back when it is forgotten already", (context) => {
 		["c", 1],
 	]);
 	now += 1000;
-	join.save(new ByteWriter());
+	save(join);
 	take(join, false, [["a", 1, -1]]);
 	assert.throws(() => take(join, false, [["b", 1, -1]]), {
 		codeName: "INTERNAL_ERROR",

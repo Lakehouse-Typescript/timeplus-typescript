@@ -166,13 +166,15 @@ export interface ReadBuffers {
 
 /** Reads bytes that are all in memory. */
 export class ByteReader {
-	readonly bytes: Uint8Array;
-	readonly #view: DataView;
+	bytes: Uint8Array;
+	#view: DataView;
 	position: number;
 	/** Where the input ends. It can be moved, to read one piece of the bytes after the other. */
 	end: number;
 	/** Known only where errors depend on it. */
 	buffers?: ReadBuffers;
+	/** Gives the next piece of an input that comes in pieces. */
+	more?: () => Uint8Array;
 
 	constructor(bytes: Uint8Array, position = 0, end: number = bytes.length) {
 		this.bytes = bytes;
@@ -183,6 +185,16 @@ export class ByteReader {
 
 	get atEnd(): boolean {
 		return this.position >= this.end;
+	}
+
+	/** To be called where a piece of the input can end: goes on with the next one if it does. */
+	turnOver(): void {
+		if (!this.more || !this.atEnd) return;
+		const bytes = this.more();
+		this.bytes = bytes;
+		this.#view = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength);
+		this.position = 0;
+		this.end = bytes.length;
 	}
 
 	get remaining(): number {

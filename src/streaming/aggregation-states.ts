@@ -5,6 +5,7 @@ import type { ByteReader, ByteWriter } from "../common/bytes.ts";
 import { DbError } from "../common/errors.ts";
 import { repeating } from "../functions/not-ready.ts";
 import { positionsOf } from "../processors/aggregator.ts";
+import type { SavingSteps } from "../processors/checkpoint.ts";
 import { Chunk, TIMEOUT_WATERMARK, type Watermark } from "../processors/chunk.ts";
 import { plainColumn } from "../processors/plain-column.ts";
 import type { StreamingAggregationParams } from "./aggregation.ts";
@@ -147,7 +148,7 @@ export abstract class AggregationState {
 	}
 
 	/** Yields now and then, so that others have a turn. */
-	*save(output: ByteWriter): Generator<void> {
+	*save(output: ByteWriter): SavingSteps {
 		const { groups, params } = this.layout;
 		output.u8(this.hasNewRows ? 1 : 0);
 		output.u64(this.#version);
@@ -165,7 +166,7 @@ export abstract class AggregationState {
 		if (input.u8() === 1) this.loadGroups(input, loadLayout(input, groups, params.hybrid));
 	}
 
-	protected abstract saveGroups(output: ByteWriter): Generator<void>;
+	protected abstract saveGroups(output: ByteWriter): SavingSteps;
 
 	/** Fills a new state with what {@link saveGroups} has written. */
 	protected abstract loadGroups(input: ByteReader, saved: SavedLayout): void;
@@ -331,7 +332,7 @@ export class GlobalState extends AggregationState {
 		};
 	}
 
-	protected *saveGroups(output: ByteWriter): Generator<void> {
+	protected *saveGroups(output: ByteWriter): SavingSteps {
 		output.u8(this.#isInTurn ? 1 : 0);
 		for (const part of this.#parts) yield* part.save(output);
 	}
@@ -383,7 +384,7 @@ export class OwnEmitState extends AggregationState {
 		return rows > 0 ? new Chunk(this.versionedEach(columns, rows), rows) : undefined;
 	}
 
-	protected *saveGroups(output: ByteWriter): Generator<void> {
+	protected *saveGroups(output: ByteWriter): SavingSteps {
 		yield* this.#groups.save(output);
 	}
 
@@ -570,7 +571,7 @@ export class WindowState extends AggregationState {
 		for (const part of this.#parts) part.removeUpTo(last);
 	}
 
-	protected *saveGroups(output: ByteWriter): Generator<void> {
+	protected *saveGroups(output: ByteWriter): SavingSteps {
 		for (const part of this.#parts) yield* part.save(output);
 	}
 
@@ -634,7 +635,7 @@ export class SessionState extends WindowState {
 		this.groups.removeUpTo(this.#sessions.removeExpired(watermark));
 	}
 
-	protected override *saveGroups(output: ByteWriter): Generator<void> {
+	protected override *saveGroups(output: ByteWriter): SavingSteps {
 		yield* super.saveGroups(output);
 		this.#sessions.save(output);
 	}

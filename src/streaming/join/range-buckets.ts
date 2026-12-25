@@ -1,6 +1,7 @@
 import type { Column } from "../../columns/index.ts";
 import type { ByteReader, ByteWriter } from "../../common/bytes.ts";
 import { DbError } from "../../common/errors.ts";
+import type { SavingSteps } from "../../processors/checkpoint.ts";
 import { joinKeys } from "../../processors/join/keys.ts";
 import { bucketOf, lowerBound, orderValues, plus, type SortedRows, upperBound } from "./order-values.ts";
 import { loadRows, NO_ROW, type RowStore } from "./row-store.ts";
@@ -126,12 +127,12 @@ export class BucketedSide {
 		for (const { table } of this.buckets) table.close();
 	}
 
-	save(output: ByteWriter): void {
+	*save(output: ByteWriter): SavingSteps {
 		output.string(String(this.latest));
 		output.varUInt(this.buckets.length);
 		for (const { start, least, greatest, table } of this.buckets) {
 			for (const value of [start, least, greatest]) output.string(String(value));
-			table.save(output);
+			yield* table.save(output);
 		}
 	}
 
@@ -315,9 +316,9 @@ export class RangeJoin {
 		return { own: Uint32Array.from(own), other: Int32Array.from(other), from: Uint32Array.from(from), count: own.length };
 	}
 
-	save(output: ByteWriter): void {
+	*save(output: ByteWriter): SavingSteps {
 		output.string(String(this.#watermark));
-		for (const side of this.sides) side.save(output);
+		for (const side of this.sides) yield* side.save(output);
 	}
 
 	load(input: ByteReader, version: number): void {

@@ -1,5 +1,6 @@
 import { type Column, ColumnVector } from "../columns/index.ts";
 import type { ByteReader, ByteWriter } from "../common/bytes.ts";
+import type { SavingSteps } from "../processors/checkpoint.ts";
 import { NumberMap } from "../processors/hash-table/maps.ts";
 import type { DataType } from "../types/index.ts";
 import { Buffers } from "./cold/expiry.ts";
@@ -189,10 +190,11 @@ export class WindowGroups {
 		if (count > 0) this.#sorted = this.#sorted.slice(count);
 	}
 
-	*save(output: ByteWriter): Generator<void> {
+	*save(output: ByteWriter): SavingSteps {
 		output.varUInt(this.#sorted.length);
 		for (const name of this.#sorted) {
 			const { groups, window } = this.#buckets.get(name)!;
+			yield true;
 			output.u64(name);
 			for (const [i, type] of this.#layout.windowTypes.entries()) saveColumn(output, type, window[i]!);
 			yield* groups.save(output);
@@ -201,6 +203,7 @@ export class WindowGroups {
 
 	load(input: ByteReader, saved: SavedLayout): void {
 		for (let left = input.varUInt(); left > 0; left--) {
+			input.turnOver();
 			const name = input.i64();
 			const window = this.#layout.windowTypes.map((type) => loadColumn(input, type, 1));
 			this.#bucket(name, () => window).groups.load(input, saved);

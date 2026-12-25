@@ -4,7 +4,7 @@ import { bytesToString } from "../../src/common/bstr.ts";
 import { ByteReader, ByteWriter } from "../../src/common/bytes.ts";
 import { Settings } from "../../src/common/settings.ts";
 import { createOutput, formatSettingsFrom } from "../../src/formats/index.ts";
-import type { CheckpointRequest, CheckpointStates } from "../../src/processors/checkpoint.ts";
+import type { CheckpointRequest, CheckpointStates, SavingSteps } from "../../src/processors/checkpoint.ts";
 import { Chunk, type ChunkContext, emptyChunk } from "../../src/processors/chunk.ts";
 import { Operator } from "../../src/processors/operator.ts";
 import { parseType } from "../../src/types/index.ts";
@@ -74,19 +74,39 @@ export function textOf(header: Header, { columns, rows, context }: Chunk): strin
 	return [lines.join(", "), said.length > 0 ? `{${said.join(" ")}}` : ""].filter(Boolean).join(" ");
 }
 
+/** Saves a state in as many pieces as possible. */
+export function savePieces(write: (output: ByteWriter) => SavingSteps): Uint8Array[] {
+	const output = new ByteWriter();
+	const pieces: Uint8Array[] = [];
+	const cut = (): void => {
+		pieces.push(output.copy());
+		output.clear();
+	};
+	for (const canEnd of write(output)) if (canEnd) cut();
+	cut();
+	return pieces;
+}
+
+export function readPieces(pieces: readonly Uint8Array[]): ByteReader {
+	const rest = pieces.slice();
+	const input = new ByteReader(rest.shift()!);
+	input.more = () => rest.shift() ?? new Uint8Array(0);
+	return input;
+}
+
 /** Keeps the states that operators save. */
 export class SavedStates implements CheckpointRequest, CheckpointStates {
 	readonly epoch = 1;
-	readonly #states = new Map<number, { version: number; bytes: Uint8Array }>();
+	readonly #states = new Map<number, { version: number; pieces: readonly Uint8Array[] }>();
 
 	save(node: number, version: number, write: (output: ByteWriter) => void): void {
 		const output = new ByteWriter();
 		write(output);
-		this.#states.set(node, { version, bytes: output.copy() });
+		this.#states.set(node, { version, pieces: [output.view()] });
 	}
 
-	async saveInSteps(node: number, version: number, write: (output: ByteWriter) => Generator<void>): Promise<void> {
-		this.save(node, version, (output) => void Array.from(write(output)));
+	async saveInSteps(node: number, version: number, write: (output: ByteWriter) => SavingSteps): Promise<void> {
+		this.#states.set(node, { version, pieces: savePieces(write) });
 	}
 
 	finished(): void {}
@@ -94,7 +114,7 @@ export class SavedStates implements CheckpointRequest, CheckpointStates {
 	load(node: number, read: (input: ByteReader, version: number) => void): boolean {
 		const state = this.#states.get(node);
 		if (!state) return false;
-		const input = new ByteReader(state.bytes);
+		const input = readPieces(state.pieces);
 		read(input, state.version);
 		if (!input.atEnd) throw new Error(`${input.remaining} bytes of the state were not read`);
 		return true;

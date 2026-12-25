@@ -2,6 +2,7 @@ import { type AggregateFunction, createGroups, type GroupedStates, restoreState 
 import { checkNoneRemoved } from "../aggregates/support.ts";
 import { type Column, ColumnConst } from "../columns/index.ts";
 import type { ByteReader, ByteWriter } from "../common/bytes.ts";
+import type { SavingSteps } from "../processors/checkpoint.ts";
 import { streamingTable } from "../processors/hash-table/choose.ts";
 import { KeyColumns, type KeyTable, NO_GROUP } from "../processors/hash-table/key-table.ts";
 import type { DataType } from "../types/index.ts";
@@ -571,7 +572,7 @@ export class Groups {
 	}
 
 	/** Yields now and then, so that others have a turn. */
-	*save(output: ByteWriter): Generator<void> {
+	*save(output: ByteWriter): SavingSteps {
 		const cold = this.#cold;
 		if (!cold) {
 			yield* this.#save(output);
@@ -589,6 +590,7 @@ export class Groups {
 			for (const group of kept) output.u32(cold.written[group]!);
 		}
 		for (const rows of cold.store.all()) {
+			yield true;
 			yield* this.#viewOf(rows, cold).#save(output);
 			for (const row of rows.inOrder()) output.u32(rows.written[row]!);
 		}
@@ -596,7 +598,7 @@ export class Groups {
 		cold.store.expiry.save(output);
 	}
 
-	*#save(output: ByteWriter): Generator<void> {
+	*#save(output: ByteWriter): SavingSteps {
 		const { keyTypes, functions, tracking, counts } = this.#layout;
 		const size = this.#size;
 		output.varUInt(size);
@@ -629,6 +631,7 @@ export class Groups {
 		}
 		const isSmall = input.varUInt() <= cold.mostHot;
 		for (;;) {
+			input.turnOver();
 			const part = this.#makeView();
 			part.#load(input, saved);
 			const count = part.#size;
@@ -683,7 +686,7 @@ function* saveStates(
 	functions: readonly AggregateFunction[],
 	states: readonly GroupedStates[],
 	groups: Uint32Array,
-): Generator<void> {
+): SavingSteps {
 	for (const [i, call] of functions.entries()) {
 		const own = states[i]!;
 		for (let at = 0; at < groups.length; at++) {

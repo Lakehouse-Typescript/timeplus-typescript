@@ -1,20 +1,19 @@
 import { bytesToString, stringToBytes } from "../../common/bstr.ts";
-import { ByteReader, ByteWriter } from "../../common/bytes.ts";
-import { BlockCompressor, BlockDecompressor, transformAll } from "../../common/compression/index.ts";
+import { ByteWriter } from "../../common/bytes.ts";
 import { DbError } from "../../common/errors.ts";
-import type { CheckpointStates } from "../../processors/checkpoint.ts";
+import type { CheckpointStates, SavingSteps } from "../../processors/checkpoint.ts";
 import { isTurnOver, nextTurn } from "../../processors/turns.ts";
 import type { Files } from "../../storage/files.ts";
+import { readState, StateWriter } from "./state-file.ts";
 
 /**
  * Where the states of queries are kept: a folder for each query, with its text, and in it a folder for each round of saving, named by
  * the number of the round. A round counts once the file `committed` is there.
  */
 
-const FORMAT = 1;
 const committed = "committed";
-/** So many bytes are compressed without a break. */
-const STEP = 1 << 20;
+/** Of a larger state only so many bytes wait in memory to be written, if it can be written in pieces. */
+const PIECE = 1 << 23;
 const nothing = new Uint8Array(0);
 
 export interface Round {
@@ -47,38 +46,49 @@ export class RoundWriter {
 		this.#plan(node, version, state.view());
 	}
 
-	/** Takes a state bit by bit. */
-	async saveInSteps(node: number, version: number, write: (output: ByteWriter) => Generator<void>): Promise<void> {
+	/** Takes a state bit by bit. All but the end of a large one is written at once. */
+	async saveInSteps(node: number, version: number, write: (output: ByteWriter) => SavingSteps): Promise<void> {
 		const state = new ByteWriter();
-		for (const _ of write(state)) if (isTurnOver()) await nextTurn();
-		this.#plan(node, version, state.view());
+		let file: StateWriter | undefined;
+		try {
+			for (const canEnd of write(state)) {
+				if (canEnd && state.length >= PIECE) {
+					file ??= this.#open(node, version);
+					await file.add(state.view());
+					state.clear();
+				}
+				if (isTurnOver()) await nextTurn();
+				if (this.#isAbandoned) break;
+			}
+		} catch (error) {
+			file?.close();
+			throw error;
+		}
+		this.#plan(node, version, state.view(), file);
 	}
 
-	#plan(node: number, version: number, state: Uint8Array): void {
-		this.#writing = this.#writing.then(() => this.#write(node, version, state));
+	#open(node: number, version: number): StateWriter {
+		return new StateWriter(this.#files, `${this.#path}/${node}.ckpt`, version, () => this.#isAbandoned);
+	}
+
+	#plan(node: number, version: number, state: Uint8Array, file?: StateWriter): void {
+		this.#writing = this.#writing.then(
+			() => this.#write(node, version, state, file),
+			(error) => {
+				file?.close();
+				throw error;
+			},
+		);
 		// Whoever waits for the states gets the error.
 		this.#writing.catch(() => {});
 	}
 
-	async #write(node: number, version: number, state: Uint8Array): Promise<void> {
-		if (this.#isAbandoned) return;
-		const file = this.#files.open(`${this.#path}/${node}.ckpt`, "write");
+	async #write(node: number, version: number, state: Uint8Array, begun: StateWriter | undefined): Promise<void> {
+		if (this.#isAbandoned && !begun) return;
+		const file = begun ?? this.#open(node, version);
 		try {
-			file.truncate(0);
-			const head = new ByteWriter();
-			head.u8(FORMAT);
-			head.varUInt(version);
-			file.append(head.view());
-			const compressor = new BlockCompressor();
-			for (let start = 0; start < state.length; start += STEP) {
-				file.append(compressor.push(state.subarray(start, start + STEP)));
-				if (isTurnOver()) await nextTurn();
-				if (this.#isAbandoned) return;
-			}
-			file.append(compressor.finish());
-			this.size += file.size();
-			if (file.syncLater) await file.syncLater();
-			else file.sync();
+			await file.add(state);
+			if (!this.#isAbandoned) this.size += await file.finish();
 		} finally {
 			file.close();
 		}
@@ -191,13 +201,7 @@ export class QueryFolder {
 					if (offsetsOnly) return false;
 					throw new DbError("CHECKPOINT_DOESNT_EXIST", `Cannot load checkpoint for query_id=${this.id}, key=${node}.ckpt, epoch=${epoch}`);
 				}
-				const input = new ByteReader(this.#files.read(file));
-				const format = input.u8();
-				if (format !== FORMAT) {
-					throw new DbError("RECOVER_CHECKPOINT_FAILED", `Unknown format ${format} of the checkpoint file ${file}`);
-				}
-				const version = input.varUInt();
-				read(new ByteReader(transformAll(new BlockDecompressor(), input.take(input.remaining))), version);
+				readState(this.#files, file, read);
 				return true;
 			},
 		};

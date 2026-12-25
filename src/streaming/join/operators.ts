@@ -1,7 +1,7 @@
 import type { Header } from "../../common/block.ts";
 import type { ByteReader, ByteWriter } from "../../common/bytes.ts";
 import { DbError } from "../../common/errors.ts";
-import type { CheckpointRequest, CheckpointStates } from "../../processors/checkpoint.ts";
+import type { CheckpointRequest, CheckpointStates, SavingSteps } from "../../processors/checkpoint.ts";
 import { Chunk, emptyChunk, type Watermark } from "../../processors/chunk.ts";
 import { GeneratorOperator, type Next, Operator } from "../../processors/operator.ts";
 import type { DataType } from "../../types/index.ts";
@@ -89,6 +89,8 @@ abstract class JoiningOperator extends Operator {
 	protected readonly left: PulledInput;
 	protected readonly right: PulledInput;
 	protected ready: Chunk[] = [];
+	/** Ends when the state is written, if that is going on. */
+	protected saving: Promise<void> | undefined;
 	#ended = false;
 
 	constructor(name: string, header: Header, left: Operator, right: Operator, join: HashJoin) {
@@ -112,6 +114,14 @@ abstract class JoiningOperator extends Operator {
 	/** Does what can be done with the chunks that are there. Returns false if there is nothing to do. */
 	protected abstract round(): boolean;
 
+	/** Nothing may change while the state is written. Then the request goes on. */
+	protected save(checkpoint: CheckpointRequest, write: (output: ByteWriter) => SavingSteps): void {
+		this.saving = checkpoint.saveInSteps(this.node, VERSION, write).then(() => {
+			this.saving = undefined;
+			this.ready.push(emptyChunk(this.header, { checkpoint }));
+		});
+	}
+
 	protected stop(): void {
 		this.#ended = true;
 	}
@@ -121,7 +131,9 @@ abstract class JoiningOperator extends Operator {
 			const chunk = this.ready.shift();
 			if (chunk || this.#ended) return chunk;
 			if (this.pace?.due()) return this.#later(this.pace.rest());
-			if (!this.round()) return this.#later(this.#arrival());
+			const isIdle = !this.round();
+			if (this.saving) return this.#later(this.saving);
+			if (isIdle) return this.#later(this.#arrival());
 		}
 	}
 
@@ -129,6 +141,7 @@ abstract class JoiningOperator extends Operator {
 		await first;
 		for (;;) {
 			const isIdle = !this.round();
+			if (this.saving) await this.saving;
 			const chunk = this.ready.shift();
 			if (chunk || this.#ended) return chunk;
 			if (isIdle) await this.#arrival();
@@ -221,7 +234,7 @@ export class StreamingJoinOperator extends JoiningOperator {
 		const requests = this.#chunks.map((chunk) => chunk?.context?.checkpoint);
 		if (requests[0] && requests[1]) {
 			this.#chunks.fill(undefined);
-			this.#save(requests[0]);
+			this.save(requests[0], (output) => this.#save(output));
 			return;
 		}
 		this.#joinAll(taken);
@@ -243,12 +256,9 @@ export class StreamingJoinOperator extends JoiningOperator {
 		if (left && left.rows > 0) this.push(join.joinLeft(left.columns, left.rows));
 	}
 
-	#save(checkpoint: CheckpointRequest): void {
-		checkpoint.save(this.node, VERSION, (output) => {
-			output.string(this.#watermark === undefined ? "" : String(this.#watermark));
-			this.join.save(output);
-		});
-		this.ready.push(emptyChunk(this.header, { checkpoint }));
+	*#save(output: ByteWriter): SavingSteps {
+		output.string(this.#watermark === undefined ? "" : String(this.#watermark));
+		yield* this.join.save(output);
 	}
 
 	override restore(states: CheckpointStates): void {
@@ -390,7 +400,7 @@ export class AligningJoinOperator extends JoiningOperator {
 			hasPulled = true;
 		}
 		const hasJoined = this.#work();
-		if (hasPulled && this.ready.length === 0) this.ready.push(emptyChunk(this.header));
+		if (hasPulled && this.ready.length === 0 && !this.saving) this.ready.push(emptyChunk(this.header));
 		if (hasPulled || hasJoined) return true;
 		if (!left.input.hasEnded && !right.input.hasEnded) return false;
 		this.stop();
@@ -421,20 +431,17 @@ export class AligningJoinOperator extends JoiningOperator {
 		}
 		const { checkpoint } = left;
 		if (checkpoint && right.checkpoint) {
-			this.#save(checkpoint);
+			this.save(checkpoint, (output) => this.#save(output));
 			left.checkpoint = undefined;
 			right.checkpoint = undefined;
 		}
 		return hasJoined;
 	}
 
-	#save(checkpoint: CheckpointRequest): void {
-		checkpoint.save(this.node, VERSION, (output) => {
-			this.#left.save(output);
-			this.#right.save(output);
-			this.join.save(output);
-		});
-		this.ready.push(emptyChunk(this.header, { checkpoint }));
+	*#save(output: ByteWriter): SavingSteps {
+		this.#left.save(output);
+		this.#right.save(output);
+		yield* this.join.save(output);
 	}
 
 	override restore(states: CheckpointStates): void {

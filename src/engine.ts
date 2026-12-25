@@ -132,6 +132,8 @@ export interface EngineOptions {
 	readonly schemaFiles?: Files;
 	/** Where queries put what they cannot keep in memory; they keep all if it is left out. */
 	readonly temporary?: TemporaryStorageOptions;
+	/** Where queries over streams with hybrid tables put what was not used for a while. It stays in memory if this is left out. */
+	readonly stateFiles?: Files;
 	/** Of how many files and addresses the columns that were found in them are remembered. */
 	readonly knownSchemas?: { readonly file?: number; readonly url?: number };
 	/** Lets queries ask other servers. */
@@ -183,6 +185,7 @@ export class LocalEngine implements Engine {
 	readonly userFiles: UserFiles;
 	readonly schemaFiles: Files;
 	readonly temporary: TemporaryStorage | undefined;
+	readonly stateFiles: Files | undefined;
 	readonly defaultDatabase: string;
 	readonly schemas: Engine["schemas"];
 	readonly web: WebAccess | undefined;
@@ -280,6 +283,7 @@ export class LocalEngine implements Engine {
 			if (this.loggers.isOn(level, source)) log?.(level, source, message);
 		};
 		this.temporary = options.temporary && new TemporaryStorage(options.temporary, this.log);
+		this.stateFiles = options.stateFiles;
 		this.background = new TimerBackground((name, error) => this.log("error", name, String(error)));
 		this.logs = new LogStore({
 			files: this.files,
