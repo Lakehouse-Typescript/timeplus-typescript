@@ -72,3 +72,65 @@ export function expandChoices(path: string): string[] {
 	const [start, end] = [path.slice(0, places[0]), path.slice(places.at(-1)! + 1)];
 	return places.slice(1).flatMap((place, i) => expandChoices(start + path.slice(places[i]! + 1, place) + end));
 }
+
+/**
+ * Takes apart a description of several addresses: `,` stands between servers and `|` between copies of the same, also in braces, where
+ * there may be a range of numbers too. What is in braces around the other separator stays as it is.
+ */
+export function expandAddresses(text: string, separator: "," | "|", most: number): string[] {
+	if (text === "") return [""];
+	const invalid = (problem: string): DbError => new DbError("BAD_ARGUMENTS", `Function 'remote': ${problem}`);
+	const tooMany = (): DbError => invalid("first argument generates too many result addresses");
+	const found: string[] = [];
+	let current: string[] = [];
+	const append = (pieces: string[]): void => {
+		if (pieces.length === 0) return;
+		if (pieces.length * current.length > most) throw tooMany();
+		current = current.length === 0 ? pieces : current.flatMap((start) => pieces.map((piece) => start + piece));
+	};
+	for (let i = 0; i < text.length; i++) {
+		if (text[i] === separator) {
+			found.push(...current);
+			current = [];
+		} else if (text[i] === "{") {
+			const end = closingBrace(text, i);
+			if (end < 0) throw invalid("incorrect brace sequence in first argument");
+			const inner = text.slice(i + 1, end);
+			const dots = inner.lastIndexOf("..");
+			if (dots >= 0) append(addressRange(inner, dots, most, invalid, tooMany));
+			else append(inner.includes(separator) ? expandAddresses(inner, separator, most) : [`{${inner}}`]);
+			i = end;
+		} else {
+			let end = i + 1;
+			while (end < text.length && text[end] !== separator && text[end] !== "{") end++;
+			append([text.slice(i, end)]);
+			i = end - 1;
+		}
+	}
+	found.push(...current);
+	if (found.length > most) throw tooMany();
+	return found;
+}
+
+function closingBrace(text: string, start: number): number {
+	let depth = 0;
+	for (let i = start; i < text.length; i++) {
+		if (text[i] === "{") depth++;
+		else if (text[i] === "}" && --depth === 0) return i;
+	}
+	return -1;
+}
+
+function addressRange(range: string, dots: number, most: number, invalid: (problem: string) => DbError, tooMany: () => DbError): string[] {
+	const [first, last] = [range.slice(0, dots), range.slice(dots + 2)];
+	const isNumber = (digits: string): boolean => /^\d*$/.test(digits) && Number(digits) <= 1e15;
+	const wrong = (problem: string): DbError => invalid(`incorrect argument in braces (${problem}): {${range}}`);
+	if (!isNumber(first)) throw wrong("Incorrect left number");
+	if (!isNumber(last)) throw wrong("Incorrect right number");
+	const [low, high] = [Number(first), Number(last)];
+	if (low > high) throw wrong("left number is greater then right");
+	if (high - low + 1 > most) throw tooMany();
+	// Numbers of the same length keep it.
+	const width = first.length === last.length ? first.length : 0;
+	return Array.from({ length: high - low + 1 }, (_, i) => String(low + i).padStart(width, "0"));
+}

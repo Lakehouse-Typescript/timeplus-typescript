@@ -29,6 +29,25 @@ export class DbError extends Error {
 	}
 }
 
+/** An error of the network or of the operating system, which a server passes on as it is. */
+export class SystemError extends DbError {
+	readonly number: number;
+
+	/** `number` is the one of the operating system, or 0. */
+	constructor(number: number, message: string, options?: { cause?: unknown }) {
+		super("POCO_EXCEPTION", message, options);
+		this.number = number;
+	}
+
+	override addMessage(_text: string): this {
+		return this;
+	}
+
+	override display(): string {
+		return `Poco::Exception. Code: 1000, e.code() = ${this.number}, ${this.message}`;
+	}
+}
+
 let nameByCode: Map<number, ErrorCodeName> | undefined;
 
 /** The name of an error number, if there is one. */

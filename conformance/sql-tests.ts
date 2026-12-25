@@ -29,7 +29,7 @@ const TIMEOUT = 20_000;
 
 /** One test in an engine of its own. */
 async function runTest(path: string): Promise<Outcome> {
-	const engine = new LocalEngine();
+	const engine = new LocalEngine({ web: { fetch, streamsBodies: true } });
 	const database = "test_conformance";
 	engine.catalog.createDatabase(databaseDefinition(database));
 	const session = new Session(engine, "default");

@@ -8,7 +8,9 @@ import type { QueryOrigin } from "../functions/misc/server.ts";
 import type { Expression } from "../parser/ast.ts";
 import type { Catalog } from "../storage/catalog.ts";
 import type { Files } from "../storage/files.ts";
+import type { WebAccess } from "../storage/http.ts";
 import type { PartEvent } from "../storage/mergetree/part-log.ts";
+import type { NamedCollections } from "../storage/named-collections.ts";
 import type { LogStore } from "../storage/nativelog/log-store.ts";
 import type { Table, TableId } from "../storage/table.ts";
 import type { UserFiles } from "../storage/user-files.ts";
@@ -46,6 +48,9 @@ export interface Engine {
 	readonly files: Files;
 	/** What the engine `File` and the function `file` may use. */
 	readonly userFiles: UserFiles;
+	/** What the engine `URL` and the function `url` may use. Absent if queries must not ask other servers. */
+	readonly web?: WebAccess | undefined;
+	readonly namedCollections: NamedCollections;
 	readonly catalog: Catalog;
 	/** The logs of streams, which take new rows first. */
 	readonly logs: LogStore;

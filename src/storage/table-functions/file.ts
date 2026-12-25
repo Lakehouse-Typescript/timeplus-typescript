@@ -20,18 +20,13 @@ export interface FileArguments {
 }
 
 /** Reads `(name, format, structure, compression)`, of which all but the first may be left out or `auto`. */
-export async function readFileArguments(
-	call: FunctionCall,
-	context: QueryContext,
-	place: TableFunctionPlace,
-	pathOf: (name: string) => string = (name) => name,
-): Promise<FileArguments> {
+export async function readFileArguments(call: FunctionCall, context: QueryContext, place: TableFunctionPlace): Promise<FileArguments> {
 	const args = call.args.map(cloneNode);
 	const wrongNumber = (message: string): DbError => new DbError("NUMBER_OF_ARGUMENTS_DOESNT_MATCH", `Function '${call.name}' ${message}`);
 	if (args.length === 0) throw wrongNumber("requires at least 1 argument");
 	const name = await textArgument(args, 0, "source", context);
 	let format = args.length > 1 ? await textArgument(args, 1, "format", context) : "auto";
-	if (format === "auto") format = requireFormatOfFile(pathOf(name));
+	if (format === "auto") format = requireFormatOfFile(name);
 	const { createSchemaReader, canReadSomeColumns } = findFormat(format);
 	const checkInfers = (): void => {
 		if (createSchemaReader) return;

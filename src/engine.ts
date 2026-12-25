@@ -18,11 +18,13 @@ import "./storage/engines/memory.ts";
 import "./storage/engines/merge-tree.ts";
 import "./storage/engines/null.ts";
 import "./storage/engines/set.ts";
+import "./storage/engines/url.ts";
 import "./storage/engines/stream.ts";
 import "./storage/engines/view.ts";
 import "./storage/table-functions/file.ts";
 import "./storage/table-functions/simple.ts";
 import "./storage/table-functions/streaming.ts";
+import "./storage/table-functions/url.ts";
 import "./storage/view.ts";
 import { ErrorCounts, EventCounters } from "./common/counters.ts";
 import { Loggers } from "./common/loggers.ts";
@@ -33,8 +35,10 @@ import { loadTables } from "./interpreter/statements/load.ts";
 import { databaseDefinition } from "./storage/catalog.ts";
 import type { Files } from "./storage/files.ts";
 import { MemoryFiles } from "./storage/files.ts";
+import type { WebAccess } from "./storage/http.ts";
 import { LocalCatalog } from "./storage/local-catalog.ts";
 import type { PartEvent } from "./storage/mergetree/part-log.ts";
+import { NamedCollections } from "./storage/named-collections.ts";
 import { LogStore } from "./storage/nativelog/log-store.ts";
 import { systemTables } from "./storage/system/index.ts";
 import { PartLog } from "./storage/system/part-log.ts";
@@ -79,6 +83,8 @@ export interface EngineOptions {
 	readonly files?: Files;
 	/** The files that queries may read and write; the folder `user_files` beside the data if it is left out. */
 	readonly userFiles?: UserFiles;
+	/** Lets queries ask other servers. */
+	readonly web?: WebAccess;
 	/** Settings that every session starts with. */
 	readonly settings?: Readonly<Record<string, string | number | boolean>>;
 	readonly timeZone?: string;
@@ -90,6 +96,8 @@ export interface EngineOptions {
 export class LocalEngine implements Engine {
 	readonly files: Files;
 	readonly userFiles: UserFiles;
+	readonly web: WebAccess | undefined;
+	readonly namedCollections: NamedCollections;
 	readonly catalog: LocalCatalog;
 	readonly logs: LogStore;
 	readonly settings: Settings;
@@ -109,6 +117,8 @@ export class LocalEngine implements Engine {
 	constructor(options: EngineOptions = {}) {
 		this.files = options.files ?? new MemoryFiles();
 		this.userFiles = options.userFiles ?? defaultUserFiles(this.files);
+		this.web = options.web;
+		this.namedCollections = new NamedCollections(this.files);
 		this.settings = new Settings();
 		for (const [name, value] of Object.entries(options.settings ?? {})) {
 			this.settings.set(name, typeof value === "boolean" ? (value ? "1" : "0") : String(value));

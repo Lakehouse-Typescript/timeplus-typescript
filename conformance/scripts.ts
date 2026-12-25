@@ -33,7 +33,7 @@ function difference(ours: string, theirs: string): string {
 }
 
 for (const file of args.filter((arg) => !arg.startsWith("--"))) {
-	const engine = new LocalEngine(disk ? { files: new DiskFiles(disk) } : {});
+	const engine = new LocalEngine({ web: { fetch, streamsBodies: true }, ...(disk && { files: new DiskFiles(disk) }) });
 	await engine.start();
 	const session = new Session(engine, "default");
 	const id = `scripts-${process.pid}-${file}`;

@@ -1,6 +1,7 @@
 import { DbError } from "../../common/errors.ts";
 import type { QueryContext } from "../../interpreter/context.ts";
 import type { CreateQuery } from "../../parser/ast.ts";
+import type { NamedCollection } from "../named-collections.ts";
 import type { Table } from "../table.ts";
 import { allTables } from "./catalog-items.ts";
 import { defineTable } from "./system-table.ts";
@@ -129,14 +130,14 @@ export const otherTables = [
 		},
 		items: none,
 	}),
-	defineTable<never>({
+	defineTable<NamedCollection>({
 		name: "named_collections",
 		columns: {
-			name: ["string"],
-			collection: ["map(string, string)"],
-			create_query: ["string"],
+			name: ["string", ({ name }) => name],
+			collection: ["map(string, string)", ({ entries }) => new Map([...entries].map(([key, { value }]) => [key, value]))],
+			create_query: ["string", (collection) => collection.definition()],
 		},
-		items: none,
+		items: ({ engine }) => engine.namedCollections,
 	}),
 	defineTable<never>({
 		name: "graphite_retentions",
