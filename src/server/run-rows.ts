@@ -63,8 +63,13 @@ interface ResultFormat {
 /** The format that writes the rows of a result. */
 export function formatOf(result: QueryResult, { settings }: QueryContext, defaultFormat: string): ResultFormat {
 	const name = result.format ?? defaultFormat;
-	const output = createOutput(name, result.header, formatSettingsFrom(settings));
-	return { name, output, step: stepOf(name, output, settings) };
+	try {
+		const output = createOutput(name, result.header, formatSettingsFrom(settings));
+		return { name, output, step: stepOf(name, output, settings) };
+	} catch (error) {
+		result.rows?.close(error);
+		throw error;
+	}
 }
 
 /** Writes the rows of a result in a format. `send` gets the bytes as they come, and nothing more is read before it is done with them. */

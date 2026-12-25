@@ -428,11 +428,11 @@ export class PlanRun implements AsyncIterable<Chunk> {
 		return limits.reduce((sum, limit) => sum + limit.rowsRead, 0);
 	}
 
-	/** Ends the query, wherever it is. A call of {@link next} that waits for rows gives nothing then. */
-	close(): void {
+	/** Ends the query, wherever it is. A call of {@link next} that waits for rows gives nothing then. `error` is why nobody wants the rows. */
+	close(error?: unknown): void {
 		if (!this.#open) return;
 		this.#open = false;
-		this.#end();
+		this.#end(error);
 		this.#root.close();
 	}
 

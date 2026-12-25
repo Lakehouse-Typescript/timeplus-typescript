@@ -172,8 +172,13 @@ export abstract class FilterableSource extends PlanStep {
 
 /** Builds the operators of a tree of steps. */
 export function buildPlan(step: PlanStep, context: QueryContext): Operator {
-	return step.build(
-		step.inputs.map((input) => buildPlan(input, context)),
-		context,
-	);
+	const inputs: Operator[] = [];
+	try {
+		for (const input of step.inputs) inputs.push(buildPlan(input, context));
+		return step.build(inputs, context);
+	} catch (error) {
+		// Sources may hold on to files already.
+		for (const input of inputs) input.close();
+		throw error;
+	}
 }

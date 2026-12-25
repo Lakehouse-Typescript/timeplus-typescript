@@ -211,7 +211,11 @@ export function atomsOf<Atom>(condition: Condition<Atom>): Atom[] {
 /** Runs the subquery behind an `IN` now. */
 export async function fillSet(step: PlanStep, target: PreparedSet, context: QueryContext): Promise<void> {
 	const run = await startPlan(new CreatingSetStep(step, target), context);
-	while (await run.next());
+	try {
+		while (await run.next());
+	} finally {
+		run.close();
+	}
 }
 
 /** Sets of a query whose values indexes look at. They may have to be filled first. */

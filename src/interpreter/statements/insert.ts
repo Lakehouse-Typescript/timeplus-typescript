@@ -229,8 +229,11 @@ async function openSelect(
 }
 
 async function insertFrom({ plan, context, header, writer }: InsertedSelect): Promise<void> {
+	const run = await startPlan(plan, context).catch((error) => {
+		writer.abort(error);
+		throw error;
+	});
 	try {
-		const run = await startPlan(plan, context);
 		const converting = ActionsDag.converting(context, run.header, header, "position", castFunction(), types.string);
 		const actions = new CompiledActions(converting, run.header);
 		// Types that do not fit are an error without rows, too.
@@ -243,6 +246,7 @@ async function insertFrom({ plan, context, header, writer }: InsertedSelect): Pr
 			await writer.write(chunk.with(columns.map((column) => column.full())));
 		}
 	} catch (error) {
+		run.close(error);
 		writer.abort(error);
 		throw error;
 	}
