@@ -1,5 +1,6 @@
 import { DbError } from "../../common/errors.ts";
 import type { Settings } from "../../common/settings.ts";
+import { ConcatStep, DelayStep } from "../../streaming/concat.ts";
 import { FilterableSource, type PlanStep } from "../plan.ts";
 import { ExpressionStep, FilterStep, SortingStep } from "../steps/index.ts";
 import {
@@ -45,12 +46,16 @@ function makeChanges(root: PlanStep, changes: readonly Change[], most: number): 
 	return visit(root, 0);
 }
 
+/** Steps that give all rows as they are, so that a filter above them is also one for the table below. */
+const givesAllRows = (step: PlanStep): boolean =>
+	step instanceof ExpressionStep || step instanceof SortingStep || step instanceof ConcatStep || step instanceof DelayStep;
+
 /** Tells tables which conditions their rows have to meet later on. `above` are the steps from the root down to the table. */
 function handOverFilters(source: FilterableSource, above: readonly PlanStep[]): void {
 	for (let i = above.length - 1; i >= 0; i--) {
 		const step = above[i]!;
 		if (step instanceof FilterStep) source.addFilter(step.actions, step.filterColumn);
-		else if (!(step instanceof ExpressionStep || step instanceof SortingStep)) break;
+		else if (!givesAllRows(step)) break;
 	}
 }
 
