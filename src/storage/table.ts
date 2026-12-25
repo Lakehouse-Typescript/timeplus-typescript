@@ -386,6 +386,11 @@ export abstract class Table {
 		return "append";
 	}
 
+	/** Folder with its data, if it keeps any in files. */
+	get dataPath(): string | undefined {
+		return undefined;
+	}
+
 	/** What queries see. Differs from {@link metadata} for materialized views, whose rows are in another table. */
 	get queryMetadata(): TableMetadata {
 		return this.metadata;

@@ -102,6 +102,10 @@ export class MergeTreeTable extends Table {
 		};
 	}
 
+	override get dataPath(): string {
+		return this.store.folder;
+	}
+
 	override get virtuals(): readonly NameAndType[] {
 		return virtualColumns(this.store.schema);
 	}

@@ -1,7 +1,8 @@
 import { Block } from "../../common/block.ts";
 import { DbError } from "../../common/errors.ts";
 import type { CreateQuery, ShowCreateQuery, ShowQuery, Statement } from "../../parser/ast.ts";
-import { backQuote, cloneNode, formatNode, parseStatement, quoteString } from "../../parser/index.ts";
+import { backQuote, formatNode, parseStatement, quoteString } from "../../parser/index.ts";
+import { definitionText } from "../../storage/definition-text.ts";
 import { type DataType, types } from "../../types/index.ts";
 import type { QueryContext } from "../context.ts";
 import { executeStatement, type QueryResult, registerStatement } from "../execute.ts";
@@ -37,17 +38,6 @@ function definitionOf({ object, database, table, temporary }: ShowCreateQuery, c
 		throw new DbError("BAD_ARGUMENTS", `${place} is not a DICTIONARY`);
 	}
 	return definition;
-}
-
-/** Text of a definition as `SHOW CREATE` and `system.tables` have it. */
-export function definitionText(definition: CreateQuery, showUuid: boolean): string {
-	const shown = cloneNode(definition);
-	if (!showUuid) {
-		delete shown.uuid;
-		delete shown.toInnerUuid;
-	}
-	if (shown.input) delete shown.storage?.engine;
-	return formatNode(shown, { multiline: true });
 }
 
 registerStatement("show_create", async (query, context) => {

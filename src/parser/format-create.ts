@@ -122,7 +122,7 @@ const keysOf = ({ partitionBy, primaryKey, orderBy, sampleBy }: StorageDefinitio
 	["SAMPLE BY", sampleBy],
 ];
 
-function writeStorage(out: Printer, node: StorageDefinition, frame: Frame): void {
+export function writeStorage(out: Printer, node: StorageDefinition, frame: Frame): void {
 	if (node.engine && node.engine.name !== "ExternalTable") writeExpression(out.newLine().write("ENGINE = "), node.engine, frame);
 	for (const [words, key] of keysOf(node)) if (key) writeExpression(out.newLine().write(`${words} `), key, frame);
 	if (node.ttl) writeTtl(out.newLine().write("TTL "), node.ttl, frame);

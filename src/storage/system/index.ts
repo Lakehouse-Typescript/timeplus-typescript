@@ -1,9 +1,11 @@
 import { Block } from "../../common/block.ts";
 import { types } from "../../types/index.ts";
 import { RowsTable } from "../rows-table.ts";
+import { columnTables } from "./columns.ts";
 import { NumbersTable } from "./numbers.ts";
 import { partTables } from "./parts.ts";
 import type { TableMaker } from "./system-table.ts";
+import { tableTables } from "./tables.ts";
 import { ZerosTable } from "./zeros.ts";
 
 const id = (name: string) => ({ database: "system", name });
@@ -20,5 +22,7 @@ export const systemTables: readonly TableMaker[] = [
 	["numbers_mt", () => new NumbersTable(id("numbers_mt"), { manyThreads: true })],
 	["zeros", () => new ZerosTable(id("zeros"), undefined, false)],
 	["zeros_mt", () => new ZerosTable(id("zeros_mt"), undefined, true)],
+	...tableTables,
+	...columnTables,
 	...partTables,
 ];

@@ -13,9 +13,11 @@ export function* allTables({ catalog }: QueryContext): Generator<Table, void> {
 	}
 }
 
+export const isMergeTree = (table: Table): table is MergeTreeTable => table instanceof MergeTreeTable;
+
 /** Tables that keep parts. */
 export function* mergeTrees(context: QueryContext): Generator<MergeTreeTable, void> {
-	for (const table of allTables(context)) if (table instanceof MergeTreeTable) yield table;
+	for (const table of allTables(context)) if (isMergeTree(table)) yield table;
 }
 
 /** The place of a file or a folder as the file system has it. */

@@ -13,6 +13,7 @@ import type {
 	SelectUnion,
 	SettingChange,
 	Statement,
+	StorageDefinition,
 	TableExpression,
 	TablesElement,
 	UnionMode,
@@ -20,6 +21,7 @@ import type {
 	WindowDefinition,
 	WithItem,
 } from "./ast.ts";
+import { writeStorage } from "./format-create.ts";
 import { formatStatement } from "./format-statements.ts";
 import { backQuote, backQuoteIfNeeded, formatLiteral, quoteString } from "./quoting.ts";
 
@@ -763,7 +765,7 @@ export function writeStatement(out: Printer, node: Statement, frame: Frame): voi
 // Entry points
 
 /** Anything that can be printed on its own. */
-export type PrintableNode = Statement | Expression | SelectQuery | OrderByElement | WindowDefinition | TableExpression;
+export type PrintableNode = Statement | Expression | SelectQuery | OrderByElement | WindowDefinition | TableExpression | StorageDefinition;
 
 function format(node: PrintableNode, multiline: boolean): string {
 	const out = new Printer(multiline);
@@ -771,6 +773,7 @@ function format(node: PrintableNode, multiline: boolean): string {
 	else if (node.kind === "order_by_element") writeOrderBy(out, node, topFrame);
 	else if (node.kind === "window_definition") writeWindowDefinition(out, node, topFrame);
 	else if (node.kind === "table_expression") writeTable(out, node, topFrame);
+	else if (node.kind === "storage") writeStorage(out, node, topFrame);
 	else writeExpression(out, node as Expression, topFrame);
 	return out.text;
 }
