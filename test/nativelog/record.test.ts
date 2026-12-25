@@ -82,9 +82,10 @@ test("a record that the log still has gives the same as its bytes", () => {
 		idempotentKey: "key",
 		schemaVersion: 1,
 		block: block({ b: ["x", "y"], _tp_time: [1n, 2n] }),
+		positions: [1, 2],
 	};
 	const log = new StreamLog(new MemoryFiles(), "log");
-	log.append(encodeRecord({ ...record, positions: [1, 2] }), 0, record);
+	log.append(encodeRecord(record), 0, record);
 	const [entry] = log.reader(1).read(1000);
 	assert.equal(entry!.record, record);
 	for (const wanted of [undefined, [header[1]!, header[0]!], [header[3]!]]) {
