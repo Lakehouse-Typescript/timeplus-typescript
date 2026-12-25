@@ -1,4 +1,4 @@
-import { type Column, ColumnArray, ColumnNullable, ColumnString } from "../columns/index.ts";
+import { type Column, ColumnArray, ColumnNullable, ColumnString, ColumnTuple } from "../columns/index.ts";
 import { fixedWidth } from "../processors/hash-table/packing.ts";
 
 /** How much memory Proton takes for what a dictionary holds. `system.dictionaries` shows it, and load factors depend on it. */
@@ -88,6 +88,18 @@ export function arraySize(elementSize: number, count: number): { readonly capaci
 	const first = upTo(PAGE, elementSize);
 	const bytes = needed <= first ? first : first * 2 ** Math.ceil(Math.log2(needed / first));
 	return { capacity: count === 0 ? 0 : Math.floor((bytes - padding) / elementSize), bytes: count === 0 ? 0 : bytes };
+}
+
+/** Bytes of a column that was filled block by block. */
+export function columnSize(column: Column): number {
+	const sized = (elementSize: number, count: number): number =>
+		count === 0 ? 0 : 2 ** Math.ceil(Math.log2(count * elementSize + upTo(upTo(64, elementSize), 16) + upTo(63, elementSize)));
+	const offsets = sized(8, column.size);
+	if (column instanceof ColumnNullable) return columnSize(column.nested) + sized(1, column.size);
+	if (column instanceof ColumnArray) return columnSize(column.data) + offsets;
+	if (column instanceof ColumnTuple) return column.elements.reduce((sum, part) => sum + columnSize(part), 0);
+	if (column instanceof ColumnString) return sized(1, column.offsets[column.size]! - column.offsets[0]! + column.size) + offsets;
+	return sized(fixedWidth(column), column.size);
 }
 
 /** Bytes of a value of an attribute where it is kept. */

@@ -5,6 +5,7 @@ import "./layouts/hashed.ts";
 import "./layouts/hashed-array.ts";
 import "./layouts/hybrid-hash-cache.ts";
 import "./layouts/ip-trie.ts";
+import "./layouts/polygon.ts";
 import "./layouts/range-hashed.ts";
 import "./layouts/ssd-cache.ts";
 import "./sources/databases.ts";
