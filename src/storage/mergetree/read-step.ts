@@ -1,5 +1,6 @@
 import type { Header, NameAndType } from "../../common/block.ts";
 import { DbError } from "../../common/errors.ts";
+import { bandwidth } from "../../interpreter/bandwidth.ts";
 import type { QueryContext } from "../../interpreter/context.ts";
 import { JsonMap } from "../../processors/json-text.ts";
 import type { Operator } from "../../processors/operator.ts";
@@ -250,6 +251,8 @@ export class ReadFromMergeTree extends FilterableSource {
 			shard,
 			maxRows: maxBlockSize,
 			maxBytes: context.settings.number("preferred_block_size_bytes"),
+			limitOf: (files) => bandwidth(context, files.prepare ? "remote read" : "local read"),
+			maxColumnBytes: context.settings.number("preferred_max_column_in_block_size_bytes"),
 			startsSmall: !final && inputOrder !== undefined && (reversed || (inputOrder.limit > 0 && inputOrder.limit < maxBlockSize)),
 			reversed,
 			renames,

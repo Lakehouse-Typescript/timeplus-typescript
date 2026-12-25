@@ -16,6 +16,7 @@ import { isCompactSize, PartOutput } from "./part-output.ts";
 import { bytesOf, PartStream } from "./part-stream.ts";
 import type { PartSchema } from "./schema.ts";
 import { mergeSequences } from "./sequence-info.ts";
+import type { StorageSettings } from "./settings.ts";
 import { PartSparsity } from "./sparse.ts";
 import { knowsAllTtl, TtlTransform } from "./ttl.ts";
 import { chooseTtl, PartTtl } from "./ttl-info.ts";
@@ -100,19 +101,22 @@ export function codecForPart({ metadata }: PartSchema, ttl: PartTtl, now: number
 	return description?.codec ? readPartCodec(formatNode(description.codec)) : partCodec();
 }
 
+/** Whether a new part that is made of others has to survive a crash of the machine. The bytes are those on the disk. */
+export function syncsMerged(settings: StorageSettings, rows: number, bytes: number): boolean {
+	const leastRows = settings.number("min_rows_to_fsync_after_merge");
+	const leastBytes = settings.number("min_compressed_bytes_to_fsync_after_merge");
+	return (leastRows > 0 && rows >= leastRows) || (leastBytes > 0 && bytes >= leastBytes);
+}
+
 /** Writes the rows of several parts into a new one, in the order of the key. */
 export async function mergeParts(request: MergeRequest): Promise<DataPart> {
 	const { files, parts, schema, context, name, path, time, parent, uuid, progress, pause } = request;
 	const { metadata, settings } = schema;
 	const columns: Header = metadata.columns.physical.map((column) => ({ name: column.name, type: column.type }));
+	const all = sum(parts, (part) => part.rows);
 	const size = sum(parts, (part) => part.totalSize.uncompressed);
-	const compact =
-		parts.every((part) => part.isCompact) &&
-		isCompactSize(
-			settings,
-			size,
-			sum(parts, (part) => part.rows),
-		);
+	const stored = sum(parts, (part) => part.totalSize.compressed);
+	const compact = parts.every((part) => part.isCompact) && isCompactSize(settings, size, all);
 
 	const known = new PartTtl();
 	const ratio = settings.number("ratio_of_defaults_for_sparse_serialization");
@@ -143,6 +147,7 @@ export async function mergeParts(request: MergeRequest): Promise<DataPart> {
 		partition: parts[0]!.content.partition,
 		uuid,
 		parent,
+		sync: syncsMerged(settings, all, stored),
 	});
 
 	const written = new PartSparsity(columns, ratio);

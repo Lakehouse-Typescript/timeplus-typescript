@@ -186,6 +186,7 @@ export class EncryptedFiles implements Files {
 	readonly prepare?: NonNullable<Files["prepare"]>;
 	readonly settle?: NonNullable<Files["settle"]>;
 	readonly room?: NonNullable<Files["room"]>;
+	readonly syncFolder?: NonNullable<Files["syncFolder"]>;
 
 	constructor(files: Files, keys: EncryptionKeys) {
 		this.root = files.root;
@@ -194,6 +195,7 @@ export class EncryptedFiles implements Files {
 		if (files.prepare) this.prepare = files.prepare.bind(files);
 		if (files.settle) this.settle = files.settle.bind(files);
 		if (files.room) this.room = files.room.bind(files);
+		if (files.syncFolder) this.syncFolder = files.syncFolder.bind(files);
 	}
 
 	exists(path: string): boolean {

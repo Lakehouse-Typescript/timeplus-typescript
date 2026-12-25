@@ -125,7 +125,7 @@ class S3Table extends ExternalTable {
 	override read(request: ReadRequest): PlanStep {
 		const { context } = request;
 		return new ReadS3Step({
-			client: s3Client(this.#access, context.settings, context.counters),
+			client: s3Client(this.#access, context.settings, context),
 			location: this.#access.location,
 			key: this.#readKey,
 			compression: this.settings.string("compression_method"),
@@ -158,7 +158,7 @@ class S3Table extends ExternalTable {
 			const location = { ...this.#access.location, bucket: toBucket };
 			return new S3Sink({
 				...given,
-				client: s3Client({ ...this.#access, location }, settings, context.counters, isForView),
+				client: s3Client({ ...this.#access, location }, settings, context, isForView),
 				location,
 				nextKey: () => keyAt(key, Date.now()),
 			});

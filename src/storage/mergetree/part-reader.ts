@@ -27,16 +27,27 @@ interface Place {
 	readonly inside: number;
 }
 
+export interface BlockFileOptions {
+	/** Takes the blocks as they are, without a look at their checksums. */
+	readonly skipsChecksums?: boolean;
+	/** Told how many bytes come from the file. */
+	readonly onFileRead?: ((bytes: number) => void) | undefined;
+}
+
 /** A file of compressed blocks. */
 export class BlockFile {
 	readonly #file: OpenFile;
 	readonly path: string;
+	readonly #skipsChecksums: boolean;
+	readonly #onFileRead: BlockFileOptions["onFileRead"];
 	/** The last block that was read, since the next read often starts in the middle of it. */
 	#last: { readonly at: number; readonly next: number; readonly bytes: Uint8Array } | undefined;
 
-	constructor(file: OpenFile, path: string) {
+	constructor(file: OpenFile, path: string, { skipsChecksums = false, onFileRead }: BlockFileOptions = {}) {
 		this.#file = file;
 		this.path = path;
+		this.#skipsChecksums = skipsChecksums;
+		this.#onFileRead = onFileRead;
 	}
 
 	get end(): Place {
@@ -54,6 +65,7 @@ export class BlockFile {
 
 		// First the sizes, so that there is one array for all blocks.
 		const source = this.#file.read(base, limit - base);
+		this.#onFileRead?.(source.length);
 		let total = known?.bytes.length ?? 0;
 		let last = base;
 		let lastStart = total;
@@ -65,7 +77,7 @@ export class BlockFile {
 			}
 			last = next;
 			lastStart = total;
-			total += checkedContentSize(source, next - base);
+			total += checkedContentSize(source, next - base, this.#skipsChecksums);
 			next += size;
 		}
 		const bytes = new Uint8Array(total);
@@ -91,17 +103,19 @@ export function limitOf(marks: Marks, mark: number, place: Place, size: number):
 /** The files of a part that are open for reading. */
 class PartFiles {
 	readonly part: DataPart;
+	readonly #options: BlockFileOptions;
 	readonly #open = new Map<string, BlockFile>();
 
-	constructor(part: DataPart) {
+	constructor(part: DataPart, options: BlockFileOptions) {
 		this.part = part;
+		this.#options = options;
 	}
 
 	file(name: string): BlockFile {
 		let file = this.#open.get(name);
 		if (!file) {
 			const path = `${this.part.path}/${name}.bin`;
-			file = new BlockFile(this.part.files.open(path, "read"), path);
+			file = new BlockFile(this.part.files.open(path, "read"), path, this.#options);
 			this.#open.set(name, file);
 		}
 		return file;
@@ -300,6 +314,7 @@ export interface PartReaderOptions {
 	readonly renames?: ReadonlyMap<string, string> | undefined;
 	/** Columns that are not in {@link columns}, with their types. */
 	readonly others?: Header | undefined;
+	readonly onFileRead?: BlockFileOptions["onFileRead"];
 }
 
 /** Reads columns of a part from whole granules. Columns that the part does not have get their default values. */
@@ -315,9 +330,9 @@ export class PartReader {
 	#filler: DefaultsFiller | undefined;
 
 	constructor(part: DataPart, names: readonly string[], options: PartReaderOptions) {
-		const { columns, context, renames, others = [] } = options;
+		const { columns, context, renames, others = [], onFileRead } = options;
 		this.part = part;
-		this.#files = new PartFiles(part);
+		this.#files = new PartFiles(part, { skipsChecksums: !context.settings.bool("checksum_on_read"), onFileRead });
 		this.#context = context;
 		this.#description = columns;
 		const byName = new Map(others.map((column) => [column.name, column]));

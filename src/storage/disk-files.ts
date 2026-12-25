@@ -211,6 +211,15 @@ export class DiskFiles implements Files {
 		rmSync(this.#full(path), { recursive: true, force: true });
 	}
 
+	syncFolder(path: string): void {
+		const descriptor = withFile(path, () => openSync(this.#full(path), "r"));
+		try {
+			fsyncSync(descriptor);
+		} finally {
+			closeSync(descriptor);
+		}
+	}
+
 	free(): number {
 		const { bavail, bsize } = statfsSync(this.root);
 		return bavail * bsize;

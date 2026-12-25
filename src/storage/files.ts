@@ -38,6 +38,8 @@ export interface Files {
 	link(from: string, to: string): void;
 	/** Removes a file, or a folder with all that is in it. Nothing happens if it is not there. */
 	remove(path: string): void;
+	/** Makes sure that the names in a folder survive a crash of the machine. Absent where there is nothing to do for that. */
+	syncFolder?(path: string): void;
 	/** Bytes that can still be written. */
 	free(): number;
 	/** Bytes in all. */

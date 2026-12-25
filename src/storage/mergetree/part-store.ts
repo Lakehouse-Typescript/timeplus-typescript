@@ -385,6 +385,14 @@ export class PartStore {
 		return settled(parts);
 	}
 
+	/** Gives the folder of a part its name for good. */
+	#place(files: Files, from: string, to: string): void {
+		const isSynced = this.schema.settings.bool("fsync_part_directory");
+		if (isSynced) files.syncFolder?.(from);
+		files.rename(from, to);
+		if (isSynced) files.syncFolder?.(this.folder);
+	}
+
 	/** Moves a part that was written to the folder of its final name, and puts it in the place of those that it covers. */
 	commit(part: DataPart): readonly DataPart[] {
 		const { folder, parts } = this;
@@ -394,7 +402,7 @@ export class PartStore {
 			if (files.exists(path)) {
 				throw new DbError("DUPLICATE_DATA_PART", `Part ${part.name} (state Outdated) already exists`);
 			}
-			files.rename(part.path, path);
+			this.#place(files, part.path, path);
 			this.temporary.delete(folderOf(part.path));
 			part.relocate(files, path);
 		}
@@ -412,7 +420,7 @@ export class PartStore {
 		if (copy.files.exists(path)) {
 			throw new DbError("DIRECTORY_ALREADY_EXISTS", `Move is not possible: ${fullPath(copy.files, path)} already exists`);
 		}
-		copy.files.rename(copy.path, path);
+		this.#place(copy.files, copy.path, path);
 		if (part.inMemory) {
 			copy.relocate(copy.files, path);
 			this.parts.exchange(part, copy);

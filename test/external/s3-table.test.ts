@@ -96,14 +96,23 @@ test("tries again as often as the settings say", async () => {
 	assert.equal(await write(3), "");
 });
 
-test("asks no more often than the settings allow", async () => {
+test("asks no more often and no faster than the settings allow", async () => {
 	const server = new FakeS3();
 	const client = clientOf(server);
 	for (let i = 0; i < 4; i++) server.put(`${i}.csv`, `${i}\n`);
 	await client.run(`CREATE EXTERNAL TABLE a (a int) SETTINGS ${place}, read_from = '*.csv'`);
-	const start = performance.now();
-	assert.equal(await client.run("SELECT sum(a) FROM a SETTINGS s3_max_get_rps = 20, s3_max_get_burst = 1"), "6");
-	assert.ok(performance.now() - start > 190);
+	const slowly = async (query: string): Promise<string> => {
+		const start = performance.now();
+		const result = await client.run(query);
+		assert.ok(performance.now() - start > 190, query);
+		return result;
+	};
+	assert.equal(await slowly("SELECT sum(a) FROM a SETTINGS s3_max_get_rps = 20, s3_max_get_burst = 1"), "6");
+
+	// A second is free at the start.
+	await client.run(`CREATE EXTERNAL TABLE b (a int) SETTINGS ${place}, write_to = 'b.csv'`);
+	assert.equal(await slowly("INSERT INTO b SELECT 1 FROM numbers(6000) SETTINGS max_remote_write_network_bandwidth = 10000"), "");
+	assert.equal(await slowly("SELECT count() FROM b SETTINGS max_remote_read_network_bandwidth = 10000"), "6000");
 });
 
 test("sizes of parts", async () => {

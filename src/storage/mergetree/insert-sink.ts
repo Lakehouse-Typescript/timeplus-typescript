@@ -1,4 +1,5 @@
 import { Block, type Header } from "../../common/block.ts";
+import { bandwidth } from "../../interpreter/bandwidth.ts";
 import type { QueryContext } from "../../interpreter/context.ts";
 import type { Chunk } from "../../processors/chunk.ts";
 import type { Sink } from "../table.ts";
@@ -66,7 +67,18 @@ export class InsertSink implements Sink {
 		// What was written before comes first. If that fails, these rows are of no use either.
 		const before = this.#waiting;
 		this.#waiting = [...before, ...written];
-		return this.#commit(before.length);
+		const pause = this.#pauseAfter(written);
+		return pause ? pause.then(() => this.#commit(before.length)) : this.#commit(before.length);
+	}
+
+	/** Waits as long as the limits for the bytes of the query want it. */
+	#pauseAfter(written: readonly WrittenPart[]): Promise<void> | undefined {
+		const { counters, abort } = this.#context;
+		const waits = written.map(({ part }) => {
+			const limit = part.inMemory ? undefined : bandwidth(this.#context, part.files.prepare ? "remote write" : "local write");
+			return limit?.pass(part.bytes, counters, abort.signal);
+		});
+		return waits.some((wait) => wait) ? Promise.all(waits).then(() => {}) : undefined;
 	}
 
 	/** Lets queries read the first of the parts that wait. Gives nothing if there is no need to wait for a disk. */

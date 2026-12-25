@@ -13,7 +13,7 @@ import { addComputed } from "./blocks.ts";
 import { Checksums, filesWithoutChecksum } from "./checksums.ts";
 import { indexFileName, type SkipIndex } from "./indexes/index.ts";
 import { markExtension } from "./marks.ts";
-import { codecForPart } from "./merge-task.ts";
+import { codecForPart, syncsMerged } from "./merge-task.ts";
 import type { MergingRules } from "./merging-rules.ts";
 import { MinMaxIndex } from "./minmax.ts";
 import { conditionOf, contextFor, MutationPlan, nameOf, type RowCommand } from "./mutation-plan.ts";
@@ -412,6 +412,7 @@ function outputOptions(
 		partition,
 		ranges,
 		uuid,
+		sync: syncsMerged(schema.settings, source.rows, source.bytes),
 	};
 }
 

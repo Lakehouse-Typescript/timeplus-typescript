@@ -9,16 +9,18 @@ export class FolderFiles implements Files {
 	readonly prepare?: NonNullable<Files["prepare"]>;
 	readonly settle?: NonNullable<Files["settle"]>;
 	readonly room?: NonNullable<Files["room"]>;
+	readonly syncFolder?: NonNullable<Files["syncFolder"]>;
 
 	constructor(files: Files, folder: string) {
 		this.#files = files;
 		this.#folder = folder;
 		this.root = files.root === undefined ? undefined : `${files.root.replace(/\/$/, "")}/${folder}`;
 		files.makeFolder(folder);
-		const { prepare, settle, room } = files;
+		const { prepare, settle, room, syncFolder } = files;
 		if (prepare) this.prepare = (path, all) => prepare.call(files, this.#path(path), all);
 		if (settle) this.settle = (path) => settle.call(files, this.#path(path));
 		if (room) this.room = () => room.call(files);
+		if (syncFolder) this.syncFolder = (path) => syncFolder.call(files, this.#path(path));
 	}
 
 	#path(path: string): string {

@@ -1,17 +1,19 @@
 import { type Column, ColumnVector } from "../../columns/index.ts";
 import { maskRows } from "../../columns/loops.ts";
 import { Block, type Header, type NameAndType } from "../../common/block.ts";
+import type { Throttler } from "../../common/throttler.ts";
 import { whenReady } from "../../functions/not-ready.ts";
 import type { ActionsDag } from "../../interpreter/actions.ts";
 import type { QueryContext } from "../../interpreter/context.ts";
 import { rowFilter } from "../../processors/filter.ts";
 import type { DataType } from "../../types/index.ts";
 import type { ColumnsDescription } from "../columns.ts";
+import type { Files } from "../files.ts";
 import { concatBlocks, filterRows, gatherRows, reversedRows, runActions } from "./blocks.ts";
 import type { MarkRange } from "./marks.ts";
 import type { SortedInput } from "./merge-rows.ts";
 import type { DataPart } from "./part.ts";
-import { PartReader } from "./part-reader.ts";
+import { PartReader, type PartReaderOptions } from "./part-reader.ts";
 import type { SelectedPart } from "./select.ts";
 import { partColumns, ROW_EXISTS, valueOfPart } from "./virtuals.ts";
 
@@ -41,6 +43,10 @@ export interface ReadPlan {
 	readonly maxRows: number;
 	/** 0 for no limit. */
 	readonly maxBytes: number;
+	/** The same for the largest of the columns. It can make blocks smaller than a granule. */
+	readonly maxColumnBytes?: number | undefined;
+	/** How fast files may be read. */
+	readonly limitOf?: ((files: Files) => Throttler | undefined) | undefined;
 	/** Starts with small blocks, since the query may have enough rows soon. */
 	readonly startsSmall: boolean;
 	/** From the last row to the first. */
@@ -59,7 +65,7 @@ class ColumnsReader {
 	readonly #reader: PartReader | undefined;
 	readonly #names: readonly string[];
 
-	constructor({ part, index }: SelectedPart, names: readonly string[], plan: ReadPlan) {
+	constructor({ part, index }: SelectedPart, names: readonly string[], plan: ReadPlan, onFileRead?: PartReaderOptions["onFileRead"]) {
 		const { virtuals, columns, context } = plan;
 		const stored = names.filter((name) => !virtuals.has(name) || (name === ROW_EXISTS && part.column(name)));
 		const others = virtuals.has(ROW_EXISTS) ? [{ name: ROW_EXISTS, type: virtuals.get(ROW_EXISTS)! }] : [];
@@ -67,8 +73,8 @@ class ColumnsReader {
 		this.#index = index;
 		this.#plan = plan;
 		this.#names = names;
-		this.#reader =
-			stored.length > 0 ? new PartReader(part, stored, { columns, context, others, renames: plan.renames?.(part) }) : undefined;
+		const options = { columns, context, others, renames: plan.renames?.(part), onFileRead };
+		this.#reader = stored.length > 0 ? new PartReader(part, stored, options) : undefined;
 	}
 
 	#virtual(name: string, type: DataType, begin: number, rows: number): Column {
@@ -102,6 +108,11 @@ class ColumnsReader {
 		this.#reader?.close();
 	}
 }
+
+const valueSize = (type: DataType | undefined): number => {
+	const column = type?.createColumn();
+	return column instanceof ColumnVector ? column.data.BYTES_PER_ELEMENT : 0;
+};
 
 export const bytesOf = (block: Block): number => block.columns.reduce((total, { column }) => total + column.byteSize(), 0);
 
@@ -138,7 +149,15 @@ export class PartStream implements SortedInput {
 	/** Nobody after the check for deleted rows wants to know about them. */
 	readonly #dropsFlags: boolean;
 	readonly #bytesPerRow: number;
+	/** Rows for which the largest column has the size that is wanted. */
+	#rowsOfColumn = Number.POSITIVE_INFINITY;
+	/** Rows of a slice, if granules have more than are wanted, and what is left of the last block. */
+	#sliceRows = 0;
+	#left: Block | undefined;
 	#granules: number;
+	/** How fast the files may be read, if there is a limit, and what was read since the last pause. */
+	readonly #limit: Throttler | undefined;
+	#fileBytes = 0;
 	/** The granules of a block that could not be made at the first attempt, because something has to wait. */
 	#pending: MarkRange | undefined;
 	/** What was read for the block that is being made. */
@@ -159,13 +178,46 @@ export class PartStream implements SortedInput {
 		const first = names.filter((name) => needed.has(name));
 		if (this.#skipsDeleted && !names.includes(ROW_EXISTS)) first.push(ROW_EXISTS);
 		const isFiltered = this.#skipsDeleted || filters.length > 0;
-		if (isFiltered) this.#first = new ColumnsReader(selected, first, plan);
+		this.#limit = part.inMemory ? undefined : plan.limitOf?.(part.files);
+		const onFileRead = this.#limit && ((count: number): void => void (this.#fileBytes += count));
+		if (isFiltered) this.#first = new ColumnsReader(selected, first, plan, onFileRead);
 		const rest = isFiltered ? names.filter((name) => !needed.has(name)) : names;
-		if (rest.length > 0 || !isFiltered) this.#rest = new ColumnsReader(selected, rest, plan);
+		if (rest.length > 0 || !isFiltered) this.#rest = new ColumnsReader(selected, rest, plan, onFileRead);
 		const sizes = part.columnSizes;
 		const bytes = names.reduce((total, name) => total + (sizes.get(name)?.uncompressed ?? 0), 0);
 		this.#bytesPerRow = part.rows > 0 ? bytes / part.rows : 0;
 		this.#granules = startsSmall ? 1 : Number.POSITIVE_INFINITY;
+		if (this.#maxColumnBytes > 0) {
+			const typeOf = (name: string): DataType | undefined => plan.columns.get(name)?.type ?? plan.virtuals.get(name);
+			// Parts do not know everything, and then only values of a fixed size count.
+			const known = names.map((name) => Math.floor((sizes.get(name)?.uncompressed ?? 0) / part.rows) || valueSize(typeOf(name)));
+			this.#limitRows(Math.max(1, ...known));
+		}
+	}
+
+	/** Without a size for the whole block, sizes are of no interest. */
+	get #maxColumnBytes(): number {
+		return this.#plan.maxBytes > 0 ? (this.#plan.maxColumnBytes ?? 0) : 0;
+	}
+
+	/** Takes over how many bytes a row has in the largest column. */
+	#limitRows(bytes: number): void {
+		if (bytes > 0) this.#rowsOfColumn = Math.max(1, Math.floor(this.#maxColumnBytes / bytes));
+	}
+
+	/** Compact parts are read by whole granules, and only their blocks tell how large the columns are. */
+	#measure({ columns, rows }: Block, granule: number): void {
+		if (this.part.isCompact) this.#limitRows(Math.max(...columns.map(({ column }) => column.byteSize())) / rows);
+		else if (this.#rowsOfColumn >= granule) this.#sliceRows = 0;
+		// The size is meant for the rows that are read, also if a filter leaves few of them.
+		else this.#sliceRows = Math.max(1, Math.round((this.#rowsOfColumn * rows) / this.#rows));
+	}
+
+	#slice(block: Block): Block {
+		const most = this.#sliceRows;
+		const isLast = most === 0 || block.rows <= most;
+		this.#left = isLast ? undefined : block.slice(most, block.rows);
+		return isLast ? block : block.slice(0, most);
 	}
 
 	/** The granules of the next block. */
@@ -176,7 +228,7 @@ export class PartStream implements SortedInput {
 		const { maxRows, maxBytes, reversed } = this.#plan;
 		const { granularity } = this.part;
 		const byBytes = maxBytes > 0 && this.#bytesPerRow > 0 ? Math.floor(maxBytes / this.#bytesPerRow) : maxRows;
-		const wanted = Math.min(maxRows, byBytes);
+		const wanted = Math.min(maxRows, byBytes, this.#rowsOfColumn);
 		const { begin, end } = range;
 		let count = 1;
 		// A block ends with the granule whose end is the nearest to what is wanted.
@@ -265,17 +317,29 @@ export class PartStream implements SortedInput {
 
 	/** The next block, or one without rows and columns if none of its rows are left. */
 	next(): Block | undefined | Promise<Block | undefined> {
-		return whenReady(() => this.#next());
+		const block = whenReady(() => this.#next());
+		return this.#limit && block ? this.#slowly(block, this.#limit) : block;
+	}
+
+	async #slowly(block: ReturnType<PartStream["next"]>, limit: Throttler): Promise<Block | undefined> {
+		const made = await block;
+		const { counters, abort } = this.#plan.context;
+		const bytes = this.#fileBytes;
+		this.#fileBytes = 0;
+		await limit.pass(bytes, counters, abort.signal);
+		return made;
 	}
 
 	#next(): Block | undefined {
+		if (this.#left) return this.#slice(this.#left);
 		const range = this.#pending ?? this.#nextRange();
 		if (!range) return undefined;
 		this.#pending = range;
 		const block = this.#read(range) ?? new Block([], 0);
 		this.#pending = undefined;
 		this.#plan.onRead(this.#rows, this.#bytes);
-		return this.#plan.reversed && block.rows > 1 ? reversedRows(block) : block;
+		if (this.#maxColumnBytes > 0 && block.rows > 0) this.#measure(block, this.part.granularity.rowsOf(range.begin));
+		return this.#slice(this.#plan.reversed && block.rows > 1 ? reversedRows(block) : block);
 	}
 
 	close(): void {

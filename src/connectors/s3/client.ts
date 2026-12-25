@@ -40,8 +40,12 @@ export interface S3Options {
 }
 
 export interface S3Limits {
+	/** For requests. */
 	readonly get?: Throttler | undefined;
 	readonly put?: Throttler | undefined;
+	/** For the bytes of objects. */
+	readonly read?: Throttler | undefined;
+	readonly write?: Throttler | undefined;
 	readonly counters?: EventCounters | undefined;
 }
 
@@ -228,7 +232,7 @@ export class S3Client {
 			}
 			return reader;
 		};
-		const { readTries } = this.#options;
+		const { readTries, limits } = this.#options;
 		const most = readTries ?? this.#retries + 1;
 		let failures = 0;
 		/** Bytes since the last failure that was forgotten. A broken connection every few bytes is no progress. */
@@ -264,6 +268,7 @@ export class S3Client {
 							at += piece.length;
 							progress += piece.length;
 							if (progress >= 2 ** 20) failures = progress = 0;
+							await limits?.read?.pass(piece.length, limits.counters, signal);
 							controller.enqueue(piece);
 							return;
 						} catch (error) {
@@ -284,6 +289,7 @@ export class S3Client {
 
 	async put(key: string, bytes: Uint8Array, options: NewObject = {}): Promise<void> {
 		const request = { method: "PUT", key, body: bytes, headers: this.#headersOf(options), signal: options.signal };
+		await this.#waitToWrite(bytes, options.signal);
 		await this.#write(request, "Single part");
 	}
 
@@ -392,6 +398,7 @@ export class S3Client {
 			["partNumber", String(part)],
 			["uploadId", upload],
 		] as const;
+		await this.#waitToWrite(bytes, signal);
 		const { headers, body } = await this.#send({ method: "PUT", key, query, body: bytes, signal });
 		await body?.cancel();
 		return headers.get("etag") ?? "";
@@ -485,6 +492,11 @@ export class S3Client {
 	async #wait({ method, signal }: S3Request): Promise<void> {
 		const { get, put, counters } = this.#options.limits ?? {};
 		if (method !== "DELETE") await (method === "GET" || method === "HEAD" ? get : put)?.pass(1, counters, signal);
+	}
+
+	async #waitToWrite(bytes: Uint8Array, signal: AbortSignal | undefined): Promise<void> {
+		const { write, counters } = this.#options.limits ?? {};
+		await write?.pass(bytes.length, counters, signal);
 	}
 
 	#failure(cause: unknown, signal: AbortSignal | undefined): Error {

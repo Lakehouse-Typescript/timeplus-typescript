@@ -1,12 +1,12 @@
 import { DbError } from "../../../common/errors.ts";
 import type { Settings } from "../../../common/settings.ts";
-import type { EventCounters } from "../../../common/counters.ts";
 import { Throttler } from "../../../common/throttler.ts";
 import { isLasting, S3Client, S3Error, type S3Options } from "../../../connectors/s3/client.ts";
 import { awsCredentials, googleAuthorization, roleCredentials } from "../../../connectors/s3/credentials.ts";
 import { parseS3Url, regionOf, type S3Location } from "../../../connectors/s3/location.ts";
 import type { UploadOptions } from "../../../connectors/s3/upload.ts";
-import type { Engine } from "../../../interpreter/context.ts";
+import { bandwidth } from "../../../interpreter/bandwidth.ts";
+import type { Engine, QueryContext } from "../../../interpreter/context.ts";
 import type { DataPlace } from "../../formatted-rows.ts";
 import { checkUrl, networkError } from "../../http.ts";
 import type { ExternalSettings } from "../settings.ts";
@@ -44,17 +44,19 @@ function requestLimit(kind: "get" | "put", settings: Settings): Throttler | unde
 	return speed > 0 ? new Throttler({ speed, burst: settings.number(`s3_max_${kind}_burst`), events: throttlerEvents[kind] }) : undefined;
 }
 
-/** Views do not give up unless they are told to. */
-export function s3Client(access: S3Access, settings: Settings, counters?: EventCounters, forView = false): S3Client {
+/** The requests of a query. Views do not give up unless they are told to. */
+export function s3Client(access: S3Access, settings: Settings, query?: QueryContext, forView = false): S3Client {
 	const name = "s3_max_aws_request_failure_retries";
 	const tries = forView && !settings.isChanged(name) ? Number.POSITIVE_INFINITY : settings.number(name);
+	const requests = { get: requestLimit("get", settings), put: requestLimit("put", settings), counters: query?.counters };
+	const bytes = query && { read: bandwidth(query, "remote read"), write: bandwidth(query, "remote write") };
 	return new S3Client({
 		...access,
 		retries: Math.max(0, tries - 1),
 		readTries: settings.number("s3_max_single_read_retries"),
 		writeTries: settings.number("s3_max_unexpected_write_error_retries"),
 		timeout: settings.number("s3_request_timeout_ms"),
-		limits: { get: requestLimit("get", settings), put: requestLimit("put", settings), counters },
+		limits: { ...requests, ...bytes },
 	});
 }
 

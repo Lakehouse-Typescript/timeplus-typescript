@@ -124,10 +124,10 @@ export function decompressBlock(source: Uint8Array, at = 0, options: BlockReadOp
 	return out;
 }
 
-/** Size of the data in the block at `at`, whose checksum is right. */
-export function checkedContentSize(source: Uint8Array, at: number): number {
+/** Size of the data in the block at `at`, whose checksum is right if somebody wants to know. */
+export function checkedContentSize(source: Uint8Array, at: number, skipChecksum = false): number {
 	const { packed, size } = readBlockHeader(source, at + CHECKSUM_SIZE);
-	checkSum(source, at, at + CHECKSUM_SIZE + packed);
+	if (!skipChecksum) checkSum(source, at, at + CHECKSUM_SIZE + packed);
 	return size;
 }
 

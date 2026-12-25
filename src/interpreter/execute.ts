@@ -173,8 +173,7 @@ async function run(statement: Statement, context: QueryContext, life: QueryLife 
 	const runner = runners.get(statement.kind);
 	if (!runner) throw new DbError("NOT_IMPLEMENTED", `Statement ${statement.kind} is not supported`);
 	counters.add("Query");
-	if (statement.kind === "union") counters.add("SelectQuery");
-	else if (statement.kind === "insert") counters.add("InsertQuery");
+	if (statement.kind === "insert") counters.add("InsertQuery");
 	const { output } = statement as { output?: { format?: string } };
 	return { statement, format: output?.format, ...(await runner(statement, context)) };
 }
@@ -238,7 +237,10 @@ registerStatement("union", async (query, context) => {
 	if (interpreter.ignoresQuota) root.quota = undefined;
 	root.quota?.start("union");
 	const { streaming } = interpreter.facts;
-	context.counters.add(streaming ? "StreamingSelectQuery" : "HistoricalSelectQuery");
+	if (context.depth === 0 && !context.internal && !context.settings.bool("is_internal")) {
+		context.counters.add("SelectQuery");
+		context.counters.add(streaming ? "StreamingSelectQuery" : "HistoricalSelectQuery");
+	}
 	checkExecMode(streaming, context);
 	const rows = await startPlan(await interpreter.plan(), context, true);
 	keepStates(rows, context);
