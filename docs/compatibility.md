@@ -13,7 +13,7 @@ types, the same column names and the same errors.
 | Proton's streaming tests | 820 of 828: the same rows, rows in another order where the order is free, or the rows that the test expects |
 | Examples in the documentation of Timeplus | 1,285 of 1,291, not counting what differs by nature: random values, times, paths |
 | Files | 40 streams, tables and logs, written by one and read by the other, in both directions |
-| Crashes | 210 times killed in the middle of inserts, merges and views: every row that was answered is there, once |
+| Crashes | Killed over 250 times in the middle of inserts, merges and views: every row of a stream or table whose insert was answered is there, once. Views go on from their last checkpoint and write what came after it again, as in Proton |
 | Long run | 17 million rows in 14 minutes with live queries, none lost or doubled, level memory |
 | Drivers | Python, Go, Java over TCP and HTTP, JavaScript: the same programs give the same output |
 | Random queries | Expressions, joins, aggregations and formats, side by side |
