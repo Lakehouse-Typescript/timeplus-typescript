@@ -229,7 +229,7 @@ async function insertFrom({ plan, context, header, writer }: InsertedSelect): Pr
 		for await (const chunk of run) {
 			if (chunk.rows === 0) continue;
 			await writer.write(
-				chunk.with(chunk.columns.map((column, i) => castColumn(column.full(), run.header[i]!.type, header[i]!.type, context))),
+				chunk.with(chunk.columns.map((column, i) => castColumn(column, run.header[i]!.type, header[i]!.type, context).full())),
 			);
 		}
 	} catch (error) {

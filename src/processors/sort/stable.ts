@@ -83,7 +83,8 @@ function* stepsOf(key: SortKey, nulls?: Uint8Array): Generator<Omit<Step, "key">
 		const hasNulls = column.nulls.includes(1);
 		if (hasNulls) {
 			const isLast = nullsDirection * direction > 0;
-			const low = Uint32Array.from(column.nulls, (isNull) => ((isNull !== 0) === isLast ? 1 : 0));
+			const low = new Uint32Array(column.nulls);
+			if (!isLast) for (let row = 0; row < low.length; row++) low[row]! ^= 1;
 			yield { by: { numbers: { low, high: undefined } }, nulls };
 		}
 		yield* stepsOf({ ...key, column: column.nested }, hasNulls ? column.nulls : undefined);
@@ -91,8 +92,11 @@ function* stepsOf(key: SortKey, nulls?: Uint8Array): Generator<Omit<Step, "key">
 		for (const element of column.elements) yield* stepsOf({ ...key, column: element }, nulls);
 	} else if (column instanceof ColumnLowCardinality) {
 		const { dictionary, indexes } = usedDictionary(column);
+		if (dictionary.size === 1) return;
 		const ranks = dictionaryRanks(dictionary, key);
-		yield { by: { numbers: { low: Uint32Array.from(indexes, (index) => ranks[index]!), high: undefined } }, nulls };
+		const low = new Uint32Array(indexes.length);
+		for (let row = 0; row < low.length; row++) low[row] = ranks[indexes[row]!]!;
+		yield { by: { numbers: { low, high: undefined } }, nulls };
 	} else if (column instanceof ColumnWide) {
 		for (const numbers of wideSteps(column)) yield { by: { numbers: direction < 0 ? inverted(numbers) : numbers }, nulls };
 	} else if (column instanceof ColumnString || column instanceof ColumnFixedString) {

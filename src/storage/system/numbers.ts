@@ -97,7 +97,8 @@ class ReadNumbersStep extends FilterableSource {
 	}
 
 	build(): Operator {
-		return new NumbersSource(this.#ranges ?? this.#table.ranges, this.#request.maxBlockSize, this.#ranges !== undefined);
+		const { maxBlockSize, onlyCount } = this.#request;
+		return new NumbersSource(this.#ranges ?? this.#table.ranges, maxBlockSize, this.#ranges !== undefined, onlyCount);
 	}
 
 	override modelPipeline(): PipelineModel {
@@ -144,14 +145,18 @@ class NumbersSource extends Operator {
 	readonly name: string;
 	readonly #ranges: readonly NumberRange[];
 	readonly #blockSize: number;
+	/** Nobody looks at the numbers, so that one column does for all chunks. */
+	readonly #onlyCount: boolean;
+	#counted: ColumnVector | undefined;
 	#range = 0;
 	#next: bigint;
 
-	constructor(ranges: readonly NumberRange[], blockSize: number, isRange: boolean) {
+	constructor(ranges: readonly NumberRange[], blockSize: number, isRange: boolean, onlyCount = false) {
 		super(header);
 		this.name = isRange ? "NumbersRange" : "Numbers";
 		this.#ranges = ranges;
 		this.#blockSize = blockSize;
+		this.#onlyCount = onlyCount;
 		this.#next = ranges[0]?.first ?? 0n;
 	}
 
@@ -169,6 +174,10 @@ class NumbersSource extends Operator {
 			if (this.#next > last) this.#next = this.#ranges[++this.#range]?.first ?? 0n;
 		}
 		if (rows === 0) return undefined;
+		if (this.#onlyCount) {
+			this.#counted ??= new ColumnVector("u64", new BigUint64Array(this.#blockSize));
+			return new Chunk([rows === this.#blockSize ? this.#counted : this.#counted.slice(0, rows)], rows);
+		}
 		const data = new BigUint64Array(rows);
 		const halves = new Uint32Array(data.buffer);
 		let row = 0;

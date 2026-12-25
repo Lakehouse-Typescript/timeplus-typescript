@@ -77,11 +77,27 @@ function minus256(a: Words, stepA: number, b: Words, stepB: number, out: Words):
 	}
 }
 
+/** Whether an integer of 256 bits is not negative and has nothing above its first 64 bits. */
+function fitsWord(halves: Int32Array, at: number): boolean {
+	return (halves[at + 2]! | halves[at + 3]! | halves[at + 4]! | halves[at + 5]! | halves[at + 6]! | halves[at + 7]!) === 0;
+}
+
 function multiply256(a: Words, stepA: number, b: Words, stepB: number, out: Words): void {
 	// A variable of a loop would be allocated each time.
 	const carry = new BigUint64Array(1);
 	const halves = new Int32Array(b.buffer, b.byteOffset, b.length * 2);
+	const others = new Int32Array(a.buffer, a.byteOffset, a.length * 2);
 	for (let at = 0, i = 0, j = 0; at < out.length; at += 4, i += stepA, j += stepB) {
+		if (fitsWord(others, 2 * i) && fitsWord(halves, 2 * j)) {
+			const x = a[i]!;
+			const y = b[j]!;
+			const low = BigInt.asUintN(64, (x & 0xffffffffn) * (y & 0xffffffffn));
+			const middle = BigInt.asUintN(64, (x >> 32n) * (y & 0xffffffffn) + (low >> 32n));
+			const other = BigInt.asUintN(64, (x & 0xffffffffn) * (y >> 32n) + (middle & 0xffffffffn));
+			out[at] = BigInt.asUintN(64, x * y);
+			out[at + 1] = BigInt.asUintN(64, (x >> 32n) * (y >> 32n) + (middle >> 32n) + (other >> 32n));
+			continue;
+		}
 		for (let k = 0; k < 4; k++) {
 			if ((halves[2 * (j + k)]! | halves[2 * (j + k) + 1]!) === 0) continue;
 			const y = b[j + k]!;

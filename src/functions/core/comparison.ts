@@ -230,11 +230,11 @@ function equalWords(a: ColumnWide, aConst: boolean, b: ColumnWide, bConst: boole
 	const y = new Int32Array(b.data.buffer, b.data.byteOffset, b.data.length * 2);
 	const stepX = aConst ? 0 : size;
 	const stepY = bConst ? 0 : size;
-	for (let row = 0; row < rows; row++) {
-		const i = row * stepX;
-		const j = row * stepY;
-		let difference = 0;
-		for (let word = 0; word < size; word++) difference |= x[i + word]! ^ y[j + word]!;
+	for (let row = 0, i = 0, j = 0; row < rows; row++, i += stepX, j += stepY) {
+		let difference = (x[i]! ^ y[j]!) | (x[i + 1]! ^ y[j + 1]!) | (x[i + 2]! ^ y[j + 2]!) | (x[i + 3]! ^ y[j + 3]!);
+		if (size === 8 && difference === 0) {
+			difference = (x[i + 4]! ^ y[j + 4]!) | (x[i + 5]! ^ y[j + 5]!) | (x[i + 6]! ^ y[j + 6]!) | (x[i + 7]! ^ y[j + 7]!);
+		}
 		out[row] = difference === 0 ? yes : no;
 	}
 	return out;

@@ -285,15 +285,19 @@ const unsignedKinds = Object.fromEntries(Object.entries(signedKinds).map(([from,
 export const toSignedKind = (kind: VectorKind | WideKind): VectorKind | WideKind => signedKinds[kind] ?? kind;
 export const toUnsignedKind = (kind: VectorKind | WideKind): VectorKind | WideKind => unsignedKinds[kind] ?? kind;
 
+/** Makes integers of 256 bits out of those of 128 bits, or the other way round. */
 function resizeWords({ data, words, signed }: ColumnWide, newWords: number): BigUint64Array {
 	const rows = data.length / words;
 	const out = new BigUint64Array(rows * newWords);
 	const [source, target] = [data, out].map((all) => new Int32Array(all.buffer, all.byteOffset, all.length * 2)) as [Int32Array, Int32Array];
-	const copied = Math.min(words, newWords) * 2;
-	for (let row = 0, from = 0, to = 0; row < rows; row++, from += words * 2, to += newWords * 2) {
-		for (let word = 0; word < copied; word++) target[to + word] = source[from + word]!;
-		const fill = signed ? source[from + words * 2 - 1]! >> 31 : 0;
-		for (let word = copied; word < newWords * 2; word++) target[to + word] = fill;
+	const step = words * 2;
+	for (let row = 0, from = 0, to = 0; row < rows; row++, from += step, to += newWords * 2) {
+		const top = source[from + 3]!;
+		target[to] = source[from]!;
+		target[to + 1] = source[from + 1]!;
+		target[to + 2] = source[from + 2]!;
+		target[to + 3] = top;
+		if (newWords === 4 && signed && top < 0) for (let word = 4; word < 8; word++) target[to + word] = -1;
 	}
 	return out;
 }
@@ -320,12 +324,12 @@ export function convertIntegers(column: Column, kind: VectorKind | WideKind): Co
 		const wide = convertIntegers(vector, signed ? "i64" : "u64") as ColumnVector;
 		const source = wide.words;
 		const target = new Int32Array(data.buffer);
-		for (let row = 0; row < rows; row++) {
-			const at = row * perRow * 2;
+		const step = perRow * 2;
+		for (let row = 0, at = 0; row < rows; row++, at += step) {
 			const high = source[2 * row + 1]!;
 			target[at] = source[2 * row]!;
 			target[at + 1] = high;
-			if (signed && high < 0) target.fill(-1, at + 2, at + perRow * 2);
+			if (signed && high < 0) for (let word = at + 2; word < at + step; word++) target[word] = -1;
 		}
 		return new ColumnWide(kind, data);
 	}

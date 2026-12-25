@@ -126,7 +126,6 @@ export class LowCardinalitySerialization extends Base {
 		const { dictionary, indexes } = column as ColumnLowCardinality;
 		// Without a limit all values go with the indexes, and otherwise those for which the dictionary has no room.
 		const main = written.dictionary ?? new Dictionary(this.type.nested);
-		const places = new Map<number, number>();
 		const overflow: number[] = [];
 		const overflowPlaces = new Map<Value, number>();
 		const values = new Uint32Array(end - start);
@@ -143,16 +142,28 @@ export class LowCardinalitySerialization extends Base {
 			}
 			return main.size + position;
 		};
-		const direct = dictionary.size <= 2 * (end - start) + 1024 ? new Int32Array(dictionary.size).fill(-1) : undefined;
-		for (let row = start; row < end; row++) {
-			const key = indexes[row]!;
-			let position = direct ? direct[key]! : (places.get(key) ?? -1);
-			if (position < 0) {
-				position = place(key);
-				if (direct) direct[key] = position;
-				else places.set(key, position);
+		if (dictionary.size <= 2 * (end - start) + 1024) {
+			const known = new Int32Array(dictionary.size).fill(-1);
+			for (let row = start; row < end; row++) {
+				const key = indexes[row]!;
+				let position = known[key]!;
+				if (position < 0) {
+					position = place(key);
+					known[key] = position;
+				}
+				values[row - start] = position;
 			}
-			values[row - start] = position;
+		} else {
+			const known = new Map<number, number>();
+			for (let row = start; row < end; row++) {
+				const key = indexes[row]!;
+				let position = known.get(key);
+				if (position === undefined) {
+					position = place(key);
+					known.set(key, position);
+				}
+				values[row - start] = position;
+			}
 		}
 
 		const total = main.size + overflow.length;
@@ -227,8 +238,8 @@ export class LowCardinalitySerialization extends Base {
 
 	#readIndexes(input: ByteReader, rows: number, width: number): Uint32Array {
 		const buffer = readFixed(input, rows, 1 << width);
-		if (width === 0) return Uint32Array.from(new Uint8Array(buffer));
-		if (width === 1) return Uint32Array.from(new Uint16Array(buffer));
+		if (width === 0) return new Uint32Array(new Uint8Array(buffer));
+		if (width === 1) return new Uint32Array(new Uint16Array(buffer));
 		const words = new Uint32Array(buffer);
 		return width === 2 ? words : words.filter((_, i) => i % 2 === 0);
 	}
@@ -302,12 +313,11 @@ export class LowCardinalitySerialization extends Base {
 function checkIndexes(column: ColumnLowCardinality): ColumnLowCardinality {
 	const { size } = column.dictionary;
 	const { indexes } = column;
-	for (let i = 0; i < indexes.length; i++) {
-		if (indexes[i]! >= size) {
-			throw new DbError("INCORRECT_DATA", `Index ${indexes[i]} of low_cardinality column is out of range of dictionary with size ${size}`);
-		}
-	}
-	return column;
+	let largest = 0;
+	for (let i = 0; i < indexes.length; i++) if (indexes[i]! > largest) largest = indexes[i]!;
+	if (indexes.length === 0 || largest < size) return column;
+	const wrong = indexes.find((index) => index >= size);
+	throw new DbError("INCORRECT_DATA", `Index ${wrong} of low_cardinality column is out of range of dictionary with size ${size}`);
 }
 
 /** The sizes of arrays and the like as a column of uint64, made of 32-bit numbers. */

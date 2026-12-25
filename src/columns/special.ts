@@ -317,15 +317,23 @@ export class LowCardinalityBuilder implements ColumnBuilder {
 		}
 		/** Places in this dictionary plus 1. */
 		const translated = new Uint32Array(dictionary.size);
+		const needed = this.size + end - start;
+		if (needed > this.#indexes.length) {
+			const grown = new Uint32Array(Math.max(needed, this.#indexes.length * 2));
+			grown.set(this.#indexes.subarray(0, this.size));
+			this.#indexes = grown;
+		}
+		const target = this.#indexes;
+		const shift = this.size - start;
 		for (let row = start; row < end; row++) {
 			const index = indexes[row]!;
-			const known = translated[index]!;
-			if (known !== 0) this.#push(known - 1);
-			else {
+			if (translated[index] === 0) {
+				this.size = shift + row;
 				this.append(dictionary.get(index));
-				translated[index] = this.#indexes[this.size - 1]! + 1;
-			}
+				translated[index] = target[shift + row]! + 1;
+			} else target[shift + row] = translated[index]! - 1;
 		}
+		this.size = needed;
 	}
 
 	pop(count: number): void {
