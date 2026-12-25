@@ -2,7 +2,7 @@ import { type AddressInfo, createServer, type Server as NetServer, type Socket }
 import { hostname } from "node:os";
 import type { Credentials } from "../access/passwords.ts";
 import { encodeUtf8 } from "../common/bstr.ts";
-import { DbError, toDbError } from "../common/errors.ts";
+import { DbError } from "../common/errors.ts";
 import type { EngineOptions, LocalEngine } from "../engine.ts";
 import type { ClientInfo, Session } from "../interpreter/context.ts";
 import { embeddedConfig } from "./config/embedded.ts";
@@ -15,6 +15,7 @@ import { serveHttp } from "./http/connection.ts";
 import type { HttpRoute } from "./http/exchange.ts";
 import { addConfiguredHeaders, makeRoutes, metricsRoutes } from "./http/routes.ts";
 import { NamedSessions } from "./http/sessions.ts";
+import { levelsIn } from "./logs.ts";
 import { messageSources } from "./message-sources.ts";
 import { PostgresConnection } from "./postgresql/connection.ts";
 import { metricsHandler } from "./prometheus.ts";
@@ -77,6 +78,8 @@ export class Server implements ServerCore {
 	readonly config: Configuration;
 	isStopping = false;
 	readonly #ownsEngine: boolean;
+	/** Whether a port that cannot be opened is an error. Otherwise the server does with those that it gets, as long as there is one. */
+	readonly #needsAllPorts: boolean;
 	readonly #hosts: readonly string[];
 	readonly #ports: Partial<Record<PortName, number>>;
 	/** The sessions of our clients. Others can use the same database without us. */
@@ -89,9 +92,11 @@ export class Server implements ServerCore {
 		this.config = config ?? new Configuration(parseXml(embeddedConfig, "embedded.xml"));
 		this.displayName = encodeUtf8(this.config.string("display_name") || hostname());
 		this.#ports = { ...(ports ?? portsIn(this.config)) };
+		this.#needsAllPorts = ports !== undefined;
 		const given = hosts ?? this.config.list("", "listen_host");
 		this.#hosts = given.length > 0 ? given : ["::1", "0.0.0.0"];
 		this.#ownsEngine = engine === undefined;
+		const levels = levelsIn(this.config);
 		this.engine =
 			engine ??
 			openDatabase({
@@ -100,7 +105,13 @@ export class Server implements ServerCore {
 				displayName: this.displayName,
 				ports: new Map(Object.entries(this.#ports).map(([name, port]) => [`${name}.port`, port])),
 				log,
+				logLevel: levels.all,
 			});
+		for (const source of engine ? [] : messageSources) this.engine.loggers.isOn("trace", source);
+		for (const [name, level] of engine ? [] : levels.sources) {
+			this.engine.loggers.isOn("trace", name);
+			this.engine.loggers.set(name, level);
+		}
 	}
 
 	/** The ports that are open. */
@@ -126,19 +137,22 @@ export class Server implements ServerCore {
 
 	/** Loads the data and opens the ports. */
 	async start(): Promise<void> {
-		for (const source of messageSources) this.engine.loggers.isOn("trace", source);
 		if (this.#ownsEngine) await this.engine.start();
 		const tcp = (mode: PortMode) => (socket: Socket) => void new TcpConnection(this, socket, mode).run();
-		await this.#listen("tcp", "native protocol (tcp)", tcp(live));
-		await this.#listen("table_tcp", "snapshot server (tcp)", tcp(snapshot));
-		await this.#listen("http", "http", this.#http(live));
-		await this.#listen("table_http", "snapshot server (http)", this.#http(compatible));
+		await this.#listen("tcp", "native protocol (tcp): ", tcp(live));
+		await this.#listen("table_tcp", "snapshot server (tcp): ", tcp(snapshot));
+		await this.#listen("http", "http://", this.#http(live));
+		await this.#listen("table_http", "http://", this.#http(compatible));
 		let postgresClients = 0;
-		await this.#listen("postgresql", "PostgreSQL compatibility protocol", (socket) => {
+		await this.#listen("postgresql", "PostgreSQL compatibility protocol: ", (socket) => {
 			void new PostgresConnection(this, socket, postgresClients++).run();
 		});
 		const metrics = metricsRoutes(this.config, this.#metrics);
-		await this.#listen("prometheus", "Prometheus", (socket) => void serveHttp(this, socket, metrics, this.#sessions));
+		await this.#listen("prometheus", "Prometheus: http://", (socket) => void serveHttp(this, socket, metrics, this.#sessions));
+		if (this.#listeners.length === 0 && !this.#needsAllPorts) {
+			const hint = "(add valid listen_host and 'tcp_port' or 'http_port' to configuration file.)";
+			throw new DbError("NO_ELEMENTS_IN_CONFIG", `No servers started ${hint}`);
+		}
 	}
 
 	readonly #metrics = (path: string) => metricsHandler(this, this.config, path);
@@ -155,9 +169,10 @@ export class Server implements ServerCore {
 	}
 
 	async #listen(name: PortName, protocol: string, accept: (socket: Socket) => void): Promise<void> {
+		let port = this.#ports[name];
+		if (port === undefined) return;
+		delete this.#ports[name];
 		for (const host of this.#hosts) {
-			const port = this.#ports[name];
-			if (port === undefined) return;
 			const listener = createServer({ noDelay: true, keepAlive: true, allowHalfOpen: true }, (socket) => {
 				this.#sockets.add(socket);
 				socket.on("error", () => socket.destroy());
@@ -169,17 +184,25 @@ export class Server implements ServerCore {
 					listener.once("error", failed);
 					listener.listen({ port, host }, done);
 				});
-				this.#listeners.push(listener);
-				const open = (listener.address() as AddressInfo).port;
-				this.#ports[name] = open;
-				this.engine.log("information", "Application", `Listening for ${protocol}: ${host.includes(":") ? `[${host}]` : host}:${open}`);
 			} catch (error) {
-				const { message } = toDbError(error);
-				// A machine without IPv6 is no reason to give up.
-				if (host === "::1") continue;
-				throw new DbError("NETWORK_ERROR", `Listen [${host}]:${port} failed: ${message}`);
+				this.#refuse(host, port, error as NodeJS.ErrnoException);
+				continue;
 			}
+			this.#listeners.push(listener);
+			port = (listener.address() as AddressInfo).port;
+			this.#ports[name] = port;
+			this.engine.log("information", "Application", `Listening for ${protocol}${host.includes(":") ? `[${host}]` : host}:${port}`);
 		}
+	}
+
+	/** Deals with a port that cannot be opened. */
+	#refuse(host: string, port: number, { code, message }: NodeJS.ErrnoException): void {
+		// A machine without IPv6 is no reason to give up.
+		if (host === "::1" && (code === "EADDRNOTAVAIL" || code === "EAFNOSUPPORT")) return;
+		const reason = code === "EADDRINUSE" ? "Address already in use" : code === "EACCES" ? "Permission denied" : message;
+		const text = `Listen [${host}]:${port} failed: ${reason}`;
+		if (this.#needsAllPorts) throw new DbError("NETWORK_ERROR", text);
+		this.engine.log("warning", "Application", text);
 	}
 
 	/** Ends the queries of clients and closes the ports; then also the database, if it is not somebody else's. */

@@ -82,7 +82,7 @@ export async function runLocal(args: readonly string[], input: StandardInput = n
 		setServerTimeZone(timeZone);
 		const level = options.get("logger.level")?.at(-1) ?? options.get("log-level")?.at(-1);
 		engine = new LocalEngine({
-			files: new DiskFiles(folder),
+			files: DiskFiles.alone(folder),
 			userFiles: { files: new DiskFiles("/"), root: "", folder: encodeUtf8(process.cwd()), anywhere: true },
 			web: { fetch, streamsBodies: true },
 			remotes: new NativeRemotes(),

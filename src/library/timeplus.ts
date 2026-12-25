@@ -57,21 +57,27 @@ export class Timeplus extends Connection {
 		return withPublicErrors(async () => {
 			const { log, values = {} } = options;
 			const given = currentPlatform().options(options.path);
-			const files = options.files ?? given.files ?? new MemoryFiles();
-			const timeZone = options.timeZone ?? "UTC";
-			const access = new AccessControl({ files, timeZone });
-			const engineOptions: EngineOptions = {
-				...given,
-				files,
-				timeZone,
-				access,
-				logLevel: options.logLevel ?? "information",
-				...(log && { log: (level: LogLevel, source: string, message: string) => log(level, decodeUtf8(source), decodeUtf8(message)) }),
-			};
-			const engine = new LocalEngine(engineOptions);
-			setAll(engine.settings, options.settings);
-			await engine.start();
-			return new Timeplus(await logIn(engine, access), access, values);
+			const files: Files = options.files ?? given.files ?? new MemoryFiles();
+			let engine: LocalEngine | undefined;
+			try {
+				const timeZone = options.timeZone ?? "UTC";
+				const access = new AccessControl({ files, timeZone });
+				const engineOptions: EngineOptions = {
+					...given,
+					files,
+					timeZone,
+					access,
+					logLevel: options.logLevel ?? "information",
+					...(log && { log: (level: LogLevel, source: string, message: string) => log(level, decodeUtf8(source), decodeUtf8(message)) }),
+				};
+				engine = new LocalEngine(engineOptions);
+				setAll(engine.settings, options.settings);
+				await engine.start();
+				return new Timeplus(await logIn(engine, access), access, values);
+			} catch (error) {
+				await (engine ? engine.stop() : files.close?.());
+				throw error;
+			}
 		});
 	}
 

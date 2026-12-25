@@ -242,12 +242,16 @@ export class LocalEngine implements Engine {
 
 	/** Ends all work and writes down what is only in memory. */
 	async stop(): Promise<void> {
-		this.tasks.stop();
-		await this.checkpoints.stop();
-		if (this.files.root !== undefined && this.#systemLogs.some(({ hasRows }) => hasRows)) await this.flushLogs();
-		await this.catalog.shutdown();
-		this.logs.stop();
-		this.dictionaries.stop();
-		await this.background.stop();
+		try {
+			this.tasks.stop();
+			await this.checkpoints.stop();
+			if (this.files.root !== undefined && this.#systemLogs.some(({ hasRows }) => hasRows)) await this.flushLogs();
+			await this.catalog.shutdown();
+			this.logs.stop();
+			this.dictionaries.stop();
+			await this.background.stop();
+		} finally {
+			this.files.close?.();
+		}
 	}
 }

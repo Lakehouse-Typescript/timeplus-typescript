@@ -19,6 +19,7 @@ import {
 import { dirname, join } from "node:path";
 import { DbError } from "../common/errors.ts";
 import type { Files, OpenFile } from "./files.ts";
+import { lockFolder } from "./folder-lock.ts";
 
 const isMissing = (error: unknown): boolean => (error as NodeJS.ErrnoException).code === "ENOENT";
 
@@ -94,10 +95,24 @@ class DiskFile implements OpenFile {
 /** Files in a folder of the disk. */
 export class DiskFiles implements Files {
 	readonly root: string;
+	#unlock: (() => void) | undefined;
 
 	constructor(root: string) {
 		this.root = root;
 		mkdirSync(root, { recursive: true });
+	}
+
+	/** Files in a folder that nobody else can have until they are closed: no other process, and nothing else in this one. */
+	static alone(root: string): DiskFiles {
+		const files = new DiskFiles(root);
+		files.#unlock = lockFolder(root);
+		return files;
+	}
+
+	/** Lets others have the folder. */
+	close(): void {
+		this.#unlock?.();
+		this.#unlock = undefined;
 	}
 
 	#full(path: string): string {

@@ -40,6 +40,8 @@ export interface Files {
 	free(): number;
 	/** Bytes in all. */
 	capacity(): number;
+	/** Called once when the engine has ended. */
+	close?(): void;
 }
 
 class MemoryFile implements OpenFile {
