@@ -273,7 +273,7 @@ try {
 		else console.log(`${sql}\n--- here\n${ours}\n--- there\n${theirs}\n`);
 	}
 } finally {
-	server.run(`DROP DATABASE ${database}`);
+	server.run(`DROP DATABASE ${database} CASCADE`);
 	await Promise.all([server.close(), streams.close()]);
 }
 console.log(`${same} of ${queries.length} are the same`);

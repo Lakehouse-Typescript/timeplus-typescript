@@ -134,21 +134,11 @@ const stateful = new Set([
 	...["grok", "monotonic"],
 ]);
 const injective = new Set([
-	...[
-		"to_string",
-		"to_fixed_string",
-		"tuple_cast",
-		"tuple",
-		"map_cast",
-		"materialize",
-		"concat_assume_injective",
-		"reverse",
-		"reverse_utf8",
-	],
+	...["to_string", "to_fixed_string", "tuple_cast", "tuple", "map_cast", "materialize", "concat_assume_injective", "reverse_utf8"],
 	...["negate", "bit_not", "hex", "unhex", "bin", "unbin", "char", "bitmask_to_list", "bitmask_to_array", "bit_positions_to_array"],
 	...["uuid_num_to_string", "uuid_string_to_num", "uuid_to_num", "ipv4_num_to_string", "ipv4_to_ipv6", "ipv6_num_to_string"],
-	...["make_date", "make_date32", "to_modified_julian_day", "to_modified_julian_day_or_null", "from_modified_julian_day"],
-	...["from_modified_julian_day_or_null", "running_concurrency", "partition_id", "region_to_name", "mac_num_to_string"],
+	...["to_modified_julian_day", "to_modified_julian_day_or_null", "from_modified_julian_day"],
+	...["from_modified_julian_day_or_null", "partition_id", "region_to_name", "mac_num_to_string"],
 ]);
 const random =
 	/^(rand.*|generate_uuid.*|generate_ulid|uuid.*7|monotonic|fuzz_bits|random_.*|emit_version|neighbor|__streaming_(now|now64|neighbor))$/;

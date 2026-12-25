@@ -71,5 +71,14 @@ export {
 	type TrackChangesOptions,
 	trackChanges,
 } from "./streaming.ts";
-export { hopArguments, intervalOf, type SessionArguments, sessionArguments, tumbleArguments, type WindowInterval } from "./windows.ts";
+export {
+	hopArguments,
+	intervalCall,
+	intervalOf,
+	type SessionArguments,
+	sessionArguments,
+	tumbleArguments,
+	type WindowInterval,
+	withUnitOf,
+} from "./windows.ts";
 export { applyWithAlias, applyWithSubquery, unnestSubqueries } from "./with.ts";

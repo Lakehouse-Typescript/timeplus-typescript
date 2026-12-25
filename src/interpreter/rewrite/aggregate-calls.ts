@@ -2,7 +2,7 @@ import { DbError } from "../../common/errors.ts";
 import { cloneNode, columnName, type Expression, type FunctionCall, type Identifier, type SelectQuery } from "../../parser/index.ts";
 import { call } from "../tree.ts";
 import { isAggregateCall, isWindowCall } from "./collect.ts";
-import { functionNamed, type Rewritable, type RewriteContext } from "./context.ts";
+import { isInjective, type Rewritable, type RewriteContext } from "./context.ts";
 import { compareLiterals, wholeOf } from "./literals.ts";
 import { aliasOf, literalOf, rewrite, setAlias, type WalkOptions } from "./walk.ts";
 
@@ -141,8 +141,7 @@ export function removeInjectiveInsideUnique(select: SelectQuery, context: Rewrit
 		if (node.kind !== "function" || !uniqueFunctions.has(node.name)) return node;
 		node.args = node.args.map((argument) => {
 			let result = argument;
-			while (result.kind === "function" && result.args.length === 1 && functionNamed(result.name, context).injective)
-				result = result.args[0]!;
+			while (result.kind === "function" && result.args.length === 1 && isInjective(result.name, context)) result = result.args[0]!;
 			return result;
 		});
 		return node;

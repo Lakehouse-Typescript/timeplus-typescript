@@ -1,6 +1,16 @@
 import { test } from "node:test";
 import { check } from "./support.ts";
 
+test("functions that lose nothing", () => {
+	check(
+		["select count() from t group by reverse(s)", "SELECT count() FROM t GROUP BY reverse(s)"],
+		["select count() from t group by reverse_utf8(s), to_string(a)", "SELECT count() FROM t GROUP BY s, a"],
+		["select count() from t group by (a, b), hex(s)", "SELECT count() FROM t GROUP BY b, a, s"],
+		["select count() from t group by -a, to_fixed_string(s, 5)", "SELECT count() FROM t GROUP BY a, s"],
+		["select unique(reverse(s)), unique(reverse_utf8(s)) from t", "SELECT unique(reverse(s)), unique(reverse_utf8(s)) FROM t"],
+	);
+});
+
 test("chains of comparisons", () => {
 	check(
 		["select a from t where a = 3 or a = 2 or a = 1", "SELECT a FROM t WHERE a IN (1, 2, 3)"],

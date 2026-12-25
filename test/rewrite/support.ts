@@ -6,7 +6,9 @@ import { DbError } from "../../src/common/errors.ts";
 import { Settings } from "../../src/common/settings.ts";
 import "../../src/aggregates/index.ts";
 import type { FunctionDefinition } from "../../src/functions/function.ts";
+import "../../src/functions/arrays/index.ts";
 import "../../src/functions/core/index.ts";
+import "../../src/functions/text/index.ts";
 import type { QueryContext } from "../../src/interpreter/context.ts";
 import { valueToLiteral } from "../../src/interpreter/literal.ts";
 import {

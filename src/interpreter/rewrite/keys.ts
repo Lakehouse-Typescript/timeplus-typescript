@@ -12,7 +12,7 @@ import type { DataType } from "../../types/index.ts";
 import type { TableColumns } from "../tables.ts";
 import { dependsOnKeysOnly } from "./aggregate-calls.ts";
 import { isAggregateCall, isWindowCall } from "./collect.ts";
-import { functionNamed, type RewriteContext } from "./context.ts";
+import { isInjective, type RewriteContext } from "./context.ts";
 import { chooseTableByColumn } from "./names.ts";
 import { aliasOf, nameOf, setAlias, treeKey, visitChildren, visitFunctions, visitQueries } from "./walk.ts";
 
@@ -56,12 +56,7 @@ export function simplifyGroupBy(select: SelectQuery, context: RewriteContext): v
 	for (let i = 0; i < keys.length; ) {
 		const key = keys[i]!;
 		if (key.kind === "literal" && !isPosition(key)) remove(i);
-		else if (
-			key.kind === "function" &&
-			!dictionaryFunction.test(key.name) &&
-			functionNamed(key.name, context).injective &&
-			!hidesArgument(key)
-		) {
+		else if (key.kind === "function" && !dictionaryFunction.test(key.name) && isInjective(key.name, context) && !hidesArgument(key)) {
 			remove(i);
 			keys.push(...key.args.filter(({ kind }) => kind !== "literal"));
 		} else i++;

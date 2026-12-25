@@ -43,8 +43,6 @@ export function canTrackChanges({ storage, changelog: isChangelog }: StreamSeman
 	return isChangelog || storage === "mutable" || storage === "versioned_kv" || storage === "changelog_kv";
 }
 
-const unchanged: QuerySemantics = { input: append, output: append, trackLeft: false, trackRight: false };
-
 type Tracked = Omit<QuerySemantics, "output">;
 
 function semanticsOfJoin(
@@ -91,7 +89,11 @@ const capitalized = (name: string): string => name.charAt(0).toUpperCase() + nam
 
 /** What a query reads and gives, as far as it is known without the query around it. */
 export function semanticsOfQuery(left: StreamSemantic, options: SemanticOptions): QuerySemantics {
-	const found = left.streaming && !options.appendOnly ? semanticsOfStream(left, options) : unchanged;
+	const plain = { ...append, streaming: left.streaming };
+	const found =
+		left.streaming && !options.appendOnly
+			? semanticsOfStream(left, options)
+			: { input: plain, output: plain, trackLeft: false, trackRight: false };
 	// Results that change with time are aggregated again as a changelog.
 	return left.streaming && options.readsAggregation && !options.join
 		? { ...found, input: { ...found.input, changelog: true }, trackLeft: true }

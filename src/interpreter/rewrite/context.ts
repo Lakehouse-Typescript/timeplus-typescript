@@ -56,3 +56,9 @@ export function functionNamed(name: string, context: RewriteContext): FunctionDe
 	const note = isAggregate ? ". There is an aggregate function with the same name, but ordinary function is expected here" : "";
 	throw new DbError("UNKNOWN_FUNCTION", `Unknown function ${name}${note}${hintsSuffix(findHints(name, functionNames()))}`);
 }
+
+/** Whether a function gives different values for different arguments, as far as that is known without their types. */
+export function isInjective(name: string, context: RewriteContext): boolean {
+	const found = functionNamed(name, context);
+	return found.injective === true && found.name !== "reverse";
+}
