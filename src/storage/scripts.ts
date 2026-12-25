@@ -26,6 +26,8 @@ export interface Scripts {
 	/** `path` starts from the folder. */
 	exists(path: string): boolean;
 	start(path: string, args: readonly string[], inputs: number): ScriptProcess;
+	/** The interpreter of Python on this machine. */
+	readonly python?: string | undefined;
 }
 
 /** Waits for a pipe, but not for ever. */

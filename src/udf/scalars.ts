@@ -38,7 +38,8 @@ function codeScalar(definition: CodeFunction, code: UserCode): FunctionDefinitio
 		...definition,
 		runner(types, resultType, context): ScalarRunner {
 			// The blocks go to several copies of the function in turn, each with global variables of its own.
-			const count = Math.min(context.settings.number("javascript_vms"), MOST_MACHINES) || 1;
+			const machines = definition.language === "javascript" ? context.settings.number("javascript_vms") : 1;
+			const count = Math.min(machines, MOST_MACHINES) || 1;
 			const runners: CodeRunner[] = [];
 			let turn = 0;
 			return (args) => {

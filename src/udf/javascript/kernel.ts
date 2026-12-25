@@ -658,7 +658,8 @@ export function javascriptKernel(host: KernelHost): (request: CodeRequest) => Co
 				name = request.name;
 				if (!isCheck) result = request.result;
 				if (!isCheck) host.checkMemory(fail);
-				return request.isAggregate ? loadAggregate(request.source, isCheck) : loadScalar(request.source, isCheck);
+				const source = request.source as string;
+				return request.isAggregate ? loadAggregate(source, isCheck) : loadScalar(source, isCheck);
 			}
 			case "call":
 				return call(request.args);

@@ -1,4 +1,5 @@
 import type { CodeHost, CodeHostFactory, CodeProgram } from "../code-host.ts";
+import type { CodeRequest } from "../wire.ts";
 import { dictionaryFunctions } from "./dictionaries.ts";
 import { javascriptKernel, type KernelHost } from "./kernel.ts";
 import { textCodec } from "./text-codec.ts";
@@ -25,10 +26,9 @@ export const inlineHost: CodeHostFactory = (): CodeHost => ({
 		const kernel = javascriptKernel(kernelHost);
 		return {
 			send(request) {
-				const response = kernel(request);
+				const response = kernel(request as CodeRequest);
 				return { get: () => response };
 			},
-			close() {},
 		};
 	},
 	close() {},

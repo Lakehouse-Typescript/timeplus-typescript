@@ -7,7 +7,8 @@ import { registerDrop } from "./drop-object.ts";
 registerStatement("create_function", async (query, context) => {
 	const { name, orReplace = false, ifNotExists = false } = query;
 	const options = { replace: orReplace, unlessExists: ifNotExists };
-	await context.engine.userFunctions.create(name, configOf(query), context, options);
+	const config = configOf(query, context.settings.bool("numpy_optimize_enable"));
+	await context.engine.userFunctions.create(name, config, context, options);
 	return nothing;
 });
 

@@ -104,8 +104,8 @@ function remoteConfig(pairs: readonly KeyValuePair[]): Record<string, unknown> {
 	};
 }
 
-/** The config that a statement stands for. */
-export function configOf(query: CreateFunctionQuery): FunctionConfig {
+/** The config that a statement stands for. `usesNumpy` is what the settings of the query say. */
+export function configOf(query: CreateFunctionQuery, usesNumpy = false): FunctionConfig {
 	const { name, language, body, remote, settings = [] } = query;
 	if (settings.length > 0 && language !== "python") {
 		throw new DbError("UNSUPPORTED", "SETTINGS clause in CREATE FUNCTION is only supported for Python UDFs");
@@ -118,5 +118,6 @@ export function configOf(query: CreateFunctionQuery): FunctionConfig {
 		is_aggregation: query.aggregate ?? false,
 		return_type: query.returnType && formatType(query.returnType),
 		...(remote ? remoteConfig(remote) : { source: query.source, ...initConfig(settings) }),
+		...(language === "python" && { numpy_optimize_enable: usesNumpy }),
 	});
 }

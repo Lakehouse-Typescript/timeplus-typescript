@@ -1,13 +1,13 @@
 import type { Worker } from "node:worker_threads";
 import { DbError } from "../../common/errors.ts";
 import { nodeModule } from "../../common/node.ts";
-import { NotReady } from "../../functions/not-ready.ts";
-import type { Answer, CodeHost, CodeHostFactory, CodeHostOptions, CodeProgram } from "../code-host.ts";
+import type { AnyRequest, CodeHostFactory, CodeHostOptions } from "../code-host.ts";
+import { type Channel, ThreadHost } from "../thread-host.ts";
 import type { CodeQuestion, CodeRequest, CodeResponse, QuestionAnswer, Wire } from "../wire.ts";
 import { dictionaryFunctions } from "./dictionaries.ts";
 import { javascriptKernel } from "./kernel.ts";
 import { textCodec } from "./text-codec.ts";
-import { serveThread, type ThreadData, type ThreadRequest, type ThreadResponse } from "./thread.ts";
+import { serveThread, type ThreadData, type ThreadRequest } from "./thread.ts";
 
 /** Threads of Node.js for the code of JavaScript functions. Each belongs to one query, so that it can be ended with the query. */
 
@@ -27,7 +27,7 @@ const threadText = (): string =>
 	`"use strict"; const __name = (value) => value; (${serveThread})(${JSON.stringify(String(javascriptKernel))}, ${JSON.stringify(String(dictionaryFunctions))}, ${textCodec});`;
 
 /** A thread with its channel, before it has anything to do. */
-class CodeThread {
+class CodeThread implements Channel {
 	readonly worker: Worker;
 	readonly port: InstanceType<Threads["MessagePort"]>;
 	readonly signal = new Int32Array(new SharedArrayBuffer(4));
@@ -99,58 +99,26 @@ function ownCopy(column: Wire, buffers: ArrayBuffer[]): Wire {
 	}
 }
 
-class PendingAnswer implements Answer {
-	arrival: Promise<void> | undefined;
-	#arrive!: () => void;
-	#response: CodeResponse | undefined;
-	readonly #wait: (answer: PendingAnswer, canRepeat: boolean) => void;
-
-	constructor(wait: (answer: PendingAnswer, canRepeat: boolean) => void) {
-		this.#wait = wait;
-		this.arrival = new Promise((resolve) => {
-			this.#arrive = resolve;
-		});
-	}
-
-	get isThere(): boolean {
-		return this.#response !== undefined;
-	}
-
-	settle(response: CodeResponse): void {
-		this.#response = response;
-		this.arrival = undefined;
-		this.#arrive();
-	}
-
-	get(canRepeat = false): CodeResponse {
-		if (!this.#response) this.#wait(this, canRepeat);
-		return this.#response!;
-	}
-}
-
-class WorkerHost implements CodeHost {
+class WorkerHost extends ThreadHost<CodeResponse> {
 	readonly #thread: CodeThread;
 	readonly #options: CodeHostOptions;
 	/** Bytes that code may take while it runs. The setting itself counts between two calls. */
 	readonly #limit: number;
-	readonly #pending = new Map<number, PendingAnswer>();
-	#programs = 0;
-	#requests = 0;
-	#failure: DbError | undefined;
 	#watch: ReturnType<typeof setInterval> | undefined;
 
 	constructor(threads: Threads, options: CodeHostOptions) {
+		const limit = Math.max(options.maxMemory * 1.5, LEAST_LIMIT);
+		const thread = takeThread(threads, Math.ceil(limit / 2 ** 20));
+		super(thread, "JavaScript", LONGEST_BLOCK);
 		this.#options = options;
-		this.#limit = Math.max(options.maxMemory * 1.5, LEAST_LIMIT);
-		this.#thread = takeThread(threads, Math.ceil(this.#limit / 2 ** 20));
-		const { worker, port, questions } = this.#thread;
-		port.on("message", (message: ThreadResponse) => this.#take(message));
-		port.unref();
+		this.#limit = limit;
+		this.#thread = thread;
+		const { worker, questions } = thread;
 		questions.on("message", (question: CodeQuestion) => void this.#answer(question));
 		questions.unref();
 		worker.on("error", (error: Error & { code?: string }) => {
 			const isMemory = error.code === "ERR_WORKER_OUT_OF_MEMORY";
-			this.#fail(isMemory ? this.#outOfMemory() : new DbError("UDF_INTERNAL_ERROR", `JavaScript has failed: ${error.message}`));
+			this.fail(isMemory ? this.#outOfMemory() : new DbError("UDF_INTERNAL_ERROR", `JavaScript has failed: ${error.message}`));
 		});
 	}
 
@@ -159,112 +127,55 @@ class WorkerHost implements CodeHost {
 		return new DbError("UDF_MEMORY_THRESHOLD_EXCEEDED", message);
 	}
 
-	#take([id, response]: ThreadResponse): void {
-		const answer = this.#pending.get(id);
-		if (!answer) return;
-		this.#pending.delete(id);
-		if (this.#pending.size === 0) this.#rest();
-		answer.settle(response);
-	}
-
 	/** Answers a question of the code, which stands still until then. */
 	async #answer(question: CodeQuestion): Promise<void> {
 		this.#reply((await this.#options.answer?.(question)) ?? { kind: "problem", text: "Failed to load dictionary" });
 	}
 
 	#reply(answer: QuestionAnswer): void {
-		if (this.#failure) return;
+		if (this.hasFailed) return;
 		const { questions, answered } = this.#thread;
 		questions.postMessage(answer);
 		Atomics.add(answered, 0, 1);
 		Atomics.notify(answered, 0);
 	}
 
-	/** Nothing is expected from the thread now. */
-	#rest(): void {
-		this.#thread.port.unref();
-		clearInterval(this.#watch);
-		this.#watch = undefined;
-	}
-
-	/** Ends the thread. All that is asked of it now or later fails. */
-	#fail(error: DbError): void {
-		if (this.#failure) return;
-		this.#failure = error;
-		this.#rest();
-		this.#thread.end();
-		const waiting = [...this.#pending.values()];
-		this.#pending.clear();
-		for (const answer of waiting) answer.settle(this.#failed);
-	}
-
-	get #failed(): CodeResponse {
-		const { codeName, message } = this.#failure!;
-		return { error: { code: codeName, message } };
+	protected override serve(canRepeat: boolean): boolean {
+		const { receiveMessageOnPort } = nodeModule("node:worker_threads")!;
+		const asked = receiveMessageOnPort(this.#thread.questions) as { message: CodeQuestion } | undefined;
+		if (!asked) return false;
+		if (canRepeat) void this.#answer(asked.message);
+		else this.#reply({ kind: "problem", text: "Dictionaries can only be used where the function gets rows, in this query" });
+		return true;
 	}
 
 	/** The limit of the thread does not count buffers, and has no effect in a process that was started with `--max-old-space-size`. */
 	async #checkMemory(): Promise<void> {
 		const worker = this.#thread.worker as Worker & { getHeapStatistics?(): Promise<HeapStatistics> };
 		const memory = await worker.getHeapStatistics?.().catch(() => undefined);
-		if (memory && memory.used_heap_size + memory.external_memory > this.#limit) this.#fail(this.#outOfMemory());
+		if (memory && memory.used_heap_size + memory.external_memory > this.#limit) this.fail(this.#outOfMemory());
 	}
 
-	/** Stops the thread of the engine until an answer has come. */
-	#block(answer: PendingAnswer, canRepeat: boolean): void {
-		const { receiveMessageOnPort } = nodeModule("node:worker_threads")!;
-		const { port, signal, questions } = this.#thread;
-		const end = performance.now() + LONGEST_BLOCK;
-		while (!answer.isThere) {
-			const seen = Atomics.load(signal, 0);
-			const received = receiveMessageOnPort(port) as { message: ThreadResponse } | undefined;
-			if (received) {
-				this.#take(received.message);
-				continue;
-			}
-			const asked = receiveMessageOnPort(questions) as { message: CodeQuestion } | undefined;
-			if (asked && canRepeat) {
-				void this.#answer(asked.message);
-				throw new NotReady("What a function has asked", answer.arrival!);
-			}
-			if (asked) this.#reply({ kind: "problem", text: "Dictionaries can only be used where the function gets rows, in this query" });
-			const left = end - performance.now();
-			if (left <= 0)
-				this.#fail(new DbError("TIMEOUT_EXCEEDED", `JavaScript code has not come to an end in ${LONGEST_BLOCK / 1000} seconds`));
-			else Atomics.wait(signal, 0, seen, left);
-		}
+	protected override onWork(isWorking: boolean): void {
+		clearInterval(this.#watch);
+		this.#watch = isWorking ? setInterval(() => void this.#checkMemory(), WATCH) : undefined;
+		this.#watch?.unref();
 	}
 
-	#send(program: number, request: CodeRequest): Answer {
-		if (this.#failure) return { get: () => this.#failed };
+	protected override end(): void {
+		this.#thread.end();
+	}
+
+	protected override responseIn(message: CodeResponse): CodeResponse {
+		return message;
+	}
+
+	protected override pass(program: number, request: AnyRequest): void {
 		const buffers: ArrayBuffer[] = [];
-		let own = request;
-		if ("args" in request) own = { ...request, args: request.args.map((column) => ownCopy(column, buffers)) };
-		else if ("data" in request) own = { ...request, data: ownCopy(request.data, buffers) };
-		const id = this.#requests++;
-		const answer = new PendingAnswer((one, canRepeat) => this.#block(one, canRepeat));
-		this.#pending.set(id, answer);
-		if (this.#pending.size === 1) {
-			this.#thread.port.ref();
-			this.#watch ??= setInterval(() => void this.#checkMemory(), WATCH);
-			(this.#watch as { unref?(): void }).unref?.();
-		}
-		this.#thread.port.postMessage([id, program, own, this.#options.maxMemory] satisfies ThreadRequest, buffers);
-		return answer;
-	}
-
-	open(): CodeProgram {
-		const program = this.#programs++;
-		return {
-			send: (request) => this.#send(program, request),
-			close: () => {
-				if (!this.#failure) this.#thread.port.postMessage([-1, program, undefined, 0] satisfies ThreadRequest);
-			},
-		};
-	}
-
-	close(reason?: unknown): void {
-		this.#fail(reason instanceof DbError ? reason : new DbError("QUERY_WAS_CANCELLED", "Query was cancelled"));
+		let own = request as CodeRequest;
+		if ("args" in own) own = { ...own, args: own.args.map((column) => ownCopy(column, buffers)) };
+		else if ("data" in own) own = { ...own, data: ownCopy(own.data, buffers) };
+		this.#thread.port.postMessage([program, own, this.#options.maxMemory] satisfies ThreadRequest, buffers);
 	}
 }
 

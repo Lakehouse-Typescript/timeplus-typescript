@@ -21,6 +21,7 @@ import {
 	type NullableType,
 	type TupleType,
 } from "../../types/index.ts";
+import { paddedStrings } from "../strings.ts";
 import type { Shape, Wire } from "../wire.ts";
 
 /** Between columns and what the kernel of JavaScript functions takes and gives. */
@@ -167,7 +168,7 @@ export function fromJavaScript(column: Wire, type: DataType): Column {
 			return datesOf(column.data, type);
 		case "text": {
 			const strings = new ColumnString(column.offsets, column.chars);
-			return type.id === "fixed_string" ? padded(strings, type as FixedStringType) : strings;
+			return type.id === "fixed_string" ? paddedStrings(strings, type as FixedStringType) : strings;
 		}
 		case "array":
 			return new ColumnArray(column.offsets, fromJavaScript(column.data, (type as ArrayType).nested));
@@ -181,14 +182,4 @@ export function fromJavaScript(column: Wire, type: DataType): Column {
 		case "none":
 			return type.defaults(sizeOf(column));
 	}
-}
-
-function padded(strings: ColumnString, type: FixedStringType): Column {
-	const builder = type.builder(strings.size);
-	for (let row = 0; row < strings.size; row++) {
-		const text = strings.get(row);
-		if (text.length > type.width) throw new DbError("TOO_LARGE_STRING_SIZE", `Too large string '${text}' for fixed_string column`);
-		builder.append(text);
-	}
-	return builder.finish();
 }

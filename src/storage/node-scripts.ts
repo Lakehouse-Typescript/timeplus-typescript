@@ -1,6 +1,6 @@
 import { type ChildProcess, spawn } from "node:child_process";
 import { accessSync, constants, mkdirSync } from "node:fs";
-import { join, resolve } from "node:path";
+import { delimiter, join, resolve } from "node:path";
 import type { Readable, Writable } from "node:stream";
 import { cannotStart, type ScriptInput, type ScriptProcess, type Scripts } from "./scripts.ts";
 
@@ -61,6 +61,21 @@ class NodeProcess implements ScriptProcess {
 	}
 }
 
+/** Finds a program as a shell does. */
+export function programPath(name: string): string | undefined {
+	return (process.env.PATH ?? "")
+		.split(delimiter)
+		.map((folder) => join(folder, name))
+		.find((path) => {
+			try {
+				accessSync(path, constants.X_OK);
+				return true;
+			} catch {
+				return false;
+			}
+		});
+}
+
 /** Runs the programs in a folder of the disk. */
 export class NodeScripts implements Scripts {
 	readonly folder: string;
@@ -81,5 +96,9 @@ export class NodeScripts implements Scripts {
 
 	start(path: string, args: readonly string[], inputs: number): ScriptProcess {
 		return new NodeProcess(join(this.folder, path), args, inputs);
+	}
+
+	get python(): string | undefined {
+		return programPath("python3");
 	}
 }

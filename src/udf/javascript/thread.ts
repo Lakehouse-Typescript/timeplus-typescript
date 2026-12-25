@@ -16,9 +16,8 @@ export interface ThreadData {
 	readonly answered: Int32Array;
 }
 
-/** `[number of the request, number of the program, request]`. Without a request, the program is forgotten. */
-export type ThreadRequest = readonly [id: number, program: number, request: CodeRequest | undefined, maxMemory: number];
-export type ThreadResponse = readonly [id: number, response: CodeResponse];
+/** What to ask the program with a number. The answer is a {@link CodeResponse}. */
+export type ThreadRequest = readonly [program: number, request: CodeRequest, maxMemory: number];
 
 /**
  * Runs in a thread of its own, and answers requests. Its text is sent there, so it uses nothing from outside of itself. The code of
@@ -134,11 +133,7 @@ export function serveThread(kernelText: string, dictionaryText: string, makeCode
 		return found;
 	}
 
-	port.on("message", ([id, number, request, limit]: ThreadRequest) => {
-		if (!request) {
-			programs.delete(number);
-			return;
-		}
+	port.on("message", ([number, request, limit]: ThreadRequest) => {
 		maxMemory = limit;
 		let program = programs.get(number);
 		if (!program) {
@@ -146,7 +141,7 @@ export function serveThread(kernelText: string, dictionaryText: string, makeCode
 			programs.set(number, program);
 		}
 		const response = program(request);
-		port.postMessage([id, response] satisfies ThreadResponse, buffersOf(response.data, []));
+		port.postMessage(response, buffersOf(response.data, []));
 		add(signal, 0, 1);
 		notify(signal, 0);
 	});

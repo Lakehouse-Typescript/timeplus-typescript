@@ -1,21 +1,28 @@
 import type { Column } from "../columns/index.ts";
-import { decodeUtf8, encodeUtf8 } from "../common/bstr.ts";
+import { decodeUtf8, encodeUtf8, stringToBytes } from "../common/bstr.ts";
 import type { ErrorCodeName } from "../common/error-codes.ts";
 import { DbError } from "../common/errors.ts";
 import type { FunctionContext } from "../functions/function.ts";
 import type { DataType } from "../types/index.ts";
-import type { Answer, CodeHost, CodeHostFactory, CodeHostOptions, CodeProgram } from "./code-host.ts";
+import type { Answer, AnyRequest, AnyResponse, AnyWire, CodeHost, CodeHostFactory, CodeHostOptions, CodeProgram } from "./code-host.ts";
 import type { CodeFunction } from "./definition.ts";
 import { fromJavaScript, shapeOf, toJavaScript } from "./javascript/convert.ts";
 import { inlineHost } from "./javascript/inline.ts";
 import { workerHosts } from "./javascript/worker.ts";
-import type { CodeRequest, CodeResponse, Wire } from "./wire.ts";
+import { fromPython, pythonShapeOf, toPython } from "./python/convert.ts";
+import { pythonHosts } from "./python/host.ts";
+import type { PythonWire } from "./python/wire.ts";
+import type { Hook, Wire } from "./wire.ts";
 
 type Language = CodeFunction["language"];
 
 export interface CodeOptions {
 	/** Whether functions of a language can be made. Both can by default. */
 	readonly enabled?: Partial<Readonly<Record<Language, boolean>>>;
+	/** The interpreter of Python. There may be none. */
+	readonly python?: () => string | undefined;
+	/** Finds an entry of a named collection; undefined if there is no such collection. */
+	readonly collection?: (name: string) => { get(key: string): string | undefined } | undefined;
 	/** Writes down what a function says. */
 	readonly log?: (source: string, message: string) => void;
 	/** What answers questions of the code. `tellsMissing` if it wants to know which keys a dictionary does not have. */
@@ -23,20 +30,18 @@ export interface CodeOptions {
 }
 
 /** A function in a query. */
-export interface CodeRunner {
-	send(request: CodeRequest): Answer;
+export interface CodeRunner extends Pick<CodeProgram, "place"> {
+	send(request: AnyRequest): Answer;
 	/** Throws the error of the code. */
-	read(answer: Answer, canRepeat?: boolean): CodeResponse;
+	read(answer: Answer, canRepeat?: boolean): AnyResponse;
 	/** Takes a column that is neither constant nor of low cardinality. */
-	toWire(column: Column, type: DataType): Wire;
+	toWire(column: Column, type: DataType): AnyWire;
 	/** Results as a column. */
-	toColumn(wire: Wire): Column;
+	toColumn(wire: AnyWire): Column;
 }
 
 /** A function whose code is to be looked at. */
-export type CodeToCheck = Pick<CodeFunction, "name" | "language" | "source" | "isAggregate"> & {
-	readonly init?: { readonly name: string };
-};
+export type CodeToCheck = Pick<CodeFunction, "name" | "language" | "source" | "isAggregate" | "init">;
 
 const languageNames: Readonly<Record<Language, string>> = { javascript: "JavaScript", python: "Python" };
 
@@ -73,24 +78,44 @@ export class UserCode {
 		let factory = this.#factories.get(language);
 		if (!factory) {
 			if (language === "python") {
-				throw new DbError("RESOURCE_NOT_INITED", "Embedded Python interpreter is not initialized or the initialization failed.");
-			}
-			factory = workerHosts() ?? inlineHost;
+				const command = this.#options.python?.();
+				const python = command === undefined ? undefined : pythonHosts(command);
+				if (!python) {
+					throw new DbError("RESOURCE_NOT_INITED", "Embedded Python interpreter is not initialized or the initialization failed.");
+				}
+				factory = python;
+			} else factory = workerHosts() ?? inlineHost;
 			this.#factories.set(language, factory);
 		}
 		return factory;
 	}
 
 	/** Throws if the code is no function of the kind. Tells whether an aggregate function says itself when it has results. */
-	async check({ language, ...code }: CodeToCheck): Promise<boolean> {
-		const host = this.#factory(language)({ maxMemory: DEFAULT_MEMORY });
+	async check(code: CodeToCheck): Promise<boolean> {
+		const host = this.#factory(code.language)({ maxMemory: DEFAULT_MEMORY });
 		try {
-			const answer = host.open().send({ do: "check", ...code, source: decodeUtf8(code.source) });
+			const answer = host.open().send({ do: "check", ...this.#codeOf(code) });
 			await answer.arrival;
-			return this.#read(answer, language, code.name).ownEmit ?? false;
+			return this.#read(answer, code.language, code.name).ownEmit ?? false;
 		} finally {
 			host.close();
 		}
+	}
+
+	#codeOf({ name, language, source, isAggregate, init }: CodeToCheck) {
+		if (language === "javascript") return { name: decodeUtf8(name), source: decodeUtf8(source), isAggregate };
+		return { name: decodeUtf8(name), source: stringToBytes(source), isAggregate, hook: init && this.#hookOf(name, init) };
+	}
+
+	#hookOf(functionName: string, { name, parameters, collection }: NonNullable<CodeFunction["init"]>): Hook {
+		const hook = decodeUtf8(name);
+		const found = collection === undefined ? undefined : this.#options.collection?.(collection);
+		if (collection !== undefined && !found) {
+			const problem = `Named collection '${collection}' required by UDF '${functionName}' does not exist`;
+			return { name: hook, args: [], problem: decodeUtf8(problem) };
+		}
+		const text = found?.get("init_function_parameters") ?? parameters;
+		return { name: hook, args: text ? [decodeUtf8(text)] : [] };
 	}
 
 	/** A place for one function in a query. All of them end with the query. */
@@ -111,19 +136,22 @@ export class UserCode {
 	}
 
 	/** Loads a function for a query. Its first answer tells if that has failed. */
-	run({ name, language, source, isAggregate }: CodeFunction, resultType: DataType, context: FunctionContext): CodeRunner {
+	run(definition: CodeFunction, resultType: DataType, context: FunctionContext): CodeRunner {
+		const { language, name } = definition;
+		const isPython = language === "python";
 		const program = this.#open(language, context);
-		program.send({ do: "load", name, source: decodeUtf8(source), isAggregate, result: shapeOf(resultType) });
+		const result = isPython ? pythonShapeOf(resultType) : shapeOf(resultType);
+		program.send({ do: "load", ...this.#codeOf(definition), result });
 		return {
-			send: (request) => program.send(request),
+			...program,
 			read: (answer, canRepeat) => this.#read(answer, language, name, canRepeat),
-			toWire: (column, type) => toJavaScript(column, type, context),
-			toColumn: (wire) => fromJavaScript(wire, resultType),
+			toWire: isPython ? toPython : (column, type) => toJavaScript(column, type, context),
+			toColumn: (wire) => (isPython ? fromPython(wire as PythonWire, resultType) : fromJavaScript(wire as Wire, resultType)),
 		};
 	}
 
 	/** Passes on what the code has written, and throws its error. */
-	#read(answer: Answer, language: Language, name: string, canRepeat = false): CodeResponse {
+	#read(answer: Answer, language: Language, name: string, canRepeat = false): AnyResponse {
 		const response = answer.get(canRepeat);
 		const { error, log = [] } = response;
 		for (const line of log) this.#options.log?.(`${languageNames[language]}UDF(${name})`, encodeUtf8(line));

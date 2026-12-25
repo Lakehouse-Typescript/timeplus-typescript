@@ -1,4 +1,10 @@
-import type { CodeQuestion, CodeRequest, CodeResponse, QuestionAnswer } from "./wire.ts";
+import type { PythonShape, PythonWire } from "./python/wire.ts";
+import type { CodeQuestion, CodeRequest, CodeResponse, QuestionAnswer, Shape, Wire } from "./wire.ts";
+
+/** A column in the form of one of the languages. */
+export type AnyWire = Wire | PythonWire;
+export type AnyRequest = CodeRequest<AnyWire, Shape | PythonShape>;
+export type AnyResponse = CodeResponse<AnyWire>;
 
 /** What a request gives, sooner or later. */
 export interface Answer {
@@ -8,14 +14,14 @@ export interface Answer {
 	 * The answer; blocks the thread until it is there. If the code asks something meanwhile, that cannot be answered as long as the
 	 * thread is blocked: then this throws `NotReady` if the caller can come again, and otherwise the code gets an error.
 	 */
-	get(canRepeat?: boolean): CodeResponse;
+	get(canRepeat?: boolean): AnyResponse;
 }
 
 /** The code of one function, loaded somewhere. Requests are carried out one after the other. */
 export interface CodeProgram {
-	send(request: CodeRequest): Answer;
-	/** Forgets the code and all of its states. */
-	close(): void;
+	send(request: AnyRequest): Answer;
+	/** Where to find its states, if other programs of the host can take them as they are. */
+	readonly place?: { readonly host: CodeHost; readonly program: number };
 }
 
 /** A place where code of users runs, apart from everything else. A query has one of its own. */

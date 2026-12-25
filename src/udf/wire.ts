@@ -27,23 +27,45 @@ export type Shape =
 	| { readonly kind: "tuple"; readonly names: readonly string[]; readonly of: readonly Shape[] }
 	| { readonly kind: "none" };
 
+/** A function of the code that is called before all others. */
+export interface Hook {
+	readonly name: string;
+	readonly args: readonly string[];
+	/** Why it cannot be called. */
+	readonly problem?: string;
+}
+
+interface Code {
+	readonly name: string;
+	/** Python takes the bytes. */
+	readonly source: string | Uint8Array;
+	readonly isAggregate: boolean;
+	readonly hook?: Hook | undefined;
+}
+
 /** Asks something of the code of one function. States of aggregate functions have numbers that the asker chooses. */
-export type CodeRequest =
+export type CodeRequest<Column = Wire, Result = Shape> =
 	/** Must come first. */
-	| { readonly do: "load"; readonly name: string; readonly source: string; readonly isAggregate: boolean; readonly result: Shape }
+	| ({ readonly do: "load"; readonly result: Result } & Code)
 	/** Only looks at the code. */
-	| { readonly do: "check"; readonly name: string; readonly source: string; readonly isAggregate: boolean }
-	| { readonly do: "call"; readonly args: readonly Wire[] }
+	| ({ readonly do: "check" } & Code)
+	| { readonly do: "call"; readonly args: readonly Column[] }
 	| { readonly do: "create"; readonly states: Uint32Array }
-	/** Rows come in the order of the states; those of state `i` end at `ends[i]`. */
-	| { readonly do: "process"; readonly states: Uint32Array; readonly ends: Uint32Array; readonly args: readonly Wire[] }
+	/** Rows come in the order of the states; those of state `i` end at `ends[i]`. `isGrouped` if there may be several states. */
+	| {
+			readonly do: "process";
+			readonly states: Uint32Array;
+			readonly ends: Uint32Array;
+			readonly args: readonly Column[];
+			readonly isGrouped: boolean;
+	  }
 	| { readonly do: "finalize"; readonly states: Uint32Array }
 	| { readonly do: "serialize"; readonly states: Uint32Array; readonly isForMerge?: boolean }
-	| { readonly do: "deserialize"; readonly states: Uint32Array; readonly data: Wire }
-	/** Adds each state of `from` to the one of `states` at the same place. */
-	| { readonly do: "merge"; readonly states: Uint32Array; readonly from: Uint32Array }
+	| { readonly do: "deserialize"; readonly states: Uint32Array; readonly data: Column }
+	/** Adds each state of `from` to the one of `states` at the same place. They can be those of another program. */
+	| { readonly do: "merge"; readonly states: Uint32Array; readonly from: Uint32Array; readonly program?: number | undefined }
 	/** The same with states from elsewhere, as `serialize` has given them. */
-	| { readonly do: "mergeSaved"; readonly states: Uint32Array; readonly data: Wire }
+	| { readonly do: "mergeSaved"; readonly states: Uint32Array; readonly data: Column }
 	| { readonly do: "drop"; readonly states: Uint32Array };
 
 /** What code asks of the engine while it runs. The dictionaries are named as the code does. */
@@ -73,10 +95,10 @@ export type QuestionAnswer =
 	/** What the code gets to see as an error. */
 	| { readonly kind: "problem"; readonly text: string };
 
-export interface CodeResponse {
+export interface CodeResponse<Column = Wire> {
 	readonly error?: { readonly code: string; readonly message: string };
 	/** Rows that a function has returned, or states as strings. */
-	readonly data?: Wire;
+	readonly data?: Column;
 	/** Of `process`: how many results each state has ready. Of `finalize`: how many rows each state has given. */
 	readonly counts?: Uint32Array;
 	/** Of `check`: the function says itself when it has results. */

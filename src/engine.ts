@@ -119,7 +119,7 @@ export interface EngineOptions {
 	/** Lets queries run programs. */
 	readonly scripts?: Scripts;
 	/** Which languages functions may be written in. */
-	readonly userFunctions?: Pick<CodeOptions, "enabled">;
+	readonly userFunctions?: Pick<CodeOptions, "enabled" | "python">;
 	/** Lets dictionaries read from other databases. */
 	readonly remotes?: RemoteDatabases;
 	/** Settings that every session starts with. */
@@ -180,6 +180,8 @@ export class LocalEngine implements Engine {
 		this.remotes = options.remotes;
 		this.namedCollections = new NamedCollections(this.files);
 		const code: CodeOptions = {
+			python: () => this.scripts?.python,
+			collection: (name) => this.namedCollections.find(name),
 			...options.userFunctions,
 			answers: (tellsMissing) => dictionaryAnswers(this, tellsMissing),
 			log: (source, message) => this.log("information", source, message),

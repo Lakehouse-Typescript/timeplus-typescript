@@ -7,9 +7,9 @@ import type { FunctionContext } from "../functions/function.ts";
 import { canRepeat, NotReady } from "../functions/not-ready.ts";
 import { type DataType, parseType, types } from "../types/index.ts";
 import type { CodeRunner, UserCode } from "./code.ts";
-import type { Answer } from "./code-host.ts";
+import type { Answer, AnyRequest, AnyResponse, AnyWire } from "./code-host.ts";
 import type { CodeFunction } from "./definition.ts";
-import type { CodeRequest, CodeResponse, Wire } from "./wire.ts";
+import type { Wire } from "./wire.ts";
 
 /** The type of the last argument, which tells whether a row is new or taken back. */
 const DELTA = types.int8;
@@ -40,15 +40,24 @@ type Change = "create" | "merge" | "mergeSaved" | "deserialize";
 
 const numbers = (list: readonly CodeState[]): Uint32Array => Uint32Array.from(list, ({ id }) => id);
 
+interface Changes {
+	readonly kind: Change;
+	readonly states: CodeState[];
+	readonly from: CodeState[];
+	readonly saved: string[];
+	/** Where the states come from that are taken, if that is another program. */
+	readonly giver: CodeStates | undefined;
+}
+
 /** What was sent, and what is to be done with the answer. */
 interface Sent {
 	readonly answer: Answer;
-	readonly take?: (response: CodeResponse) => void;
+	readonly take?: (response: AnyResponse) => void;
 }
 
 interface Asked {
-	readonly request: Extract<CodeRequest, { do: "finalize" | "serialize" }>;
-	data: Wire | undefined;
+	readonly request: Extract<AnyRequest, { do: "finalize" | "serialize" }>;
+	data: AnyWire | undefined;
 }
 
 /** The states of one aggregate function in a query. Changes are only sent off, and results are waited for. */
@@ -62,7 +71,9 @@ class CodeStates {
 	#dropped: number[] = [];
 	readonly #unused = new FinalizationRegistry<number>((id) => this.#dropped.push(id));
 	/** Changes of one kind that were not sent yet. */
-	#changes: { readonly kind: Change; readonly states: CodeState[]; readonly from: CodeState[]; readonly saved: string[] } | undefined;
+	#changes: Changes | undefined;
+	/** Others that are about to take states from here. */
+	#takers = new Set<CodeStates>();
 	/** What nobody has looked at yet. */
 	readonly #unread: Sent[] = [];
 	/** What was asked for since the last change, if those who asked may do so again. */
@@ -87,8 +98,9 @@ class CodeStates {
 	}
 
 	#change(kind: Change, state: CodeState, from?: CodeState, saved?: string): void {
-		if (this.#changes?.kind !== kind) this.#sendChanges();
-		this.#changes ??= { kind, states: [], from: [], saved: [] };
+		const giver = from?.states === this ? undefined : from?.states;
+		if (this.#changes?.kind !== kind || this.#changes.giver !== giver) this.#sendChanges();
+		this.#changes ??= { kind, states: [], from: [], saved: [], giver };
 		const { states, from: froms, saved: texts } = this.#changes;
 		states.push(state);
 		if (from) froms.push(from);
@@ -99,14 +111,22 @@ class CodeStates {
 		const changes = this.#changes;
 		if (!changes) return;
 		this.#changes = undefined;
-		const { kind, from, saved } = changes;
+		const { kind, from, saved, giver } = changes;
 		const states = numbers(changes.states);
 		if (kind === "create") this.#send({ do: kind, states });
-		else if (kind === "merge") this.#send({ do: kind, states, from: numbers(from) });
+		else if (kind === "merge") this.#send({ do: kind, states, from: numbers(from), program: giver && giver.#place!.program });
 		else this.#send({ do: kind, states, data: textsOf(saved) });
 	}
 
-	#send(request: CodeRequest, take?: (response: CodeResponse) => void): void {
+	get #place(): CodeRunner["place"] {
+		this.#runner ??= this.#open();
+		return this.#runner.place;
+	}
+
+	#send(request: AnyRequest, take?: (response: AnyResponse) => void): void {
+		const takers = this.#takers;
+		if (takers.size > 0) this.#takers = new Set();
+		for (const taker of takers) taker.#sendChanges();
 		this.#runner ??= this.#open();
 		if (request.do !== "finalize" && request.do !== "serialize") this.#asked.length = 0;
 		const answer = this.#runner.send(request);
@@ -144,18 +164,18 @@ class CodeStates {
 	}
 
 	/** Gives rows to states. Those of state `i` end at `ends[i]`. */
-	process(states: readonly CodeState[], ends: Uint32Array, args: readonly Wire[]): void {
+	process(states: readonly CodeState[], ends: Uint32Array, args: readonly AnyWire[], isGrouped: boolean): void {
 		this.read(false);
 		this.#sendChanges();
 		this.#dropUnused();
 		for (const state of states) state.saved = undefined;
-		this.#send({ do: "process", states: numbers(states), ends, args }, ({ counts }) => {
+		this.#send({ do: "process", states: numbers(states), ends, args, isGrouped }, ({ counts }) => {
 			if (counts) for (const [i, state] of states.entries()) state.ready = counts[i]!;
 		});
 	}
 
 	/** Asks for something, and waits. The code is asked only once if whoever wants it has to come again. */
-	#ask(request: Asked["request"]): Wire {
+	#ask(request: Asked["request"]): AnyWire {
 		const { states } = request;
 		const isSame = ({ request: other }: Asked): boolean =>
 			other.do === request.do && other.states.length === states.length && other.states.every((id, i) => id === states[i]);
@@ -173,7 +193,7 @@ class CodeStates {
 		return asked.data!;
 	}
 
-	finalize(states: readonly CodeState[]): Wire {
+	finalize(states: readonly CodeState[]): AnyWire {
 		const data = this.#ask({ do: "finalize", states: numbers(states) });
 		for (const state of states) state.ready = 0;
 		return data;
@@ -203,11 +223,15 @@ class CodeStates {
 	merge(state: CodeState, other: CodeState): void {
 		state.saved = undefined;
 		if (other.states === this) this.#change("merge", state, other);
-		else this.#change("mergeSaved", state, undefined, other.states.save(other, true));
+		else if (this.#place && other.states.#place?.host === this.#place.host) {
+			other.states.#sendChanges();
+			other.states.#takers.add(this);
+			this.#change("merge", state, other);
+		} else this.#change("mergeSaved", state, undefined, other.states.save(other, true));
 	}
 }
 
-function textsOf(strings: readonly string[]): Wire {
+function textsOf(strings: readonly string[]): AnyWire {
 	const { offsets, chars } = types.string.columnOf(strings) as ColumnString;
 	return { kind: "text", offsets, chars };
 }
@@ -304,7 +328,13 @@ class CodeAggregate extends BoundAggregate<CodeState> {
 	}
 
 	/** Gives rows to the code. `delta` has a number for each of them. */
-	process(states: readonly CodeState[], ends: Uint32Array, args: readonly Column[], delta: Int8Array | undefined): void {
+	process(
+		states: readonly CodeState[],
+		ends: Uint32Array,
+		args: readonly Column[],
+		delta: Int8Array | undefined,
+		isGrouped: boolean,
+	): void {
 		const runner = this.#runner();
 		const wires = this.#types.map((type, i) => runner.toWire(args[i]!, type));
 		if (this.#isChangelog) {
@@ -312,7 +342,7 @@ class CodeAggregate extends BoundAggregate<CodeState> {
 			const signs = delta?.map((sign) => (sign >= 0 ? 1 : -1)) ?? new Int8Array(rows).fill(1);
 			wires.push(runner.toWire(new ColumnVector("i8", signs), DELTA));
 		}
-		this.#states.process(states, ends, wires);
+		this.#states.process(states, ends, wires, isGrouped);
 	}
 
 	override createGroups(): GroupedStates<CodeState> {
@@ -395,6 +425,7 @@ class CodeGroups implements GroupedStates<CodeState> {
 			ends,
 			args.map((column) => column.gather(rows)),
 			delta && Int8Array.from(rows, (row) => delta[row]!),
+			true,
 		);
 	}
 
@@ -405,6 +436,7 @@ class CodeGroups implements GroupedStates<CodeState> {
 			Uint32Array.of(end - start),
 			args.map((column) => (start === 0 && end === column.size ? column : column.slice(start, end))),
 			delta?.subarray(start, end),
+			false,
 		);
 	}
 
@@ -449,6 +481,9 @@ export function userAggregate(
 		const type = parseType(declared[i]!.type);
 		if (given.id === type.id) continue;
 		throw new DbError("ILLEGAL_TYPE_OF_ARGUMENT", `argument ${i} of UDF ${name}: expect type '${type.name}' but get '${given.name}'`);
+	}
+	if (language === "python" && definition.usesNumpy) {
+		throw new DbError("UNSUPPORTED", "Numpy is not enabled, because Proton is not compiled with numpy library.");
 	}
 	if (language === "javascript" && context.settings.number("javascript_max_memory_bytes") === 0) return undefined;
 	return new CodeAggregate(definition, argumentTypes, parameters, isChangelog, code, context) as AggregateFunction;

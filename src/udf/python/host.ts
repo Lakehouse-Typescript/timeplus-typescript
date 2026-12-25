@@ -1,0 +1,111 @@
+import type { Worker } from "node:worker_threads";
+import { DbError } from "../../common/errors.ts";
+import { nodeModule } from "../../common/node.ts";
+import type { AnyRequest, AnyResponse, CodeHostFactory } from "../code-host.ts";
+import { type Channel, ThreadHost } from "../thread-host.ts";
+import { packFrame, unpackFrame } from "./frames.ts";
+import { pythonKernel } from "./kernel.ts";
+import { type RelayData, type RelayMessage, relay } from "./relay.ts";
+
+/** Processes of Python for the code of functions. Each belongs to one query at a time. */
+
+type Threads = typeof import("node:worker_threads");
+
+/** Milliseconds that the engine may stand still for an answer. */
+const LONGEST_BLOCK = 60_000;
+/** Processes that wait for the next query. What they have imported stays there. */
+const MOST_IDLE = 4;
+
+/** A process with the thread that talks to it. */
+class PythonProcess implements Channel {
+	readonly port: Channel["port"];
+	readonly signal = new Int32Array(new SharedArrayBuffer(8));
+	readonly #worker: Worker;
+	/** Why nothing can be asked of it any more. */
+	ended: string | undefined;
+
+	constructor({ Worker, MessageChannel }: Threads, command: string) {
+		const { port1, port2 } = new MessageChannel();
+		this.port = port1;
+		this.#worker = new Worker(`"use strict"; const __name = (value) => value; (${relay})();`, {
+			eval: true,
+			execArgv: [],
+			workerData: { port: port2, signal: this.signal, command, args: ["-u", "-c", pythonKernel] } satisfies RelayData,
+			transferList: [port2],
+		});
+		this.#worker.unref();
+		this.port.on("message", (message: RelayMessage) => {
+			if ("end" in message) this.ended = message.end;
+		});
+	}
+
+	send(message: object): void {
+		const frame = packFrame(message);
+		this.port.postMessage(frame, [frame.buffer]);
+	}
+
+	end(): void {
+		const id = Atomics.load(this.signal, 1);
+		// Code that is busy would not notice that its input is closed.
+		if (id > 0 && this.ended === undefined) {
+			try {
+				process.kill(id, "SIGKILL");
+			} catch {
+				// It has just come to an end.
+			}
+		}
+		this.ended ??= "it was stopped";
+		this.port.close();
+		void this.#worker.terminate();
+	}
+}
+
+class PythonHost extends ThreadHost<RelayMessage> {
+	protected override readonly sharesStates = true;
+	readonly #process: PythonProcess;
+	readonly #idle: PythonProcess[];
+
+	constructor(process: PythonProcess, idle: PythonProcess[]) {
+		super(process, "Python", LONGEST_BLOCK);
+		this.#process = process;
+		this.#idle = idle;
+	}
+
+	protected override responseIn(message: RelayMessage): AnyResponse | undefined {
+		if ("json" in message) return unpackFrame(message.json, message.memory) as AnyResponse;
+		this.fail(new DbError("UDF_INTERNAL_ERROR", `The process of Python has gone: ${message.end}`));
+		return undefined;
+	}
+
+	protected override pass(program: number, request: AnyRequest): void {
+		this.#process.send({ program, request });
+	}
+
+	protected override end(): void {
+		this.#process.end();
+	}
+
+	override close(reason?: unknown): void {
+		if (this.hasFailed) return;
+		const process = this.#process;
+		if (this.isBusy || process.ended !== undefined || this.#idle.length >= MOST_IDLE) {
+			super.close(reason);
+			return;
+		}
+		this.leave(new DbError("QUERY_WAS_CANCELLED", "Query was cancelled"));
+		process.send({ program: 0, request: null });
+		this.#idle.push(process);
+	}
+}
+
+/** `command` is the interpreter. Undefined where no processes can be started. */
+export function pythonHosts(command: string): CodeHostFactory | undefined {
+	const threads = nodeModule("node:worker_threads");
+	if (!threads) return undefined;
+	const idle: PythonProcess[] = [];
+	return () => {
+		let process = idle.pop();
+		while (process && process.ended !== undefined) process = idle.pop();
+		return new PythonHost(process ?? new PythonProcess(threads, command), idle);
+	};
+}

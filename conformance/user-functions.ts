@@ -4,7 +4,9 @@
  */
 import { bytesToString, decodeUtf8, encodeUtf8 } from "../src/common/bstr.ts";
 import { toDbError } from "../src/common/errors.ts";
-import { runLocally } from "./local.ts";
+import { Session } from "../src/interpreter/context.ts";
+import { programPath } from "../src/storage/node-scripts.ts";
+import { engineWithUsers, runInSession } from "./local.ts";
 import { reference } from "./reference.ts";
 
 type Language = "javascript" | "python";
@@ -161,23 +163,90 @@ function javascriptResultQueries(): string[] {
 	]);
 }
 
+/** Lists what the function got, with types and all digits. */
+const shownPython = `
+def cuf_shown(xs):
+    return [repr(x) for x in xs]
+`;
+
+/** A string with half of a surrogate pair is not among them: it ends the server. */
+const pythonResults = String.raw`
+	0; 1; -1; 255; 256; 300; -129; 65536; 2**31; 2**32 + 5; 2**63 - 1; 2**63; -2**63; -2**63 - 1; 2**64 - 1; 2**64; 2**200; 1.5
+	-0.0; 1.0; 1e300; float('nan'); float('inf'); 0.1; True; False; None; 'a'; ''; 'é😀'; 'a\0b'; 'abcdef'; b'a'; b''; b'\xff\xfe'
+	b'abcdef'; bytearray(b'ab'); Text('t'); Number(7); Real(1.5); dt.date(2020, 1, 2); dt.date(1969, 12, 31); dt.date(1899, 12, 31)
+	dt.date(1, 1, 1); dt.date(9999, 12, 31); dt.date(2150, 1, 1); dt.datetime(2020, 1, 2, 3, 4, 5, 678901)
+	dt.datetime(1960, 1, 2, 3, 4, 5, 678901); dt.datetime(1, 1, 1); dt.datetime(9999, 1, 1)
+	dt.datetime(2262, 4, 11, 23, 47, 16, 854775); dt.datetime(2262, 4, 11, 23, 47, 17)
+	dt.datetime(2120, 1, 1, tzinfo=dt.timezone.utc); dt.datetime(2020, 7, 2, 3, 4, 5, 6, ZoneInfo('Europe/Berlin'))
+	dt.datetime(1890, 7, 2, 3, 4, 5, 6, ZoneInfo('Europe/Berlin'))
+	dt.datetime(2020, 1, 2, 3, tzinfo=dt.timezone(dt.timedelta(hours=-5, minutes=-30, seconds=-7))); dt.timedelta(1); dt.time(1, 2)
+	dt.datetime(2020, 1, 2, tzinfo=NoZone()); dt.datetime(2020, 1, 2, tzinfo=BadZone()); decimal.Decimal('1.5'); decimal.Decimal(2)
+	uuid.UUID(int=1); ipaddress.ip_address('1.2.3.4'); object; Bad(); Index(5); Index(2**70); Index('x'); Index(None); Index(True)
+	[]; [1]; [1, 2]; [1, None]; [None]; ['a', b'b']; [1.5]; [[1.0, 2.0], []]; [[1]]; [1, 'x']; (1, 'x'); (1, 2); ('x', 1); (1,); ()
+	([1, 2], None); [[1], 'x']; [(1, 'x')]; [[1, 'x']]; [(1, 'x'), (2,)]; [(1, (3,))]; [(1, 'x'), None]; {}; {'a': 1}; {1: 'a'}
+	{'a': 1, b'a': 2}; {'a': None}; {b'\xff': 5}; {1, 2}; range(3); Items([1, 2]); Pair((1, 'x')); Keys({'a': 1})
+	[dt.date(2020, 1, 2)]; [None, dt.datetime(2020, 1, 1)]; lambda: 1; ...; 5j; NotImplemented
+`
+	.trim()
+	.split(/;\s+|\n\s*/);
+
+const pythonHelp = `
+import datetime as dt, decimal, ipaddress, uuid
+from zoneinfo import ZoneInfo
+class Text(str): pass
+class Number(int): pass
+class Real(float): pass
+class Items(list): pass
+class Pair(tuple): pass
+class Keys(dict): pass
+class NoZone(dt.tzinfo):
+    def utcoffset(self, when): return None
+class BadZone(dt.tzinfo):
+    def utcoffset(self, when): raise ValueError('no zone')
+class Bad:
+    def __str__(self): raise ValueError('no text')
+class Index:
+    def __init__(self, value): self.value = value
+    def __index__(self): return self.value
+    def __repr__(self): return 'Index'
+`;
+
+function pythonResultQueries(): string[] {
+	const all = `[${pythonResults.map((value) => `lambda: ${value}`).join(", ")}]`;
+	const source = `${pythonHelp}every = ${all}\ndef cuf_result(xs):\n    return [every[x]() for x in xs]\n`;
+	return resultTypes.flatMap((type) => [
+		scalar("python", "cuf_result", "x int32", type, source),
+		...pythonResults.map((_, i) => `select cuf_result(${i})`),
+		"select cuf_result(number::int32) from numbers(2)",
+	]);
+}
+
 const parts: Readonly<Record<string, () => string[]>> = {
 	"javascript-arguments": () => argumentsOf("javascript", shownJavaScript),
 	"javascript-casts": () => castQueries("javascript", shownJavaScript),
 	"javascript-results": javascriptResultQueries,
+	"python-arguments": () => argumentsOf("python", shownPython),
+	"python-casts": () => castQueries("python", shownPython),
+	"python-results": pythonResultQueries,
 };
 
 /** The text of an error without the notes about where it happened. */
 const bareError = (text: string): string =>
 	text
 		.trim()
+		.replaceAll(/module_[0-9a-f_]{36}/g, "module_…")
+		.replaceAll(/ at 0x[0-9a-f]+/g, " at …")
 		.replace(/( \(version [^)]*\)|\.?: ([Ww]hile executing|[Ww]hile processing|While converting source)[\s\S]*(?=\. \([A-Z_0-9]+\)))/g, "");
 
 const format = "TabSeparatedWithNamesAndTypes";
 
+const engine = engineWithUsers({ userFunctions: { python: () => programPath("python3") } });
+const session = new Session(engine, "proton");
+engine.access!.enter(session);
+
 async function answerHere(sql: string): Promise<string> {
 	try {
-		return decodeUtf8(bytesToString(await runLocally(encodeUtf8(sql), format)));
+		return decodeUtf8(bytesToString(await runInSession(session, encodeUtf8(sql), format)));
 	} catch (error) {
 		return bareError(decodeUtf8(toDbError(error).display()));
 	}
