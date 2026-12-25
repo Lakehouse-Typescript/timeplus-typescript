@@ -1,11 +1,11 @@
 import type { Column } from "../../columns/index.ts";
 import { formatReadableSize } from "../../common/readable.ts";
+import { ColumnCodec } from "../../serialization/column-codec.ts";
 import type { TemporaryData, TemporaryFile } from "../../storage/temporary-data.ts";
 import type { DataType } from "../../types/index.ts";
 import { compareAcross, type SortKey } from "../sort/compare.ts";
 import { concatRows, mergeRuns, type SortKeys } from "../sort/merge-runs.ts";
 import { MergedBlocks } from "../sort/merged-blocks.ts";
-import { ColumnCodec } from "./column-codec.ts";
 
 export interface SortedRows {
 	readonly columns: readonly Column[];

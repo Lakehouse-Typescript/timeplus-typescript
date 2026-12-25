@@ -3,11 +3,14 @@ import {
 	createGroups,
 	findAggregateFamily,
 	type GroupedStates,
+	mergeSaved,
+	saveStates,
 	wrapState,
 } from "../aggregates/aggregate-function.ts";
 import { resultsOfStates } from "../aggregates/support.ts";
 import { type AggregateStateValue, type Column, ColumnAggregateState, ColumnConst, ColumnVector } from "../columns/index.ts";
 import type { Header } from "../common/block.ts";
+import type { ByteReader, ByteWriter } from "../common/bytes.ts";
 import { DbError } from "../common/errors.ts";
 import type { DataType } from "../types/index.ts";
 import type { AggregationParams } from "./aggregation-params.ts";
@@ -15,6 +18,7 @@ import { Chunk } from "./chunk.ts";
 import type { AggregateDescription } from "./descriptions.ts";
 import { aggregationTable } from "./hash-table/choose.ts";
 import { KeyColumns, type KeyTable, NO_GROUP } from "./hash-table/key-table.ts";
+import { type Buckets, bucketsOf } from "./hash-table/split.ts";
 import { addInLanes, usesLanes } from "./lanes.ts";
 import { keepsValues, stateBytes } from "./memory.ts";
 import { plainColumn } from "./plain-column.ts";
@@ -90,6 +94,8 @@ export class Aggregator {
 	/** The limit was reached, and rows with new keys have no group any more. */
 	#closed = false;
 	#started = false;
+	/** The order of the groups when their table was split into 256; nothing if it was not. */
+	#beforeSplit: Uint32Array | undefined;
 	#groups = new Uint32Array(0);
 	/** Bytes of the values that the states of each function keep. */
 	readonly #valueBytes: Float64Array;
@@ -173,6 +179,27 @@ export class Aggregator {
 				states.merge(typeof groups === "number" ? groups : groups[j]!, list[picked ? picked[j]! : j]!.state);
 			}
 		});
+	}
+
+	/** Takes states in that {@link save} wrote. `keys` are the columns with the keys only. */
+	mergeSaved(keys: readonly Column[], rows: number, input: ByteReader): void {
+		this.#insert(keys, rows, (states, groups, i) => {
+			mergeSaved(this.#functions[i]!, states, input, typeof groups === "number" ? Uint32Array.of(groups) : groups, rows);
+		});
+	}
+
+	/** Takes the one state of each function in that {@link saveOverflow} wrote. */
+	mergeSavedOverflow(input: ByteReader): void {
+		for (const [i, states] of this.#overflowStates().entries()) mergeSaved(this.#functions[i]!, states, input, new Uint32Array(1), 1);
+	}
+
+	/** Writes the states of some groups. */
+	save(groups: Uint32Array, output: ByteWriter): void {
+		for (const [i, states] of this.#states.entries()) saveStates(this.#functions[i]!, states, groups, output);
+	}
+
+	saveOverflow(output: ByteWriter): void {
+		for (const [i, states] of this.#overflowStates().entries()) saveStates(this.#functions[i]!, states, new Uint32Array(1), output);
 	}
 
 	/** Adds a row of states to the row of all that belongs to no group. */
@@ -261,11 +288,29 @@ export class Aggregator {
 		return this.#table ? this.#table.order() : new Uint32Array(1);
 	}
 
+	/** From now on groups come in the order of 256 tables, as in Proton when there are many. Does nothing for keys that it never splits. */
+	split(): void {
+		if (this.#table?.splitGrowth) this.#beforeSplit ??= this.#table.order();
+	}
+
+	get isSplit(): boolean {
+		return this.#beforeSplit !== undefined;
+	}
+
+	/** The groups after a {@link split}. */
+	buckets(): Buckets {
+		return bucketsOf(this.#table!, this.#beforeSplit!);
+	}
+
+	/** The keys of some groups. */
+	keys(groups: Uint32Array): Column[] {
+		const known = this.#table ? (this.#keys.columns ?? this.#keyTypes.map((type) => type.createColumn())) : [];
+		return known.map((column) => column.gather(groups));
+	}
+
 	/** The keys and then the results or states of some groups. */
 	columns(groups: Uint32Array, final: boolean): Column[] {
-		const known = this.#table ? (this.#keys.columns ?? this.#keyTypes.map((type) => type.createColumn())) : [];
-		const keys = known.map((column) => column.gather(groups));
-		return [...keys, ...this.#states.map((states, i) => this.#values(states, i, groups, final))];
+		return [...this.keys(groups), ...this.#states.map((states, i) => this.#values(states, i, groups, final))];
 	}
 
 	#values(states: GroupedStates, index: number, groups: Uint32Array, final: boolean): Column {
@@ -277,6 +322,11 @@ export class Aggregator {
 			return wrapState(copies ? call.clone(state) : state);
 		});
 		return new ColumnAggregateState(values, () => wrapState(call.create()));
+	}
+
+	/** Some groups as a chunk. */
+	chunk(groups: Uint32Array, final: boolean): Chunk {
+		return new Chunk(this.columns(groups, final), groups.length);
 	}
 
 	/** All groups in chunks of up to `maxBlockSize` rows and one more. */
@@ -291,15 +341,13 @@ export class Aggregator {
 		// null does not count in the first chunk
 		let end = step + (final && this.#table.hasNull ? 1 : 0);
 		for (let start = 0; start < order.length; start = end, end += step) {
-			const groups = order.subarray(start, end);
-			yield new Chunk(this.columns(groups, final), groups.length);
+			yield this.chunk(order.subarray(start, end), final);
 		}
 	}
 
 	/** All groups in one chunk. */
 	block(final: boolean): Chunk {
-		const order = this.order();
-		return new Chunk(this.columns(order, final), order.length);
+		return this.chunk(this.order(), final);
 	}
 
 	/** One row with default keys for all rows that belong to no group; nothing if this is not asked for. */
@@ -310,14 +358,21 @@ export class Aggregator {
 		return new Chunk([...keys, ...values], 1, { overflow: true });
 	}
 
-	/** Forgets all groups. */
-	reset(): void {
+	/** Lets go of all groups, which are kept elsewhere now. What was decided for new ones stays: whether they count, and how they lie. */
+	release(): void {
 		this.#clear();
 		this.#keys = new KeyColumns();
 		this.#states = this.#functions.map(createGroups);
 		this.#overflow = undefined;
+		this.#valueBytes.fill(0);
+		if (this.#beforeSplit) this.#beforeSplit = new Uint32Array(0);
+	}
+
+	/** Forgets all groups. */
+	reset(): void {
+		this.release();
 		this.#closed = false;
 		this.#started = false;
-		this.#valueBytes.fill(0);
+		this.#beforeSplit = undefined;
 	}
 }

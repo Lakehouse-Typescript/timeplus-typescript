@@ -1,6 +1,7 @@
 import type { Column, ColumnBuilder, Value } from "../columns/index.ts";
 import type { ByteReader, ByteWriter } from "../common/bytes.ts";
 import { DbError } from "../common/errors.ts";
+import { ColumnCodec } from "../serialization/column-codec.ts";
 import { type DataType, NullableType } from "../types/index.ts";
 import type { AggregateFunction, GroupedStates } from "./aggregate-function.ts";
 import { type Choice, type ValueStore, valueStore } from "./single-values.ts";
@@ -155,6 +156,36 @@ export class SingleValueFunction extends BoundAggregate<Single> {
 	}
 }
 
+/** Writes the values of those groups that have some. Groups have a value in all stores or in none. */
+function saveValues(types: readonly DataType[], stores: readonly ValueStore[], groups: Uint32Array, output: ByteWriter): void {
+	const [first] = stores;
+	const has = new Uint8Array(groups.length);
+	const some = new Uint32Array(groups.length);
+	let count = 0;
+	for (let i = 0; i < groups.length; i++) {
+		if (!first!.has(groups[i]!)) continue;
+		has[i] = 1;
+		some[count++] = groups[i]!;
+	}
+	output.append(has);
+	const columns = stores.map((store) => store.results(some.subarray(0, count)));
+	new ColumnCodec(types).write(output, columns, 0, count);
+}
+
+/** Reads values as rows for the groups that have some. */
+function readValues(
+	types: readonly DataType[],
+	input: ByteReader,
+	groups: Uint32Array,
+	size: number,
+): { readonly groups: Uint32Array; readonly columns: readonly Column[] } {
+	const has = input.take(size);
+	const some = new Uint32Array(size);
+	let count = 0;
+	for (let i = 0; i < size; i++) if (has[i] !== 0) some[count++] = groups[i]!;
+	return { groups: some.subarray(0, count), columns: new ColumnCodec(types).read(input, count) };
+}
+
 class SingleValueGroups implements MaskedStates<Single> {
 	readonly #function: SingleValueFunction;
 	readonly #store: ValueStore;
@@ -194,7 +225,16 @@ class SingleValueGroups implements MaskedStates<Single> {
 		if (!state.has) return;
 		const own = this.get(group);
 		this.#function.merge(own, state);
-		if (own.value === state.value) this.#store.set(group, own.value);
+		if (Object.is(own.value, state.value)) this.#store.set(group, own.value);
+	}
+
+	save(groups: Uint32Array, output: ByteWriter): void {
+		saveValues(this.#function.argumentTypes, [this.#store], groups, output);
+	}
+
+	mergeSaved(input: ByteReader, groups: Uint32Array, count: number): void {
+		const saved = readValues(this.#function.argumentTypes, input, groups, count);
+		this.add(saved.groups, saved.columns, 0, saved.groups.length);
 	}
 
 	reset(group: number): void {
@@ -468,6 +508,15 @@ class ArgumentGroups implements MaskedStates<Extreme> {
 		this.#function.merge(own, state);
 		if (own.extreme.has) this.#extremes.set(group, own.extreme.value);
 		if (own.argument.has) this.#arguments.set(group, own.argument.value);
+	}
+
+	save(groups: Uint32Array, output: ByteWriter): void {
+		saveValues(this.#function.argumentTypes, [this.#arguments, this.#extremes], groups, output);
+	}
+
+	mergeSaved(input: ByteReader, groups: Uint32Array, count: number): void {
+		const saved = readValues(this.#function.argumentTypes, input, groups, count);
+		this.add(saved.groups, saved.columns, 0, saved.groups.length);
 	}
 
 	reset(group: number): void {

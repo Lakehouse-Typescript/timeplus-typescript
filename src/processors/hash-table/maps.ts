@@ -6,9 +6,20 @@ import type { StringBuilder } from "../../columns/index.ts";
 import { crc32cWords, intHash64Words } from "../../common/hash/index.ts";
 import { bytesHash } from "./hashes.ts";
 
+/** Where keys lie when one table is split into many: see {@link KeyTable.places}. */
+export interface Places {
+	/** The hash of each group. */
+	readonly hashes: Int32Array;
+	/** The table that has the group, if there are several for one hash; those of {@link APART} have no cell in any. */
+	readonly tables: Uint8Array;
+}
+
+/** Groups that stand before those in tables: null and then the key of zeros. */
+export const APART = { null: 0, zero: 1, tables: 2 } as const;
+
 /** Up to this degree most tables grow four times at once. */
 const FAST_GROWTH_DEGREE = 23;
-const FIRST_DEGREE = 8;
+export const FIRST_DEGREE = 8;
 /** Keys that are looked for together. */
 const BATCH = 256;
 
@@ -18,12 +29,16 @@ export interface LoadLimit {
 }
 const SLOW_GROWTH_DEGREE = 19;
 
-/** How a table grows: four times at once while it is small, or always by two, as tables of strings do. */
-export type Growth = "fast" | "smooth" | LoadLimit;
+/** From this degree on each of many tables that keep keys together grows only by two. */
+const SPLIT_GROWTH_DEGREE = 15;
 
-function nextDegree(degree: number, growth: Growth): number {
+/** How a table grows: four times at once while it is small, or always by two, as tables of strings do. */
+export type Growth = "fast" | "split" | "smooth" | LoadLimit;
+
+export function nextDegree(degree: number, growth: Growth): number {
 	if (growth === "smooth") return degree + 1;
-	return degree + (degree >= (growth === "fast" ? FAST_GROWTH_DEGREE : SLOW_GROWTH_DEGREE) ? 1 : 2);
+	const slowFrom = growth === "fast" ? FAST_GROWTH_DEGREE : growth === "split" ? SPLIT_GROWTH_DEGREE : SLOW_GROWTH_DEGREE;
+	return degree + (degree >= slowFrom ? 1 : 2);
 }
 
 /** How many keys a table of this size holds before it grows. */
@@ -149,6 +164,20 @@ export class WordsMap {
 		if (degree > this.#degree) this.#grow(degree);
 	}
 
+	places({ hashes, tables }: Places, table: number = APART.tables): void {
+		const cells = this.#cells;
+		const step = this.width + 2;
+		for (let i = step - 1; i < cells.length; i += step) {
+			const group = cells[i]! - 1;
+			if (group < 0) continue;
+			hashes[group] = cells[i - 1]!;
+			tables[group] = table;
+		}
+		if (this.#zero < 0) return;
+		hashes[this.#zero] = this.#hash(new Int32Array(this.width), 0);
+		tables[this.#zero] = APART.zero;
+	}
+
 	/** Writes the groups in the order of the table to `out`, beginning at `at`. Returns the place after the last. */
 	order(out: Uint32Array, at: number): number {
 		if (this.#zero >= 0) out[at++] = this.#zero;
@@ -188,10 +217,14 @@ export class NumberMap {
 		return this.#cells.byteLength;
 	}
 
+	#hashOf(low: number, high: number): number {
+		return this.#better ? intHash64Words(low, high) : crc32cWords(-1, low, high);
+	}
+
 	#seek(low: number, high: number): number {
 		const cells = this.#cells;
 		const mask = (1 << this.#degree) - 1;
-		let place = (this.#better ? intHash64Words(low, high) : crc32cWords(-1, low, high)) & mask;
+		let place = this.#hashOf(low, high) & mask;
 		for (;;) {
 			const cell = 3 * place;
 			if (cells[cell] === low && cells[cell + 1] === high) return cell;
@@ -366,6 +399,19 @@ export class NumberMap {
 		for (let i = 0; i < cells.length; i += 3) if (cells[i + 2] !== 0) visit(cells[i]!, cells[i + 1]!);
 	}
 
+	places({ hashes, tables }: Places, table: number = APART.tables): void {
+		const cells = this.#cells;
+		for (let i = 0; i < cells.length; i += 3) {
+			const group = cells[i + 2]! - 1;
+			if (group < 0) continue;
+			hashes[group] = this.#hashOf(cells[i]!, cells[i + 1]!);
+			tables[group] = table;
+		}
+		if (this.#zero < 0) return;
+		hashes[this.#zero] = this.#hashOf(0, 0);
+		tables[this.#zero] = APART.zero;
+	}
+
 	/** Writes the groups in the order of the table to `out`, beginning at `at`. Returns the place after the last. */
 	order(out: Uint32Array, at: number): number {
 		if (this.#zero >= 0) out[at++] = this.#zero;
@@ -474,6 +520,19 @@ export class BytesMap {
 	reserve(count: number): void {
 		const degree = degreeFor(count, this.#growth);
 		if (degree > this.#degree) this.#grow(degree);
+	}
+
+	places({ hashes, tables }: Places, table: number = APART.tables): void {
+		const cells = this.#cells;
+		for (let i = 0; i < cells.length; i += 2) {
+			const group = cells[i + 1]! - 1;
+			if (group < 0) continue;
+			hashes[group] = cells[i]!;
+			tables[group] = table;
+		}
+		if (this.#zero < 0) return;
+		hashes[this.#zero] = 0;
+		tables[this.#zero] = APART.zero;
 	}
 
 	order(out: Uint32Array, at: number): number {

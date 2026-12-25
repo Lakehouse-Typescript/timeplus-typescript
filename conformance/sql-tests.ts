@@ -4,12 +4,14 @@
  * `--seconds` counts for the whole run, `--limit` for each test.
  */
 import { readFileSync } from "node:fs";
+import { tmpdir } from "node:os";
 import { isMainThread, parentPort, Worker } from "node:worker_threads";
 import { clientFormatServices } from "../src/client/schema-files.ts";
 import { bytesToString } from "../src/common/bstr.ts";
 import { toDbError } from "../src/common/errors.ts";
 import { Session } from "../src/interpreter/context.ts";
 import { databaseDefinition } from "../src/storage/catalog.ts";
+import { DiskFiles } from "../src/storage/disk-files.ts";
 import { programPath } from "../src/storage/node-scripts.ts";
 import { engineWithUsers } from "./local.ts";
 import { type Outcome, type SqlTest, SqlTestRun } from "./sql-results.ts";
@@ -17,7 +19,11 @@ import { runScript, type ScriptFailure } from "./sql-script.ts";
 
 /** One test in an engine of its own. */
 async function runTest(path: string): Promise<Outcome> {
-	const engine = engineWithUsers({ web: { fetch, streamsBodies: true }, userFunctions: { python: () => programPath("python3") } });
+	const engine = engineWithUsers({
+		web: { fetch, streamsBodies: true },
+		userFunctions: { python: () => programPath("python3") },
+		temporary: { files: new DiskFiles(tmpdir()) },
+	});
 	const database = "test_conformance";
 	engine.catalog.createDatabase(databaseDefinition(database));
 	const session = new Session(engine, "proton");

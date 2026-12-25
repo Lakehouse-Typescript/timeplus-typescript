@@ -2,7 +2,8 @@ import { type Column, type ColumnBuilder, ColumnNullable, type ColumnVector, typ
 import type { ByteReader, ByteWriter } from "../common/bytes.ts";
 import { DbError } from "../common/errors.ts";
 import { type DataType, NullableType } from "../types/index.ts";
-import type { AggregateFunction, GroupedStates } from "./aggregate-function.ts";
+import { type AggregateFunction, type GroupedStates, mergeSaved, saveStates } from "./aggregate-function.ts";
+import { alignedBytes, writePicked } from "./numbers.ts";
 import { stateKeyOf } from "./state-types.ts";
 import { countOnes } from "./sums.ts";
 import {
@@ -322,6 +323,22 @@ class FilteredGroups<S> implements MaskedStates<S | PresentState<S>> {
 		if (presence === "flag") this.#present[group]! |= present;
 		else this.#present[group]! += present;
 		this.#nested.merge(group, nested);
+	}
+
+	save(groups: Uint32Array, output: ByteWriter): void {
+		if (this.#function.presence !== "none") writePicked(output, this.#present, groups);
+		saveStates(this.#function.nested, this.#nested, groups, output);
+	}
+
+	mergeSaved(input: ByteReader, groups: Uint32Array, count: number): void {
+		const { presence } = this.#function;
+		const present = this.#present;
+		if (presence !== "none") {
+			const saved = new Uint32Array(alignedBytes(input, 4 * count));
+			if (presence === "flag") for (let i = 0; i < count; i++) present[groups[i]!]! |= saved[i]!;
+			else for (let i = 0; i < count; i++) present[groups[i]!]! += saved[i]!;
+		}
+		mergeSaved(this.#function.nested, this.#nested, input, groups, count);
 	}
 
 	reset(group: number): void {

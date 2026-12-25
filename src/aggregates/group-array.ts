@@ -3,10 +3,11 @@ import type { Column, ColumnBuilder, Value } from "../columns/index.ts";
 import { ColumnArray } from "../columns/index.ts";
 import { ByteReader, ByteWriter } from "../common/bytes.ts";
 import { DbError, fail } from "../common/errors.ts";
+import { ColumnCodec } from "../serialization/column-codec.ts";
 import { ArrayType, type DataType } from "../types/index.ts";
-import { arenaReader, arenaWriter } from "./arena-values.ts";
 import type { GroupedStates } from "./aggregate-function.ts";
-import { numericWidth } from "./numbers.ts";
+import { arenaReader, arenaWriter } from "./arena-values.ts";
+import { alignedBytes, numericWidth } from "./numbers.ts";
 import { Pcg32, randomSeed } from "./random.ts";
 import {
 	BoundAggregate,
@@ -308,6 +309,29 @@ class ArrayGroups implements MaskedStates<Collected> {
 		}
 		this.#order = { places, offsets };
 		return this.#order;
+	}
+
+	save(groups: Uint32Array, output: ByteWriter): void {
+		const { places, offsets } = this.#sorted();
+		const sizes = new Uint32Array(groups.length);
+		let count = 0;
+		for (let i = 0; i < groups.length; i++) count += sizes[i] = offsets[groups[i]! + 1]! - offsets[groups[i]!]!;
+		const rows = new Uint32Array(count);
+		let at = 0;
+		for (const group of groups) {
+			for (let i = offsets[group]!; i < offsets[group + 1]!; i++) rows[at++] = places[i]!;
+		}
+		output.raw(sizes);
+		new ColumnCodec([this.#type]).write(output, [this.#all().gather(rows)], 0, count);
+	}
+
+	mergeSaved(input: ByteReader, groups: Uint32Array, count: number): void {
+		const sizes = new Uint32Array(alignedBytes(input, 4 * count));
+		const rows = sizes.reduce((sum, size) => sum + size, 0);
+		const owners = new Uint32Array(rows);
+		let at = 0;
+		for (let i = 0; i < count; i++) owners.fill(groups[i]!, at, (at += sizes[i]!));
+		this.add(owners, new ColumnCodec([this.#type]).read(input, rows), 0, rows);
 	}
 
 	/** Forgets the values of groups that were reset. */

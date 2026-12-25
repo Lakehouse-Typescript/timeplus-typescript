@@ -1,4 +1,5 @@
 import { allocateVector, type Column, ColumnVector, type NumberArray, type VectorArray, type VectorKind } from "../columns/index.ts";
+import type { ByteReader, ByteWriter } from "../common/bytes.ts";
 import { fail } from "../common/errors.ts";
 import { type ArrayType, type DataType, type DateTime64Type, type IntegerType, isDecimal, type TupleType } from "../types/index.ts";
 
@@ -257,6 +258,11 @@ export class IntegerTotals {
 		if (exact) this.#top = new Float64Array(0);
 	}
 
+	/** Bytes of a sum in {@link toWords}. */
+	get width(): number {
+		return this.#top ? 16 : 8;
+	}
+
 	ensure(count: number): void {
 		if (count <= this.count) return;
 		this.count = count;
@@ -395,6 +401,23 @@ export class IntegerTotals {
 		return (signed ? high | 0 : high) * TWO_32 + this.#parts[2 * group]!;
 	}
 
+	/** Adds what {@link toWords} gave to the sums of `groups`. */
+	addWords(groups: Uint32Array, words: Int32Array, count: number): void {
+		const top = this.#top;
+		const width = top ? 4 : 2;
+		for (let from = 0; from < count; from += CHUNK) {
+			const to = Math.min(count, from + CHUNK);
+			this.#room(to - from);
+			const parts = this.#parts;
+			for (let i = from; i < to; i++) {
+				const group = groups[i]!;
+				parts[2 * group]! += words[width * i]! >>> 0;
+				parts[2 * group + 1]! += words[width * i + 1]! >>> 0;
+				if (top) top[group]! += (words[width * i + 2]! >>> 0) + words[width * i + 3]! * TWO_32;
+			}
+		}
+	}
+
 	reset(group: number): void {
 		this.#parts[2 * group] = 0;
 		this.#parts[2 * group + 1] = 0;
@@ -420,6 +443,16 @@ export class IntegerTotals {
 		return new BigUint64Array(words.buffer);
 	}
 }
+
+/** Some values of an array, for {@link GroupedStates.save}. */
+export function writePicked(output: ByteWriter, values: Float64Array | Float32Array | Uint32Array, groups: Uint32Array): void {
+	const picked = new (values.constructor as Float64ArrayConstructor)(groups.length);
+	for (let i = 0; i < groups.length; i++) picked[i] = values[groups[i]!]!;
+	output.raw(picked);
+}
+
+/** Bytes that begin at a place that is good for any array. */
+export const alignedBytes = (input: ByteReader, size: number): ArrayBuffer => new Uint8Array(input.take(size)).buffer;
 
 function copyInto(target: Float64Array, source: Float64Array): Float64Array {
 	target.set(source);

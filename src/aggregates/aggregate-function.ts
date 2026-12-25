@@ -62,8 +62,30 @@ export interface GroupedStates<S = unknown> {
 	merge(group: number, state: S): void;
 	/** Takes a state from a checkpoint for a group that has got nothing yet. Without this it is merged. */
 	restore?(group: number, state: S): void;
+	/** Writes the states of many groups at once. Without this they are written one by one; see {@link saveStates}. */
+	save?(groups: Uint32Array, output: ByteWriter): void;
+	/** Reads what {@link save} wrote for `count` groups and adds the state at `i` to that of `groups[i]`. */
+	mergeSaved?(input: ByteReader, groups: Uint32Array, count: number): void;
 	/** Puts a group back to the start. */
 	reset(group: number): void;
+}
+
+/** Writes the states of groups for {@link mergeSaved}, to a temporary file or for another thread. */
+export function saveStates<S>(aggregate: AggregateFunction<S>, states: GroupedStates<S>, groups: Uint32Array, output: ByteWriter): void {
+	if (states.save) states.save(groups, output);
+	else for (const group of groups) aggregate.serialize(states.get(group), output);
+}
+
+/** Adds states that {@link saveStates} wrote to those of `groups`, one after the other. The groups must be there already. */
+export function mergeSaved<S>(
+	aggregate: AggregateFunction<S>,
+	states: GroupedStates<S>,
+	input: ByteReader,
+	groups: Uint32Array,
+	count: number,
+): void {
+	if (states.mergeSaved) states.mergeSaved(input, groups, count);
+	else for (let i = 0; i < count; i++) states.merge(groups[i]!, aggregate.deserialize(input));
 }
 
 /** {@link GroupedStates} for functions that have none of their own. */

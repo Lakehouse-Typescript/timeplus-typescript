@@ -7,8 +7,9 @@ import {
 	ColumnWide,
 	type VectorBuilder,
 } from "../columns/index.ts";
-import { DbError, fail } from "../common/errors.ts";
 import type { ByteReader, ByteWriter } from "../common/bytes.ts";
+import { DbError, fail } from "../common/errors.ts";
+import { floatToWide } from "../functions/core/extended.ts";
 import {
 	type DataType,
 	DecimalType,
@@ -20,22 +21,23 @@ import {
 	TupleType,
 	types,
 } from "../types/index.ts";
-import { floatToWide } from "../functions/core/extended.ts";
 import type { AggregateFunction, GroupedStates } from "./aggregate-function.ts";
 import {
+	alignedBytes,
+	CHUNK,
 	decimalScale,
 	decimalToNumber,
 	floatReader,
+	floatsOf,
 	floatToInt64,
 	floatToUInt64,
 	IntegerTotals,
+	maskedFloats,
 	numberForm,
 	sumInLanes,
 	sumInLanes32,
 	wideToNumber,
-	floatsOf,
-	CHUNK,
-	maskedFloats,
+	writePicked,
 } from "./numbers.ts";
 import {
 	BoundAggregate,
@@ -144,6 +146,10 @@ export function uint64Column(values: Float64Array): ColumnVector {
 	return new ColumnVector("u64", new BigUint64Array(words.buffer));
 }
 
+function addSaved(sums: Float64Array | Float32Array, values: Float64Array | Float32Array, groups: Uint32Array): void {
+	for (let i = 0; i < values.length; i++) sums[groups[i]!]! += values[i]!;
+}
+
 class CountGroups implements MaskedStates<CountState> {
 	readonly #function: CountFunction;
 	#counts = new Float64Array(16);
@@ -199,6 +205,14 @@ class CountGroups implements MaskedStates<CountState> {
 
 	merge(group: number, state: CountState): void {
 		this.#counts[group]! += state.count;
+	}
+
+	save(groups: Uint32Array, output: ByteWriter): void {
+		writePicked(output, this.#counts, groups);
+	}
+
+	mergeSaved(input: ByteReader, groups: Uint32Array, count: number): void {
+		addSaved(this.#counts, new Float64Array(alignedBytes(input, 8 * count)), groups);
 	}
 
 	reset(group: number): void {
@@ -358,6 +372,16 @@ export class FloatSumGroups implements MaskedStates<FloatSum> {
 		this.sums[group]! += state.sum;
 	}
 
+	save(groups: Uint32Array, output: ByteWriter): void {
+		writePicked(output, this.sums, groups);
+	}
+
+	mergeSaved(input: ByteReader, groups: Uint32Array, count: number): void {
+		const { sums } = this;
+		const bytes = alignedBytes(input, sums.BYTES_PER_ELEMENT * count);
+		addSaved(sums, sums instanceof Float32Array ? new Float32Array(bytes) : new Float64Array(bytes), groups);
+	}
+
 	reset(group: number): void {
 		this.sums[group] = 0;
 	}
@@ -484,6 +508,14 @@ export class IntegerSumGroups implements MaskedStates<IntegerSum> {
 
 	merge(group: number, state: IntegerSum): void {
 		this.totals.addValue(group, this.#function.value(state));
+	}
+
+	save(groups: Uint32Array, output: ByteWriter): void {
+		output.raw(this.totals.toWords(groups));
+	}
+
+	mergeSaved(input: ByteReader, groups: Uint32Array, count: number): void {
+		this.totals.addWords(groups, new Int32Array(alignedBytes(input, this.totals.width * count)), count);
 	}
 
 	reset(group: number): void {
@@ -754,6 +786,16 @@ class AverageGroups implements MaskedStates<Average> {
 	merge(group: number, state: Average): void {
 		this.#sums.merge(group, state as never);
 		this.#counts[group]! += state.count;
+	}
+
+	save(groups: Uint32Array, output: ByteWriter): void {
+		this.#sums.save(groups, output);
+		writePicked(output, this.#counts, groups);
+	}
+
+	mergeSaved(input: ByteReader, groups: Uint32Array, count: number): void {
+		this.#sums.mergeSaved(input, groups, count);
+		addSaved(this.#counts, new Float64Array(alignedBytes(input, 8 * count)), groups);
 	}
 
 	reset(group: number): void {

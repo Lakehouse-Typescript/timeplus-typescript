@@ -66,3 +66,61 @@ test("nothing stays of a query that ends early", async () => {
 	assert.equal((await run(`SELECT * FROM (${sql}) LIMIT 3`, sorts)).split("\n").length, 3);
 	assert.equal(engine.temporary!.bytes, 0);
 });
+
+const groups = {
+	max_bytes_before_external_group_by: "1",
+	group_by_two_level_threshold: "10",
+	max_block_size: "20",
+	collect_hash_table_stats_during_aggregation: "0",
+};
+
+test("groups on disk come in the order of their buckets", async () => {
+	const sql = "SELECT number % 20 + 100000 AS k, any(number), any_last(number) FROM numbers(60) GROUP BY k";
+	assert.equal(
+		(await run(sql, groups)).replaceAll("\n", ";").replaceAll("\t", " "),
+		"100004 4 44;100013 13 53;100000 0 40;100009 9 49;100018 18 58;100012 12 52;100005 5 45;100008 8 48;100001 1 41;100019 19 59;" +
+			"100006 6 46;100015 15 55;100016 16 56;100002 2 42;100011 11 51;100014 14 54;100007 7 47;100017 17 57;100010 10 50;100003 3 43",
+	);
+	assert.equal(await filesOf(sql, groups), 4);
+});
+
+test("states on disk give the results that they give in memory", async () => {
+	const functions = [
+		"count(), count(o), sum(i), sum(u), round(sum(f), 6), sum(d), avg(i), avg(o), avg(d), sum(-u), sum_if(i, i % 3 = 0), count_if(o > 5)",
+		"min(i), max(u), min(f), max(d), min(s), max(o), arg_min(s, i), arg_max(i, s), arg_max(f, i), min(t), min(a)",
+		"array_sort(group_array(i)), length(group_array(3)(s)), array_sort(group_uniq_array(i % 3)), uniq(i), uniq_exact(s), unique_combined(i), count_distinct(i % 3)",
+		"quantile_exact(i), quantile_t_digest(f), median(i), round(stddev_pop(f), 6), sum_map([i % 3], [1]), round(sum_kahan(f), 6), group_bit_xor(u), max(l)",
+		"sum_or_null_if(i, i > 1000), avg_or_default(o), sum_array([i, 1]), finalize_aggregation(sum_state(i)), sum_count(i)",
+	];
+	const keys = ["to_string(n)", "if(n = 7, null, n)", "n, to_string(n)", "to_low_cardinality(to_string(n))", "n, if(n = 7, null, i % 2)"];
+	for (const [key, list] of [...functions.map((list) => ["n", list]), ...keys.map((key, i) => [key, functions[i % 2]!])]) {
+		const sql = `SELECT ${key}, ${list} FROM (
+			SELECT to_uint32(number % 50) AS n, to_int64(number) * 1000003 - 7000000 AS i, to_uint32(number) * 4000000 AS u, number / 3 AS f,
+				to_decimal64(number, 2) AS d, to_string(number * 7919 % 1000) AS s, if(number % 5 = 0, null, to_int16(number)) AS o,
+				to_datetime(number * 100000, 'UTC') AS t, [number, number + 1] AS a, to_low_cardinality(to_string(number % 9)) AS l
+			FROM numbers(400)
+		) GROUP BY ${key} ORDER BY ${key}`;
+		const expected = await run(sql, { max_block_size: "60" });
+		assert.doesNotMatch(expected, /^Code/, sql);
+		assert.equal(await run(sql, { ...groups, max_block_size: "60" }), expected, sql);
+	}
+});
+
+test("sets of keys and too many groups with groups on disk", async () => {
+	const settings = { ...groups, max_block_size: "60" };
+	for (const by of ["GROUP BY k", "GROUP BY ROLLUP(k, b)", "GROUP BY CUBE(k, b)", "GROUP BY GROUPING SETS ((k, b), (k), ())"]) {
+		const b = by.includes("b)") ? "b" : "any(b)";
+		const sql = `SELECT * FROM (SELECT k, ${b} AS x, count(), sum(number) AS s FROM (SELECT number, to_uint32(number % 50) AS k, number % 2 AS b FROM numbers(400)) ${by}) ORDER BY k, x, s`;
+		const expected = await run(sql, { max_block_size: "60" });
+		assert.doesNotMatch(expected, /^Code/, sql);
+		assert.equal(await run(sql, settings), expected, sql);
+		assert.ok((await filesOf(sql, settings)) > 0, sql);
+	}
+	// a limit counts the groups since the last file
+	const sql = "SELECT sum(c), count() FROM (SELECT to_uint32(number % 120) AS k, count() AS c FROM numbers(400) GROUP BY k)";
+	const limited = { ...groups, max_rows_to_group_by: "70" };
+	assert.equal(await run(sql, { ...limited, max_block_size: "60" }), "400\t120");
+	assert.match(await run(sql, { ...limited, max_block_size: "80" }), /Limit for rows to GROUP BY exceeded: has 80 rows, maximum: 70/);
+	assert.equal(await run(sql, { ...limited, max_block_size: "80", group_by_overflow_mode: "any" }), "80\t80");
+	assert.equal(await run(sql, { ...limited, max_block_size: "80", group_by_overflow_mode: "break" }), "80\t80");
+});

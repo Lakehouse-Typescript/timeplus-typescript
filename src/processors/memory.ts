@@ -54,7 +54,7 @@ export class MemoryLimit {
 
 	#heldBy(operator: Operator): number {
 		const bytes = operator.heldBytes();
-		const name = (this.#withoutDisk || operator.name !== "MergeSortingTransform") && onDisk[operator.name];
+		const name = this.#withoutDisk && onDisk[operator.name];
 		const most = name && bytes > 0 ? this.#settings.number(name) : 0;
 		return most > 0 ? Math.min(bytes, most) : bytes;
 	}

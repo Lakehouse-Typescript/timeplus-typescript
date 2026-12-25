@@ -12,7 +12,7 @@ import { sipHash128Into } from "../../common/hash/index.ts";
 import type { DataType } from "../../types/index.ts";
 import { type KeyCodes, keyCodes } from "./codes.ts";
 import { betterBytesHash, betterHashOfWords4, betterHashOfWords8, bytesHash, crcOfWords4, crcOfWords8, firstWord } from "./hashes.ts";
-import { BytesMap, NumberMap, WordsMap } from "./maps.ts";
+import { APART, BytesMap, type Growth, NumberMap, type Places, WordsMap } from "./maps.ts";
 import { numberWords, type PackedLayout, packKeys, serializeKeys } from "./packing.ts";
 import { RecentStrings, StringMap } from "./strings-map.ts";
 
@@ -81,6 +81,14 @@ export abstract class KeyTable {
 		this.walk(out, 0);
 		return out;
 	}
+
+	/** How Proton lets each of 256 tables grow that it keeps the keys in when there are many. Absent if it never splits this table. */
+	get splitGrowth(): Growth | undefined {
+		return undefined;
+	}
+
+	/** Tells which of these tables have the keys, and where. */
+	places(_places: Places): void {}
 
 	/** The first group of {@link walk} is that of null, which has no place in the table itself. */
 	get hasNull(): boolean {
@@ -205,6 +213,14 @@ class NumberTable extends KeyTable {
 		return this.#map.order(out, at);
 	}
 
+	override get splitGrowth(): Growth {
+		return "split";
+	}
+
+	override places(places: Places): void {
+		this.#map.places(places);
+	}
+
 	override reserve(count: number): void {
 		this.#map.reserve(count);
 	}
@@ -249,6 +265,14 @@ class WordsTable extends KeyTable {
 
 	walk(out: Uint32Array, at: number): number {
 		return this.#map.order(out, at);
+	}
+
+	override get splitGrowth(): Growth {
+		return "split";
+	}
+
+	override places(places: Places): void {
+		this.#map.places(places);
 	}
 
 	override reserve(count: number): void {
@@ -321,6 +345,14 @@ class BytesTable extends KeyTable {
 		return this.#map.order(out, at);
 	}
 
+	override get splitGrowth(): Growth {
+		return this.#map instanceof StringMap ? "smooth" : "split";
+	}
+
+	override places(places: Places): void {
+		this.#map.places(places);
+	}
+
 	override reserve(count: number): void {
 		if (this.#map instanceof BytesMap) this.#map.reserve(count);
 	}
@@ -388,6 +420,17 @@ class NullableTable extends KeyTable {
 		const { nested, nulls } = this.#split(columns, skip);
 		this.#inner.find([nested], rows, groups, nulls);
 		this.#fillNulls(columns[0]!, rows, groups, nulls, skip);
+	}
+
+	override get splitGrowth(): Growth | undefined {
+		return this.#inner.splitGrowth;
+	}
+
+	override places(places: Places): void {
+		this.#inner.places(places);
+		if (this.#null < 0) return;
+		places.hashes[this.#null] = 0;
+		places.tables[this.#null] = APART.null;
 	}
 
 	walk(out: Uint32Array, at: number): number {
@@ -461,6 +504,14 @@ class DictionaryTable extends KeyTable {
 		if (this.#local.length < count) this.#local = new Uint32Array(count * 2);
 		this.#inner.find([values], count, this.#local);
 		this.#spread(rows, groups);
+	}
+
+	override get splitGrowth(): Growth | undefined {
+		return this.#inner.splitGrowth;
+	}
+
+	override places(places: Places): void {
+		this.#inner.places(places);
 	}
 
 	walk(out: Uint32Array, at: number): number {

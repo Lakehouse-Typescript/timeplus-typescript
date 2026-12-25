@@ -1,7 +1,7 @@
 import type { StringBuilder } from "../../columns/index.ts";
 import { viewOf } from "../../common/hash/index.ts";
 import { crcOfWords4, crcOfWords6 } from "./hashes.ts";
-import { BytesMap, NumberMap, WordsMap } from "./maps.ts";
+import { APART, BytesMap, NumberMap, type Places, WordsMap } from "./maps.ts";
 
 const noBytes = new DataView(new ArrayBuffer(0));
 
@@ -93,6 +93,13 @@ export class StringMap {
 		}
 		takeWords(bytes, start, end);
 		return (size <= 16 ? this.#to16 : this.#to24).find(key, 0);
+	}
+
+	places(places: Places): void {
+		for (const [i, map] of [this.#to8, this.#to16, this.#to24, this.#long].entries()) map.places(places, APART.tables + i);
+		if (this.#empty < 0) return;
+		places.hashes[this.#empty] = 0;
+		places.tables[this.#empty] = APART.zero;
 	}
 
 	order(out: Uint32Array, at: number): number {

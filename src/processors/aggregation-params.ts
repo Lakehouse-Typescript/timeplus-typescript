@@ -24,6 +24,11 @@ export interface AggregationParams {
 	/** `optimize_group_by_constant_keys` */
 	readonly constantKeys: boolean;
 	readonly maxBlockSize: number;
+	/** `max_bytes_before_external_group_by`; 0 is no limit. */
+	readonly externalFrom: number;
+	/** `group_by_two_level_threshold` and `group_by_two_level_threshold_bytes`: with less than both of them no group goes to disk. */
+	readonly manyGroups: number;
+	readonly manyBytes: number;
 	/** The input has states of the same functions already. */
 	readonly onlyMerge: boolean;
 	/** Where to count that a limit was reached. */
@@ -54,6 +59,9 @@ export function aggregationParams(
 		emptyResultForEmptySet: options.emptyResultForEmptySet ?? settings.bool("empty_result_for_aggregation_by_empty_set"),
 		constantKeys: settings.bool("optimize_group_by_constant_keys"),
 		maxBlockSize: settings.number("max_block_size"),
+		externalFrom: settings.number("max_bytes_before_external_group_by"),
+		manyGroups: settings.number("group_by_two_level_threshold"),
+		manyBytes: settings.number("group_by_two_level_threshold_bytes"),
 		onlyMerge: options.onlyMerge ?? false,
 		counters: options.counters,
 	};

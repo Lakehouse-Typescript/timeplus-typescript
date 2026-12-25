@@ -1,15 +1,18 @@
 import type { Column } from "../../columns/index.ts";
 import type { Header } from "../../common/block.ts";
 import { repeating, whenReady } from "../../functions/not-ready.ts";
+import type { TemporaryData } from "../../storage/temporary-data.ts";
 import type { AggregationParams } from "../aggregation-params.ts";
 import { Aggregator, groupingSetColumn } from "../aggregator.ts";
 import { Chunk } from "../chunk.ts";
 import type { SortDescription } from "../descriptions.ts";
+import { ExternalAggregation, type Surroundings } from "../external/external-aggregation.ts";
 import { GeneratorOperator, type Operator } from "../operator.ts";
 import { compareAcross } from "../sort/compare.ts";
 import { SortKeys } from "../sort/merge-runs.ts";
 import { sortPermutation } from "../sort/permutation.ts";
 import type { GroupingSet } from "../steps/aggregating.ts";
+import { takeTurns } from "./grouping-turns.ts";
 
 /** The groups in the order in which Proton gives them: the last chunk comes first, and rows beyond the limit come at the end. */
 function* resultOf(aggregator: Aggregator, final: boolean): Generator<Chunk> {
@@ -21,8 +24,30 @@ function* resultOf(aggregator: Aggregator, final: boolean): Generator<Chunk> {
 	if (overflow) yield overflow;
 }
 
+/** An operator whose groups can go to disk. */
+abstract class SpillingOperator extends GeneratorOperator {
+	#data: TemporaryData | undefined;
+
+	/** What {@link ExternalAggregation} needs. */
+	protected surroundings(): Surroundings {
+		return {
+			temporaryData: () => {
+				this.#data ??= this.pace?.temporaryData?.("Aggregation");
+				return this.#data;
+			},
+			memory: () => this.heldBytes(),
+			breathe: () => this.breathe(),
+		};
+	}
+
+	override close(): void {
+		this.#data?.close();
+		super.close();
+	}
+}
+
 /** `GROUP BY`. */
-export class AggregatingTransform extends GeneratorOperator {
+export class AggregatingTransform extends SpillingOperator {
 	readonly name: string;
 	readonly #input: Operator;
 	readonly #params: AggregationParams;
@@ -61,13 +86,18 @@ export class AggregatingTransform extends GeneratorOperator {
 			yield* this.#inOrder();
 			return;
 		}
-		const aggregator = this.#aggregator();
+		const external = new ExternalAggregation(this.#input.header, this.#params, this.surroundings(), !!this.pace?.limitsMemory);
+		const { aggregator } = external;
+		this.heldBytes = () => external.heldBytes;
 		const { onlyMerge } = this.#params;
 		for await (const { columns, rows } of this.chunks(this.#input)) {
 			if (rows === 0 && (onlyMerge || !aggregator.addsEmpty(columns))) continue;
-			if (!(onlyMerge ? aggregator.merge(columns, rows) : aggregator.add(columns, rows))) break;
+			const goesOn = onlyMerge ? aggregator.merge(columns, rows) : aggregator.add(columns, rows);
+			await external.settle(goesOn);
+			if (!goesOn) break;
 		}
-		yield* await whenReady(() => repeating(() => [...resultOf(aggregator, this.#final)]));
+		if (external.isSplit) yield* external.results(this.#final);
+		else yield* await whenReady(() => repeating(() => [...resultOf(aggregator, this.#final)]));
 	}
 
 	#aggregator(): Aggregator {
@@ -123,37 +153,8 @@ export class AggregatingTransform extends GeneratorOperator {
 	}
 }
 
-/**
- * Chunks of several sources in the order in which a single thread of Proton takes them. If each source has one chunk at most, they come one
- * after the other. Otherwise the last source begins, if that is not a set without keys, and then they take turns; the first of them that
- * has more to give comes twice in a row.
- */
-function* takeTurns(sources: readonly Iterator<Chunk, void>[], hasKeys: readonly boolean[]): Generator<Chunk, void> {
-	const all = sources.map((source, i) => ({
-		source,
-		chunks: [source.next(), source.next()].flatMap(({ value }) => value ?? []),
-		hasKeys: hasKeys[i]!,
-	}));
-	const queue = [...all.filter((turn) => turn.hasKeys), ...all.filter((turn) => !turn.hasKeys)].filter(({ chunks }) => chunks.length > 0);
-	const last = all.at(-1)!;
-	if (last.hasKeys && last.chunks.length > 0 && queue.some(({ chunks }) => chunks.length > 1)) {
-		queue.unshift(...queue.splice(queue.indexOf(last), 1));
-	}
-	let isFirst = true;
-	for (let turn = queue.shift(); turn; turn = queue.shift()) {
-		const { source, chunks } = turn;
-		yield chunks.shift()!;
-		if (chunks.length === 0) continue;
-		const { value } = source.next();
-		if (value) chunks.push(value);
-		if (isFirst) queue.unshift(turn);
-		else queue.push(turn);
-		isFirst = false;
-	}
-}
-
 /** `GROUP BY GROUPING SETS`: groups all rows once for each set of keys. */
-export class GroupingSetsTransform extends GeneratorOperator {
+export class GroupingSetsTransform extends SpillingOperator {
 	readonly name = "AggregatingTransform";
 	readonly #input: Operator;
 	readonly #params: AggregationParams;
@@ -178,30 +179,39 @@ export class GroupingSetsTransform extends GeneratorOperator {
 
 	protected async *run(): AsyncGenerator<Chunk, void> {
 		const params = this.#params;
-		const options = { countsBytes: this.pace?.limitsMemory };
-		const aggregators = this.#sets.map(({ usedKeys }) => new Aggregator(this.#input.header, { ...params, keys: usedKeys }, options));
-		this.heldBytes = () => aggregators.reduce((sum, { heldBytes }) => sum + heldBytes, 0);
-		const open = new Set(aggregators);
+		const around = this.surroundings();
+		const aggregations = this.#sets.map(
+			({ usedKeys }) => new ExternalAggregation(this.#input.header, { ...params, keys: usedKeys }, around, !!this.pace?.limitsMemory),
+		);
+		this.heldBytes = () => aggregations.reduce((sum, { heldBytes }) => sum + heldBytes, 0);
+		const open = new Set(aggregations);
+		let blocks = 0;
 		for await (const { columns, rows } of this.chunks(this.#input)) {
-			for (const aggregator of open) {
+			if (rows > 0) blocks++;
+			for (const aggregation of open) {
+				const { aggregator } = aggregation;
 				if (rows === 0 && !aggregator.addsEmpty(columns)) continue;
-				if (!aggregator.add(columns, rows)) open.delete(aggregator);
+				const goesOn = aggregator.add(columns, rows);
+				await aggregation.settle(goesOn);
+				if (!goesOn) open.delete(aggregation);
 				await this.breathe();
 			}
 			if (open.size === 0) break;
 		}
-		yield* takeTurns(
-			aggregators.map((aggregator, i) => this.#results(aggregator, i)),
-			this.#sets.map(({ usedKeys }) => usedKeys.length > 0),
-		);
+		const turns = this.#sets.map(({ usedKeys }, i) => {
+			const { isSplit, isOnDisk } = aggregations[i]!;
+			return { source: this.#results(aggregations[i]!, i), hasKeys: usedKeys.length > 0, isSplit, isOnDisk };
+		});
+		yield* takeTurns(turns, blocks > 1);
 	}
 
-	*#results(aggregator: Aggregator, set: number): Generator<Chunk, void> {
+	async *#results(aggregation: ExternalAggregation, set: number): AsyncGenerator<Chunk, void> {
 		const { keys, aggregates } = this.#params;
 		const { usedKeys } = this.#sets[set]!;
 		// A set without columns has no rows either.
 		if (usedKeys.length === 0 && aggregates.length === 0) return;
-		for (const chunk of resultOf(aggregator, this.#final)) {
+		const chunks = aggregation.isSplit ? aggregation.results(this.#final) : resultOf(aggregation.aggregator, this.#final);
+		for await (const chunk of chunks) {
 			const { columns, rows } = chunk;
 			const all: Column[] = [groupingSetColumn(set, rows)];
 			for (const [position, name] of keys.entries()) {

@@ -1,9 +1,9 @@
-import type { Column } from "../../columns/index.ts";
-import type { ByteReader, ByteWriter } from "../../common/bytes.ts";
-import { Settings } from "../../common/settings.ts";
-import { formatSettingsFrom } from "../../serialization/format-settings.ts";
-import { type FormatSettings, getSerialization } from "../../serialization/index.ts";
-import type { DataType } from "../../types/index.ts";
+import type { Column } from "../columns/index.ts";
+import type { ByteReader, ByteWriter } from "../common/bytes.ts";
+import { Settings } from "../common/settings.ts";
+import type { DataType } from "../types/index.ts";
+import { formatSettingsFrom } from "./format-settings.ts";
+import { type FormatSettings, getSerialization } from "./index.ts";
 
 /** Writes columns to temporary files and reads them again. The bytes of each column are those of the format `Native`. */
 export class ColumnCodec {
