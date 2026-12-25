@@ -3,6 +3,9 @@ import { isTooMuch, memoryError, picksQueries } from "../common/memory-limit.ts"
 import { formatReadableSize } from "../common/readable.ts";
 import type { Engine, QueryContext } from "../interpreter/context.ts";
 
+/** Milliseconds in which a query that has to end gives its memory back. After that another one may have to end too. */
+const TIME_TO_END = 2000;
+
 /** What one query takes. */
 interface Share {
 	used: number;
@@ -11,6 +14,8 @@ interface Share {
 	/** Whether another query can be stopped to make room for this one. */
 	readonly picks: boolean;
 	isPicked: boolean;
+	/** Until then the query may take its time to end, if it has to. */
+	endsUntil: number;
 }
 
 /** Memory that queries which run at the same time have together: those of a user, or all of the server. */
@@ -33,7 +38,7 @@ export class SharedMemory {
 	enter(root: QueryContext, fairSetting: string, onLeave: () => void): void {
 		if (this.#shares.has(root)) return;
 		const fair = root.settings.number(fairSetting);
-		const share = { used: 0, fair, picks: picksQueries(root.settings, fair), isPicked: false };
+		const share = { used: 0, fair, picks: picksQueries(root.settings, fair), isPicked: false, endsUntil: 0 };
 		this.#shares.set(root, share);
 		root.onEnd(() => {
 			this.#shares.delete(root);
@@ -58,13 +63,19 @@ export class SharedMemory {
 		return memoryError(this.#used, piece, limit, this.#owner, picked !== undefined);
 	}
 
-	/** Ends the query that takes the most memory. Returns false if there is none. */
+	/** Ends the query that takes the most memory, if none is about to end already. Returns false if there is nothing to end. */
 	stopLargest(error: DbError): boolean {
+		const time = performance.now();
 		let largest: QueryContext | undefined;
-		let most = 0;
-		for (const [query, { used }] of this.#shares) if (used > most && !query.abort.signal.aborted) [largest, most] = [query, used];
-		largest?.abort.abort(error);
-		return largest !== undefined;
+		let most: Share | undefined;
+		for (const [query, share] of this.#shares) {
+			if (share.used > 0 && time < share.endsUntil) return true;
+			if (share.used > (most?.used ?? 0) && !query.abort.signal.aborted) [largest, most] = [query, share];
+		}
+		if (!most) return false;
+		most.endsUntil = time + TIME_TO_END;
+		largest!.abort.abort(error);
+		return true;
 	}
 
 	/** The query that takes most of what it should. */

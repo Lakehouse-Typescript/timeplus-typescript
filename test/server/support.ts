@@ -1,7 +1,8 @@
+import { type ChildProcess, spawn } from "node:child_process";
 import { mkdtempSync, rmSync } from "node:fs";
 import { type AddressInfo, connect, createServer } from "node:net";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { join, resolve } from "node:path";
 import { readServerConfig, Server } from "../../src/server/server.ts";
 
 const portNames = [
@@ -51,6 +52,48 @@ export async function startServer(options: Readonly<Record<string, string>> = {}
 		rmSync(folder, { recursive: true, force: true });
 	};
 	return { server, tcp, tableTcp, http, tableHttp, postgresql, prometheus, stop };
+}
+
+export interface TestProcess {
+	readonly http: number;
+	readonly child: ChildProcess;
+	/** All that it has written so far. */
+	readonly output: () => string;
+	stop(): Promise<void>;
+}
+
+/** Starts a server as a program of its own, for tests of what may end one. Its log has warnings and errors. */
+export async function startProcess(nodeOptions: readonly string[], options: Readonly<Record<string, string>> = {}): Promise<TestProcess> {
+	const folder = mkdtempSync(join(tmpdir(), "timeplus-process-"));
+	const ports = await freePorts(portNames.length);
+	const values = { path: folder, "logger.level": "warning", "logger.console": "1", "logger.log": "", "logger.errorlog": "", ...options };
+	const all = [...portNames.map((name, i) => [name, ports[i]]), ...Object.entries(values)];
+	const program = ["--experimental-strip-types", "--no-warnings", ...nodeOptions, resolve(import.meta.dirname, "../../src/cli.ts")];
+	// Options for memory that are set there would count too.
+	const { NODE_OPTIONS: _, ...env } = process.env;
+	const child = spawn(process.execPath, [...program, "server", "--", ...all.map(([name, value]) => `--${name}=${value}`)], { env });
+	let output = "";
+	for (const stream of [child.stdout, child.stderr]) stream.setEncoding("utf8").on("data", (text) => (output += text));
+	const ended = new Promise<void>((done) => child.once("close", () => done()));
+	const stop = async (): Promise<void> => {
+		child.kill();
+		await ended;
+		rmSync(folder, { recursive: true, force: true });
+	};
+	const http = ports[2]!;
+	const answers = (): Promise<boolean> =>
+		fetch(`http://127.0.0.1:${http}/proton/ping`).then(
+			({ ok }) => ok,
+			() => false,
+		);
+	while (!(await answers())) {
+		if (child.exitCode !== null) {
+			await stop();
+			throw new Error(`The server has ended: ${output}`);
+		}
+		await new Promise((done) => setTimeout(done, 50));
+	}
+	return { http, child, output: () => output, stop };
 }
 
 /** Sends bytes as they are, and gives what comes back until the server closes or is silent for a moment. */
