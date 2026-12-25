@@ -8,7 +8,16 @@ import { formatNode, parseStatement, type SelectUnion, type Statement } from "..
 import { formatSettingsFrom, getSerialization } from "../src/serialization/index.ts";
 import { parseType } from "../src/types/index.ts";
 import { applySettings, QueryRewriter } from "./rewrite-driver.ts";
-import { type Answer, numberSubqueries, rows, ServerContext, ServerError, ServerFunctions, SyncServer } from "./rewrite-server.ts";
+import {
+	type Answer,
+	numberSubqueries,
+	rows,
+	ServerContext,
+	ServerError,
+	ServerFunctions,
+	SyncServer,
+	splitScript,
+} from "./rewrite-server.ts";
 
 /**
  * Compares rewritten queries with `EXPLAIN SYNTAX` of a real Proton, for all `SELECT`s of SQL tests:
@@ -30,21 +39,6 @@ const reachesOut =
 
 /** Functions belong to all databases, so tests with them only run with `OWN_SERVER=1`. */
 const createsFunctions = /\b(CREATE|DROP)\s+(OR\s+REPLACE\s+)?(AGGREGATE\s+)?FUNCTION\b/i;
-
-/** Parts of a script between semicolons that are not in strings or comments. */
-export function splitScript(text: string): string[] {
-	const parts: string[] = [];
-	let start = 0;
-	const token =
-		/--[^\n]*|#!?[^\n]*|\/\*[\s\S]*?\*\/|'(?:[^'\\]|\\[\s\S]|'')*'|`(?:[^`\\]|\\[\s\S])*`|"(?:[^"\\]|\\[\s\S])*"|;|[^;'"`\-/#]+|[\s\S]/g;
-	for (const match of text.matchAll(token)) {
-		if (match[0] !== ";") continue;
-		parts.push(text.slice(start, match.index));
-		start = match.index + 1;
-	}
-	parts.push(text.slice(start));
-	return parts.filter((part) => part.replace(/--[^\n]*|\/\*[\s\S]*?\*\//g, "").trim());
-}
 
 type Outcome = "same" | "same error" | "same code" | "other" | "only here" | "only there" | "other error" | "crash";
 

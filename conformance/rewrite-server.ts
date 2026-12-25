@@ -318,3 +318,18 @@ export class ServerContext implements RewriteContext {
 		);
 	}
 }
+
+/** Parts of a script between semicolons that are not in strings or comments. */
+export function splitScript(text: string): string[] {
+	const parts: string[] = [];
+	let start = 0;
+	const token =
+		/--[^\n]*|#!?[^\n]*|\/\*[\s\S]*?\*\/|'(?:[^'\\]|\\[\s\S]|'')*'|`(?:[^`\\]|\\[\s\S])*`|"(?:[^"\\]|\\[\s\S])*"|;|[^;'"`\-/#]+|[\s\S]/g;
+	for (const match of text.matchAll(token)) {
+		if (match[0] !== ";") continue;
+		parts.push(text.slice(start, match.index));
+		start = match.index + 1;
+	}
+	parts.push(text.slice(start));
+	return parts.filter((part) => part.replace(/--[^\n]*|\/\*[\s\S]*?\*\//g, "").trim());
+}

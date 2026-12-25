@@ -8,6 +8,7 @@ import type { QueryContext } from "../context.ts";
 import { registerStatement } from "../execute.ts";
 import { interpretQuery } from "../query.ts";
 import { completePlan } from "../run-query.ts";
+import { type SelectInterpreter, showView } from "../select.ts";
 import { rowsOf } from "./common.ts";
 
 /** Names of kinds of values as Proton has them in messages. */
@@ -71,7 +72,10 @@ async function explainSyntax(query: Statement, context: QueryContext): Promise<s
 		return false;
 	});
 	for (const select of selects) {
-		await interpretQuery(select, context.child(), { stage: "fetch_columns", onlyAnalyze: true, modifyInPlace: true });
+		const options = { stage: "fetch_columns", onlyAnalyze: true, modifyInPlace: true } as const;
+		const interpreter = await interpretQuery(select, context.child(), options);
+		const { table, viewQuery } = (interpreter as SelectInterpreter).prepared;
+		if (table?.inlineQuery && viewQuery) showView(select, viewQuery);
 	}
 	return formatNode(query, { multiline: true });
 }

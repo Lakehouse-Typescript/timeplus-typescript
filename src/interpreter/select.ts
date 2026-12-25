@@ -10,7 +10,7 @@ import { type Analysis, type FilterAnalysis, QueryAnalyzer, type StreamingAnalys
 import type { QueryContext } from "./context.ts";
 import { JoinPlan } from "./join-plan.ts";
 import { JoinedTables } from "./joined-tables.ts";
-import { describeQuery, type QueryInterpreter, type SelectOptions } from "./query.ts";
+import { describeQuery, interpretQuery, type QueryInterpreter, type SelectOptions } from "./query.ts";
 import { type ResolvedQuery, resolveSelect } from "./resolve.ts";
 import {
 	addEventTimeCondition,
@@ -311,13 +311,16 @@ class SelectAnalysis {
 	}
 
 	async #describeSubquery(): Promise<void> {
-		this.#subquery = this.#tables.leftSubquery;
-		if (!this.#subquery) return;
-		const { header, facts } = await describeQuery(this.#subquery, formatNode(this.#subquery), subqueryContext(this.#context), {
-			isSubquery: true,
-			depth: this.#options.depth + 1,
-			parameterizedView: this.#options.parameterizedView,
-		});
+		const subquery = this.#tables.leftSubquery;
+		this.#subquery = subquery;
+		if (!subquery) return;
+		const context = subqueryContext(this.#context);
+		const { parameterizedView } = this.#options;
+		const options = { isSubquery: true, depth: this.#options.depth + 1, parameterizedView };
+		// `EXPLAIN SYNTAX` shows what becomes of the subquery too.
+		const { header, facts } = this.#options.modifyInPlace
+			? await interpretQuery(subquery, context, { ...options, onlyAnalyze: true, modifyInPlace: true })
+			: await describeQuery(subquery, formatNode(subquery), context, options);
 		this.#subqueryHeader = header.map(({ name, type }) => ({ name, type }));
 		this.#facts = facts;
 	}
@@ -453,21 +456,6 @@ class SelectAnalysis {
 		else this.#select[clause] = { kind: "literal", value: { type: "bool", value: false } };
 	}
 
-	/** Puts the query of a view in place of its name while the query is rewritten. Gives a function that puts the name back. */
-	#showView(view: SelectUnion): () => SelectUnion {
-		const element = this.#select.from?.find((candidate) => candidate.kind === "table");
-		if (!element) return () => view;
-		const named = element.table;
-		const name = named.alias || named.table?.parts.at(-1) || (named.func?.name === "view" ? "__view" : named.func!.name);
-		const { table: _table, func: _func, ...others } = named;
-		const shown: TableExpression = { ...others, alias: name, subquery: { kind: "subquery", query: cloneNode(view) } };
-		element.table = shown;
-		return () => {
-			element.table = named;
-			return shown.subquery!.query;
-		};
-	}
-
 	async #analyze(movesToPrewhere: boolean) {
 		const select = this.#select;
 		const context = this.#context;
@@ -479,7 +467,7 @@ class SelectAnalysis {
 		const isPreparedInput = this.#input.rows !== undefined;
 
 		const inline = table?.inlineQuery;
-		const hideView = inline && this.#showView(inline);
+		const hideView = inline && showView(select, inline);
 		const resolved = await resolveSelect(
 			select,
 			{ columns: this.#subqueryHeader, table },
@@ -581,6 +569,21 @@ class SelectAnalysis {
 			throw new DbError("ILLEGAL_PREWHERE", table ? `Storage ${table.engine} doesn't support PREWHERE` : "Illegal PREWHERE");
 		}
 	}
+}
+
+/** Puts the query of a view in place of its name. Gives a function that puts the name back, and returns the query as it is then. */
+export function showView(select: SelectQuery, view: SelectUnion): () => SelectUnion {
+	const element = select.from?.find((candidate) => candidate.kind === "table");
+	if (!element) return () => view;
+	const named = element.table;
+	const name = named.alias || named.table?.parts.at(-1) || (named.func?.name === "view" ? "__view" : named.func!.name);
+	const { table: _table, func: _func, ...others } = named;
+	const shown: TableExpression = { ...others, alias: name, subquery: { kind: "subquery", query: cloneNode(view) } };
+	element.table = shown;
+	return () => {
+		element.table = named;
+		return shown.subquery!.query;
+	};
 }
 
 /** Some function of the query, such as `lag`, needs the rows in their order. */

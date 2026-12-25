@@ -274,7 +274,7 @@ export class IntersectInterpreter extends CombinedInterpreter {
 	static async create({ queries, modes }: SelectUnion, parent: QueryContext, options: SelectOptions): Promise<IntersectInterpreter> {
 		const context = parent.child();
 		const children: QueryInterpreter[] = [];
-		// Proton gives these queries none of the options, but nothing of a query that is only analyzed should run.
+		// Proton gives these queries none of the options, and works with copies, but nothing of a query that is only analyzed should run.
 		const inner = { ...defaultOptions, onlyAnalyze: options.onlyAnalyze };
 		for (const query of queries) children.push(await interpretQuery(query, context, inner));
 		if (children.some((child) => child.facts.streaming)) {
