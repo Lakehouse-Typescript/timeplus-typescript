@@ -8,6 +8,7 @@ import "./functions/json/index.ts";
 import "./functions/misc/index.ts";
 import "./functions/numbers/index.ts";
 import "./functions/text/index.ts";
+import "./formats/foreign-formats.ts";
 import "./formats/inputs.ts";
 import "./formats/outputs.ts";
 import "./interpreter/statements/index.ts";
@@ -49,6 +50,7 @@ import { loadTables } from "./interpreter/statements/load.ts";
 import { databaseDefinition } from "./storage/catalog.ts";
 import type { Files } from "./storage/files.ts";
 import { MemoryFiles } from "./storage/files.ts";
+import { newFormatServices } from "./storage/format-services.ts";
 import type { WebAccess } from "./storage/http.ts";
 import { LocalCatalog } from "./storage/local-catalog.ts";
 import type { PartEvent } from "./storage/mergetree/part-log.ts";
@@ -166,6 +168,7 @@ export class LocalEngine implements Engine {
 			log: (source, message) => this.log("information", source, message),
 		});
 		this.settings = new Settings();
+		this.settings.services = newFormatServices(this);
 		for (const [name, value] of Object.entries(options.settings ?? {})) {
 			this.settings.set(name, typeof value === "boolean" ? (value ? "1" : "0") : String(value));
 		}

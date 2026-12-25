@@ -12,8 +12,10 @@ export interface StoredObject {
 	readonly language?: string;
 	/** Of a task. */
 	readonly status?: number;
-	/** The statements are complete, as `SHOW CREATE` has them. */
-	readonly history: DefinitionHistory;
+	/** The statements are complete, as `SHOW CREATE` has them. Files that nobody has made with a statement have no history. */
+	readonly history?: DefinitionHistory;
+	/** What `SHOW CREATE` tells if that is not the last statement of the history. Of a schema it is the file, which can be gone. */
+	readonly statement?: string;
 }
 
 export type StoredKind = "function" | "format_schema" | "alert" | "task" | "disk";

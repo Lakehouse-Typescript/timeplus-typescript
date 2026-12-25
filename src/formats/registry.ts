@@ -1,4 +1,5 @@
 import type { Header } from "../common/block.ts";
+import type { ByteString } from "../common/bstr.ts";
 import { DbError } from "../common/errors.ts";
 import type { FormatSettings } from "../serialization/index.ts";
 import type { InputFormat, InputParams } from "./input-format.ts";
@@ -19,6 +20,8 @@ export interface Format {
 	readonly hasFixedColumns?: boolean;
 	/** True if the input can find columns by their names, so that it need not be asked for all of them. */
 	readonly canReadSomeColumns?: (settings: FormatSettings) => boolean;
+	/** Throws if a text is no schema for the format. Only formats with files of schemas have it. */
+	readonly checkSchema?: (schema: ByteString) => void;
 }
 
 const formats = new Map<string, Format>();
@@ -33,6 +36,14 @@ export function findFormat(name: string): Format {
 	const format = formats.get(name);
 	if (!format) throw new DbError("UNKNOWN_FORMAT", `Unknown format ${name}`);
 	return format;
+}
+
+/** Finds a format that has files of schemas. */
+export function requireSchemaFormat(name: string): Format & Required<Pick<Format, "checkSchema">> {
+	const format = findFormat(name);
+	const { checkSchema } = format;
+	if (!checkSchema) throw new DbError("UNKNOWN_FORMAT_SCHEMA_TYPE", `Format schema type ${name} is not supported`);
+	return { ...format, checkSchema };
 }
 
 /** All formats in the order of their names. */

@@ -8,6 +8,12 @@ import type { FormatSettings } from "../serialization/index.ts";
 /** Extensions of files with schemas, by their formats. */
 export const schemaExtensions: Readonly<Record<string, string>> = { Protobuf: "proto", CapnProto: "capnp", Avro: "avsc" };
 
+/** The format that a file with a schema is for, or nothing. */
+export function formatOfSchemaFile(name: string): string {
+	const extension = name.slice(name.lastIndexOf(".") + 1).toLowerCase();
+	return name.includes(".") ? (Object.keys(schemaExtensions).find((format) => schemaExtensions[format] === extension) ?? "") : "";
+}
+
 export interface SchemaPlace {
 	/** Relative to the folder for schemas. */
 	readonly path: ByteString;

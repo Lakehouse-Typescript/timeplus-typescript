@@ -4,6 +4,7 @@ import "./create.ts";
 import "./describe.ts";
 import "./drop.ts";
 import "./explain.ts";
+import "./format-schema.ts";
 import "./function.ts";
 import "./insert.ts";
 import "./kill.ts";

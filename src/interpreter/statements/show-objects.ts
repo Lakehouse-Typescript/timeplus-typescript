@@ -1,6 +1,6 @@
 import { Block, type Header } from "../../common/block.ts";
 import { DbError } from "../../common/errors.ts";
-import { findFormat } from "../../formats/registry.ts";
+import { requireSchemaFormat } from "../../formats/registry.ts";
 import type { ShowCreateObjectQuery, ShowCreateQuery, ShowQuery } from "../../parser/ast.ts";
 import { backQuoteIfNeeded, formatNode, parseStatement, quoteString } from "../../parser/index.ts";
 import type { DefinitionHistory, DefinitionVersion } from "../../storage/definition-history.ts";
@@ -61,7 +61,7 @@ function blockOf(header: Header, rows: readonly (readonly Cell[])[]): Block {
 }
 
 function cellsOf({ name, type, language = "", status = 0, history }: StoredObject): Readonly<Record<ObjectColumn, Cell>> {
-	const { version, modified, modifiedBy } = history.versions.at(-1)!;
+	const { version, modified, modifiedBy } = history!.versions.at(-1)!;
 	return {
 		name,
 		type,
@@ -71,8 +71,8 @@ function cellsOf({ name, type, language = "", status = 0, history }: StoredObjec
 		status,
 		last_modified: modified,
 		last_modified_by: modifiedBy,
-		created: history.created,
-		created_by: history.createdBy,
+		created: history!.created,
+		created_by: history!.createdBy,
 	};
 }
 
@@ -96,7 +96,7 @@ export async function showObjects(kind: Exclude<StoredKind, "disk">, query: Show
 	const [short, verbose] = columnsOfKinds[kind];
 	const names = context.settings.bool("verbose") ? [...short, ...verbose] : short;
 	const objects = storedObjects(kind, context).filter((object) => {
-		return object.database === database && (!query.schemaType || object.type === query.schemaType);
+		return object.history && object.database === database && (!query.schemaType || object.type === query.schemaType);
 	});
 	const rows = objects.map(cellsOf).map((cells) => names.map((name) => cells[name]));
 	const block = blockOf(
@@ -145,9 +145,10 @@ const versionRow = ({ created, createdBy }: DefinitionHistory, { statement, vers
 registerStatement("show_create_object", async (query, context) => {
 	const { object, name, schemaType } = query;
 	const database = object === "alert" || object === "task" ? databaseOf(query.database, context) : undefined;
-	if (object === "format_schema" && schemaType) findFormat(schemaType);
+	if (object === "format_schema" && schemaType) requireSchemaFormat(schemaType);
 	const allVersions = context.settings.bool("show_multi_versions") && object !== "disk";
 	const found = storedObjects(object, context).filter((stored) => {
+		if (object === "format_schema" && stored.statement === undefined) return false;
 		return stored.name === name && stored.database === database && (!schemaType || stored.type === schemaType);
 	});
 	if (found.length > 1) {
@@ -159,8 +160,12 @@ registerStatement("show_create_object", async (query, context) => {
 		const path = fullPath(context.engine.files, "");
 		return rowsOf(blockOf(statementHeader, [[`CREATE DISK \`default\`(type = local, path = ${quoteString(path)})`]]));
 	}
-	const { history } = stored;
-	if (!allVersions) return rowsOf(blockOf(statementHeader, [[history.versions.at(-1)!.statement]]));
+	const { history, statement = history?.versions.at(-1)?.statement } = stored;
+	if (!allVersions) return rowsOf(blockOf(statementHeader, [[statement]]));
+	if (!history) {
+		const names = `schema_name=${name} schema_type=${stored.type}`;
+		throw new DbError("RESOURCE_NOT_FOUND", `Failed to read all versions of format schema ${names} ${notFound}`);
+	}
 	const header = object === "function" ? versionHeader.slice(0, 2) : versionHeader;
 	const rows = history.versions.toReversed().map((version) => versionRow(history, version));
 	return rowsOf(blockOf(header, rows));
