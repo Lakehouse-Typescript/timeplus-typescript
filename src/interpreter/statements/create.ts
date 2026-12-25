@@ -337,7 +337,10 @@ async function addTable(query: CreateQuery, columns: ColumnsDescription, context
 		if (isAdded && query.attachShort) await changes.detach(name, false);
 		else if (isAdded) await changes.remove(name);
 		if (bringsData) files.rename(path, attachFrom);
-		else if (!query.attach) await table?.drop();
+		else if (!query.attach) {
+			await table?.shutdown(true);
+			await table?.drop();
+		}
 		unfinished?.end();
 		throw error;
 	}

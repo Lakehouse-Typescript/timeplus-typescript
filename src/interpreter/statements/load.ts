@@ -94,6 +94,7 @@ export async function removeLeftovers(catalog: LocalCatalog, context: QueryConte
 			if (!known.has(uuid)) {
 				// The table knows best where its data are, but it may not be possible to make it again.
 				const table = definition && (await makeAgain(definition, () => folder, context).catch(() => undefined));
+				await table?.shutdown(true);
 				await table?.drop();
 				catalog.histories.remove(uuid);
 				for (const disk of disks.all) if (!disk.isFixed) await withFolder([disk], folder, () => disk.files.remove(folder), true);
