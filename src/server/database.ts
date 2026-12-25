@@ -10,6 +10,7 @@ import { randomUuid } from "../common/uuid.ts";
 import { NodeHost } from "../connectors/node-host.ts";
 import { type EngineOptions, LocalEngine } from "../engine.ts";
 import { DiskFiles } from "../storage/disk-files.ts";
+import { defaultLogOptions, type LogOptions } from "../storage/nativelog/log.ts";
 import { NodeScripts } from "../storage/node-scripts.ts";
 import { serverSettings } from "../storage/system/lists.ts";
 import { setServerTimeZone } from "../types/index.ts";
@@ -51,6 +52,25 @@ function globalSettings(config: Configuration): Record<string, string> {
 function readServerSettings(config: Configuration): ReadonlyMap<string, string> {
 	const names = [...serverSettings.map(([name]) => name), "max_stream_size_to_drop"];
 	return new Map(names.filter((name) => config.has(name)).map((name) => [name, encodeUtf8(config.string(name))]));
+}
+
+/** Limits of the logs of streams. A 0 stands for what is usual. */
+function readStreamLogs(config: Configuration): Partial<LogOptions> {
+	const names = {
+		segmentSize: "segment_size",
+		maxEntrySize: "max_entry_size",
+		retentionSize: "retention_size",
+		retentionMs: "retention_ms",
+		minSizeToKeep: "min_size_to_keep",
+		indexIntervalBytes: "index_interval_bytes",
+		cacheEntries: "cache_max_cached_entries_per_shard",
+		cacheBytes: "cache_max_cached_bytes_per_shard",
+	} satisfies Partial<Record<keyof LogOptions, string>>;
+	const limits: Partial<LogOptions> = {};
+	for (const [option, name] of Object.entries(names) as [keyof typeof names, string][]) {
+		limits[option] = config.number(`data.datastore.log.${name}`) || defaultLogOptions[option];
+	}
+	return limits;
 }
 
 /** Reads who may do what from the file with the users. */
@@ -95,6 +115,7 @@ export function openDatabase({ config, configPath, displayName, ports, log, logL
 				enabled: { javascript: config.bool("enable_javascript_udf", true), python: config.bool("enable_python_udf", true) },
 				pythonFolder: resolve(data, "python"),
 			},
+			streamLogs: readStreamLogs(config),
 			settings: globalSettings(config),
 			serverSettings: readServerSettings(config),
 			timeZone,

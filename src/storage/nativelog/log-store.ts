@@ -18,7 +18,7 @@ export interface LogStoreOptions {
 	readonly log: (level: "error" | "warning" | "information", message: string) => void;
 	/** Folder of all logs. */
 	readonly folder?: string;
-	readonly defaults?: Partial<LogOptions>;
+	readonly defaults?: Partial<LogOptions> | undefined;
 }
 
 /** The logs of all streams: `<folder>/<database>/<uuid of the stream>.<shard>/` */

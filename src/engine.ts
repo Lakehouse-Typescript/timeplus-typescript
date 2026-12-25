@@ -65,6 +65,7 @@ import type { WebAccess } from "./storage/http.ts";
 import { LocalCatalog } from "./storage/local-catalog.ts";
 import type { PartEvent } from "./storage/mergetree/part-log.ts";
 import { NamedCollections } from "./storage/named-collections.ts";
+import type { LogOptions } from "./storage/nativelog/log.ts";
 import { LogStore } from "./storage/nativelog/log-store.ts";
 import type { Scripts } from "./storage/scripts.ts";
 import { systemTables } from "./storage/system/index.ts";
@@ -128,6 +129,8 @@ export interface EngineOptions {
 	readonly userFunctions?: Pick<CodeOptions, "enabled" | "python" | "pythonFolder">;
 	/** Lets dictionaries read from other databases. */
 	readonly remotes?: RemoteDatabases;
+	/** How large and old the logs of streams get, where a stream does not say it itself. */
+	readonly streamLogs?: Partial<LogOptions>;
 	/** Settings that every session starts with. */
 	readonly settings?: Readonly<Record<string, string | number | boolean>>;
 	/** Settings of the server, by the names in `system.server_settings`. */
@@ -233,6 +236,7 @@ export class LocalEngine implements Engine {
 		this.logs = new LogStore({
 			files: this.files,
 			background: this.background,
+			defaults: options.streamLogs,
 			log: (level, message) => this.log(level, "LogStore", message),
 		});
 		this.checkpoints = new CheckpointCoordinator(this);
