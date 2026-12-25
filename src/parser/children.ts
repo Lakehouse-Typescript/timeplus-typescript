@@ -45,7 +45,7 @@ export function mapChildren<T extends object>(node: T, change: (node: AnyNode) =
 }
 
 /** Calls `see` for a node and all nodes inside of it; does not go into a node for which it gives `false`. */
-export function walk(node: AnyNode, see: (node: AnyNode) => boolean | void): void {
+export function walk(node: AnyNode, see: (node: AnyNode) => boolean | undefined): void {
 	const waiting = [node];
 	for (let next = waiting.pop(); next; next = waiting.pop()) if (see(next) !== false) waiting.push(...children(next).reverse());
 }

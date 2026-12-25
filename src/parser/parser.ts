@@ -369,6 +369,22 @@ export function firstOf<T>(getRules: () => readonly Rule<T>[]): Rule<T> {
 	};
 }
 
+/** Tries a rule for each word: the first word that is there decides. */
+export function parseClauses(parser: Parser, clauses: readonly (readonly [Keyword, (parser: Parser) => boolean])[]): boolean {
+	const waiting = new Set(clauses);
+	for (let found = true; found; ) {
+		found = false;
+		for (const clause of waiting) {
+			if (!parser.keyword(clause[0])) continue;
+			if (!clause[1](parser)) return false;
+			waiting.delete(clause);
+			found = true;
+			break;
+		}
+	}
+	return true;
+}
+
 const comma = (parser: Parser): boolean => parser.token(Token.Comma, false);
 
 /** The separator of a list whose elements just follow each other. */

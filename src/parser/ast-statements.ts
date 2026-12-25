@@ -3,6 +3,7 @@ import type {
 	Expression,
 	FunctionCall,
 	Identifier,
+	LiteralValue,
 	QueryOutput,
 	QueryParameter,
 	SelectQuery,
@@ -52,7 +53,8 @@ export interface ColumnDeclaration {
 	type?: TypeNode;
 	/** `true` for `NULL`, `false` for `NOT NULL`. */
 	nullable?: boolean;
-	default?: { type: "default" | "materialized" | "alias" | "ephemeral"; expression?: Expression };
+	/** `AUTO_INCREMENT` has no expression, all others have one. */
+	default?: { type: "default" | "materialized" | "alias" | "ephemeral" | "auto_increment"; expression?: Expression };
 	comment?: string;
 	codec?: FunctionCall;
 	ttl?: Expression;
@@ -95,6 +97,7 @@ export interface ColumnsDefinition {
 	indices?: IndexDeclaration[];
 	constraints?: ConstraintDeclaration[];
 	projections?: ProjectionDeclaration[];
+	/** It is also the primary key of the storage. */
 	primaryKey?: Expression;
 }
 
@@ -161,8 +164,10 @@ export interface KeyValuePair {
 /** `SOURCE(CLICKHOUSE(host 'a' port 1))`: a name and pairs. */
 export interface KeyValueFunction {
 	kind: "key_value_function";
+	/** In lower case. */
 	name: string;
 	pairs: KeyValuePair[];
+	noBrackets?: boolean;
 }
 
 export interface DictionaryDefinition {
@@ -246,7 +251,7 @@ export interface CreateFunctionQuery {
 	source?: string;
 	arguments?: FunctionArgument[];
 	returnType?: TypeNode;
-	/** `URL '…' AUTH_METHOD '…' …` of remote functions, names in lower case. */
+	/** `URL '…' AUTH_METHOD '…' …` of remote functions, names in lower case and each of them once. */
 	remote?: KeyValuePair[];
 	settings?: SettingChange[];
 }
@@ -274,7 +279,7 @@ export interface CreateTaskQuery {
 	schedule: Interval;
 	/** One hour if it is not given. */
 	timeout: Interval;
-	/** Text of a JSON object, and its keys in order. */
+	/** Text of a JSON object, and its keys in alphabetical order. */
 	checkpoint?: string;
 	checkpointNames?: string[];
 	into?: TableName;
@@ -442,7 +447,7 @@ export interface CheckQuery extends Target, WithOutput {
 	partition?: Partition;
 }
 
-/** `DELETE FROM name WHERE …` */
+/** `DELETE FROM name WHERE …`; its settings are those of the output. */
 export interface DeleteQuery extends Target, WithOutput {
 	kind: "delete";
 	where: Expression;
@@ -553,6 +558,8 @@ export interface ShowCreateObjectQuery extends WithOutput {
 	object: "function" | "alert" | "task" | "disk" | "format_schema";
 	database?: string;
 	name: string;
+	/** Set if a name is `{name:identifier}`. */
+	parameters?: { database?: QueryParameter; name?: QueryParameter };
 	schemaType?: string;
 }
 
@@ -581,26 +588,14 @@ export interface ExplainQuery extends WithOutput {
 
 export interface SystemQuery extends Target {
 	kind: "system";
-	/** The command in upper case, for example `DROP MARK CACHE` or `PAUSE MATERIALIZED VIEW`. */
+	/** The command in upper case, for example `FLUSH LOGS` or `PAUSE MATERIALIZED VIEW`. */
 	command: string;
-	/** `ON CLUSTER` of commands that take it. */
-	cluster?: string;
-	/** Names that some commands take. */
-	model?: string;
-	function?: string;
-	replica?: string;
-	replicaZkPath?: string;
-	wholeReplica?: boolean;
+	/** Of `PAUSE STREAM` and the like. */
 	shard?: number;
-	fromNode?: bigint;
-	toNode?: bigint;
 	permanent?: boolean;
+	/** `ON VOLUME policy.volume` */
 	storagePolicy?: string;
 	volume?: string;
-	disk?: string;
-	seconds?: bigint;
-	filesystemCache?: string;
-	schemaCacheStorage?: string;
 	schemaCacheFormat?: string;
 	logLevel?: string;
 	loggerName?: string;
@@ -642,7 +637,7 @@ export interface BackupQuery {
 
 // Access control
 
-/** `ALL EXCEPT a, b`, `NONE`, `CURRENT_USER`, names. */
+/** `a, b`, `ALL EXCEPT a`, `CURRENT_USER`; nothing at all is `NONE`. */
 export interface RolesOrUsers {
 	all?: boolean;
 	/** `ANY` was written for `ALL`. */
@@ -651,96 +646,86 @@ export interface RolesOrUsers {
 	currentUser?: boolean;
 	exceptNames: string[];
 	exceptCurrentUser?: boolean;
-	/** The names are `ID('uuid')`. */
-	ids?: boolean;
 }
 
 export interface SettingsProfileElement {
+	/** The element takes over another profile. */
 	parentProfile?: string;
-	/** `parentProfile` is `ID('uuid')`. */
-	parentIsId?: boolean;
+	/** `INHERIT` and not `PROFILE` is written in front of the profile. */
+	inherit?: boolean;
 	setting?: string;
-	value?: SettingChange["value"];
-	min?: SettingChange["value"];
-	max?: SettingChange["value"];
+	value?: LiteralValue;
+	min?: LiteralValue;
+	max?: LiteralValue;
 	writability?: "writable" | "const" | "changeable_in_readonly";
 }
 
-export type HostPattern =
-	| { type: "any" | "none" | "local" }
-	| { type: "ip" | "name" | "regexp" | "like"; value: string /** Written with `HOST LIKE`. */; like?: boolean };
+/** From where a user can connect; from nowhere if everything is empty. */
+export interface AllowedHosts {
+	any?: boolean;
+	local?: boolean;
+	addresses: string[];
+	subnets: string[];
+	names: string[];
+	regexps: string[];
+	likePatterns: string[];
+}
 
 export interface Authentication {
-	type:
-		| "no_password"
-		| "plaintext_password"
-		| "sha256_password"
-		| "double_sha1_password"
-		| "bcrypt_password"
-		| "ldap"
-		| "kerberos"
-		| "ssl_certificate";
-	/** The password as it was written, or its hash in upper case hex digits with `isHash`. */
+	type: "no_password" | "plaintext_password" | "sha256_password" | "double_sha1_password" | "ldap" | "kerberos";
+	/** The password of `plaintext_password`. */
 	password?: string;
-	isHash?: boolean;
-	salt?: string;
-	ldapServer?: string;
-	kerberosRealm?: string;
-	commonNames?: string[];
-	/** `IDENTIFIED BY '…'` without the name of a method. */
-	implicit?: boolean;
+	/** The hash of the password in upper case hex digits. */
+	hash?: string;
+	/** Name of the server for `ldap`. */
+	server?: string;
+	/** For `kerberos`. */
+	realm?: string;
 }
 
-export interface CreateUserQuery {
-	kind: "create_user";
+/** What all `CREATE` and `ALTER` statements of access entities have. */
+interface AccessEntityHead {
 	alter?: boolean;
-	attach?: boolean;
-	ifExists?: boolean;
-	ifNotExists?: boolean;
-	orReplace?: boolean;
-	names: { name: string; host?: string }[];
-	newName?: string;
-	auth?: Authentication;
-	hosts?: HostPattern[];
-	addHosts?: HostPattern[];
-	dropHosts?: HostPattern[];
-	defaultRoles?: RolesOrUsers;
-	defaultDatabase?: { none?: boolean; name?: string };
-	settings?: SettingsProfileElement[];
-	grantees?: RolesOrUsers;
-	validUntil?: Expression;
-}
-
-export interface CreateRoleQuery {
-	kind: "create_role";
-	alter?: boolean;
-	attach?: boolean;
 	ifExists?: boolean;
 	ifNotExists?: boolean;
 	orReplace?: boolean;
 	names: string[];
+	/** `RENAME TO …` */
 	newName?: string;
+}
+
+export interface CreateUserQuery extends Omit<AccessEntityHead, "names"> {
+	kind: "create_user";
+	/** With `name@host` the host is a pattern, unless all names have the same one: then it is in {@link hosts}. */
+	names: { name: string; host?: string }[];
+	auth?: Authentication;
+	hosts?: AllowedHosts;
+	addHosts?: AllowedHosts;
+	dropHosts?: AllowedHosts;
+	defaultRoles?: RolesOrUsers;
+	/** `null` for `NONE`. */
+	defaultDatabase?: string | null;
+	settings?: SettingsProfileElement[];
+	grantees?: RolesOrUsers;
+}
+
+export interface CreateRoleQuery extends AccessEntityHead {
+	kind: "create_role";
 	settings?: SettingsProfileElement[];
 }
 
 export interface QuotaLimits {
-	randomize?: boolean;
+	randomized?: boolean;
 	seconds: number;
-	/** `NO LIMITS` or `TRACKING ONLY`. */
+	/** `NO LIMITS` */
 	drop?: boolean;
-	/** By name of the resource, for example `queries`. */
-	max: Record<string, bigint | number>;
+	/** By name of the resource, for example `queries`; empty for `TRACKING ONLY`. Times are in seconds. */
+	max: Record<string, number>;
 }
 
-export interface CreateQuotaQuery {
+export interface CreateQuotaQuery extends AccessEntityHead {
 	kind: "create_quota";
-	alter?: boolean;
-	attach?: boolean;
-	ifExists?: boolean;
-	ifNotExists?: boolean;
-	orReplace?: boolean;
-	names: string[];
-	newName?: string;
+	/** `none`, `user_name`, `client_key_or_ip_address` … */
 	keyType?: string;
 	limits: QuotaLimits[];
 	roles?: RolesOrUsers;
@@ -748,39 +733,26 @@ export interface CreateQuotaQuery {
 
 export interface RowPolicyName {
 	name: string;
-	database: string;
+	database?: string;
 	table: string;
 }
 
-export interface CreateRowPolicyQuery {
+export interface CreateRowPolicyQuery extends Omit<AccessEntityHead, "names"> {
 	kind: "create_row_policy";
-	alter?: boolean;
-	attach?: boolean;
-	ifExists?: boolean;
-	ifNotExists?: boolean;
-	orReplace?: boolean;
 	names: RowPolicyName[];
-	newShortName?: string;
 	restrictive?: boolean;
-	/** `USING …`; `null` for `NONE`. */
-	filter?: Expression | null;
+	/** `USING …`, which can be given more than once; `null` for `NONE`. */
+	filters: (Expression | null)[];
 	roles?: RolesOrUsers;
 }
 
-export interface CreateSettingsProfileQuery {
+export interface CreateSettingsProfileQuery extends AccessEntityHead {
 	kind: "create_settings_profile";
-	alter?: boolean;
-	attach?: boolean;
-	ifExists?: boolean;
-	ifNotExists?: boolean;
-	orReplace?: boolean;
-	names: string[];
-	newName?: string;
 	settings?: SettingsProfileElement[];
-	to?: RolesOrUsers;
+	roles?: RolesOrUsers;
 }
 
-export type AccessEntity = "user" | "role" | "quota" | "row_policy" | "settings_profile";
+export type AccessEntity = "user" | "role" | "settings_profile" | "row_policy" | "quota";
 
 export interface DropAccessEntityQuery {
 	kind: "drop_access_entity";
@@ -790,31 +762,33 @@ export interface DropAccessEntityQuery {
 	rowPolicies?: RowPolicyName[];
 }
 
-export interface AccessRight {
-	/** Names of the rights, for example `SELECT` or `ALTER DELETE`. */
-	access: string[];
-	columns?: string[];
-	/** Absent means every database (`*.*`), or the current one with {@link currentDatabase}. */
+/** Where rights are granted: `*.*`, `*` (of the current database), `database.*`, `database.table` or `table`. */
+export interface AccessPlace {
+	anyDatabase?: boolean;
 	database?: string;
-	currentDatabase?: boolean;
-	/** Absent means every table. */
+	/** Absent for every table. */
 	table?: string;
-	grantOption?: boolean;
+}
+
+export interface AccessRight extends AccessPlace {
+	/** The rights as a set of bits, see `accessNames`. */
+	flags: bigint;
+	columns?: string[];
 }
 
 export interface GrantQuery {
 	kind: "grant" | "revoke";
-	attach?: boolean;
-	/** `ADMIN OPTION FOR` and `WITH ADMIN OPTION` */
+	/** `WITH GRANT OPTION` and `GRANT OPTION FOR` */
+	grantOption?: boolean;
+	/** `WITH ADMIN OPTION` and `ADMIN OPTION FOR` */
 	adminOption?: boolean;
-	replaceAccess?: boolean;
-	replaceRoles?: boolean;
+	/** `WITH REPLACE OPTION` */
+	replace?: boolean;
 	rights: AccessRight[];
 	/** The roles that are granted, instead of rights. */
 	roles?: RolesOrUsers;
 	/** `TO` or `FROM` whom. */
 	grantees: RolesOrUsers;
-	cluster?: string;
 }
 
 export interface SetRoleQuery {
@@ -833,11 +807,11 @@ export interface ShowAccessEntitiesQuery extends WithOutput {
 	kind: "show_access_entities";
 	entity: AccessEntity;
 	all?: boolean;
-	currentQuota?: boolean;
-	currentRoles?: boolean;
-	enabledRoles?: boolean;
+	/** `CURRENT QUOTA`, `CURRENT ROLES`, `ENABLED ROLES` */
+	only?: "current" | "enabled";
+	/** Of row policies. */
 	shortName?: string;
-	on?: { database?: string; table?: string };
+	on?: AccessPlace;
 }
 
 export interface ShowCreateAccessEntityQuery extends WithOutput {
@@ -845,18 +819,12 @@ export interface ShowCreateAccessEntityQuery extends WithOutput {
 	entity: AccessEntity;
 	names: string[];
 	rowPolicies?: RowPolicyName[];
-	currentQuota?: boolean;
-	currentUser?: boolean;
+	/** The user or the quota of the session. */
+	current?: boolean;
 	all?: boolean;
+	/** Of row policies. */
 	shortName?: string;
-	on?: { database?: string; table?: string };
-}
-
-/** `EXTERNAL DDL FROM mysql(…) …` */
-export interface ExternalDdlQuery {
-	kind: "external_ddl";
-	from: FunctionCall;
-	ddl: Statement;
+	on?: AccessPlace;
 }
 
 export type Statement =
@@ -902,5 +870,4 @@ export type Statement =
 	| SetRoleQuery
 	| ShowGrantsQuery
 	| ShowAccessEntitiesQuery
-	| ShowCreateAccessEntityQuery
-	| ExternalDdlQuery;
+	| ShowCreateAccessEntityQuery;

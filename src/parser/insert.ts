@@ -15,7 +15,7 @@ import { selectUnionRule } from "./select.ts";
 import { settingsListRule } from "./settings.ts";
 import { callRule } from "./simple-expressions.ts";
 import { syntaxError } from "./syntax-error.ts";
-import { watchRule } from "./watch.ts";
+import { watchRule } from "./manage.ts";
 
 const INSERT_INTO = keyword("INSERT INTO");
 const TABLE = keyword("TABLE");

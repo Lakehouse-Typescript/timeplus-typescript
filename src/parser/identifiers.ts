@@ -8,6 +8,7 @@ import type {
 	Identifier,
 	QualifiedAsterisk,
 	QueryParameter,
+	TableName,
 } from "./ast.ts";
 import { typeRule } from "./data-type.ts";
 import { expressionRule, expressions, tableFunctionExpressionRule } from "./expressions.ts";
@@ -177,14 +178,23 @@ export function parseTableTarget(parser: Parser, quietDot = false): TableTarget 
 	const first = nameOrParameterRule(parser);
 	if (!first) return undefined;
 	const hasDatabase = quietDot ? parser.silently(() => parser.token(Token.Dot)) : parser.token(Token.Dot);
-	const second = hasDatabase ? nameOrParameterRule(parser) : undefined;
-	if (hasDatabase && !second) return undefined;
-	const node: TableTarget = { table: (second ?? first).parts[0]! };
-	if (second) node.database = first.parts[0]!;
-	const database = second && first.parameters?.[0];
-	const table = (second ?? first).parameters?.[0];
-	if (database || table) node.parameters = { ...(database && { database }), ...(table && { table }) };
-	return node;
+	if (!hasDatabase) return toTarget(first);
+	const second = nameOrParameterRule(parser);
+	if (!second) return undefined;
+	const parameters: Record<number, QueryParameter> = {};
+	if (first.parameters) parameters[0] = first.parameters[0]!;
+	if (second.parameters) parameters[1] = second.parameters[0]!;
+	return toTarget({ kind: "identifier", parts: [first.parts[0]!, second.parts[0]!], parameters });
+}
+
+/** Reads `database.table` or `table`, where names cannot be parameters. */
+export function parsePlainTableName(parser: Parser, quietDot = true): TableName | undefined {
+	const first = nameRule(parser);
+	if (first === undefined) return undefined;
+	const hasDatabase = quietDot ? parser.silently(() => parser.token(Token.Dot)) : parser.token(Token.Dot);
+	if (!hasDatabase) return { table: first };
+	const second = nameRule(parser);
+	return second === undefined ? undefined : { database: first, table: second };
 }
 
 const UUID = keyword("UUID");
@@ -198,17 +208,34 @@ export function parseUuidText(parser: Parser): string | undefined {
 	return digits.replace(/^(.{8})(.{4})(.{4})(.{4})(.{12})$/, "$1-$2-$3-$4-$5");
 }
 
+const tableNameWith = (allowParameters: boolean): Rule<Identifier> =>
+	rule("compound identifier", (parser) => {
+		const parts = parseCompoundName(parser, allowParameters);
+		if (!parts || parts.length > 2) return undefined;
+		const node = toIdentifier(parts);
+		if (!parser.keyword(UUID)) return node;
+		const uuid = parseUuidText(parser);
+		if (uuid === undefined) return undefined;
+		node.uuid = uuid;
+		return node;
+	});
+
 /** `database.table UUID '…'`. */
-export const tableNameRule: Rule<Identifier> = rule("compound identifier", (parser) => {
-	const parts = parseCompoundName(parser, true);
-	if (!parts || parts.length > 2) return undefined;
-	const node = toIdentifier(parts);
-	if (!parser.keyword(UUID)) return node;
-	const uuid = parseUuidText(parser);
-	if (uuid === undefined) return undefined;
-	node.uuid = uuid;
+export const tableNameRule = tableNameWith(true);
+/** The same where the names cannot be parameters. */
+export const plainTableNameRule = tableNameWith(false);
+
+/** The parts of a table name as a statement has them. */
+export function toTarget({ parts, parameters, uuid }: Identifier): TableTarget & { uuid?: string } {
+	const hasDatabase = parts.length > 1;
+	const node: TableTarget & { uuid?: string } = { table: parts.at(-1)! };
+	if (hasDatabase) node.database = parts[0]!;
+	if (uuid !== undefined && /[^0-]/.test(uuid)) node.uuid = uuid;
+	const database = hasDatabase ? parameters?.[0] : undefined;
+	const table = parameters?.[parts.length - 1];
+	if (database || table) node.parameters = { ...(database && { database }), ...(table && { table }) };
 	return node;
-});
+}
 
 /** Name of a table that is written as a string, such as `'topic'`. */
 export const quotedTableNameRule: Rule<string> = rule("string literal table identifier", (parser) => {
@@ -379,10 +406,10 @@ function parseReplacement(parser: Parser): { name: string; expression: Expressio
 	return name === undefined ? undefined : { name, expression };
 }
 
-const transformerRule: Rule<ColumnsTransformer> = rule("COLUMNS transformers", (parser) => {
-	if (parser.keyword(APPLY)) return parseApply(parser);
+function parseTransformer(parser: Parser, onlyExcept: boolean): ColumnsTransformer | undefined {
+	if (!onlyExcept && parser.keyword(APPLY)) return parseApply(parser);
 	const isExcept = parser.keyword(EXCEPT);
-	if (!isExcept && !parser.keyword(REPLACE)) return undefined;
+	if (!isExcept && (onlyExcept || !parser.keyword(REPLACE))) return undefined;
 	const strict = parser.keyword(STRICT);
 	const hasBrackets = parser.type === Token.OpeningRoundBracket;
 	let result: ColumnsTransformer;
@@ -406,19 +433,24 @@ const transformerRule: Rule<ColumnsTransformer> = rule("COLUMNS transformers", (
 		parser.pos++;
 	}
 	return result;
-});
+}
+const transformerRule: Rule<ColumnsTransformer> = rule("COLUMNS transformers", (parser) => parseTransformer(parser, false));
+const onlyExceptRule: Rule<ColumnsTransformer> = rule("COLUMNS transformers", (parser) => parseTransformer(parser, true));
 
-function parseTransformers(parser: Parser, node: Asterisk | QualifiedAsterisk | ColumnsMatcher): void {
-	for (let next = transformerRule(parser); next; next = transformerRule(parser)) (node.transformers ??= []).push(next);
+function parseTransformers(parser: Parser, node: Asterisk | QualifiedAsterisk | ColumnsMatcher, onlyExcept = false): void {
+	const next = onlyExcept ? onlyExceptRule : transformerRule;
+	for (let found = next(parser); found; found = next(parser)) (node.transformers ??= []).push(found);
 }
 
-export const asteriskRule: Rule<Asterisk> = rule("asterisk", (parser) => {
+function parseAsterisk(parser: Parser, onlyExcept: boolean): Asterisk | undefined {
 	if (parser.type !== Token.Asterisk) return undefined;
 	parser.pos++;
 	const node: Asterisk = { kind: "asterisk" };
-	parseTransformers(parser, node);
+	parseTransformers(parser, node, onlyExcept);
 	return node;
-});
+}
+export const asteriskRule: Rule<Asterisk> = rule("asterisk", (parser) => parseAsterisk(parser, false));
+const asteriskExceptRule: Rule<Asterisk> = rule("asterisk", (parser) => parseAsterisk(parser, true));
 
 /** Splits the parameters off the parts of a name. */
 function setQualifier(node: QualifiedAsterisk | ColumnsMatcher, name: Identifier): void {
@@ -441,7 +473,7 @@ export const qualifiedAsteriskRule: Rule<QualifiedAsterisk> = rule("qualified as
 const columnNames = list((parser) => compoundNameOrParameterRule(parser), undefined, false);
 
 /** What stands behind the word `COLUMNS`. */
-function parseColumnsBody(parser: Parser): ColumnsMatcher | undefined {
+function parseColumnsBody(parser: Parser, onlyExcept = false): ColumnsMatcher | undefined {
 	if (parser.type !== Token.OpeningRoundBracket) return undefined;
 	parser.pos++;
 	const node: ColumnsMatcher = { kind: "columns" };
@@ -454,7 +486,7 @@ function parseColumnsBody(parser: Parser): ColumnsMatcher | undefined {
 	}
 	if (parser.type !== Token.ClosingRoundBracket) return undefined;
 	parser.pos++;
-	parseTransformers(parser, node);
+	parseTransformers(parser, node, onlyExcept);
 	return node;
 }
 
@@ -462,6 +494,20 @@ const COLUMNS = keyword("COLUMNS");
 
 export const columnsRule: Rule<ColumnsMatcher> = rule("COLUMNS matcher", (parser) =>
 	parser.keyword(COLUMNS) ? parseColumnsBody(parser) : undefined,
+);
+const columnsExceptRule: Rule<ColumnsMatcher> = rule("COLUMNS matcher", (parser) =>
+	parser.keyword(COLUMNS) ? parseColumnsBody(parser, true) : undefined,
+);
+
+/** An element of `DEDUPLICATE BY`: columns can only be left out there. */
+export const deduplicateColumnRule: Rule<Expression> = rule(
+	"column specification for OPTIMIZE ... DEDUPLICATE BY",
+	(parser): Expression | undefined => {
+		const all = columnsExceptRule(parser) ?? asteriskExceptRule(parser);
+		if (all) return all;
+		const name = nameRule(parser);
+		return name === undefined ? undefined : identifier(name);
+	},
 );
 
 /** `table.COLUMNS(…)`; here the word has to be in upper case. */

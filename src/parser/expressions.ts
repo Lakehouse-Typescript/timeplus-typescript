@@ -1,7 +1,6 @@
 import { DbError } from "../common/errors.ts";
-import type { Expression, FunctionCall, OrderByElement, SelectUnion, Subquery, TypeNode } from "./ast.ts";
+import type { ExplainQuery, Expression, FunctionCall, OrderByElement, SelectUnion, Subquery, TypeNode } from "./ast.ts";
 import { formatType, typeRule } from "./data-type.ts";
-import { explainRule } from "./explain.ts";
 import {
 	aliasedExpression,
 	aliasedTableArgument,
@@ -62,13 +61,16 @@ function selectFromFunction(func: FunctionCall): SelectUnion {
 	};
 }
 
+/** The rule for `EXPLAIN` is set from outside: it needs the rules of all statements, and these need expressions. */
+export const subqueryRules: { explain?: Rule<ExplainQuery> } = {};
+
 /** `(SELECT …)`; `(EXPLAIN …)` selects from the function `viewExplain`. */
 export const subqueryRule: Rule<Subquery> = rule("SELECT subquery", (parser) => {
 	if (parser.type !== Token.OpeningRoundBracket) return undefined;
 	parser.pos++;
 	let query = selectUnionRule(parser);
 	if (!query) {
-		const explain = explainRule(parser);
+		const explain = subqueryRules.explain?.(parser);
 		query = explain && selectFromFunction(call("viewExplain", explain));
 	}
 	if (!query || parser.type !== Token.ClosingRoundBracket) return undefined;

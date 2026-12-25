@@ -1,4 +1,5 @@
 import { DbError } from "../common/errors.ts";
+import type { LiteralValue } from "./ast.ts";
 import { describeErrorToken, Token } from "./lexer.ts";
 import type { Parser } from "./parser.ts";
 
@@ -79,4 +80,9 @@ export function unmatchedBracketsMessage(place: ErrorPlace, parser: Parser): str
 
 export function syntaxError(message: string): DbError {
 	return new DbError("SYNTAX_ERROR", message);
+}
+
+/** A literal of another type stands where the text of a query needs a certain one. */
+export function badGet({ type }: LiteralValue, needed: "String" | "UInt64"): DbError {
+	return new DbError("BAD_GET", `Bad get: has ${type === "null" ? "Null" : type}, requested ${needed}`);
 }

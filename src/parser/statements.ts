@@ -1,23 +1,129 @@
-import type { Statement, UseQuery } from "./ast.ts";
+import type { SelectUnion, Statement } from "./ast.ts";
+import { alterRule } from "./alter.ts";
+import { createRule } from "./create.ts";
 import { explainRule } from "./explain.ts";
 import { nameRule } from "./identifiers.ts";
 import { insertRule } from "./insert.ts";
 import { stringRule } from "./literals.ts";
-import { firstOf, keyword, type Rule, rule } from "./parser.ts";
+import {
+	checkRule,
+	deleteRule,
+	dropExternalTableRule,
+	dropRule,
+	externalDdlRule,
+	killRule,
+	optimizeRule,
+	recoverRule,
+	renameRule,
+	transactionRule,
+	unsubscribeRule,
+	useRule,
+	watchRule,
+} from "./manage.ts";
+import {
+	alterNamedCollectionRule,
+	createAlertRule,
+	createDiskRule,
+	createFormatSchemaRule,
+	createFunctionRule,
+	createNamedCollectionRule,
+	createStoragePolicyRule,
+	createTaskRule,
+	dropAlertRule,
+	dropDiskRule,
+	dropFormatSchemaRule,
+	dropFunctionRule,
+	dropNamedCollectionRule,
+	dropStoragePolicyRule,
+	dropTaskRule,
+} from "./objects.ts";
+import { firstOf, keyword, namedKeyword, type Rule, rule } from "./parser.ts";
 import { selectUnionRule } from "./select.ts";
 import { setRule, settingsListRule } from "./settings.ts";
-import { watchRule } from "./watch.ts";
+import {
+	describeRule,
+	showAccessRule,
+	showAlertsRule,
+	showCreateAlertRule,
+	showCreateDiskRule,
+	showCreateFormatSchemaRule,
+	showCreateFunctionRule,
+	showCreateTaskRule,
+	showDisksRule,
+	showFormatSchemasRule,
+	showFunctionsRule,
+	showPrivilegesRule,
+	showProcesslistRule,
+	showStoragePoliciesRule,
+	showStreamsRule,
+	showTasksRule,
+	tablePropertiesRule,
+} from "./show.ts";
+import { backupRule, systemRule } from "./system.ts";
+
+import { createQuotaRule, createRoleRule, createRowPolicyRule, createSettingsProfileRule, createUserRule } from "./access-entities.ts";
+import {
+	dropAccessEntityRule,
+	grantRule,
+	setRoleRule,
+	showAccessEntitiesRule,
+	showCreateAccessEntityRule,
+	showGrantsRule,
+} from "./access.ts";
 
 /** All statements, in the order in which they are tried. The order shows in the messages of syntax errors. */
 
+const SUBSCRIBE = keyword("SUBSCRIBE");
+const TO = keyword("TO");
+
+const subscribeRule: Rule<SelectUnion> = rule("SUBSCRIBE TO SELECT query, possibly with UNION", (parser) => {
+	const query = parser.keyword(SUBSCRIBE) && parser.keyword(TO) ? selectUnionRule(parser) : undefined;
+	return query && { ...query, executeMode: "subscribe" };
+});
+
 const INTO_OUTFILE = keyword("INTO OUTFILE");
 const COMPRESSION = keyword("COMPRESSION");
-const FORMAT = keyword("FORMAT");
-const SETTINGS = keyword("SETTINGS");
+const FORMAT = namedKeyword("FORMAT");
+const SETTINGS = namedKeyword("SETTINGS");
 
 type WithOutput = Extract<Statement, { output?: unknown }>;
 
-const outputQuery = firstOf<WithOutput>(() => [explainRule, selectUnionRule, watchRule]);
+const outputQuery = firstOf<WithOutput>(() => [
+	explainRule,
+	selectUnionRule,
+	subscribeRule,
+	unsubscribeRule,
+	recoverRule,
+	showCreateAccessEntityRule,
+	showCreateFormatSchemaRule,
+	showCreateAlertRule,
+	showCreateFunctionRule,
+	showCreateTaskRule,
+	showCreateDiskRule,
+	showFunctionsRule,
+	showDisksRule,
+	showStoragePoliciesRule,
+	showStreamsRule,
+	tablePropertiesRule,
+	describeRule,
+	showProcesslistRule,
+	createRule,
+	alterRule,
+	renameRule,
+	dropRule,
+	dropExternalTableRule,
+	checkRule,
+	killRule,
+	optimizeRule,
+	watchRule,
+	showFormatSchemasRule,
+	showAlertsRule,
+	showTasksRule,
+	showAccessRule,
+	showAccessEntitiesRule,
+	showGrantsRule,
+	showPrivilegesRule,
+]);
 
 const withOutputRule: Rule<Statement> = rule("Query with output", (parser) => {
 	const query = outputQuery(parser);
@@ -48,13 +154,39 @@ const withOutputRule: Rule<Statement> = rule("Query with output", (parser) => {
 	return query;
 });
 
-const USE = keyword("USE");
-
-const useRule: Rule<UseQuery> = rule("USE query", (parser) => {
-	const database = parser.keyword(USE) ? nameRule(parser) : undefined;
-	return database === undefined ? undefined : { kind: "use", database };
-});
-
-const query = firstOf<Statement>(() => [withOutputRule, insertRule, useRule, setRule]);
+const query = firstOf<Statement>(() => [
+	withOutputRule,
+	insertRule,
+	useRule,
+	setRoleRule,
+	setRule,
+	systemRule,
+	createUserRule,
+	createRoleRule,
+	createQuotaRule,
+	createRowPolicyRule,
+	createSettingsProfileRule,
+	createFunctionRule,
+	createFormatSchemaRule,
+	dropFormatSchemaRule,
+	createDiskRule,
+	dropDiskRule,
+	createStoragePolicyRule,
+	dropStoragePolicyRule,
+	createAlertRule,
+	dropAlertRule,
+	createTaskRule,
+	dropTaskRule,
+	dropFunctionRule,
+	createNamedCollectionRule,
+	dropNamedCollectionRule,
+	alterNamedCollectionRule,
+	dropAccessEntityRule,
+	grantRule,
+	externalDdlRule,
+	transactionRule,
+	deleteRule,
+	backupRule,
+]);
 
 export const queryRule: Rule<Statement> = rule("Query", (parser) => query(parser));

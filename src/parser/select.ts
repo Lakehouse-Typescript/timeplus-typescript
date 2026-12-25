@@ -140,7 +140,7 @@ function parseGroupByModifiers(parser: Parser, node: SelectQuery): boolean {
 	return true;
 }
 
-const interpolateElements = list(interpolateElementRule);
+const interpolateElements = list((parser) => interpolateElementRule(parser));
 const interpolateList = rule("interpolate expression", (parser) => interpolateElements(parser));
 
 function parseOrderBy(parser: Parser, node: SelectQuery): boolean {

@@ -15,12 +15,10 @@ const escapes: Readonly<Record<string, string>> = {
 };
 
 export function quoteString(text: string): string {
-	// biome-ignore lint/suspicious/noControlCharactersInRegex: these are the characters to escape
 	return `'${text.replace(/[\b\f\n\r\t\0\\']/g, (char) => escapes[char]!)}'`;
 }
 
 export function backQuote(name: string): string {
-	// biome-ignore lint/suspicious/noControlCharactersInRegex: these are the characters to escape
 	return `\`${name.replace(/[\b\f\n\r\t\0\\`]/g, (char) => escapes[char]!)}\``;
 }
 
