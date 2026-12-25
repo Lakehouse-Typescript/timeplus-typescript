@@ -90,18 +90,64 @@ interface Pair {
 	readonly middle: number;
 	right: number;
 	readonly end: number;
+	gallopFrom: number;
+}
+
+/** After so many rows in a row from the same range it looks further ahead. */
+const GALLOP_FROM = 8;
+
+/** The first place from `start` on whose row does not come before another one, or, if `isAfter`, comes behind it. */
+function endOfRun(from: Uint32Array, start: number, end: number, row: number, isAfter: boolean, compare: Compare): number {
+	const isBefore = (place: number): boolean => {
+		const order = compare(from[place]!, row);
+		return order < 0 || (isAfter && order === 0);
+	};
+	let low = start - 1;
+	let high = start;
+	for (let step = 1; high < end && isBefore(high); step *= 2) {
+		low = high;
+		high += step;
+	}
+	high = Math.min(high, end);
+	while (high - low > 1) {
+		const middle = (low + high) >> 1;
+		if (isBefore(middle)) low = middle;
+		else high = middle;
+	}
+	return high;
 }
 
 /** Fills the places `[at, last)` with the next rows of two ranges. */
 function mergeSome(from: Uint32Array, pair: Pair, to: Uint32Array, at: number, last: number, compare: Compare): void {
 	const { middle, end } = pair;
-	let { left, right } = pair;
-	while (at < last) {
-		if (right >= end || (left < middle && compare(from[left]!, from[right]!) <= 0)) to[at++] = from[left++]!;
-		else to[at++] = from[right++]!;
+	let { left, right, gallopFrom } = pair;
+	/** Rows that came from the same range one after the other: more than 0 from the left, less from the right. */
+	let run = 0;
+	while (at < last && left < middle && right < end) {
+		if (compare(from[left]!, from[right]!) <= 0) {
+			to[at++] = from[left++]!;
+			run = run > 0 ? run + 1 : 1;
+			if (run < gallopFrom) continue;
+			const stop = Math.min(endOfRun(from, left, middle, from[right]!, true, compare), left + last - at);
+			if (stop - left < GALLOP_FROM) gallopFrom++;
+			else gallopFrom = GALLOP_FROM;
+			while (left < stop) to[at++] = from[left++]!;
+		} else {
+			to[at++] = from[right++]!;
+			run = run < 0 ? run - 1 : -1;
+			if (-run < gallopFrom) continue;
+			const stop = Math.min(endOfRun(from, right, end, from[left]!, false, compare), right + last - at);
+			if (stop - right < GALLOP_FROM) gallopFrom++;
+			else gallopFrom = GALLOP_FROM;
+			while (right < stop) to[at++] = from[right++]!;
+		}
+		run = 0;
 	}
+	while (at < last && left < middle) to[at++] = from[left++]!;
+	while (at < last && right < end) to[at++] = from[right++]!;
 	pair.left = left;
 	pair.right = right;
+	pair.gallopFrom = gallopFrom;
 }
 
 /** Merges two sorted ranges that lie next to each other. The first `limit` rows are enough. */
@@ -119,7 +165,7 @@ function* mergeTwo(
 		to.set(from.subarray(start, last), start);
 		return last;
 	}
-	const pair: Pair = { left: start, middle, right: middle, end };
+	const pair: Pair = { left: start, middle, right: middle, end, gallopFrom: GALLOP_FROM };
 	for (let at = start; at < last; at += STEP) {
 		if (at > start) yield;
 		mergeSome(from, pair, to, at, Math.min(at + STEP, last), compare);

@@ -23,6 +23,11 @@ interface Texts {
 	readonly direction: 1 | -1;
 }
 
+/** The bytes of each row that are sorted just now. */
+interface TextNumbers extends RadixKeys {
+	readonly high: Uint32Array;
+}
+
 /** One thing to sort by: numbers, strings, or what can only be compared. */
 interface Step {
 	/** Number of the key. */
@@ -151,8 +156,14 @@ function packed(steps: readonly Step[]): Step[] {
 	return result;
 }
 
+/** Rows that are equal to the one before, and how many. */
+interface Equal {
+	readonly marks: Uint8Array;
+	readonly count: number;
+}
+
 /** Goes through the rows as they are and marks those that are equal to the one before. Nothing if one of them comes too early. */
-function marks({ by, nulls }: Step, rows: number, before: Uint8Array | undefined): { equal: Uint8Array; count: number } | undefined {
+function marks({ by, nulls }: Step, rows: number, before: Uint8Array | undefined): Equal | undefined {
 	const equal = new Uint8Array(rows);
 	let count = 0;
 	if ("numbers" in by) {
@@ -170,7 +181,7 @@ function marks({ by, nulls }: Step, rows: number, before: Uint8Array | undefined
 			equal[row] = 1;
 			count++;
 		}
-		return { equal, count };
+		return { marks: equal, count };
 	}
 	const compare = "texts" in by ? textCompare(by.texts) : by.compare;
 	for (let row = 1; row < rows; row++) {
@@ -182,7 +193,7 @@ function marks({ by, nulls }: Step, rows: number, before: Uint8Array | undefined
 			count++;
 		}
 	}
-	return { equal, count };
+	return { marks: equal, count };
 }
 
 function textCompare({ offsets, chars, direction }: Texts): Compare {
@@ -196,24 +207,34 @@ function textCompare({ offsets, chars, direction }: Texts): Compare {
 	};
 }
 
-/** Eight bytes of strings from `skip` on as numbers. */
-function textNumbers({ offsets, chars, direction }: Texts, order: Uint32Array, from: number, to: number, skip: number): RadixKeys {
-	const [low, high] = [new Uint32Array(to - from), new Uint32Array(to - from)];
+/** Takes eight bytes of strings from `skip` on as numbers, for the rows at the places `[from, to)`. */
+function takeText(
+	{ offsets, chars, direction }: Texts,
+	order: Uint32Array,
+	from: number,
+	to: number,
+	skip: number,
+	numbers: TextNumbers,
+): void {
+	const { low, high } = numbers;
+	const flip = direction < 0 ? -1 : 0;
 	for (let i = from; i < to; i++) {
 		const row = order[i]!;
 		const start = offsets[row]! + skip;
 		const end = offsets[row + 1]!;
+		let [upper, lower] = [0, 0];
 		if (start + 8 <= end) {
-			high[i - from] = (chars[start]! << 24) | (chars[start + 1]! << 16) | (chars[start + 2]! << 8) | chars[start + 3]!;
-			low[i - from] = (chars[start + 4]! << 24) | (chars[start + 5]! << 16) | (chars[start + 6]! << 8) | chars[start + 7]!;
-			continue;
+			upper = (chars[start]! << 24) | (chars[start + 1]! << 16) | (chars[start + 2]! << 8) | chars[start + 3]!;
+			lower = (chars[start + 4]! << 24) | (chars[start + 5]! << 16) | (chars[start + 6]! << 8) | chars[start + 7]!;
+		} else {
+			for (let at = start, shift = 24; at < end; at++, shift -= 8) {
+				if (shift >= 0) upper |= chars[at]! << shift;
+				else lower |= chars[at]! << (shift + 32);
+			}
 		}
-		for (let at = start, shift = 24; at < end; at++, shift -= 8) {
-			if (shift >= 0) high[i - from]! |= chars[at]! << shift;
-			else low[i - from]! |= chars[at]! << (shift + 32);
-		}
+		high[row] = upper ^ flip;
+		low[row] = lower ^ flip;
 	}
-	return direction < 0 ? inverted({ low, high }) : { low, high };
 }
 
 class StableSort {
@@ -222,6 +243,7 @@ class StableSort {
 	readonly #order: Uint32Array;
 	/** Compares by the keys from one on. */
 	readonly #compares: Compare[] = [];
+	#textNumbers: TextNumbers | undefined;
 	/** Equal rows make the order useless, so nothing more is done when some are found. */
 	readonly #isStrict: boolean;
 	/** There are rows that are equal in all keys. */
@@ -253,7 +275,9 @@ class StableSort {
 		else if (nulls && nulls[order[from]!] !== 0) this.sort(from, to, index + 1);
 		else if ("compare" in by || skip >= LONGEST_PREFIX) this.#compare(from, to, this.#compareFrom(step));
 		else if ("texts" in by) {
-			const numbers = textNumbers(by.texts, order, from, to, skip);
+			const rows = order.length;
+			const numbers = (this.#textNumbers ??= { low: new Uint32Array(rows), high: new Uint32Array(rows) });
+			takeText(by.texts, order, from, to, skip, numbers);
 			this.#byNumbers(from, to, numbers, (start, end) => {
 				const { offsets } = by.texts;
 				const sizeAt = (place: number): number => offsets[order[place]! + 1]! - offsets[order[place]!]!;
@@ -269,34 +293,21 @@ class StableSort {
 				else if (isSame) this.sort(start, end, index + 1);
 				else this.#compare(start, end, this.#compareFrom(step));
 			});
-		} else {
-			const { low, high } = by.numbers;
-			const isWhole = index === 0 && to - from === order.length;
-			const pick = (source: Uint32Array): Uint32Array => {
-				if (isWhole) return source;
-				const picked = new Uint32Array(to - from);
-				for (let i = from; i < to; i++) picked[i - from] = source[order[i]!]!;
-				return picked;
-			};
-			this.#byNumbers(from, to, { low: pick(low), high: high && pick(high) }, (start, end) => this.sort(start, end, index + 1));
-		}
+		} else this.#byNumbers(from, to, by.numbers, (start, end) => this.sort(start, end, index + 1));
 	}
 
-	/** Sorts by the numbers for each place of a range, and gives the places with the same numbers to `next`. */
-	#byNumbers(from: number, to: number, { low, high }: RadixKeys, next: (start: number, end: number) => void): void {
-		const size = to - from;
-		const places = new Uint32Array(size);
-		for (let i = 0; i < size; i++) places[i] = i;
-		radixSort(places, 0, size, { low, high });
-		const rows = this.#order.slice(from, to);
-		for (let i = 0; i < size; i++) this.#order[from + i] = rows[places[i]!]!;
-		let start = 0;
-		for (let i = 1; i <= size; i++) {
-			if (i < size) {
-				const [a, b] = [places[start]!, places[i]!];
+	/** Sorts a range by numbers, and gives the places with the same ones to `next`, which may use the numbers of their rows for others. */
+	#byNumbers(from: number, to: number, numbers: RadixKeys, next: (start: number, end: number) => void): void {
+		const order = this.#order;
+		const { low, high } = numbers;
+		radixSort(order, from, to, numbers);
+		let start = from;
+		for (let i = from + 1; i <= to; i++) {
+			if (i < to) {
+				const [a, b] = [order[start]!, order[i]!];
 				if (low[a] === low[b] && (!high || high[a] === high[b])) continue;
 			}
-			if (i - start > 1) next(from + start, from + i);
+			if (i - start > 1) next(start, i);
 			start = i;
 		}
 	}
@@ -341,24 +352,36 @@ interface Order {
 function orderOf(keys: readonly SortKey[], rows: number, isStrict: boolean): Order {
 	const list = keys.filter(({ column }) => !column.isConst);
 	const steps: Step[] = [];
-	let equal: Uint8Array | undefined;
-	let isSorted = true;
+	/** The rows are in order in so many steps, and these are equal in all of them to the row before. */
+	let sorted = 0;
+	let equal: Equal | undefined;
 	for (const [key, sortKey] of list.entries()) {
 		for (const one of stepsOf(sortKey)) {
 			const step = { key, ...one };
 			steps.push(step);
-			if (!isSorted) continue;
-			const found = marks(step, rows, equal);
+			if (sorted < steps.length - 1) continue;
+			const found = marks(step, rows, equal?.marks);
 			if (found?.count === 0) return { order: undefined, hasTies: false };
-			if (found) equal = found.equal;
-			else isSorted = false;
+			if (!found) continue;
+			equal = found;
+			sorted++;
 		}
 	}
-	if (isSorted) return { order: undefined, hasTies: rows > 1 };
+	if (sorted === steps.length) return { order: undefined, hasTies: rows > 1 };
 	const order = new Uint32Array(rows);
 	for (let row = 0; row < rows; row++) order[row] = row;
-	const sort = new StableSort(list, packed(steps), order, isStrict);
-	sort.sort(0, rows, 0);
+	const left = steps.slice(sorted);
+	const sort = new StableSort(list, !equal || equal.count > rows >> 2 ? packed(left) : left, order, isStrict);
+	if (!equal) sort.sort(0, rows, 0);
+	else {
+		// Only rows that are equal so far can have to change places.
+		for (let row = equal.marks.indexOf(1); row > 0; ) {
+			const end = equal.marks.indexOf(0, row);
+			const stop = end < 0 ? rows : end;
+			sort.sort(row - 1, stop, 0);
+			row = equal.marks.indexOf(1, stop);
+		}
+	}
 	return { order, hasTies: sort.hasTies };
 }
 

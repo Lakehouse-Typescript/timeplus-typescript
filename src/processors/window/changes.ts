@@ -1,4 +1,4 @@
-import { type Column, ColumnNullable, ColumnVector } from "../../columns/index.ts";
+import { type Column, ColumnNullable, ColumnString, ColumnVector } from "../../columns/index.ts";
 import { keyCompare } from "../sort/compare.ts";
 
 /**
@@ -11,6 +11,22 @@ export function markChanges(columns: readonly Column[], rows: number, before: re
 	if (!before || columns.some((column, i) => column.compare(0, before[i]!, before[i]!.size - 1, 1) !== 0)) marks[0] = 1;
 	for (const column of columns) markColumn(column, marks);
 	return marks;
+}
+
+function markTexts({ offsets, chars }: ColumnString, marks: Uint8Array): void {
+	let start = offsets[0]!;
+	let middle = offsets[1]!;
+	for (let row = 1; row < marks.length; row++) {
+		const end = offsets[row + 1]!;
+		if (end - middle !== middle - start) marks[row] = 1;
+		else if (marks[row] === 0) {
+			let place = middle;
+			while (place < end && chars[place] === chars[place - middle + start]) place++;
+			if (place < end) marks[row] = 1;
+		}
+		start = middle;
+		middle = end;
+	}
 }
 
 function markColumn(column: Column, marks: Uint8Array): void {
@@ -39,6 +55,10 @@ function markColumn(column: Column, marks: Uint8Array): void {
 			const last = numbers[row - 1]!;
 			if (value !== last && !(Number.isNaN(value) && Number.isNaN(last))) marks[row] = 1;
 		}
+		return;
+	}
+	if (column instanceof ColumnString) {
+		markTexts(column, marks);
 		return;
 	}
 	const compare = keyCompare({ column, direction: 1, nullsDirection: 1 });

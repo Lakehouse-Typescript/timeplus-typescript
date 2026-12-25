@@ -61,6 +61,8 @@ const FEW = 32;
 const DIGIT = 11;
 /** So many bits more than rows need are looked at, so that few rows are the same in them. */
 const SPARE_BITS = 4;
+/** Up to this many rows it does not pay to look at more bits, since that takes larger tables. */
+const SMALL = 1 << 12;
 
 /** Rows and what they are sorted by. Smaller ranges share one, since new arrays cost time. */
 interface Lane {
@@ -71,6 +73,7 @@ interface Lane {
 const KEPT = 1 << 17;
 const makeLane = (size: number): Lane => ({ keys: new Uint32Array(size), rows: new Uint32Array(size) });
 let kept: readonly [Lane, Lane] | undefined;
+const keptPlaces = new Uint32Array(1 << DIGIT);
 
 function lanesFor(size: number): readonly [Lane, Lane] {
 	if (size > KEPT) return [makeLane(size), makeLane(size)];
@@ -104,7 +107,7 @@ function* sortLane([first, second]: readonly [Lane, Lane], size: number, bits: n
 	const digit = Math.ceil(bits / passes);
 	let [from, to] = [first, second];
 	for (let shift = 0; shift < bits; shift += digit) {
-		const places = new Uint32Array(1 << digit);
+		const places = size > KEPT ? new Uint32Array(1 << digit) : keptPlaces.subarray(0, 1 << digit).fill(0);
 		for (let start = 0; start < size; start += STEP) {
 			countDigits(from, start, Math.min(start + STEP, size), shift, places);
 			if (size > STEP) yield;
@@ -126,8 +129,13 @@ function* sortLane([first, second]: readonly [Lane, Lane], size: number, bits: n
 /** A number whose lowest `bits` are set. */
 const lowest = (bits: number): number => (bits === 32 ? -1 : (1 << bits) - 1);
 
+interface Differing {
+	readonly shift: number;
+	readonly bits: number;
+}
+
 /** The range from the lowest to the highest bit that is set. */
-function differing(word: number): { readonly shift: number; readonly bits: number } {
+function differing(word: number): Differing {
 	if (word === 0) return { shift: 0, bits: 0 };
 	const shift = 31 - Math.clz32(word & -word);
 	return { shift, bits: 32 - Math.clz32(word) - shift };
@@ -155,6 +163,20 @@ function differingBits(order: Uint32Array, from: number, to: number, words: Uint
 	return bits;
 }
 
+/** Whether the keys of the rows at the places `[from, to)` go upwards. */
+function isUpwards(order: Uint32Array, from: number, to: number, { low, high }: RadixKeys): boolean {
+	let bottom = low[order[from]!]!;
+	let top = high ? high[order[from]!]! : 0;
+	for (let i = from + 1; i < to; i++) {
+		const row = order[i]!;
+		const [lower, upper] = [low[row]!, high ? high[row]! : 0];
+		if (upper < top || (upper === top && lower < bottom)) return false;
+		bottom = lower;
+		top = upper;
+	}
+	return true;
+}
+
 /** Some bits of 64: `kept` of the lower word from `below` on, and in front of them those of the upper word from `above` on. */
 interface Bits {
 	readonly below: number;
@@ -162,6 +184,18 @@ interface Bits {
 	readonly above: number;
 	readonly lowMask: number;
 	readonly highMask: number;
+}
+
+/** The place of these bits in a number of 64 bits whose halves differ in `below` and `above`, without the lowest `left` ones. */
+function bitsOf(below: Differing, above: Differing, count: number, left: number): Bits {
+	const kept = Math.min(count, Math.max(0, below.bits - left));
+	return {
+		below: below.shift + left,
+		kept,
+		above: above.shift + Math.max(0, left - below.bits),
+		lowMask: lowest(kept),
+		highMask: lowest(count - kept),
+	};
 }
 
 /** Takes the numbers and keys of the rows at the places from `begin` on into a lane. */
@@ -176,23 +210,62 @@ function takeRows(order: Uint32Array, begin: number, from: number, to: number, {
 	}
 }
 
-/** Puts sorted rows back. Adds the ranges of those that have the same key to `same`, where the last one may go on. */
-function giveRows({ keys, rows }: Lane, from: number, to: number, order: Uint32Array, begin: number, same: number[] | undefined): void {
-	for (let i = from; i < to; i++) order[begin + i] = rows[i]!;
-	if (!same) return;
-	for (let i = Math.max(from, 1); i < to; i++) {
-		if (keys[i] !== keys[i - 1]) continue;
-		let start = i - 1;
-		while (i < to && keys[i] === keys[start]) i++;
-		if (same.at(-1) === begin + start + 1) start = same.splice(-2)[0]! - begin;
-		same.push(begin + start, begin + i);
+/** Takes other bits of those sorted rows that have the same key as one next to them. Gives how many there are. */
+function takeTies(
+	{ keys, rows }: Lane,
+	from: number,
+	to: number,
+	size: number,
+	{ low, high }: RadixKeys,
+	bits: Bits,
+	rest: Uint32Array,
+): number {
+	const { below, kept, above, lowMask, highMask } = bits;
+	let count = 0;
+	for (let i = from; i < to; i++) {
+		const key = keys[i]!;
+		if ((i === 0 || keys[i - 1] !== key) && (i === size - 1 || keys[i + 1] !== key)) continue;
+		const row = rows[i]!;
+		const lower = kept === 0 ? 0 : (low[row]! >>> below) & lowMask;
+		rest[i] = highMask === 0 ? lower : lower | (((high![row]! >>> above) & highMask) << kept);
+		count++;
 	}
+	return count;
+}
+
+/** Sorts the places `[start, end)` of a lane whose rows had the same key. Gives false if there are too many for that. */
+function sortTies({ keys, rows }: Lane, start: number, end: number): boolean {
+	const isLarge = end - start > FEW;
+	for (let i = start + 1; i < end; i++) {
+		const key = keys[i]!;
+		if (keys[i - 1]! <= key) continue;
+		if (isLarge) return false;
+		const row = rows[i]!;
+		let place = i;
+		for (; place > start && keys[place - 1]! > key; place--) {
+			keys[place] = keys[place - 1]!;
+			rows[place] = rows[place - 1]!;
+		}
+		keys[place] = key;
+		rows[place] = row;
+	}
+	return true;
+}
+
+/** Goes on with {@link sortTies} from the place `start`. Gives where the last rows with the same key begin, and adds what is left to `large`. */
+function sortAllTies(keys: Uint32Array, rest: Lane, start: number, to: number, large: number[]): number {
+	for (let i = start + 1; i < to; i++) {
+		if (keys[i] === keys[start]) continue;
+		if (i - start > 1 && !sortTies(rest, start, i)) large.push(start, i);
+		start = i;
+	}
+	return start;
 }
 
 /**
- * Sorts the rows at the places `[begin, end)` of `order` upwards. Rows with equal keys stay in their order. Only the highest bits that
- * differ are sorted digit by digit; the few rows that are the same in them are looked at once more. With many rows it yields after each
- * million of them, for callers that let others have a turn.
+ * Sorts the rows at the places `[begin, end)` of `order` upwards. Rows with equal keys stay in their order. The highest bits that differ are
+ * sorted digit by digit; rows that are the same in them are sorted by the others then. With many rows it yields after each million of them,
+ * for callers that let others have a turn.
  */
 export function* radixSortInSteps(order: Uint32Array, begin: number, end: number, keys: RadixKeys): Generator<void, void> {
 	const size = end - begin;
@@ -209,36 +282,42 @@ export function* radixSortInSteps(order: Uint32Array, begin: number, end: number
 	const below = differing(bottom);
 	const above = differing(top);
 	const width = above.bits + below.bits;
-	if (width === 0) return;
-	const passes = Math.ceil((32 - Math.clz32(size) + SPARE_BITS) / DIGIT);
-	const bits = Math.min(32, width, passes * DIGIT);
+	if (width === 0 || isUpwards(order, begin, end, keys)) return;
+	const needed = 32 - Math.clz32(size) + SPARE_BITS;
+	// What is left has to fit into 32 bits too.
+	const bits = Math.min(32, width, Math.max(width - 32, size > SMALL ? Math.ceil(needed / DIGIT) * DIGIT : needed));
 	const dropped = width - bits;
-	const kept = Math.max(0, below.bits - dropped);
-	const wanted: Bits = {
-		below: below.shift + dropped,
-		kept,
-		above: above.shift + Math.max(0, dropped - below.bits),
-		lowMask: lowest(kept),
-		highMask: lowest(bits - kept),
-	};
 
 	const lanes = lanesFor(size);
+	const wanted = bitsOf(below, above, bits, dropped);
 	for (let start = 0; start < size; start += STEP) {
 		takeRows(order, begin, start, Math.min(start + STEP, size), keys, wanted, lanes[0]);
 		if (size > STEP) yield;
 	}
 	const sorted = yield* sortLane(lanes, size, bits);
-	const same: number[] | undefined = dropped === 0 ? undefined : [];
-	for (let start = 0; start < size; start += STEP) {
-		giveRows(sorted, start, Math.min(start + STEP, size), order, begin, same);
-		if (size > STEP) yield;
+	const { rows } = sorted;
+	const large: number[] = [];
+	if (dropped > 0) {
+		const rest: Lane = { keys: (sorted === lanes[0] ? lanes[1] : lanes[0]).keys, rows };
+		const others = bitsOf(below, above, dropped, 0);
+		let ties = 0;
+		for (let start = 0; start < size; start += STEP) {
+			ties += takeTies(sorted, start, Math.min(start + STEP, size), size, keys, others, rest.keys);
+			if (size > STEP) yield;
+		}
+		for (let start = 0, from = 0; ties > 0 && from < size; from += STEP) {
+			const to = Math.min(from + STEP, size);
+			start = sortAllTies(sorted.keys, rest, start, to, large);
+			if (to === size && !sortTies(rest, start, size)) large.push(start, size);
+			if (size > STEP) yield;
+		}
 	}
-	if (!same) return;
-	let done = begin;
-	for (let i = 0; i < same.length; i += 2) {
-		const [start, stop] = [same[i]!, same[i + 1]!];
-		if (stop - start > STEP) yield* radixSortInSteps(order, start, stop, keys);
-		else radixSort(order, start, stop, keys);
+	order.set(rows.length === size ? rows : rows.subarray(0, size), begin);
+	let done = 0;
+	for (let i = 0; i < large.length; i += 2) {
+		const [start, stop] = [large[i]!, large[i + 1]!];
+		if (stop - start > STEP) yield* radixSortInSteps(order, begin + start, begin + stop, keys);
+		else radixSort(order, begin + start, begin + stop, keys);
 		if (stop - done < STEP) continue;
 		done = stop;
 		yield;

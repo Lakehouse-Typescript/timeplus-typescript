@@ -19,12 +19,16 @@ function assertSorted(order: Uint32Array, { low, high }: RadixKeys): void {
 }
 
 test("rows of any number are sorted by the bits that differ", () => {
-	for (const size of [1, 33, 5000]) {
+	for (const size of [1, 33, 700, 5000]) {
 		for (const keys of [
 			{ low: numbers(size, (row) => (row * 2654435761) >>> 0), high: undefined },
 			{ low: numbers(size, (row) => row % 7), high: numbers(size, (row) => (row % 3) * 2 ** 31) },
 			{ low: numbers(size, () => 5), high: undefined },
 			{ low: numbers(size, (row) => (row * 40503) >>> 0), high: numbers(size, (row) => (row * 2654435761) >>> 12) },
+			// The upper bits are the same in many rows, and in few.
+			{ low: numbers(size, (row) => (row * 2654435761) >>> 0), high: numbers(size, (row) => (row % 7) * 2 ** 29) },
+			{ low: numbers(size, (row) => (row * 2654435761) >>> 3), high: numbers(size, (row) => ((row >> 2) * 40503) >>> 0) },
+			{ low: numbers(size, (row) => row % 2), high: numbers(size, (row) => ((row % 300) * 2654435761) >>> 0) },
 		]) {
 			const order = numbers(size, (row) => row);
 			radixSort(order, 0, size, keys);
