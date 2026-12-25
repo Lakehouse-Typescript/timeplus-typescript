@@ -1,8 +1,10 @@
 import { DbError } from "../common/errors.ts";
+import type { Settings } from "../common/settings.ts";
 import type { TypeNode } from "../types/type-text.ts";
 import type { ColumnDeclaration, Expression, FunctionCall, SelectUnion, Statement } from "./ast.ts";
 import { columnListRule } from "./columns.ts";
 import { typeRule } from "./data-type.ts";
+import { expressionRule } from "./expressions.ts";
 import { aliasedExpression } from "./identifiers.ts";
 import { Token } from "./lexer.ts";
 import { describe, list, Parser, type ParserOptions, type Rule } from "./parser.ts";
@@ -79,6 +81,12 @@ export function parseStatement(sql: string, options: ParseOptions = {}): Stateme
 /** Reads an expression, which can have an alias. */
 export function parseExpression(sql: string, options: ParserOptions = {}): Expression {
 	return parseAt(sql, 0, aliasedExpression, { description: "expression", ...options }, false).node;
+}
+
+/** Reads an expression that a setting has. */
+export function parseSettingExpression(sql: string, description: string, settings: Settings): Expression {
+	const options = { description, maxSize: settings.number("max_query_size"), maxDepth: settings.number("max_parser_depth") };
+	return parseAt(sql, 0, expressionRule, options, false).node;
 }
 
 /** Reads expressions with commas between them. */

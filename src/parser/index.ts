@@ -13,6 +13,7 @@ export {
 	parseExpression,
 	parseExpressions,
 	parseSelect,
+	parseSettingExpression,
 	parseStatement,
 	parseStatements,
 	type StatementInText,

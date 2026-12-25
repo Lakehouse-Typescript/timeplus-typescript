@@ -3,7 +3,7 @@ import { DbError } from "../common/errors.ts";
 import { mapOf } from "../common/setting-values.ts";
 import { untilReady } from "../functions/not-ready.ts";
 import type { Expression, SelectQuery, SelectUnion, TableExpression } from "../parser/ast.ts";
-import { cloneNode, formatNode, parseExpression } from "../parser/index.ts";
+import { cloneNode, formatNode, parseSettingExpression } from "../parser/index.ts";
 import type { PlanStep } from "../processors/plan.ts";
 import type { StreamFacts, Table } from "../storage/table.ts";
 import { sessionEnd, sessionStart, windowEnd, windowStart } from "../streaming/names.ts";
@@ -11,6 +11,7 @@ import type { StreamingWindow } from "../streaming/windows.ts";
 import type { TypeId } from "../types/index.ts";
 import { type Analysis, type FilterAnalysis, QueryAnalyzer, type StreamingAnalysis } from "./analyzer.ts";
 import type { QueryContext } from "./context.ts";
+import { customKeyFilter } from "./custom-key.ts";
 import { checkDeterministic } from "./deterministic.ts";
 import { JoinPlan } from "./join-plan.ts";
 import { JoinedTables } from "./joined-tables.ts";
@@ -50,7 +51,6 @@ import { applySettings } from "./setting-changes.ts";
 import { prepareSets, subqueryContext } from "./subquery.ts";
 import type { TableJoin } from "./table-join.ts";
 import { columnsOf, planReading, type ReadingPlan, resolveFilter } from "./table-reading.ts";
-import { tablePrefix } from "./tables.ts";
 
 export interface SelectInput {
 	/** Columns of the result that are wanted; all if it is empty. */
@@ -90,6 +90,8 @@ export interface PreparedSelect {
 	readonly source: Header;
 	readonly reading: ReadingPlan;
 	readonly additionalFilter: FilterAnalysis | undefined;
+	/** The share of one of several servers with the same rows. */
+	readonly replicaFilter: FilterAnalysis | undefined;
 	readonly header: Header;
 }
 
@@ -202,6 +204,7 @@ class SelectAnalysis {
 	#sets = new PreparedSets();
 	#rowPolicy: Expression | undefined;
 	#extraCondition: Expression | undefined;
+	#replicaCondition: Expression | undefined;
 	ignoresLimits = false;
 	prepared: PreparedSelect | undefined;
 
@@ -254,6 +257,8 @@ class SelectAnalysis {
 		this.#seek();
 		this.#join = this.#tables.makeJoin(this.#select);
 		if (this.#table) this.#checkTable(this.#table);
+		if (this.#tables.tables.length > 1) this.#settings.set("parallel_replicas_custom_key", "");
+		else this.#replicaCondition = await customKeyFilter(this.#table, this.#context, this.#rewrite);
 		this.#prepareStreamingFunctions();
 
 		const movesToPrewhere = this.#movesToPrewhere();
@@ -492,9 +497,9 @@ class SelectAnalysis {
 			const isMeant =
 				name === target.alias ||
 				(name === target.table && this.#context.currentDatabase === target.database) ||
-				name === tablePrefix({ ...target, alias: "" }, false);
+				name === `${target.database}.${target.table}`;
 			if (isMeant) {
-				this.#extraCondition = parseExpression(condition);
+				this.#extraCondition = parseSettingExpression(condition, "additional filter", this.#settings);
 				break;
 			}
 		}
@@ -573,21 +578,23 @@ class SelectAnalysis {
 
 		let rowFilter: FilterAnalysis | undefined;
 		let additionalFilter: FilterAnalysis | undefined;
+		let replicaFilter: FilterAnalysis | undefined;
 		if (table) {
-			for (const [kind, condition] of [["policy", this.#rowPolicy] as const, ["additional", this.#extraCondition] as const]) {
-				if (!condition) continue;
-				const filter = await resolveFilter(condition, table, context, this.#rewrite);
-				if (kind === "policy") rowFilter = filter;
-				else additionalFilter = filter;
-				for (const name of filter.actions.requiredNames) if (!names.includes(name)) names.push(name);
-			}
+			const filter = async (condition: Expression | undefined): Promise<FilterAnalysis | undefined> => {
+				const resolved = condition && (await resolveFilter(condition, table, context, this.#rewrite, names));
+				for (const name of resolved?.actions.requiredNames ?? []) if (!names.includes(name)) names.push(name);
+				return resolved;
+			};
+			rowFilter = await filter(this.#rowPolicy);
+			additionalFilter = await filter(this.#extraCondition);
+			replicaFilter = await filter(this.#replicaCondition);
 		}
 		const source = table ? columnsOf(table, names) : resolved.columns;
 
 		const neededAfterPrewhere: string[] = [];
 		if (table && left?.sample) neededAfterPrewhere.push(...(table.queryMetadata.samplingKey?.actions.requiredNames ?? []));
 		if (table && left?.final) neededAfterPrewhere.push(...(table.queryMetadata.sortingKey?.actions.requiredNames ?? []));
-		if (additionalFilter) neededAfterPrewhere.push(...additionalFilter.actions.requiredNames);
+		for (const filter of [additionalFilter, replicaFilter]) neededAfterPrewhere.push(...(filter?.actions.requiredNames ?? []));
 		if (rowFilter && streaming) neededAfterPrewhere.push(...rowFilter.actions.requiredNames);
 
 		const right = this.#tables.right;
@@ -608,7 +615,7 @@ class SelectAnalysis {
 			}
 			return constant && constant.kind !== "set" ? { name, type, constant } : { name, type };
 		});
-		return { resolved, viewQuery, analyzer, analysis, joinPlan, source, rowFilter, additionalFilter, header };
+		return { resolved, viewQuery, analyzer, analysis, joinPlan, source, rowFilter, additionalFilter, replicaFilter, header };
 	}
 
 	/** What the analysis has to know about a query over a stream. */

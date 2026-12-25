@@ -173,9 +173,9 @@ class SelectPlanner {
 
 	/** The one aggregate of a query that only counts rows. */
 	get #count(): AggregateDescription | undefined {
-		const { resolved, streaming, table, reading, additionalFilter } = this.#query;
+		const { resolved, streaming, table, reading, additionalFilter, replicaFilter } = this.#query;
 		const [aggregate, ...others] = this.#analyzer.aggregates;
-		if (!resolved.onlyCounts || streaming || !table || reading.hasRowPolicy || additionalFilter) return undefined;
+		if (!resolved.onlyCounts || streaming || !table || reading.hasRowPolicy || additionalFilter || replicaFilter) return undefined;
 		// The number of rows of the parts can contain deleted ones.
 		if (table.features.trivialCount === false) return undefined;
 		if (this.#to === "fetch_columns" || this.#from !== "fetch_columns") return undefined;
@@ -199,7 +199,7 @@ class SelectPlanner {
 	}
 
 	async #read(): Promise<void> {
-		const { select, context, options, rows, subquery, table, reading, source, additionalFilter, streaming } = this.#query;
+		const { select, context, options, rows, subquery, table, reading, source, additionalFilter, replicaFilter, streaming } = this.#query;
 		const settings = this.#settings;
 		const count = await this.#countAtOnce();
 		if (count) {
@@ -220,12 +220,13 @@ class SelectPlanner {
 		let singleStream = false;
 		let limit = 0;
 		const hasArrayJoin = select.from?.some(({ kind }) => kind === "array_join");
-		const isFiltered = select.prewhere || select.where || reading.rowFilter || reading.prewhere || additionalFilter;
+		const isFilteredBefore = reading.rowFilter || additionalFilter || replicaFilter;
+		const isFiltered = select.prewhere || select.where || reading.prewhere || isFilteredBefore;
 		const isGrouped = select.groupBy || select.having || this.#analyzer.hasAggregation || this.#analyzer.hasWindows;
 		const isPlain = !isGrouped && !select.distinct && !select.limitWithTies && !select.limitBy && !this.#query.joinPlan;
 		const wanted = isPlain && this.#limits.limit > 0 ? rowsWithin(this.#limits) : undefined;
 		// A table that applies the condition and the order itself needs no more rows than these.
-		const enough = wanted !== undefined && !hasArrayJoin && !reading.rowFilter && !additionalFilter ? wanted : 0;
+		const enough = wanted !== undefined && !hasArrayJoin && !isFilteredBefore ? wanted : 0;
 		if (wanted !== undefined && !select.orderBy && !isFiltered) {
 			if (wanted < maxBlockSize) {
 				maxBlockSize = Math.max(1, wanted);
@@ -310,11 +311,12 @@ class SelectPlanner {
 
 	/** Everything up to the aggregation; servers can do it for each part of the rows on its own. */
 	#addFirstStage(): void {
-		const { reading, additionalFilter, joinPlan } = this.#query;
+		const { reading, additionalFilter, replicaFilter, joinPlan } = this.#query;
 		const analysis = this.#analysis;
 		this.#watchWindows();
 		if (!this.#query.options.onlyAnalyze) this.#filter(reading.rowFilter, "Row-level security filter");
 		this.#filter(additionalFilter, "Additional filter");
+		this.#filter(replicaFilter, "Parallel replica custom key filter");
 		this.#compute(analysis.beforeArrayJoin, "Before ARRAY JOIN");
 		if (analysis.arrayJoin) {
 			const { columns, left } = analysis.arrayJoin;

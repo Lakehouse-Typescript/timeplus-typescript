@@ -1,7 +1,7 @@
 import type { Header, NameAndType } from "../common/block.ts";
 import { DbError } from "../common/errors.ts";
 import type { Expression } from "../parser/ast.ts";
-import { cloneNode, columnName } from "../parser/index.ts";
+import { backQuoteIfNeeded, cloneNode, columnName, formatNode } from "../parser/index.ts";
 import type { PrewhereDescription, Table } from "../storage/table.ts";
 import { findSubcolumn } from "../types/subcolumns.ts";
 import type { ActionsDag } from "./actions.ts";
@@ -29,16 +29,22 @@ export function columnsOf(table: Table, names: Iterable<string>): NameAndType[] 
 	});
 }
 
-/** Prepares a condition that a table gets from outside of the query: a row policy or `additional_table_filters`. */
+/** Prepares a condition that a table gets from outside of the query: a row policy or `additional_table_filters`. `names` are the columns read. */
 export async function resolveFilter(
 	condition: Expression,
 	table: Table,
 	context: QueryContext,
 	rewriteContext: RewriteContext,
+	names: readonly string[] = [],
 ): Promise<FilterAnalysis> {
+	const { database, name: tableName } = table.id;
+	const wanted = [formatNode(condition), ...names.map(backQuoteIfNeeded)].join(", ");
+	const text = `SELECT\n  ${wanted}\nFROM\n  ${backQuoteIfNeeded(database)}.${backQuoteIfNeeded(tableName)}`;
 	const columns = Array.from(table.queryMetadata.columns, ({ name, type }) => ({ name, type }));
-	const { actions, expressions } = await resolveExpressions([cloneNode(condition)], columns, context, rewriteContext, { table });
-	const column = columnName(expressions[0]!);
+	// Errors name the columns that the query needs as well.
+	const list = [...names.map(identifier), cloneNode(condition)];
+	const { actions, expressions } = await resolveExpressions(list, columns, context, rewriteContext, { table, text });
+	const column = columnName(expressions.at(-1)!);
 	actions.keepOutputs([column]);
 	actions.removeUnused();
 	actions.projectsInput = false;
