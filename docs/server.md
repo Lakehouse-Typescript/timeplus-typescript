@@ -38,6 +38,7 @@ The drivers of Proton connect as they do to Proton itself:
 | Go | `github.com/timeplus-io/proton-go-driver/v2` | 8463, 7587 |
 | Java | `com.timeplus:timeplus-native-jdbc` | 8463 |
 | Java | `com.timeplus:proton-jdbc` | 3218, live queries too |
+| JavaScript | `@timeplus/proton-javascript-driver` | 3218 |
 | JavaScript | `@clickhouse/client` | 8123 |
 | Any | PostgreSQL drivers | 5432 |
 
