@@ -8,6 +8,7 @@ import { encodeUtf8 } from "../common/bstr.ts";
 import { DbError, toDbError } from "../common/errors.ts";
 import { settingInfo } from "../common/settings.ts";
 import { randomUuid } from "../common/uuid.ts";
+import { NodeHost } from "../connectors/node-host.ts";
 import { type EngineOptions, LocalEngine } from "../engine.ts";
 import type { ServerFacts } from "../functions/misc/server.ts";
 import type { ClientInfo, Session } from "../interpreter/context.ts";
