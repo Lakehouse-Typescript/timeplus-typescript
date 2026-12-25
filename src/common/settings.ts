@@ -38,8 +38,8 @@ export function threadCount(): number {
 
 /** What a user may set. */
 export interface SettingRules {
-	/** Throws unless the setting may get this value on top of the others. */
-	check(settings: Settings, name: string, value: string): void;
+	/** Throws unless the setting may get a value on top of the others. `set` gives it that value in some settings. */
+	check(settings: Settings, name: string, set: (settings: Settings) => void): void;
 	/** Carries out `profile = '…'`, which brings settings and rules of its own. */
 	useProfile(settings: Settings, name: string): void;
 }
@@ -72,6 +72,16 @@ export class Settings {
 	/** Sets a value of a setting that nobody knows but the user. */
 	setCustom(name: string, value: string): void {
 		this.#changed.set(name, value);
+	}
+
+	/** Sets values that a user gives as text, if the user may do that. */
+	change(values: Iterable<readonly [name: string, value: string]>): void {
+		const { rules } = this;
+		if (rules) for (const [name, value] of values) rules.check(this, name, (settings) => settings.set(name, value));
+		for (const [name, value] of values) {
+			if (rules && name === "profile") rules.useProfile(this, value);
+			else this.set(name, value);
+		}
 	}
 
 	/** Goes back to the default. */

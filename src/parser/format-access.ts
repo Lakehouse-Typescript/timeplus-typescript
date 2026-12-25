@@ -75,7 +75,9 @@ const formatToRoles = ({ roles, alter }: Head): string => (roles && (!isEmptySet
 
 // Users
 
+/** Without its secret only the way of the check is written. */
 function formatAuthentication({ type, password, hash, server, realm }: Authentication): string {
+	if (type.endsWith("password") && type !== "no_password" && (password ?? hash) === undefined) return ` IDENTIFIED WITH ${type}`;
 	switch (type) {
 		case "no_password":
 			return " NOT IDENTIFIED";

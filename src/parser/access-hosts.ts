@@ -1,5 +1,5 @@
-import { ByteReader, ByteWriter } from "../common/bytes.ts";
 import { stringToBytes } from "../common/bstr.ts";
+import { ByteReader, ByteWriter } from "../common/bytes.ts";
 import { DbError } from "../common/errors.ts";
 import { readIpv4, readIpv6, writeIpv4Text, writeIpv6Text } from "../serialization/quoted.ts";
 import type { AllowedHosts } from "./ast.ts";
@@ -7,9 +7,9 @@ import type { AllowedHosts } from "./ast.ts";
 /** Hosts from which a user can connect. Hosts that mean the same are written in one way. */
 
 /** 4 or 16 bytes. */
-type Address = Uint8Array;
+export type Address = Uint8Array;
 
-function parseAddress(text: string): Address {
+export function parseAddress(text: string): Address {
 	const input = new ByteReader(stringToBytes(text));
 	const isShort = !text.includes(":");
 	const address = new Uint8Array(isShort ? 4 : 16);
@@ -23,7 +23,7 @@ function parseAddress(text: string): Address {
 	throw new DbError("POCO_EXCEPTION", `Invalid address: ${text}`);
 }
 
-function addressText(address: Address): string {
+export function addressText(address: Address): string {
 	const output = new ByteWriter(48);
 	if (address.length === 4) writeIpv4Text(output, new DataView(address.buffer).getUint32(0));
 	else writeIpv6Text(output, address, 0);
@@ -31,7 +31,7 @@ function addressText(address: Address): string {
 }
 
 /** A mask of `bits` ones. */
-function maskOf(bits: number, length: number): Address {
+export function maskOf(bits: number, length: number): Address {
 	const mask = new Uint8Array(length);
 	for (let i = 0; i < length; i++) mask[i] = 0xff00 >> Math.min(Math.max(bits - 8 * i, 0), 8);
 	return mask;
@@ -44,7 +44,7 @@ function prefixLength(mask: Address): number {
 }
 
 /** An address as `::ffff:a.b.c.d`; masks have ones in front. */
-function widen(address: Address, isMask: boolean): Address {
+export function widen(address: Address, isMask: boolean): Address {
 	if (address.length === 16) return address;
 	const wide = new Uint8Array(16);
 	wide.fill(255, isMask ? 0 : 10, 12);
@@ -52,12 +52,14 @@ function widen(address: Address, isMask: boolean): Address {
 	return wide;
 }
 
-const isEqual = (a: Address, b: Address) => a.length === b.length && a.every((byte, i) => byte === b[i]);
+export const isSameAddress = (a: Address, b: Address) => a.length === b.length && a.every((byte, i) => byte === b[i]);
 
 function isLoopback(address: Address): boolean {
 	if (address.length === 4) return address[0] === 127;
 	const short = widen(address.subarray(12), false);
-	return (isEqual(short, address) && address[12] === 127) || (address[15] === 1 && address.subarray(0, 15).every((byte) => byte === 0));
+	return (
+		(isSameAddress(short, address) && address[12] === 127) || (address[15] === 1 && address.subarray(0, 15).every((byte) => byte === 0))
+	);
 }
 
 function addUnique(list: string[], value: string): void {
@@ -80,7 +82,7 @@ export function addSubnet(hosts: AllowedHosts, text: string): void {
 	else if (isLoopback(prefix)) hosts.local = true;
 	else if (length === mask.length * 8) addUnique(hosts.addresses, addressText(prefix));
 	else {
-		const isPrefix = isEqual(maskOf(length, mask.length), mask);
+		const isPrefix = isSameAddress(maskOf(length, mask.length), mask);
 		addUnique(hosts.subnets, `${addressText(prefix)}/${isPrefix ? length : addressText(mask)}`);
 	}
 }
