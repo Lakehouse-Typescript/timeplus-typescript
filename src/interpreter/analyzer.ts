@@ -150,7 +150,7 @@ export class QueryAnalyzer {
 		if (select.withRollup) this.groupByKind = "rollup";
 		else if (select.withCube) this.groupByKind = "cube";
 		else if ((select.groupingSets?.length ?? 0) > 1) this.groupByKind = "grouping_sets";
-		if (this.usesGroupingSetKey) this.#aggregated.push(groupingSetColumn);
+		if (this.usesGroupingSetKey && (select.groupBy || select.groupingSets)) this.#aggregated.push(groupingSetColumn);
 		if (select.groupingSets) for (const set of select.groupingSets) this.#addKeys([...set], dag);
 		else if (select.groupBy) this.#addKeys(select.groupBy, dag);
 		if ((select.groupBy ?? select.groupingSets)?.length === 0) {

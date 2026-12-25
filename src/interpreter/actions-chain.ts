@@ -64,7 +64,7 @@ export class ArrayJoinChainStep extends ChainStep {
 		this.#result = input.map((column): NameAndType => {
 			if (!columns.has(column.name)) return column;
 			const type = arrayJoinElement(column.type);
-			if (!type) throw new DbError("TYPE_MISMATCH", "ARRAY JOIN requires array argument");
+			if (!type) throw new DbError("TYPE_MISMATCH", "ARRAY JOIN requires array or map argument");
 			return { name: column.name, type };
 		});
 	}

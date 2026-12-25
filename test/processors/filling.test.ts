@@ -110,6 +110,10 @@ test("types that do not fit", async () => {
 		"Code: 475. DB::Exception: WITH FILL bound values cannot be negative for unsigned type uint64. (INVALID_WITH_FILL_EXPRESSION)",
 	);
 	assert.equal(
+		await run("SELECT cast('1', 'low_cardinality(nullable(string))') AS n FROM numbers(3) ORDER BY n WITH FILL FROM 0"),
+		"Code: 475. DB::Exception: Incompatible types of WITH FILL expression values with column type low_cardinality(nullable(string)). (INVALID_WITH_FILL_EXPRESSION)",
+	);
+	assert.equal(
 		await run("SELECT to_string(number) AS n FROM numbers(3) ORDER BY n WITH FILL"),
 		"Code: 475. DB::Exception: Incompatible types of WITH FILL expression values with column type string. (INVALID_WITH_FILL_EXPRESSION)",
 	);

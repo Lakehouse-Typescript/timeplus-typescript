@@ -2,7 +2,7 @@ import { type Column, type ColumnBuilder, concatColumns, type Value } from "../.
 import type { Header } from "../../common/block.ts";
 import { DbError } from "../../common/errors.ts";
 import { CompiledActions } from "../../interpreter/actions.ts";
-import { type DataType, removeNullable } from "../../types/index.ts";
+import { type DataType, isNullable } from "../../types/index.ts";
 import { Chunk } from "../chunk.ts";
 import type { SortColumn, SortDescription } from "../descriptions.ts";
 import { FillColumn, type FillValue, isLess } from "../filling/fill-column.ts";
@@ -226,7 +226,10 @@ export class FillingTransform extends GeneratorOperator {
 		this.#input = input;
 		const from = input.header;
 		const results = new Set(interpolate?.outputs);
-		const typeOf = (position: number): DataType => removeNullable(header[position]!.type);
+		const typeOf = (position: number): DataType => {
+			const { type } = header[position]!;
+			return isNullable(type) ? type.nested : type;
+		};
 		this.#fillPositions = fill.map(({ name }) => {
 			if (results.has(name)) {
 				invalid(`Column '${name}' is participating in ORDER BY ... WITH FILL expression and can't be INTERPOLATE output`);
