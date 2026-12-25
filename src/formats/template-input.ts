@@ -11,7 +11,7 @@ import { readFieldByRule, skipFieldByRule } from "./escaping-rules.ts";
 import { ExplainingRowInput } from "./field-input.ts";
 import type { CellReader, InputParams } from "./input-format.ts";
 import { defaultTypeOfRule, type FoundType, OrderedSchemaReader } from "./schema-reader.ts";
-import { readTemplateFile, TemplateString, verboseText } from "./template-string.ts";
+import { TemplateString, verboseText } from "./template-string.ts";
 
 /** Errors that only say that a text is not what was looked for. */
 const mismatches: ReadonlySet<string> = new Set([
@@ -45,11 +45,11 @@ function resultTemplate(settings: FormatSettings): TemplateString {
 		if (name === "data") return 0;
 		throw new DbError("SYNTAX_ERROR", `Unknown input part ${name}`);
 	};
-	return new TemplateString(resultset === "" ? "$" + "{data}" : readTemplateFile(resultset, settings), findPart);
+	return resultset === "" ? new TemplateString("$" + "{data}", findPart) : TemplateString.fromFile(resultset, settings, findPart);
 }
 
 function rowTemplate(settings: FormatSettings, findColumn: (name: string) => number, allowsIndexes: boolean): TemplateString {
-	return new TemplateString(readTemplateFile(settings.template.row, settings), findColumn, allowsIndexes);
+	return TemplateString.fromFile(settings.template.row, settings, findColumn, allowsIndexes);
 }
 
 /** Takes the texts of the templates from the input. */

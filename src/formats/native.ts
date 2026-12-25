@@ -3,6 +3,7 @@ import { Block, type Header, type NamedColumn } from "../common/block.ts";
 import { type ByteReader, ByteWriter } from "../common/bytes.ts";
 import { DbError } from "../common/errors.ts";
 import { Settings } from "../common/settings.ts";
+import { decodeDataType, encodeDataType } from "../serialization/binary-types.ts";
 import { formatSettingsFrom } from "../serialization/format-settings.ts";
 import { type FormatSettings, getSerialization } from "../serialization/index.ts";
 import { type BulkSerialization, ColumnSparsity } from "../storage/mergetree/sparse.ts";
@@ -12,7 +13,6 @@ import type { MissingValues } from "./missing-values.ts";
 
 /** Versions of the protocol that changed the format. A version of 0 stands for data in files and in requests over HTTP. */
 const revisionWithLowCardinality = 54405;
-const revisionWithTimeZones = 54337;
 const revisionWithCustomSerialization = 54494;
 const revisionWithNewObjects = 54472;
 
@@ -69,8 +69,8 @@ export class NativeWriter {
 			writtenType = withoutLowCardinality(type);
 		}
 		output.string(name);
-		const hidesZone = this.#revision > 0 && this.#revision < revisionWithTimeZones && writtenType.name.startsWith("datetime(");
-		output.string(hidesZone ? "datetime" : writtenType.name);
+		if (this.#settings.native.encodeTypes) encodeDataType(writtenType, output);
+		else output.string(writtenType.name);
 		if (this.#revision >= revisionWithCustomSerialization) output.u8(0);
 		if (rows === 0) return;
 		const serialization = getSerialization(writtenType);
@@ -127,7 +127,7 @@ export class NativeReader {
 		const columns: NamedColumn[] = [];
 		for (let i = 0; i < count; i++) {
 			const name = input.string();
-			const type = this.#type(input.string());
+			const type = this.#settings.native.decodeTypes ? decodeDataType(input) : this.#type(input.string());
 			columns.push({ name, type, column: this.#readColumn(input, type, rows) });
 		}
 		return new Block(this.#options.header ? this.#fit(columns, rows, this.#options.header) : columns, rows);

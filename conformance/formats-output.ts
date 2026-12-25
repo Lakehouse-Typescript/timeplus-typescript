@@ -27,9 +27,32 @@ const everyType =
 	"cast('u', 'enum8(\\'u\\' = 1)') as s, to_nullable(5) as t, cast('low', 'low_cardinality(string)') as u, to_fixed_string('ab', 3) as v, " +
 	"nan as w, to_interval_day(3) as x, cast((1, 'q'), 'tuple(a int32, b string)') as y";
 
+const changingTypes =
+	"number as n, multi_if(number % 5 = 0, cast(number, 'dynamic'), number % 5 = 1, cast(concat('a\\t\\'', to_string(number)), 'dynamic'), " +
+	"number % 5 = 2, cast([number, 2], 'dynamic'), number % 5 = 3, cast((number, 'q'), 'dynamic'), cast(null, 'dynamic')) as d, " +
+	"multi_if(number % 3 = 0, cast('v<', 'variant(string, uint64, array(string))'), number % 3 = 1, " +
+	"cast(number, 'variant(string, uint64, array(string))'), cast(null, 'variant(string, uint64, array(string))')) as v, " +
+	"cast(concat('{\"a\":', to_string(number), ',\"b\":{\"c\":[1,\"x\"],\"d\":', if(number % 2 = 0, 'null', '\"2020-01-02\"'), '}}'), 'json') as j, " +
+	'cast(concat(\'{"a":\', to_string(number), \',"b":"x","c":2}\'), \'json(max_dynamic_paths=1, a int32)\') as k';
+
 const wide = `'${"ab\u00e9\u4e2d\u0301\ud83d\ude00".repeat(3)}'`;
 const cases: Case[] = [
 	{ sql: `select ${everyType}` },
+	{ sql: `select ${changingTypes} from numbers(9)` },
+	{
+		sql: `select ${changingTypes} from numbers(9)`,
+		only: /^(RowBinary|Native|JSON)/,
+		settings: {
+			output_format_native_encode_types_in_binary_format: "1",
+			output_format_binary_encode_types_in_binary_format: "1",
+			output_format_json_quote_64bit_integers: "0",
+		},
+	},
+	{
+		sql: `select ${changingTypes} from numbers(9)`,
+		only: /^(RowBinary|Native|JSON)/,
+		settings: { output_format_native_write_json_as_string: "1", output_format_binary_write_json_as_string: "1" },
+	},
 	{ sql: "select number, to_string(number) as text from numbers(3)" },
 	{ sql: "select number, to_string(number) as text from numbers(3) where number > 5" },
 	{ sql: "select 1 as a where 0" },
@@ -201,7 +224,12 @@ const others = /^(Arrow|ArrowStream|Avro|Parquet|ORC|Protobuf.*|.*WithProgress)$
 
 async function blocksOf(sql: string, settings: Record<string, string>): Promise<{ blocks: Block[]; header: Header }> {
 	const { output_format_pretty_max_rows: _, ...rest } = settings;
-	const answer = await reference(sql, "Native", { ...rest, extremes: "0", output_format_native_encode_types_in_binary_format: "0" });
+	const answer = await reference(sql, "Native", {
+		...rest,
+		extremes: "0",
+		output_format_native_encode_types_in_binary_format: "0",
+		output_format_native_write_json_as_string: "0",
+	});
 	if (answer.code) throw new Error(`${sql}: ${answer.text}`);
 	const reader = new NativeReader();
 	const input = new ByteReader(answer.bytes);

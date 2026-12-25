@@ -33,6 +33,24 @@ export class TemplateString {
 	readonly columns: (number | undefined)[] = [];
 
 	constructor(template: string, findColumn: (name: string) => number, allowsIndexes = true) {
+		this.#parse(template, findColumn, allowsIndexes);
+	}
+
+	/** Reads a template from the directory for schemas. Whatever is wrong with it is shown along with the template. */
+	static fromFile(path: string, settings: FormatSettings, findColumn: (name: string) => number, allowsIndexes = true): TemplateString {
+		const text = readTemplateFile(path, settings);
+		const template = new TemplateString("", findColumn);
+		try {
+			template.delimiters.pop();
+			template.#parse(text, findColumn, allowsIndexes);
+		} catch (error) {
+			if (error instanceof DbError && error.codeName !== "INVALID_TEMPLATE_FORMAT") template.fail(error.message, template.columns.length);
+			throw error;
+		}
+		return template;
+	}
+
+	#parse(template: string, findColumn: (name: string) => number, allowsIndexes: boolean): void {
 		let position = 0;
 		const got = (): string => template.slice(position, position + 16);
 		this.delimiters.push("");
@@ -64,27 +82,16 @@ export class TemplateString {
 			else if (/^\s*[+-]?\d+$/.test(name)) {
 				if (!allowsIndexes) throw new DbError("INVALID_TEMPLATE_FORMAT", "Indexes instead of names are not allowed");
 				this.columns.push(Number(name));
-			} else this.columns.push(this.#guarded(() => findColumn(name)));
+			} else this.columns.push(findColumn(name));
 			position++;
 			if (!hasRule) continue;
 			const close = template.indexOf("}", position);
 			if (close < 0) this.fail("Unbalanced parentheses", this.columns.length);
-			const rule = template.slice(position, close);
-			this.rules.push(this.#guarded(() => findEscapingRule(rule)));
+			this.rules.push(findEscapingRule(template.slice(position, close)));
 			this.delimiters.push("");
 			position = close + 1;
 		}
 		this.#extend(template.slice(position));
-	}
-
-	/** Errors in a field are shown along with the template. */
-	#guarded<T>(action: () => T): T {
-		try {
-			return action();
-		} catch (error) {
-			if (error instanceof DbError && error.codeName !== "INVALID_TEMPLATE_FORMAT") this.fail(error.message, this.columns.length);
-			throw error;
-		}
 	}
 
 	#extend(text: string): void {
@@ -151,8 +158,7 @@ function readName(template: string, start: number): { name: string; end: number 
 	throw new DbError("CANNOT_PARSE_QUOTED_STRING", `Cannot parse quoted string: expected closing quote '${quote}'`);
 }
 
-/** Reads a template from the directory for schemas. */
-export function readTemplateFile(path: string, settings: FormatSettings): string {
+function readTemplateFile(path: string, settings: FormatSettings): string {
 	if (path === "") {
 		throw new DbError("BAD_ARGUMENTS", "The format Template requires a schema. The 'format_schema' setting should be set");
 	}

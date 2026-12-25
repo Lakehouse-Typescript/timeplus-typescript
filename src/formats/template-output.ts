@@ -5,7 +5,7 @@ import { type EscapingRule, type FormatSettings, getSerialization, type Serializ
 import { type DataType, types } from "../types/index.ts";
 import { modeOfRule } from "./escaping-rules.ts";
 import { fullColumns, OutputFormat } from "./output-format.ts";
-import { readTemplateFile, TemplateString } from "./template-string.ts";
+import { TemplateString } from "./template-string.ts";
 
 /** What a template for a whole result can hold. */
 const parts = ["data", "totals", "min", "max", "rows", "rows_before_limit", "time", "rows_read", "bytes_read"] as const;
@@ -20,7 +20,7 @@ function resultTemplate(settings: FormatSettings): TemplateString {
 		return index;
 	};
 	if (resultset === "") return new TemplateString(resultsetFormat === "" ? "$" + "{data}" : resultsetFormat, findPart);
-	const template = new TemplateString(readTemplateFile(resultset, settings), findPart);
+	const template = TemplateString.fromFile(resultset, settings, findPart);
 	if (resultsetFormat !== "") {
 		throw new DbError(
 			"INVALID_TEMPLATE_FORMAT",
@@ -43,7 +43,7 @@ function rowTemplate(header: Header, settings: FormatSettings): TemplateString {
 		return index;
 	};
 	if (row === "") return new TemplateString(rowFormat, findColumn);
-	const template = new TemplateString(readTemplateFile(row, settings), findColumn);
+	const template = TemplateString.fromFile(row, settings, findColumn);
 	if (rowFormat !== "") {
 		throw new DbError("INVALID_TEMPLATE_FORMAT", "Expected either format_template_row or format_template_row_format, but not both");
 	}
