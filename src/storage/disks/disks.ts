@@ -226,6 +226,11 @@ export class Disks {
 		return policy;
 	}
 
+	/** Another folder of the machine, or one beside the data if disks cannot have others. */
+	openFolder(path: string): Files {
+		return this.#place.openCache(path);
+	}
+
 	/** The disk whose files these are. Parts in memory belong to the default disk. */
 	diskOf(files: Files): Disk {
 		return this.all.find((disk) => disk.files === files) ?? this.default;

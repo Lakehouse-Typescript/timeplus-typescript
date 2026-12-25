@@ -9,8 +9,8 @@ import {
 	newCompressor,
 	nodeCompressor,
 } from "../../common/compression/index.ts";
+import type { TemporaryStorage, UnnamedFile } from "../../storage/temporary-data.ts";
 import type { HttpResponse } from "./response.ts";
-import { TemporaryFile } from "./temporary-file.ts";
 
 /** What the bytes of a result go through on their way to the client. */
 
@@ -76,8 +76,9 @@ export interface ResultOutputOptions {
 export interface HoldOptions {
 	/** So many bytes wait in memory. */
 	readonly size: number;
-	/** Bytes beyond these go into a file in this folder until the query ends. Without it the answer begins. */
-	readonly folder: string | undefined;
+	/** What happens when there are more: the answer begins, or bytes are kept, in a file if there is a place for it, until the query ends. */
+	readonly rest: "send" | "keep";
+	readonly storage?: TemporaryStorage | undefined;
 }
 
 /** Sends a result. Until the first byte has left, an error can still change the status of the answer. */
@@ -89,7 +90,8 @@ export class ResultOutput {
 	#held: Uint8Array[] = [];
 	#heldSize = 0;
 	/** Has the bytes that stand before those in memory. */
-	#heldFile: TemporaryFile | undefined;
+	#heldFile: UnnamedFile | undefined;
+	#heldFileSize = 0;
 	#waiting: Uint8Array[] = [];
 	#waitingSize = 0;
 	/** Set as long as something waits or is on its way. */
@@ -116,24 +118,30 @@ export class ResultOutput {
 		this.#held.push(bytes);
 		this.#heldSize += bytes.length;
 		if (this.#heldSize <= hold.size) return;
-		if (hold.folder === undefined) return this.#release();
-		this.#heldFile ??= await TemporaryFile.open(hold.folder);
-		await this.#heldFile.append(joinBytes(this.#held.splice(0)));
+		if (hold.rest === "send") return this.#release();
+		if (!hold.storage) return;
+		this.#heldFile ??= hold.storage.open("Unknown");
+		this.#heldFile.append(joinBytes(this.#held.splice(0)));
+		this.#heldFileSize += this.#heldSize;
 		this.#heldSize = 0;
 	}
 
 	/** Lets go of what was held back. */
 	async #release(): Promise<void> {
 		this.#hold = undefined;
-		if (this.#heldFile) for await (const bytes of this.#heldFile.read()) await this.#pass(bytes);
+		for (let at = 0; at < this.#heldFileSize; at += BATCH) {
+			const file = this.#heldFile;
+			// It is closed when nobody wants the answer any more.
+			if (!file) return;
+			await this.#pass(file.read(at, BATCH));
+		}
+		this.#closeFile();
 		await this.#pass(joinBytes(this.#held.splice(0)));
-		await this.#closeFile();
 	}
 
-	async #closeFile(): Promise<void> {
-		const file = this.#heldFile;
+	#closeFile(): void {
+		this.#heldFile?.close();
 		this.#heldFile = undefined;
-		await file?.close();
 	}
 
 	/**
@@ -179,10 +187,10 @@ export class ResultOutput {
 	}
 
 	/** Throws away what was not sent yet, because there will be an error instead. */
-	async discard(): Promise<void> {
+	discard(): void {
 		this.#held = [];
 		this.#hold = undefined;
-		await this.#closeFile();
+		this.#closeFile();
 	}
 
 	/** Sends the rest and ends the answer. */

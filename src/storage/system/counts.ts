@@ -63,6 +63,7 @@ function metricValues(context: QueryContext): Partial<Record<Metric, number>> {
 		MemoryTracking: memoryInUse() + engine.merges.memory,
 		MergesMutationsMemoryTracking: works.memory,
 		...Object.fromEntries(engine.connections),
+		...Object.fromEntries(engine.temporary?.counts ?? []),
 	};
 }
 

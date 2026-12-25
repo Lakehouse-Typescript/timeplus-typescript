@@ -26,6 +26,8 @@ export interface SortingSettings {
 	readonly remergeFrom: number;
 	/** `remerge_sort_lowered_memory_bytes_ratio` */
 	readonly remergeRatio: number;
+	/** `max_bytes_before_external_sort`; 0 is no limit. */
+	readonly externalFrom: number;
 }
 
 export function sortingSettings(settings: Settings): SortingSettings {
@@ -39,6 +41,7 @@ export function sortingSettings(settings: Settings): SortingSettings {
 		useInputOrder: settings.bool("optimize_sorting_by_input_stream_properties"),
 		remergeFrom: settings.number("max_bytes_before_remerge_sort"),
 		remergeRatio: settings.number("remerge_sort_lowered_memory_bytes_ratio"),
+		externalFrom: settings.number("max_bytes_before_external_sort"),
 	};
 }
 

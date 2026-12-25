@@ -77,6 +77,7 @@ import { systemTables } from "./storage/system/index.ts";
 import { countPart, PartLog } from "./storage/system/part-log.ts";
 import { schemaViews, storedTables } from "./storage/system/stored.ts";
 import { type LogRow, SystemLog } from "./storage/system/system-log.ts";
+import { TemporaryStorage, type TemporaryStorageOptions } from "./storage/temporary-data.ts";
 import { defaultUserFiles, type UserFiles, userFileFacts } from "./storage/user-files.ts";
 import { CheckpointCoordinator, type CheckpointLimits } from "./streaming/checkpoints/index.ts";
 import { Tasks } from "./tasks/tasks.ts";
@@ -126,6 +127,8 @@ export interface EngineOptions {
 	readonly userFiles?: UserFiles;
 	/** The folder with the schemas of formats; `format_schemas` beside the data if it is left out. */
 	readonly schemaFiles?: Files;
+	/** Where queries put what they cannot keep in memory; they keep all if it is left out. */
+	readonly temporary?: TemporaryStorageOptions;
 	/** Lets queries ask other servers. */
 	readonly web?: WebAccess;
 	/** Lets external streams and tables use the network and the files of the machine. */
@@ -170,6 +173,7 @@ export class LocalEngine implements Engine {
 	readonly disks: Disks;
 	readonly userFiles: UserFiles;
 	readonly schemaFiles: Files;
+	readonly temporary: TemporaryStorage | undefined;
 	readonly defaultDatabase: string;
 	readonly web: WebAccess | undefined;
 	readonly host: Host | undefined;
@@ -261,6 +265,7 @@ export class LocalEngine implements Engine {
 		this.log = (level, source, message) => {
 			if (this.loggers.isOn(level, source)) log?.(level, source, message);
 		};
+		this.temporary = options.temporary && new TemporaryStorage(options.temporary, this.log);
 		this.background = new TimerBackground((name, error) => this.log("error", name, String(error)));
 		this.logs = new LogStore({
 			files: this.files,
@@ -288,6 +293,7 @@ export class LocalEngine implements Engine {
 	/** Loads the tables that are in the files. */
 	async start(): Promise<void> {
 		await this.disks.load();
+		this.temporary?.useDisks(this.disks);
 		this.dictionaries.readFiles();
 		const context = new QueryContext(new Session(this), { internal: true });
 		for (const database of this.catalog.remote.values()) {

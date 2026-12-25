@@ -1,13 +1,15 @@
 import { type Column, ColumnConst } from "../../columns/index.ts";
 import type { Header } from "../../common/block.ts";
+import type { TemporaryData } from "../../storage/temporary-data.ts";
 import { Chunk } from "../chunk.ts";
 import type { SortDescription } from "../descriptions.ts";
+import { type SortedRows, SortedRuns } from "../external/sorted-runs.ts";
 import { checkSize } from "../limits.ts";
 import { SortMemory } from "../memory.ts";
 import { GeneratorOperator, type Operator } from "../operator.ts";
 import { compareAcross } from "../sort/compare.ts";
 import { concatRows, mergeRuns, mergeRunsUnordered, SortKeys } from "../sort/merge-runs.ts";
-import { mergedBlocks, unionBelow } from "../sort/merged-blocks.ts";
+import { blocksOf, mergedBlocks, unionBelow } from "../sort/merged-blocks.ts";
 import { sortPermutation, type Ties } from "../sort/permutation.ts";
 import type { SortingSettings } from "../steps/sorting.ts";
 
@@ -17,9 +19,7 @@ const FILTER_FROM = 1500;
 const EXACT_UP_TO = 1 << 20;
 
 /** Rows in a chunk while they are sorted: only columns that are not the same in all rows. */
-interface Rows {
-	readonly columns: readonly Column[];
-	readonly rows: number;
+interface Rows extends SortedRows {
 	/** Columns that have one value in this chunk, though the header does not say so. */
 	readonly constant?: readonly boolean[];
 }
@@ -40,6 +40,8 @@ export class SortingTransform extends GeneratorOperator {
 	readonly #ties: Ties = {};
 	#rowsRead = 0;
 	readonly #memory: SortMemory;
+	/** Files for rows; asked for when they are needed first. */
+	#data: TemporaryData | undefined;
 
 	/** `known` is a prefix of `order` that rows are sorted by already. */
 	constructor(input: Operator, order: SortDescription, known: SortDescription, limit: number, settings: SortingSettings) {
@@ -74,7 +76,12 @@ export class SortingTransform extends GeneratorOperator {
 		return { columns: columns.map((column) => column.full()), rows: chunk.rows, constant: columns.map(({ isConst }) => isConst) };
 	}
 
-	#give(columns: readonly Column[], rows: number): Chunk {
+	override close(): void {
+		this.#data?.close();
+		super.close();
+	}
+
+	#give({ columns, rows }: SortedRows): Chunk {
 		const all = this.#constants.map((constant): Column | undefined => constant && new ColumnConst(constant, rows));
 		for (const [i, position] of this.#varying.entries()) all[position] = columns[i];
 		return new Chunk(all as Column[], rows);
@@ -105,9 +112,13 @@ export class SortingTransform extends GeneratorOperator {
 
 	/** With `streams`, the numbers of the streams that the chunks came from, the blocks are those of a merge of sorted streams. */
 	async *#merge(chunks: readonly Rows[], streams?: readonly number[]): AsyncGenerator<Chunk, void> {
+		for await (const rows of this.#merged(chunks, streams)) yield this.#give(rows);
+	}
+
+	async *#merged(chunks: readonly Rows[], streams?: readonly number[]): AsyncGenerator<SortedRows, void> {
 		if (chunks.length === 0) return;
 		if (chunks.length === 1) {
-			yield this.#give(chunks[0]!.columns, chunks[0]!.rows);
+			yield chunks[0]!;
 			return;
 		}
 		const { columns, order } = await this.#mergeOrder(chunks);
@@ -115,10 +126,7 @@ export class SortingTransform extends GeneratorOperator {
 		for (const end of this.#blocks(chunks, order, streams)) {
 			const rows = order.subarray(start, end);
 			start = end;
-			yield this.#give(
-				columns.map((column) => column.gather(rows)),
-				rows.length,
-			);
+			yield { columns: columns.map((column) => column.gather(rows)), rows: rows.length };
 		}
 	}
 
@@ -128,18 +136,22 @@ export class SortingTransform extends GeneratorOperator {
 		if (!streams?.some((stream) => stream !== streams[0])) {
 			return Array.from({ length: Math.ceil(order.length / maxBlockSize) }, (_, i) => Math.min((i + 1) * maxBlockSize, order.length));
 		}
-		const sizes = new Map<number, number>();
+		const chunksOf: number[][] = [];
 		const origins = new Uint32Array(chunks.reduce((total, { rows }) => total + rows, 0));
 		let row = 0;
 		for (const [i, { rows }] of chunks.entries()) {
 			const stream = streams[i]!;
-			const size = (sizes.get(stream) ?? 0) + rows;
-			sizes.set(stream, this.#limit > 0 ? Math.min(size, this.#limit) : size);
+			(chunksOf[stream] ??= []).push(rows);
 			origins.fill(stream, row, (row += rows));
 		}
+		// A stream of one chunk gives it as it is.
+		const blocks = Array.from(chunksOf, (sizes = []) => {
+			const rows = sizes.reduce((total, size) => total + size, 0);
+			return sizes.length === 1 ? sizes : blocksOf(this.#limit > 0 ? Math.min(rows, this.#limit) : rows, maxBlockSize);
+		});
 		return mergedBlocks(
 			order.map((from) => origins[from]!),
-			sizes,
+			blocks,
 			maxBlockSize,
 		);
 	}
@@ -174,6 +186,8 @@ export class SortingTransform extends GeneratorOperator {
 		let bytes = 0;
 		const union = unionBelow(this.#input);
 		let streams: number[] | undefined = union && [];
+		let runs: SortedRuns | undefined;
+		const { externalFrom } = this.#settings;
 		for await (const chunk of this.chunks(this.#input)) {
 			if (chunk.rows === 0) continue;
 			let rows = this.#take(chunk);
@@ -204,8 +218,31 @@ export class SortingTransform extends GeneratorOperator {
 				pending = merged.rows;
 				if (merged.rows === limit) best = merged;
 			}
+			if (externalFrom > 0 && this.#memory.bytes > externalFrom) {
+				runs ??= this.#runs();
+				if (!runs) continue;
+				await runs.write(this.#merged(sorted), this.#memory.bytes);
+				sorted = [];
+				streams = undefined;
+				pending = 0;
+				this.#memory.reset();
+			}
 		}
-		yield* this.#merge(sorted, streams);
+		if (!runs) {
+			yield* this.#merge(sorted, streams);
+			return;
+		}
+		const rest: SortedRows[] = [];
+		for await (const rows of this.#merged(sorted)) rest.push(rows);
+		sorted = [];
+		for await (const rows of runs.merge(rest, () => this.breathe())) yield this.#give(rows);
+	}
+
+	/** Files for sorted rows, if there is a place for them. */
+	#runs(): SortedRuns | undefined {
+		this.#data = this.pace?.temporaryData?.("Sort");
+		const types = this.#varying.map((i) => this.header[i]!.type);
+		return this.#data && new SortedRuns(this.#data, types, this.#keys, this.#settings.maxBlockSize, this.#limit);
 	}
 
 	/** Rows come in groups with equal known keys. Each time a group is complete, all rows so far are sorted and given. */

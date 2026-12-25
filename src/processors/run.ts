@@ -3,6 +3,7 @@ import { DbError, toDbError } from "../common/errors.ts";
 import { whenReady } from "../functions/not-ready.ts";
 import type { QueryContext } from "../interpreter/context.ts";
 import { now } from "../interpreter/context.ts";
+import type { TemporaryData, TemporaryPurpose } from "../storage/temporary-data.ts";
 import type { CheckpointRequest, CheckpointStates } from "./checkpoint.ts";
 import type { Chunk } from "./chunk.ts";
 import type { SizeLimits } from "./descriptions.ts";
@@ -56,6 +57,11 @@ class QueryPace implements Pace {
 		this.#speed = new SpeedLimits(settings);
 		this.#limits = sizeLimits(settings, "max_rows_to_read", "max_bytes_to_read", "read_overflow_mode");
 		this.#leafLimits = sizeLimits(settings, "max_rows_to_read_leaf", "max_bytes_to_read_leaf", "read_overflow_mode_leaf");
+	}
+
+	temporaryData(purpose: TemporaryPurpose): TemporaryData | undefined {
+		const { root } = this.#context;
+		return root.engine.temporary?.for(root, purpose);
 	}
 
 	get #elapsed(): number {
@@ -238,7 +244,7 @@ export class PlanRun implements AsyncIterable<Chunk> {
 		const fail = (operator: Operator): void => {
 			this.#failed ??= operator;
 		};
-		const memory = this.#pace.limitsMemory ? new MemoryLimit(context.settings, this.#operators) : undefined;
+		const memory = this.#pace.limitsMemory ? new MemoryLimit(context.settings, this.#operators, !context.engine.temporary) : undefined;
 		for (const operator of this.#operators) prepare(operator, this.#pace, memory, blamed, fail);
 		// Only these get a number, so that a query keeps its states when other parts of it change.
 		for (const [i, operator] of this.#stateful.entries()) operator.node = i;

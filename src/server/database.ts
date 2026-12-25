@@ -141,6 +141,12 @@ export function openDatabase({ config, live, configPath, displayName, ports, log
 				customFolder: config.string("custom_local_disks_base_directory") || `${join(data, "disks")}/`,
 			},
 			userFiles: { files: new DiskFiles("/"), root: "", folder: userFiles },
+			temporary: {
+				files: new DiskFiles(resolve(config.string("tmp_path") || join(data, "tmp"))),
+				policy: encodeUtf8(config.string("tmp_policy")),
+				cache: encodeUtf8(config.string("temporary_data_in_cache")),
+				limit: config.number("max_temporary_data_on_disk_size"),
+			},
 			web: { fetch: configuredFetch(config, host), streamsBodies: true, allows: (url) => live.allows(url) },
 			remotes: new NativeRemotes({ config }),
 			merges: new MergeThreads(),

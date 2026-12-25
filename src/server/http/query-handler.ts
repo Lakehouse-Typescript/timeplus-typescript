@@ -28,7 +28,6 @@ import { ResultOutput } from "./output.ts";
 import type { HttpRequest } from "./request.ts";
 import { sessionOf } from "./sessions.ts";
 import { statusOfError } from "./status.ts";
-import { temporaryFolder } from "./temporary-file.ts";
 
 /** Answers requests that carry a query. */
 
@@ -211,9 +210,9 @@ export class HttpQuery {
 			level: form.number("http_zlib_compression_level", settings.number("http_zlib_compression_level")),
 			blocks: form.flag("compress") ? new BlockCompressor() : undefined,
 			hold: form.flag("wait_end_of_query")
-				? { size: Math.max(bufferSize, MOST_IN_MEMORY), folder: temporaryFolder(core) }
+				? { size: Math.max(bufferSize, MOST_IN_MEMORY), rest: "keep", storage: core.engine.temporary }
 				: bufferSize > USUAL_BUFFER
-					? { size: bufferSize, folder: undefined }
+					? { size: bufferSize, rest: "send" }
 					: undefined,
 		});
 	}
@@ -367,7 +366,7 @@ export class HttpQuery {
 			response.end(message);
 			return;
 		}
-		await this.#output.discard();
+		this.#output.discard();
 		await this.#output.write(message);
 		await this.#output.end();
 	}

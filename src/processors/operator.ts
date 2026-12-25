@@ -1,5 +1,6 @@
 import type { Header } from "../common/block.ts";
 import { whenReady } from "../functions/not-ready.ts";
+import type { TemporaryData, TemporaryPurpose } from "../storage/temporary-data.ts";
 import type { CheckpointStates } from "./checkpoint.ts";
 import type { Chunk } from "./chunk.ts";
 import { noCounts, type OperatorCounts } from "./operator-counts.ts";
@@ -15,6 +16,8 @@ export interface Pace {
 	rest(): Promise<void>;
 	/** The query has a limit for memory, so operators should know how much they keep. */
 	readonly limitsMemory?: boolean;
+	/** Files for what an operator cannot keep in memory. The operator closes them. Gives nothing where there is no disk for them. */
+	temporaryData?(purpose: TemporaryPurpose): TemporaryData | undefined;
 }
 
 /**

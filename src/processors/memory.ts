@@ -14,7 +14,7 @@ const MAP_ENTRY = 200;
 /** Memory for strings and lists is taken in pieces that double up to this size. */
 const LARGEST_PIECE = 128 << 20;
 
-/** Settings that tell from which size on Proton puts data of an operator on disk. */
+/** Settings that tell from which size on Proton puts data of an operator on disk. Where there is no disk, only as much as that counts. */
 const onDisk: Readonly<Record<string, string>> = {
 	AggregatingTransform: "max_bytes_before_external_group_by",
 	MergeSortingTransform: "max_bytes_before_external_sort",
@@ -31,18 +31,21 @@ export class MemoryLimit {
 	readonly #limit: number;
 	readonly #operators: readonly Operator[];
 	readonly #settings: Settings;
+	readonly #withoutDisk: boolean;
 	/** What each operator kept when it was looked at for the last time. */
 	readonly #known = new Map<Operator, number>();
 
-	constructor(settings: Settings, operators: readonly Operator[]) {
+	/** With `withoutDisk`, what would be on a disk is in memory. */
+	constructor(settings: Settings, operators: readonly Operator[], withoutDisk: boolean) {
 		this.#limit = settings.number("max_memory_usage");
+		this.#withoutDisk = withoutDisk;
 		this.#settings = settings;
 		this.#operators = operators;
 	}
 
 	#heldBy(operator: Operator): number {
 		const bytes = operator.heldBytes();
-		const name = onDisk[operator.name];
+		const name = (this.#withoutDisk || operator.name !== "MergeSortingTransform") && onDisk[operator.name];
 		const most = name && bytes > 0 ? this.#settings.number(name) : 0;
 		return most > 0 ? Math.min(bytes, most) : bytes;
 	}

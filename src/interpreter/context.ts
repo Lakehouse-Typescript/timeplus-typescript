@@ -22,6 +22,7 @@ import type { NamedCollections } from "../storage/named-collections.ts";
 import type { LogStore } from "../storage/nativelog/log-store.ts";
 import type { Scripts } from "../storage/scripts.ts";
 import type { Table, TableId } from "../storage/table.ts";
+import type { TemporaryStorage } from "../storage/temporary-data.ts";
 import type { UserFiles } from "../storage/user-files.ts";
 import type { CheckpointCoordinator } from "../streaming/checkpoints/index.ts";
 import type { Tasks } from "../tasks/tasks.ts";
@@ -56,6 +57,8 @@ export interface Engine {
 	readonly files: Files;
 	/** The disks and policies for the data of tables. */
 	readonly disks: Disks;
+	/** Files for what queries cannot keep in memory. Absent if they have to keep it there. */
+	readonly temporary?: TemporaryStorage | undefined;
 	/** What the engine `File` and the function `file` may use. */
 	readonly userFiles: UserFiles;
 	/** What the engine `URL` and the function `url` may use. Absent if queries must not ask other servers. */

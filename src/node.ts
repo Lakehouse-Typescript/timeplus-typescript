@@ -1,3 +1,4 @@
+import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { NativeRemotes } from "./client/remotes.ts";
 import { encodeUtf8 } from "./common/bstr.ts";
@@ -14,6 +15,7 @@ usePlatform({
 		const folder = path === undefined ? undefined : resolve(path);
 		return {
 			...(folder !== undefined && { files: DiskFiles.alone(folder), scripts: new NodeScripts(join(folder, "user_scripts")) }),
+			temporary: { files: new DiskFiles(folder === undefined ? tmpdir() : join(folder, "tmp")) },
 			...(folder !== undefined && { disks: { open: (path: string) => new DiskFiles(path), customFolder: join(folder, "disks") } }),
 			userFiles: { files: new DiskFiles("/"), root: "", folder: encodeUtf8(process.cwd()), anywhere: true },
 			web: { fetch, streamsBodies: true },
