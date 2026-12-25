@@ -96,6 +96,8 @@ export class ViewPipeline {
 	#points: readonly number[] | undefined;
 	/** Records that are left out, by source, since the query fails with them. */
 	#leftOut: SequenceRange[][] = [];
+	/** The rows that the query has failed with are left out from now on. */
+	#hasSkipped = false;
 	#retries = 0;
 	#sameErrors = { codeName: "", count: 0 };
 	#error: DbError | undefined;
@@ -362,7 +364,8 @@ export class ViewPipeline {
 		if (!run || !writer || this.#status !== "Executing" || isPermanent(error.codeName)) return;
 		const isStrict = this.settings.string("recovery_policy") === "strict";
 		if (isStrict && !isPassing(error.codeName)) return;
-		const skips = !isStrict && isPoison(error.codeName);
+		const skips = !isStrict && isPoison(error.codeName) && run.hasFailedWithRows;
+		this.#hasSkipped = skips;
 		if (skips) await this.#letters.add(run, error, this.settings);
 		const points = run.restartPoints(skips);
 		if (points) {
@@ -425,7 +428,7 @@ export class ViewPipeline {
 			await this.#sleep(backoff(retries));
 			return;
 		}
-		if (isPoison(codeName) && (this.#points || this.#leftOut.some((ranges) => ranges.length > 0))) {
+		if (this.#hasSkipped) {
 			this.#sameErrors = { codeName: "", count: 0 };
 			return;
 		}

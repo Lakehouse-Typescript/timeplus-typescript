@@ -253,6 +253,11 @@ export class PlanRun implements AsyncIterable<Chunk> {
 		return find(this.#failed ?? this.#root);
 	}
 
+	/** The query has failed with rows that a source had given. False if a source could not even read them. */
+	get hasFailedWithRows(): boolean {
+		return !(this.#failed instanceof StreamingSource) && this.blamedSources.some(({ facts }) => facts.processed.start > 0);
+	}
+
 	/**
 	 * For a query without states that has failed: the record that each source has to go on with, so that the rows of all others are
 	 * neither lost nor given twice. The failed ones are read again, or left out with `skips`. Undefined if there is no such point.

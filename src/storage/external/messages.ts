@@ -49,7 +49,8 @@ function writeSize(bytes: Uint8Array, at: number, size: number): number {
 
 export class MessageParser {
 	readonly #options: MessageParserOptions;
-	readonly #input: InputFormat;
+	/** Reads one message after the other. */
+	#input: InputFormat | undefined;
 	/** Reads many messages in one go. */
 	#batch: InputFormat | undefined;
 	readonly #withSizes: boolean;
@@ -58,19 +59,26 @@ export class MessageParser {
 
 	constructor(options: MessageParserOptions) {
 		this.#options = options;
-		const { format, header, settings, context, names } = options;
+		this.#withSizes = options.format === "ProtobufSingle";
+	}
+
+	/** A format may not like the columns, which is an error of reading, not of making a source. */
+	#open(): InputFormat {
+		const { format, header, settings, context, names } = this.#options;
 		const params: InputParams = { ...inputParams(context), ...(!hasNames.test(format) && { fieldNames: names }) };
 		const create = (name: string): InputFormat => createInput(name, header, settings, params);
-		this.#input = create(format);
-		this.#withSizes = format === "ProtobufSingle";
-		if (!context.settings.bool("parse_messages_in_batch")) return;
-		if (this.#withSizes) {
-			if (settings.settings.string("kafka_schema_registry_url") === "") this.#batch = create("Protobuf");
-		} else if (format === "JSONEachRow") this.#batch = this.#input;
+		const input = create(format);
+		if (context.settings.bool("parse_messages_in_batch")) {
+			if (this.#withSizes) {
+				if (settings.settings.string("kafka_schema_registry_url") === "") this.#batch = create("Protobuf");
+			} else if (format === "JSONEachRow") this.#batch = input;
+		}
+		return input;
 	}
 
 	async parse(messages: readonly Uint8Array[]): Promise<MessageRows> {
-		return (await this.#parseTogether(messages)) ?? this.#parseEach(messages);
+		this.#input ??= this.#open();
+		return (await this.#parseTogether(messages)) ?? this.#parseEach(this.#input, messages);
 	}
 
 	#join(messages: readonly Uint8Array[]): ByteReader {
@@ -132,9 +140,8 @@ export class MessageParser {
 		);
 	}
 
-	async #parseEach(messages: readonly Uint8Array[]): Promise<MessageRows> {
+	async #parseEach(input: InputFormat, messages: readonly Uint8Array[]): Promise<MessageRows> {
 		const { header, format, check, onError } = this.#options;
-		const input = this.#input;
 		const offsets = new Uint32Array(messages.length + 1);
 		const blocks: Block[] = [];
 		const text = format === "RawBLOB" && header[0]!.type.id === "string" ? new StringBuilder(messages.length) : undefined;

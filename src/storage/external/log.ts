@@ -116,7 +116,7 @@ class LogStreamSource extends StreamingSource {
 			this.#next();
 			return this.#flush(name) ?? this.silence();
 		}
-		return this.#isEndless ? this.#wait() : this.#flush();
+		return this.#isEndless ? this.#wait() : this.#flush(this.#waiting[0]);
 	}
 
 	#next(): void {
@@ -175,7 +175,7 @@ class LogStreamSource extends StreamingSource {
 	}
 
 	/** The last entry of a file. */
-	#flush(file = this.#waiting[0]): Chunk | undefined {
+	#flush(file: LogFile | undefined): Chunk | undefined {
 		const rest = this.#rest;
 		if (rest.length === 0) return undefined;
 		this.#rest = new Uint8Array(0);

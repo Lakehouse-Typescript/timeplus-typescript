@@ -40,6 +40,9 @@ interface Slot {
 	error?: unknown;
 }
 
+/** How often a request is sent once more if the connection breaks before its answer is there. */
+const mostRetries = 2;
+
 export class KafkaClient {
 	readonly options: BrokerOptions;
 	readonly #first: readonly Address[];
@@ -111,18 +114,22 @@ export class KafkaClient {
 	/** Asks one broker after the other until one answers. */
 	async ask(api: ApiName, body: Body, timeout: number): Promise<{ readonly answer: Reader; readonly version: number }> {
 		const end = Date.now() + timeout;
+		let lost = 0;
 		for (;;) {
 			const known = [...this.#brokers.values()];
 			for (const address of [...known, ...this.#first]) {
 				const rest = end - Date.now();
 				if (rest <= 0) break;
+				let isOpen = false;
 				try {
 					const connection = await within(this.connection(address, "ask", rest), rest, () => new KafkaError("_TRANSPORT"));
+					isOpen = true;
 					const answer = await connection.request(api, body, Math.max(end - Date.now(), 1));
 					return { answer, version: connection.version(api) };
 				} catch (error) {
 					if (this.#isClosed) throw error;
 					if (error instanceof KafkaError && error.codeName === "_TIMED_OUT" && Date.now() >= end) throw error;
+					if (isOpen && lost++ === mostRetries) throw error;
 				}
 			}
 			if (Date.now() >= end) throw new KafkaError("_TRANSPORT");

@@ -66,6 +66,8 @@ export interface KafkaSourceOptions {
 }
 
 const none: SequenceRange = { start: -1, end: -1 };
+/** Milliseconds to wait at least for messages that are known to be there. */
+const patience = 2000;
 
 /** Reads a partition of a topic. */
 export class KafkaSource extends StreamingSource {
@@ -250,7 +252,7 @@ export class KafkaSource extends StreamingSource {
 		const queue = consumer.start(partition, start);
 		try {
 			for (let next = start; next <= end; ) {
-				await queue.wait(this.#timeout);
+				await queue.wait(Math.max(this.#timeout, patience));
 				const list = new MessageList(queue.take(end - next + 1), partition);
 				if (list.count === 0) break;
 				list.each(({ bytes, values, offsets }, row) => {
