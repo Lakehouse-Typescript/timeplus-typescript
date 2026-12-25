@@ -1,5 +1,6 @@
 import { type Column, ColumnConst } from "../../columns/index.ts";
 import { DbError } from "../../common/errors.ts";
+import { findHints, hintsSuffix } from "../../common/hints.ts";
 import type { DataType } from "../../types/index.ts";
 import {
 	type Argument,
@@ -7,6 +8,7 @@ import {
 	type FunctionContext,
 	type FunctionDefinition,
 	findFunction,
+	functionNames,
 	registerFunctions,
 	resolveReturnType,
 } from "../function.ts";
@@ -19,7 +21,7 @@ export function register(...definitions: readonly FunctionDefinition[]): void {
 /** A function that has to be there, because the engine itself needs it. */
 export function getFunction(name: string): FunctionDefinition {
 	const definition = findFunction(name);
-	if (!definition) throw new DbError("UNKNOWN_FUNCTION", `Unknown function ${name}`);
+	if (!definition) throw new DbError("UNKNOWN_FUNCTION", `Unknown function ${name}${hintsSuffix(findHints(name, functionNames()))}`);
 	return definition;
 }
 

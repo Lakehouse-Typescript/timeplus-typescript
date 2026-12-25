@@ -25,3 +25,57 @@ export function findInvalidUtf8(bytes: Uint8Array, start: number, end: number): 
 	}
 	return -1;
 }
+
+/** The number of the character at `position`, or -1 if there is no valid one. */
+export function readUtf8(bytes: Uint8Array, position: number, end: number): number {
+	const first = bytes[position]!;
+	switch (utf8Length(bytes, position, end)) {
+		case 1:
+			return first;
+		case 2:
+			return ((first & 0x1f) << 6) | (bytes[position + 1]! & 0x3f);
+		case 3:
+			return ((first & 0x0f) << 12) | ((bytes[position + 1]! & 0x3f) << 6) | (bytes[position + 2]! & 0x3f);
+		case 4:
+			return (
+				((first & 0x07) << 18) |
+				((bytes[position + 1]! & 0x3f) << 12) |
+				((bytes[position + 2]! & 0x3f) << 6) |
+				(bytes[position + 3]! & 0x3f)
+			);
+		default:
+			return -1;
+	}
+}
+
+/** Writes a character at `position` and gives the place behind it. */
+export function writeUtf8(bytes: Uint8Array, position: number, code: number): number {
+	let at = position;
+	if (code < 0x80) {
+		bytes[at++] = code;
+		return at;
+	}
+	if (code < 0x800) bytes[at++] = 0xc0 | (code >> 6);
+	else {
+		if (code < 0x10000) bytes[at++] = 0xe0 | (code >> 12);
+		else {
+			bytes[at++] = 0xf0 | (code >> 18);
+			bytes[at++] = 0x80 | ((code >> 12) & 0x3f);
+		}
+		bytes[at++] = 0x80 | ((code >> 6) & 0x3f);
+	}
+	bytes[at++] = 0x80 | (code & 0x3f);
+	return at;
+}
+
+/** The number of bytes that the first byte of a character promises. */
+export function promisedLength(first: number): number {
+	return first < 0xc0 || first >= 0xf8 ? 1 : first < 0xe0 ? 2 : first < 0xf0 ? 3 : 4;
+}
+
+/** The number of characters, counted by their first bytes. */
+export function countCharacters(bytes: Uint8Array, start: number, end: number): number {
+	let count = 0;
+	for (let i = start; i < end; i++) if ((bytes[i]! & 0xc0) !== 0x80) count++;
+	return count;
+}
