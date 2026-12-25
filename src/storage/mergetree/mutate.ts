@@ -459,7 +459,8 @@ async function writeAll(
 		if (schema.partitionColumns.length > 0) ranges.update(schema.partitionColumns.map(({ name }) => block.find(name)!.column));
 		output.write(block);
 	}
-	return output.finish({ ...ending, sparsity: counts, ranges, checksums, sequences: content.sequences });
+	// The part does not know its records any more: a query that reads parts and then the log gets the rows of the log as they were.
+	return output.finish({ ...ending, sparsity: counts, ranges, checksums });
 }
 
 /** Takes over most files, and writes only the columns that change. */
@@ -488,7 +489,6 @@ async function changeFiles(
 		ttl: content.ttl,
 		columns,
 		checksums,
-		sequences: content.sequences,
 		projections: content.projections,
 		taken: { part: source, files: new Set(taken.values()) },
 	};

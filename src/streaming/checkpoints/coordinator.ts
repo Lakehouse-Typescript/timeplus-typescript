@@ -134,9 +134,7 @@ export class QueryCheckpoints {
 		this.#calledOff?.();
 		this.#calledOff = undefined;
 		if (this.#hasEnded || this.#interval < 0) return;
-		const { size, duration } = this.#facts;
-		const delay = milliseconds ?? checkpointDelay({ wanted: this.#interval, isLight: this.#isLight, size, duration });
-		this.#calledOff = this.#engine.background.schedule(() => this.#begin(), delay, "Checkpoint");
+		this.#calledOff = this.#engine.background.schedule(() => this.#begin(), milliseconds ?? this.#delay(), "Checkpoint");
 	}
 
 	/** Asks for a checkpoint, unless there is one on its way or nothing to save. */
@@ -144,7 +142,13 @@ export class QueryCheckpoints {
 		this.#calledOff = undefined;
 		if (this.#hasEnded || this.#pending) return;
 		if (this.#mustRetry || this.#query.run.sources.some(({ hasNews }) => hasNews)) this.#request();
-		else this.#schedule();
+		// Looks again a bit earlier, so that queries that were quiet do not all write at the same time.
+		else this.#schedule(this.#delay() * (0.5 + Math.random() / 2));
+	}
+
+	#delay(): number {
+		const { size, duration } = this.#facts;
+		return checkpointDelay({ wanted: this.#interval, isLight: this.#isLight, size, duration });
 	}
 
 	#request(): Pending {

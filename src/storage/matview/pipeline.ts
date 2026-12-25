@@ -354,10 +354,15 @@ export class ViewPipeline {
 		return { statefulNames, isConsistentWithoutCheckpoint: interpreter.isConsistentWithoutCheckpoint };
 	}
 
-	/** Finds out where the query can go on, so that rows are neither lost nor written twice. */
+	/**
+	 * Finds out where the query can go on, so that rows are neither lost nor written twice.
+	 * With the policy `strict` an error of the query leads back to the last checkpoint, and the rows since then are written again.
+	 */
 	async #prepareRestart({ run, writer }: Attempt, error: DbError): Promise<void> {
 		if (!run || !writer || this.#status !== "Executing" || isPermanent(error.codeName)) return;
-		const skips = this.settings.string("recovery_policy") === "best_effort" && isPoison(error.codeName);
+		const isStrict = this.settings.string("recovery_policy") === "strict";
+		if (isStrict && !isPassing(error.codeName)) return;
+		const skips = !isStrict && isPoison(error.codeName);
 		if (skips) await this.#letters.add(run, error, this.settings);
 		const points = run.restartPoints(skips);
 		if (points) {
