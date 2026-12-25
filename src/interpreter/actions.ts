@@ -721,14 +721,20 @@ export class CompiledActions {
 		);
 		const isTried = ({ node, form }: (typeof calls)[number]) => form !== undefined && triedCalls.get(node.function!)?.has(form);
 		if (calls.every(isTried)) return;
+		if (this.runEmpty(input)) for (const { node, form } of calls) if (form !== undefined) rememberCall(node.function!, form);
+	}
+
+	/** The outputs without rows. Undefined if a subquery has to run first. */
+	runEmpty(input: Header): readonly Column[] | undefined {
 		const columns = input.map(({ type, constant }) => (constant ? new ColumnConst(constant, 0) : type.createColumn()));
 		try {
-			this.run(columns, 0);
-			for (const { node, form } of calls) if (form !== undefined) rememberCall(node.function!, form);
+			return this.run(columns, 0).columns;
 		} catch (error) {
 			if (!(error instanceof NotReady)) throw error;
+			return undefined;
+		} finally {
+			this.#paused = undefined;
 		}
-		this.#paused = undefined;
 	}
 
 	/** Computes the outputs. Only `array_join` changes the number of rows. */

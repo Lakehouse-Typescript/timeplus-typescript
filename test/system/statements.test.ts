@@ -97,3 +97,18 @@ test("Grouping sets have no names to read in the order of the keys", async () =>
 	assert.equal(await client.run(query("numbers(2)", "number WITH ROLLUP")), "1\n1\n2");
 	assert.equal(await client.run(query("(SELECT number FROM numbers(2))", "GROUPING SETS ((number), ())")), "1\n1\n2");
 });
+
+test("A condition over constants of a table can fail for any other value, or hold whatever they are", async () => {
+	const client = new TestClient();
+	const choice = "if(k, 0::decimal(9, 1), 1::decimal(9, 2))";
+	assert.equal(await client.run(`SELECT count() FROM (SELECT 1 AS k) WHERE ${choice} = 0`), "1");
+	const join = (values: string) => `SELECT count() FROM (SELECT 1 AS k) AS a CROSS JOIN (SELECT ${values} AS v) AS b`;
+	assert.match(await client.run(`${join("2")} WHERE ${choice} = 0`), /^Code: 48\. /);
+	assert.equal(await client.run("SELECT count() FROM numbers(3) WHERE if(number = 5, true, true)"), "3");
+});
+
+test("A null of a dictionary stands above the default value", async () => {
+	const client = new TestClient();
+	const query = "SELECT assume_not_null(x) FROM (SELECT if(number = 1, null, 'a')::low_cardinality(nullable(string)) AS x FROM numbers(3))";
+	assert.equal(await client.run(query), "a\n\na");
+});

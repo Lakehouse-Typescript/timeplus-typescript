@@ -161,7 +161,9 @@ export class ColumnLowCardinality extends Column {
 		const { nested = column, nulls } = column.kind === "nullable" ? (column as ColumnNullable) : {};
 		if (nested.kind === "string") {
 			const { numbers, firstRows } = numberTexts(nested as ColumnString, nulls);
-			return new ColumnLowCardinality(column.gather(firstRows), numbers);
+			// What stands below a null does not matter to anyone, but the dictionary has the default there.
+			const rows = nulls ? Int32Array.from(firstRows, (row) => (nulls[row] !== 0 ? -1 : row)) : firstRows;
+			return new ColumnLowCardinality(column.gather(rows), numbers);
 		}
 		const builder = new LowCardinalityBuilder(column.builder(16));
 		for (let row = 0; row < column.size; row++) builder.appendPlain(column, row);

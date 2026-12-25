@@ -1,5 +1,5 @@
 import { LibcxxMap } from "../aggregates/hash-map-order.ts";
-import { ColumnConst } from "../columns/index.ts";
+import { type Column, ColumnConst } from "../columns/index.ts";
 import type { Header, NameAndType } from "../common/block.ts";
 import { DbError } from "../common/errors.ts";
 import { cloneNode, type Expression, type FunctionCall, type SelectQuery } from "../parser/ast.ts";
@@ -9,7 +9,7 @@ import { constantCondition } from "../processors/filter.ts";
 import { ColumnSet } from "../processors/sets.ts";
 import { GROUPING_SET_COLUMN, type GroupingSet } from "../processors/steps/index.ts";
 import { type DataType, isDecimal, isLowCardinality, isNullable, types } from "../types/index.ts";
-import { ActionsDag } from "./actions.ts";
+import { ActionsDag, CompiledActions } from "./actions.ts";
 import { ActionsChain, ArrayJoinChainStep, type ChainStep, ExpressionChainStep, JoinChainStep } from "./actions-chain.ts";
 import { describeAggregates, describeWindows } from "./aggregate-calls.ts";
 import type { QueryContext } from "./context.ts";
@@ -20,6 +20,15 @@ import { deltaColumn } from "./rewrite/walk.ts";
 import type { PreparedSets } from "./set.ts";
 import type { TableJoin } from "./table-join.ts";
 import { walk } from "./tree.ts";
+
+/** What a column is in no rows at all, if that is a constant. */
+function constantWithoutRows(actions: ActionsDag, column: string, input: Header): Column | undefined {
+	const given = new Map(input.map((element) => [element.name, element]));
+	const header = actions.required.map((element) => given.get(element.name) ?? element);
+	const compiled = new CompiledActions(actions, header);
+	const result = compiled.runEmpty(header)?.[actions.outputs.findIndex(({ name }) => name === column)];
+	return result instanceof ColumnConst ? result.data : undefined;
+}
 
 /** Conditions can be of these types: numbers, also as null. */
 export function isCondition(type: DataType): boolean {
@@ -359,15 +368,25 @@ export class QueryAnalyzer {
 		return step.actions;
 	}
 
-	/** The value of a condition that does not depend on the row, given the columns that come to it. */
+	/**
+	 * The value of a condition that does not depend on the row, given the columns that come to it. Behind a join or `ARRAY JOIN` these are
+	 * no constants, and a call that is wrong for any other value than the constant is an error then.
+	 */
 	#constantCondition(actions: ActionsDag, column: string, input: Header): boolean | undefined {
 		if (!this.context.settings.bool("enable_early_constant_folding")) return undefined;
 		if (actions.nodes.some((node) => node.function?.foldable === false)) return undefined;
 		// Proton tries it with empty columns, which these types do not have.
 		if (input.some(({ type, constant }) => !constant && ["function", "nothing", "set"].includes(type.id))) return undefined;
-		const constant = actions.constantOf(column, input);
+		const constant = this.#needsRun(actions, input) ? constantWithoutRows(actions, column, input) : actions.constantOf(column, input);
 		if (!constant || constant instanceof ColumnSet) return undefined;
 		return constantCondition(new ColumnConst(constant, 1));
+	}
+
+	/** Whether a condition can fail that does not fail for the constants of the table, or be constant though its arguments are not. */
+	#needsRun(actions: ActionsDag, input: Header): boolean {
+		const { sourceHeader } = this.input;
+		if (input !== sourceHeader && sourceHeader.some(({ constant }) => constant)) return true;
+		return actions.nodes.some(({ function: called, children }) => called?.name === "if" && children[1] === children[2]);
 	}
 
 	#appendFilter(step: ExpressionChainStep, node: Expression, clause: "PREWHERE" | "WHERE" | "HAVING", input: Header = []): FilterAnalysis {
