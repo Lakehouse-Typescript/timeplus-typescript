@@ -1,9 +1,18 @@
 import { DbError } from "../../common/errors.ts";
 import type { Settings } from "../../common/settings.ts";
-import { cloneNode, type Expression, type FunctionCall, type Identifier, type SelectQuery } from "../../parser/ast.ts";
+import {
+	backQuote,
+	backQuoteIfNeeded,
+	cloneNode,
+	columnName,
+	type Expression,
+	type FunctionCall,
+	formatNode,
+	type Identifier,
+	type SelectQuery,
+} from "../../parser/index.ts";
 import type { Aliases } from "../tables.ts";
 import type { Counters, Rewritable } from "./context.ts";
-import { backQuote, backQuoteIfNeeded, columnName, formatNode } from "./text.ts";
 import { aliasOf, columnOf, isInOperator, nameOf, type Place, rewrite, sameTree, setAlias, visitChildren } from "./walk.ts";
 
 /** Aliases: collecting them and putting expressions in their place. */
@@ -19,7 +28,7 @@ export function collectAliases(root: Rewritable, aliases: Aliases, counters: Cou
 			if (other && !sameTree(node, other)) {
 				throw new DbError(
 					"MULTIPLE_EXPRESSIONS_FOR_ALIAS",
-					`Different expressions with the same alias ${backQuoteIfNeeded(alias)}:\n${formatNode(node, true)}\nand\n${formatNode(other, true)}\n`,
+					`Different expressions with the same alias ${backQuoteIfNeeded(alias)}:\n${formatNode(node)}\nand\n${formatNode(other)}\n`,
 				);
 			}
 			aliases.set(alias, node);

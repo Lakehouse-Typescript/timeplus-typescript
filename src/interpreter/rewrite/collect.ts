@@ -1,13 +1,20 @@
 import type { Header } from "../../common/block.ts";
 import { DbError } from "../../common/errors.ts";
-import type { Expression, FunctionCall, Identifier, OrderByElement, SelectQuery, WindowDefinition } from "../../parser/ast.ts";
-import { cloneNode } from "../../parser/ast.ts";
+import {
+	cloneNode,
+	columnName,
+	type Expression,
+	type FunctionCall,
+	type Identifier,
+	type OrderByElement,
+	type SelectQuery,
+	type WindowDefinition,
+} from "../../parser/index.ts";
 import type { ColumnsDescription } from "../../storage/columns.ts";
 import type { Aliases } from "../tables.ts";
 import { replaceInOrderBy } from "../tree.ts";
 import { lambdaParameterNames } from "./aliases.ts";
 import type { Rewritable, RewriteContext } from "./context.ts";
-import { columnName } from "./text.ts";
 import { castIfNeeded } from "./types.ts";
 import { aliasOf, columnOf, deltaColumn, eventTimeColumn, nameOf, type Place, rewrite, setAlias, visitChildren } from "./walk.ts";
 
@@ -210,7 +217,8 @@ function findCalls(root: Rewritable, context: RewriteContext, visit: (node: Func
 	else enter(root);
 }
 
-function collectCalls(root: Rewritable, context: RewriteContext, aggregates: boolean): FunctionCall[] {
+/** Aggregate functions, or else window functions, each once. Nothing is checked. */
+export function collectCalls(root: Rewritable, context: RewriteContext, aggregates: boolean): FunctionCall[] {
 	const found = new Map<string, FunctionCall>();
 	const seen = new Set<string>();
 	findCalls(root, context, (node, isAggregate) => {

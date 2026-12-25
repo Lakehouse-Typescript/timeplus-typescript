@@ -1,5 +1,5 @@
 import { DbError } from "../../common/errors.ts";
-import { cloneNode, type SelectQuery, type SelectUnion, type UnionMode, type WithItem } from "../../parser/ast.ts";
+import { cloneNode, type SelectQuery, type SelectUnion, type UnionMode, type WithItem } from "../../parser/index.ts";
 import { addWithExpressions, type WithExpressions, withExpressions } from "./with.ts";
 
 /** Changes of a whole statement, made right after it was parsed. */

@@ -1,7 +1,15 @@
-import { cloneNode, type Expression, type FunctionCall, type SelectQuery, type Subquery, type WithItem } from "../../parser/ast.ts";
+import {
+	cloneNode,
+	columnName,
+	type Expression,
+	type FunctionCall,
+	formatNode,
+	type SelectQuery,
+	type Subquery,
+	type WithItem,
+} from "../../parser/index.ts";
 import { call } from "../tree.ts";
 import type { Rewritable } from "./context.ts";
-import { columnName, formatNode } from "./text.ts";
 import { aliasOf, isInOperator, nameOf, setAlias, visitChildren, visitTable } from "./walk.ts";
 
 /** Names defined by `WITH`, and subqueries that can be taken apart. */
@@ -211,8 +219,8 @@ function replaceColumns(node: Expression, columns: Map<string, Expression>, drop
 		return setAlias(cloneNode(column), dropAlias ? "" : alias || aliasOf(column));
 	}
 	const isCall = node.kind === "function";
-	const text = alias || (isCall ? formatNode(node, true) : "");
+	const text = alias || (isCall ? formatNode(node) : "");
 	visitChildren(node, { expression: (child) => replaceColumns(child, columns, true) });
-	if (isCall && text !== formatNode(node, true)) setAlias(node, text);
+	if (isCall && text !== formatNode(node)) setAlias(node, text);
 	return node;
 }

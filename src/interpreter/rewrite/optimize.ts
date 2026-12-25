@@ -1,6 +1,6 @@
 import type { Header } from "../../common/block.ts";
 import { DbError } from "../../common/errors.ts";
-import type { SelectQuery } from "../../parser/ast.ts";
+import type { SelectQuery } from "../../parser/index.ts";
 import type { TableMetadata } from "../../storage/table.ts";
 import type { Aliases, TableColumns } from "../tables.ts";
 import type { Rewritable, RewriteContext } from "./context.ts";

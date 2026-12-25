@@ -13,13 +13,7 @@
  *
  * Trees are changed in place. A function that may have to replace the whole tree gives the new one back.
  */
-export { type AggregateTraits, type Constant, type Counters, newCounters, type Rewritable, type RewriteContext } from "./context.ts";
-export { applyWithGlobal, normalizeUnions, separateIntersectExcept } from "./statement.ts";
-export { type ParseValue, queryParameters, replaceQueryParameters } from "./parameters.ts";
-export { applyWithAlias, applyWithSubquery, unnestSubqueries } from "./with.ts";
-export { joinKindAndStrictness, joinOf, type RewriteJoinsOptions, resolveJoinStrictness, rewriteJoins, splitConjunction } from "./joins.ts";
-export { expandColumnList, translateQualifiedNames } from "./names.ts";
-export { markLegacyTuples, type NormalizeOptions, normalizeQuery } from "./normalize.ts";
+
 export {
 	type ArrayJoinNames,
 	assertNoAggregates,
@@ -34,6 +28,11 @@ export {
 	renameDuplicatedColumns,
 	replaceAliasColumns,
 } from "./collect.ts";
+export { type AggregateTraits, type Constant, type Counters, newCounters, type Rewritable, type RewriteContext } from "./context.ts";
+export { applyEmitLast, checkEmit } from "./emit.ts";
+export { joinKindAndStrictness, joinOf, type RewriteJoinsOptions, resolveJoinStrictness, rewriteJoins, splitConjunction } from "./joins.ts";
+export { expandColumnList, translateQualifiedNames } from "./names.ts";
+export { markLegacyTuples, type NormalizeOptions, normalizeFunctionNames, normalizeQuery } from "./normalize.ts";
 export {
 	moveToPrewhere,
 	optimizeConditions,
@@ -44,18 +43,22 @@ export {
 	pushPredicatesDown,
 	type QueryTables,
 } from "./optimize.ts";
+export { type ParseValue, queryParameters, replaceQueryParameters } from "./parameters.ts";
+export { collectSeekPoints, parseTimePoint, type SeekPoint } from "./seek.ts";
+export { applyWithGlobal, normalizeUnions, separateIntersectExcept } from "./statement.ts";
 export {
 	analyzeShape,
-	applyEmitLast,
-	checkEmit,
-	collectSeekPoints,
+	checkEventTimeColumn,
+	emitsChangelog,
 	isChangelogSubquery,
+	rewriteAsChangelogQuery,
 	rewriteAsChangelogSubquery,
 	rewriteAsSubquery,
 	rewritePartitionBy,
-	type SeekPoint,
 	shareJsonValues,
 	substituteStreamingFunctions,
 	type TrackChangesOptions,
 	trackChanges,
 } from "./streaming.ts";
+export { hopArguments, intervalOf, type SessionArguments, sessionArguments, tumbleArguments, type WindowInterval } from "./windows.ts";
+export { applyWithAlias, applyWithSubquery, unnestSubqueries } from "./with.ts";

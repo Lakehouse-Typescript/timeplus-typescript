@@ -1,11 +1,10 @@
 import { findAggregateFamily } from "../../aggregates/aggregate-function.ts";
 import { DbError } from "../../common/errors.ts";
-import { cloneNode, type Expression, type FunctionCall, type SelectQuery } from "../../parser/ast.ts";
+import { cloneNode, columnName, type Expression, type FunctionCall, type SelectQuery } from "../../parser/index.ts";
 import type { Aliases } from "../tables.ts";
 import { call, lambdaParameters } from "../tree.ts";
 import { collectAliases, markTableIdentifiers, replaceAliases } from "./aliases.ts";
 import type { Rewritable, RewriteContext } from "./context.ts";
-import { columnName } from "./text.ts";
 import { aliasOf, literalOf, nameOf, rewrite, setAlias, visitChildren, visitFunctions, visitQueries } from "./walk.ts";
 
 export interface NormalizeOptions {
@@ -202,14 +201,20 @@ function moveOrNull(name: string): string {
 	return name + orNull;
 }
 
-/** Function names that may be written in any case get the one that is in the list of functions. */
-export function normalizeFunctionNames(root: Rewritable, context: RewriteContext): void {
-	visitFunctions(root, (node) => {
+/** Function names that may be written in any case get the one that is in the list of functions. Works on statements of any kind. */
+export function normalizeFunctionNames(root: object, context: RewriteContext): void {
+	const node = root as Partial<FunctionCall>;
+	if (node.kind === "function" && node.name) {
 		const definition = context.findFunction(node.name);
-		const name = definition?.anyCase ? definition.name : node.name;
-		const family = findAggregateFamily(name);
-		node.name = family?.anyCase ? family.name : name;
-	});
+		if (definition?.anyCase) node.name = definition.name;
+		const family = findAggregateFamily(node.name);
+		if (family?.anyCase) node.name = family.name;
+	}
+	const isStorage = (root as { kind?: string }).kind === "storage";
+	for (const [key, child] of Object.entries(root)) {
+		// Engines can have the names of functions.
+		if (child !== null && typeof child === "object" && !(isStorage && key === "engine")) normalizeFunctionNames(child, context);
+	}
 }
 
 /** `legacy_column_name_of_tuple_literal` */

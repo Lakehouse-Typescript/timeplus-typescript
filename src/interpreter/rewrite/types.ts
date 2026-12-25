@@ -1,5 +1,5 @@
 import type { NameAndType } from "../../common/block.ts";
-import type { Expression, FunctionCall } from "../../parser/ast.ts";
+import type { Expression, FunctionCall } from "../../parser/index.ts";
 import type { DataType } from "../../types/index.ts";
 import { call } from "../tree.ts";
 import type { RewriteContext } from "./context.ts";

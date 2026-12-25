@@ -3,12 +3,13 @@ import { DbError } from "../../common/errors.ts";
 import {
 	cloneNode,
 	type Expression,
+	formatNode,
 	type Identifier,
 	type JoinKind,
 	type JoinStrictness,
 	type SelectQuery,
 	type TablesElement,
-} from "../../parser/ast.ts";
+} from "../../parser/index.ts";
 import { type Aliases, type TableAlias, type TableColumns, tablePrefix } from "../tables.ts";
 import { call } from "../tree.ts";
 import { collectAliases, lambdaParameterNames } from "./aliases.ts";
@@ -23,7 +24,6 @@ import {
 	tableOfExpression,
 	transformColumns,
 } from "./names.ts";
-import { formatNode } from "./text.ts";
 import { aliasOf, deltaColumn, nameOf, rewrite, visitChildren } from "./walk.ts";
 
 /** Joins: which kind they are, and queries with more than one. */
@@ -100,7 +100,7 @@ function crossToInner(select: SelectQuery, tables: readonly TableColumns[], alia
 				"INCORRECT_QUERY",
 				"Failed to rewrite comma join to INNER. Please, try to simplify WHERE section " +
 					"or set the setting `cross_to_inner_join_rewrite` to 1 to allow slow CROSS JOIN for this case " +
-					`(cannot rewrite '\nCROSS JOIN ...  WHERE ${formatNode(select.where!, true)}' to INNER JOIN)`,
+					`(cannot rewrite '\nCROSS JOIN ...  WHERE ${formatNode(select.where!)}' to INNER JOIN)`,
 			);
 		}
 	});

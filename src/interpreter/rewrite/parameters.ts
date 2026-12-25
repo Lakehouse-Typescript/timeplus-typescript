@@ -1,6 +1,5 @@
 import { DbError } from "../../common/errors.ts";
-import type { Expression, Identifier, LiteralValue, QueryParameter } from "../../parser/ast.ts";
-import { backQuote } from "./text.ts";
+import { backQuote, type Expression, type Identifier, type LiteralValue, type QueryParameter } from "../../parser/index.ts";
 import { castTo } from "./types.ts";
 
 /** `{name:type}` in statements. */

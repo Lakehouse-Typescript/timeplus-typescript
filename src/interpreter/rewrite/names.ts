@@ -1,21 +1,22 @@
 import type { NameAndType } from "../../common/block.ts";
 import { DbError } from "../../common/errors.ts";
 import {
+	backQuote,
 	type ColumnsMatcher,
 	type ColumnsTransformer,
 	cloneNode,
+	columnName,
 	type Expression,
 	type FunctionCall,
 	type Identifier,
 	type Literal,
 	type SelectQuery,
-} from "../../parser/ast.ts";
+} from "../../parser/index.ts";
 import type { DataType } from "../../types/index.ts";
 import { type Aliases, type TableAlias, type TableColumns, tablePrefix } from "../tables.ts";
 import { call } from "../tree.ts";
 import type { Rewritable } from "./context.ts";
 import { queryParameters } from "./parameters.ts";
-import { backQuote, columnName } from "./text.ts";
 import { aliasOf, columnOf, deltaColumn, eventTimeColumn, nameOf, rewrite, setAlias, visitChildren } from "./walk.ts";
 
 /** Finding out which table a column belongs to, and bringing its name into the short form. */

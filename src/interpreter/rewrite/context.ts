@@ -1,15 +1,15 @@
 import type { AggregateFunctionFamily } from "../../aggregates/aggregate-function.ts";
+import type { Value } from "../../columns/index.ts";
 import type { NameAndType } from "../../common/block.ts";
 import type { Settings } from "../../common/settings.ts";
 import type { FunctionDefinition } from "../../functions/function.ts";
-import type { FunctionCall, LiteralValue, SelectQuery } from "../../parser/ast.ts";
-import type { Expression } from "../../parser/ast.ts";
+import type { Expression, FunctionCall, SelectQuery } from "../../parser/index.ts";
 import type { DataType } from "../../types/index.ts";
 
 /** A constant expression after it was computed. */
 export interface Constant {
-	value: LiteralValue;
-	type: DataType;
+	readonly value: Value;
+	readonly type: DataType;
 }
 
 /** Numbers for names that are made up while a query is rewritten. One object is shared by all parts of a query. */
@@ -18,7 +18,10 @@ export interface Counters {
 	subquery: number;
 }
 
-export type AggregateTraits = Pick<AggregateFunctionFamily, "defaultWhenEmpty" | "dependsOnOrder">;
+export interface AggregateTraits extends Pick<AggregateFunctionFamily, "defaultWhenEmpty" | "dependsOnOrder"> {
+	/** Made with `CREATE AGGREGATE FUNCTION`. */
+	readonly userDefined?: boolean;
+}
 
 /** What the rewriting of a query asks the rest of the engine. */
 export interface RewriteContext {

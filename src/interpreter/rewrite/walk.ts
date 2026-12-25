@@ -1,4 +1,4 @@
-import type { Expression, FunctionCall, Identifier, SelectQuery, SelectUnion, TableExpression } from "../../parser/ast.ts";
+import type { Expression, FunctionCall, Identifier, SelectQuery, SelectUnion, TableExpression } from "../../parser/index.ts";
 import { type Clause, replaceAll, replaceInOrderBy, replaceInTables, replaceInWindow } from "../tree.ts";
 import type { Rewritable } from "./context.ts";
 
