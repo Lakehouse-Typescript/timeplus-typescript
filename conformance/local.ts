@@ -1,5 +1,6 @@
 /** Runs queries in the engine of this project, and gives the bytes that a client would get. */
 
+import { tmpdir } from "node:os";
 import { AccessControl } from "../src/access/access-control.ts";
 import { Block, type Header } from "../src/common/block.ts";
 import { encodeUtf8 } from "../src/common/bstr.ts";
@@ -12,6 +13,7 @@ import type { Chunk } from "../src/processors/chunk.ts";
 import { embeddedConfig } from "../src/server/config/embedded.ts";
 import { loadConfig } from "../src/server/config/load.ts";
 import { Configuration } from "../src/server/config/node.ts";
+import { DiskFiles } from "../src/storage/disk-files.ts";
 
 /** The ports of Proton's own configuration, which nobody listens on here. */
 const facts = { ports: new Map(Object.entries({ "tcp.port": 8463, "http.port": 3218, "table_tcp.port": 7587, "table_http.port": 8123 })) };
@@ -30,10 +32,10 @@ const blockOf = (header: Header, { columns, rows }: Chunk): Block =>
 		rows,
 	);
 
-/** `sql` is a byte string. */
+/** `sql` is a byte string. With `DISK=1` a query may write temporary files. */
 export async function runLocally(sql: string, format: string, settings: Readonly<Record<string, string>> = {}): Promise<Uint8Array> {
 	if (!session) {
-		const engine = engineWithUsers();
+		const engine = engineWithUsers(process.env.DISK ? { temporary: { files: new DiskFiles(tmpdir()) } } : {});
 		session = new Session(engine, "proton");
 		engine.access!.enter(session);
 	}
