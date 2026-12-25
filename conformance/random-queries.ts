@@ -72,13 +72,16 @@ const message = (text: string): string =>
 		.replace(/_cast\([^()]*, ('[^']*')\) AS _subquery/g, "_cast(…, $1) AS _subquery")
 		.trimEnd();
 
+/** Proton loses values of such a key, or ends with the first row that it writes. */
+const IN_DICTIONARY = "a key like `x IN (…)` where x has a dictionary";
+
 /**
  * Errors that only Proton has, which are mistakes of its own, with what must be in the query. Where a query is wrong too, they can come
  * before its own error.
  */
 const mistakes: readonly (readonly [error: RegExp, name: string, query?: RegExp])[] = [
 	[/Unknown identifier: __grouping_set/, "grouping() of a column of a table"],
-	[/Bool type can only serialize columns of type uint8/, "a key like `x IN (…)` where x has a dictionary"],
+	[/Bool type can only serialize columns of type uint8/, IN_DICTIONARY],
 	[/Unknown function \w+__or_(null|default)_if/, "`x_if` with aggregate_functions_null_for_empty"],
 	[/is not a contiguous block of memory: While executing IntersectOrExcept/, "EXCEPT and INTERSECT of sparse columns"],
 	[/Block structure mismatch in Pipe stream: different number of columns/, "GROUPING SETS with a key twice"],
@@ -97,6 +100,8 @@ const mistakes: readonly (readonly [error: RegExp, name: string, query?: RegExp]
 		/^WITH [\s\S]*FROM random_(sorted|tree)/,
 	],
 	[/Argument of GROUPING function in\(NULL, /, "grouping() of `null in …`"],
+	[/Serialization is not implemented for data type Function/, "a lambda among the columns that a sort writes to the disk"],
+	[/because it is constant but values of constants are different/, "EXCEPT and INTERSECT of constants", / (EXCEPT|INTERSECT) /],
 	[/must be a constant/, "a constant that a key of a join and the order of a window have", /JOIN[\s\S]*OVER|OVER[\s\S]*JOIN/],
 	[/columns with identical name must have identical structure/, "a filter on a union whose parts have other types", / UNION /],
 	[/Cannot convert null value to non-nullable type/, "the value of a subquery is null while types are looked for", /JOIN[\s\S]*\(SELECT /],
@@ -116,6 +121,15 @@ async function mixesNulls({ sql, settings }: RandomQuery, ours: string): Promise
 	if (!/null[\s\S]* GROUP BY /i.test(sql)) return false;
 	const { code, text } = await reference(sql, "TSV", { max_execution_time: "20", ...settings, max_block_size: "1" });
 	return code === 0 && inAnyOrder(text) === inAnyOrder(ours);
+}
+
+/** Whether the rows of a `LIMIT` over a union are some of those that there are without it: which input comes first is a matter of time. */
+async function cutsUnion({ sql, settings }: RandomQuery, ours: string, theirs: string): Promise<boolean> {
+	const whole = sql.replace(/ LIMIT \d+( OFFSET \d+)?$/, "");
+	if (whole === sql || !whole.includes(" UNION ") || ours.split("\n").length !== theirs.split("\n").length) return false;
+	const { code, text } = await reference(whole, "TSV", { max_execution_time: "20", ...settings });
+	const all = new Set(text.split("\n"));
+	return code === 0 && [...ours.split("\n"), ...theirs.split("\n")].every((line) => all.has(line));
 }
 
 /** Settings that write states to a disk or split the table of keys, after which the groups come in another order. */
@@ -220,7 +234,11 @@ export async function compareAll(queries: Iterable<RandomQuery>, prepare?: () =>
 		}
 		let name = mistakes.find(([error, , query]) => error.test(theirs.text) && (!query || query.test(sql)))?.[1];
 		if (code === 0 && theirs.code !== 0 && hasIdleQuery(sql)) name ??= "a constant in a query of WITH that nobody reads";
-		if (code === 0 && theirs.code === 0 && (await mixesNulls({ sql, settings }, ours))) name = "GROUP BY of nulls and one other key";
+		if (code === 0 && theirs.code === 0) {
+			if (/\brar (NOT )?IN \([\s\S]* GROUP BY /.test(sql)) name = IN_DICTIONARY;
+			else if (await mixesNulls({ sql, settings }, ours)) name = "GROUP BY of nulls and one other key";
+			else if (await cutsUnion({ sql, settings }, ours, theirs.text)) name = "a LIMIT over inputs of a union that come in another order";
+		}
 		if (name) {
 			known.set(name, (known.get(name) ?? 0) + 1);
 			continue;
