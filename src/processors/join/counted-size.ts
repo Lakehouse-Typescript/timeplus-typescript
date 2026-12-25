@@ -63,9 +63,15 @@ const inside = (making: Making): Making => (making.by === "size" ? making : inPi
 
 const isDecimal = ({ id }: DataType): boolean => id.startsWith("decimal") || id === "datetime64";
 
-/** Bytes for the characters of strings, each with a zero behind it. */
-const textBytes = ({ offsets, size }: ColumnString, making: Making): number =>
-	arrayBytes((size === 0 ? 0 : offsets[size]! - offsets[0]!) + size, 1, inPieces(making));
+/** Bytes for the characters of strings, each with a zero behind it. An empty string is added as a single value, others are pieces. */
+function textBytes({ offsets, size }: ColumnString, making: Making): number {
+	const startsEmpty = making.by === "rows" && size > 0 && offsets[0] === offsets[1];
+	return arrayBytes(
+		(size === 0 ? 0 : offsets[size]! - offsets[0]!) + size,
+		1,
+		startsEmpty ? { by: "rows", reserved: 0 } : inPieces(making),
+	);
+}
 
 /** Bytes in a dictionary of Proton for null and for the default value, which have places there also if no row has them. */
 function extraBytes(dictionary: Column): number {
