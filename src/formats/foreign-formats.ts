@@ -3,6 +3,9 @@ import { parseSchema } from "./avro/schema.ts";
 import { createAvroOutput, prepareAvroOutput } from "./avro/schema-output.ts";
 import { ParquetInput, ParquetSchemaReader } from "./parquet/input.ts";
 import { ParquetOutput } from "./parquet/output.ts";
+import { createProtobufInput, createProtobufListInput, createProtobufSingleInput, ProtobufSchemaReader } from "./protobuf/input.ts";
+import { createProtobufListOutput, createProtobufOutput, createProtobufSingleOutput } from "./protobuf/output.ts";
+import { checkProtobufSchema } from "./protobuf/schemas.ts";
 import { registerFormat } from "./registry.ts";
 
 /** Binary formats that other systems have made. */
@@ -32,5 +35,30 @@ registerFormat("Avro", {
 registerFormat("AvroConfluent", {
 	createInput: createConfluentInput,
 	createSchemaReader: (settings) => new ConfluentSchemaReader(settings),
+	canReadSomeColumns: () => true,
+});
+
+registerFormat("Protobuf", {
+	createOutput: createProtobufOutput,
+	createInput: createProtobufInput,
+	createSchemaReader: (settings) => new ProtobufSchemaReader(settings, false),
+	hasFixedColumns: true,
+	canReadSomeColumns: () => true,
+	checkSchema: checkProtobufSchema,
+});
+
+registerFormat("ProtobufSingle", {
+	createOutput: createProtobufSingleOutput,
+	createInput: createProtobufSingleInput,
+	createSchemaReader: (settings) => new ProtobufSchemaReader(settings, false),
+	hasFixedColumns: true,
+	canReadSomeColumns: () => true,
+});
+
+registerFormat("ProtobufList", {
+	createOutput: createProtobufListOutput,
+	createInput: createProtobufListInput,
+	createSchemaReader: (settings) => new ProtobufSchemaReader(settings, true),
+	hasFixedColumns: true,
 	canReadSomeColumns: () => true,
 });

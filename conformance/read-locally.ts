@@ -1,19 +1,16 @@
-/** Reads the data of a case with our own code. PROTON_SCHEMAS can name the folder in which Proton looks for schemas. */
-import { existsSync, readFileSync } from "node:fs";
+/** Reads the data of a case with our own code. */
 import type { Header } from "../src/common/block.ts";
 import { bytesToString, decodeUtf8, encodeUtf8 } from "../src/common/bstr.ts";
 import { DbError, toDbError } from "../src/common/errors.ts";
-import type { FormatServices } from "../src/common/format-services.ts";
 import { Settings } from "../src/common/settings.ts";
 import { LocalEngine } from "../src/engine.ts";
 import { canInferSchema, createOutput, formatSettingsFrom, type InputParams, inferSchema, readBlocks } from "../src/formats/index.ts";
 import { QueryContext, Session } from "../src/interpreter/context.ts";
 import { inputParams } from "../src/interpreter/input-params.ts";
 import { parseColumns } from "../src/parser/index.ts";
-import { MemoryFiles } from "../src/storage/files.ts";
-import { newFormatServices } from "../src/storage/format-services.ts";
 import { makeType } from "../src/types/index.ts";
-import { type InputCase, templates } from "./input-cases.ts";
+import type { InputCase } from "./input-cases.ts";
+import { services } from "./local-services.ts";
 
 function headerOf(structure: string): Header {
 	return parseColumns(encodeUtf8(structure)).map(({ name, type }) => ({ name, type: makeType(type!) }));
@@ -23,15 +20,6 @@ function* chunks(bytes: Uint8Array, size: number): Generator<Uint8Array> {
 	for (let at = 0; at < bytes.length; at += size) yield bytes.subarray(at, at + size);
 }
 
-const folder = process.env.PROTON_SCHEMAS;
-const services: FormatServices = {
-	...newFormatServices({ files: new MemoryFiles(), web: { fetch }, host: undefined }),
-	...(folder && { schemaFolder: `${folder}/` }),
-	readSchema: (path) => {
-		const file = `${folder}/${path}`;
-		return templates[path] ?? (folder && existsSync(file) ? readFileSync(file, "latin1") : undefined);
-	},
-};
 const session = new Session(new LocalEngine(), "proton");
 
 /** The rows, or the found columns if the case has no structure, or the error. With a size the data come in pieces. */

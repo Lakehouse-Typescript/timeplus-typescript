@@ -1,4 +1,4 @@
-import type { ArrayBuilder } from "../../columns/index.ts";
+import { type ArrayBuilder, dropBehind } from "../../columns/index.ts";
 import { DbError, toDbError } from "../../common/errors.ts";
 import type { FormatSettings } from "../../serialization/index.ts";
 import { type ArrayType, isArray } from "../../types/index.ts";
@@ -6,7 +6,7 @@ import { splitName } from "../arrow/from-arrow.ts";
 import type { CellReader } from "../input-format.ts";
 import type { AvroDecoder } from "./decoder.ts";
 import { type AvroNode, resolved } from "./schema.ts";
-import { dropBehind, type ValueOptions, valueReader, valueSkipper } from "./values.ts";
+import { type ValueOptions, valueReader, valueSkipper } from "./values.ts";
 
 const join = (path: string, name: string): string => (path === "" ? name : `${path}.${name}`);
 

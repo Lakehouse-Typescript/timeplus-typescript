@@ -1,5 +1,6 @@
 import type { ArrayBuilder, ColumnBuilder } from "../../columns/index.ts";
 import {
+	dropBehind,
 	FixedStringBuilder,
 	type LowCardinalityBuilder,
 	type MapBuilder,
@@ -169,14 +170,6 @@ function readItems(decoder: AvroDecoder, items: ColumnBuilder, readItem: () => v
 	}
 	commit();
 	return true;
-}
-
-/** Takes back what stands behind the first `size` rows, also where a tuple has not all of its parts yet. */
-export function dropBehind(builder: ColumnBuilder, size: number): void {
-	const elements = (builder as Partial<TupleBuilder>).elements;
-	if (elements) for (const element of elements) dropBehind(element, size);
-	else if (builder.size > size) builder.pop(builder.size - size);
-	if (elements) (builder as TupleBuilder).size = size;
 }
 
 /** Text of another column type than string, such as the keys of maps. */

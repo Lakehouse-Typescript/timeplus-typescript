@@ -1,8 +1,10 @@
 import { type ByteString, encodeUtf8 } from "../common/bstr.ts";
-import { DbError, toDbError } from "../common/errors.ts";
+import type { ByteReader } from "../common/bytes.ts";
+import { DbError, SystemError, toDbError } from "../common/errors.ts";
 import type { FormatServices, RegistryAddress } from "../common/format-services.ts";
 import type { FormatSettings } from "../serialization/index.ts";
 import { servicesOf } from "./format-schema.ts";
+import type { Awaitable, InputBlock } from "./input-format.ts";
 
 /** Servers that keep the schemas of messages, as Confluent's Schema Registry does. A message begins with the number of its schema. */
 
@@ -66,7 +68,8 @@ export class SchemaRegistry {
 			if (found === undefined || found === null) throw new DbError("POCO_EXCEPTION", "Invalid access: Can not convert empty value.");
 			return found as T;
 		} catch (error) {
-			throw toDbError(error).addMessage(action);
+			const known = error instanceof SystemError ? new DbError("POCO_EXCEPTION", error.message, { cause: error }) : toDbError(error);
+			throw known.addMessage(action);
 		}
 	}
 
@@ -93,26 +96,27 @@ export class SchemaRegistry {
 	async latest(subject: string, refresh = false): Promise<RegisteredSchema> {
 		const known = refresh ? undefined : this.knownOf(subject);
 		if (known) return known;
+		const versions = `subjects/${subject && `${subject}/`}versions`;
+		const version = await this.#ask(versions, `while fetching subject versions for ${subject}`, (all: number[]) => all.at(-1));
+		const found = await this.#ask(
+			`${versions}/${version}`,
+			`while fetching latest schema for subject ${subject}`,
+			(answer: { id?: number; schema?: string }): RegisteredSchema | undefined => {
+				const schema = textOfSchema(answer);
+				return answer.id === undefined || schema === undefined ? undefined : { id: answer.id, schema };
+			},
+		);
+		this.#schemas.set(found.id, found.schema);
+		this.#subjects.set(subject, found.id);
+		return found;
+	}
+
+	/** Like {@link latest}, but says it if there is no such subject. */
+	async latestOf(subject: string, refresh = false): Promise<RegisteredSchema> {
 		try {
-			const version = await this.#ask(
-				`subjects/${subject}/versions`,
-				`while fetching subject versions for ${subject}`,
-				(versions: number[]) => versions.at(-1),
-			);
-			const found = await this.#ask(
-				`subjects/${subject}/versions/${version}`,
-				`while fetching latest schema for subject ${subject}`,
-				(answer: { id?: number; schema?: string }): RegisteredSchema | undefined => {
-					const schema = textOfSchema(answer);
-					return answer.id === undefined || schema === undefined ? undefined : { id: answer.id, schema };
-				},
-			);
-			this.#schemas.set(found.id, found.schema);
-			this.#subjects.set(subject, found.id);
-			return found;
+			return await this.latest(subject, refresh);
 		} catch (error) {
-			if ((error as { status?: number }).status !== 404) throw error;
-			throw noSubject(subject);
+			throw (error as { status?: number }).status === 404 ? noSubject(subject) : error;
 		}
 	}
 }
@@ -136,4 +140,73 @@ export function registryOf(settings: FormatSettings): SchemaRegistry {
 	let found = known.get(key);
 	if (!found) known.set(key, (found = new SchemaRegistry(services, address)));
 	return found;
+}
+
+/** The schemas that the messages of an input name. Those that are not here yet are fetched before their messages are read. */
+export class MessageSchemas {
+	readonly registry: SchemaRegistry;
+	/** The subject whose newest schema is the only one that messages may have. */
+	readonly #subject: string | undefined;
+	#only: number | undefined;
+	/** The schema that is needed to go on. */
+	#wanted: number | undefined;
+	/** Why a schema could not be had. */
+	#failure: unknown;
+
+	constructor(settings: FormatSettings, subject?: string) {
+		this.registry = registryOf(settings);
+		this.#subject = subject;
+	}
+
+	async #fetch(): Promise<void> {
+		if (this.#subject !== undefined && this.#only === undefined) this.#only = (await this.registry.latestOf(this.#subject)).id;
+		const id = this.#wanted;
+		if (id === undefined) return;
+		this.#wanted = undefined;
+		try {
+			await this.registry.byId(id);
+		} catch (error) {
+			this.#failure = error;
+		}
+	}
+
+	get #isReady(): boolean {
+		return this.#wanted === undefined && (this.#subject === undefined || this.#only !== undefined);
+	}
+
+	/** Fetches what a message needs; gives nothing if that is here. */
+	prepare({ bytes, position, end }: ByteReader): Promise<void> | undefined {
+		if (end - position >= REGISTRY_HEAD && bytes[position] === 0) {
+			const id = readSchemaId(bytes, position, end);
+			if (this.registry.known(id) === undefined) this.#wanted = id;
+		}
+		return this.#isReady ? undefined : this.#fetch();
+	}
+
+	/** Reads a block with `next`, which stops at messages that need a schema. */
+	read(next: () => Awaitable<InputBlock | undefined>): Awaitable<InputBlock | undefined> {
+		if (!this.#isReady) return this.#fetch().then(() => this.read(next));
+		const block = next();
+		return block || this.#isReady ? block : this.read(next);
+	}
+
+	/** Takes the number of a schema from the start of a message. Without it, the message is not to be read, or not yet. */
+	take(input: ByteReader): number | undefined {
+		if (this.#failure !== undefined) {
+			const failure = this.#failure;
+			this.#failure = undefined;
+			throw failure;
+		}
+		const id = readSchemaId(input.bytes, input.position, input.end);
+		if (this.#only !== undefined && this.#only !== id) {
+			input.position = input.end;
+			return undefined;
+		}
+		if (this.registry.known(id) === undefined) {
+			this.#wanted = id;
+			return undefined;
+		}
+		input.position += REGISTRY_HEAD;
+		return id;
+	}
 }

@@ -154,8 +154,10 @@ const port = Number(process.env.PORT ?? 18_100 + (process.pid % 900));
 await new Promise<void>((resolve) => server.listen(port, "127.0.0.1", resolve));
 
 /** Proton does not look into files of these formats for their structure. */
-const structures: Readonly<Record<string, (bytes: Uint8Array) => Header>> = {
+const structures: Readonly<Record<string, (bytes: Uint8Array, header: Header) => Header>> = {
 	Avro: (bytes) => headerOfSchema(new AvroFileReader(new ByteReader(bytes)).schema),
+	Protobuf: (_bytes, header) => header,
+	ProtobufList: (_bytes, header) => header,
 };
 /** The marks between the blocks of a file of Avro, which are made by chance. */
 function withoutMarks(bytes: Uint8Array): Uint8Array {
@@ -183,8 +185,18 @@ function report(name: string, what: string, here: string, there: string): boolea
 	return false;
 }
 
+/** Proton keeps the first message of a name that it has seen, until a schema is replaced. */
+async function forgetSchemas(): Promise<void> {
+	const { text, code } = await reference(
+		"create or replace format schema conformance_reset as 'syntax = \"proto3\";' type Protobuf",
+		"TSV",
+	);
+	if (code) throw new Error(text);
+}
+
 async function check({ name, sql, settings = {} }: Case): Promise<void> {
 	const all = { ...given, ...settings };
+	if (format.startsWith("Protobuf")) await forgetSchemas();
 	const [theirs, native] = await Promise.all([reference(sql, format, all), reference(sql, "Native")]);
 	if (native.code) {
 		if (native.code === theirs.code) return;
@@ -213,7 +225,7 @@ async function check({ name, sql, settings = {} }: Case): Promise<void> {
 	const structureOf = structures[format];
 	const ask = async (address: string, content: Uint8Array): Promise<[string, string]> => {
 		if (structureOf) {
-			const lines = structureOf(content).map(({ name: column, type }) => `${column}\t${type.name}`);
+			const lines = structureOf(content, header).map(({ name: column, type }) => `${column}\t${type.name}`);
 			const columns = lines.map((line) => `\`${line.replace("\t", "` ")}`).join(", ");
 			const { text } = await reference(`select * from url('${address}', '${format}', ${quote(columns)}) ${end}`, "TSV");
 			return [decodeUtf8(lines.join("\n")), cleaned(text.replaceAll(address, ""))];

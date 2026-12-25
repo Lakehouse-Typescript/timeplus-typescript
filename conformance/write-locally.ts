@@ -5,6 +5,7 @@ import { ByteReader } from "../src/common/bytes.ts";
 import { toDbError } from "../src/common/errors.ts";
 import { Settings } from "../src/common/settings.ts";
 import { createOutput, formatSettingsFrom, NativeReader } from "../src/formats/index.ts";
+import { services } from "./local-services.ts";
 
 export interface Written {
 	readonly blocks: readonly Block[];
@@ -30,6 +31,7 @@ export function writeLocally(
 	theirs: string,
 ): string {
 	const changed = new Settings();
+	changed.services = services;
 	// The defaults of the HTTP interface.
 	for (const [key, value] of Object.entries({ is_clickhouse_compatible: "1", ...settings })) changed.set(key, value);
 	const found = (pattern: RegExp): string | undefined =>
@@ -63,6 +65,7 @@ export function writeLocally(
 const masks: [RegExp, string][] = [
 	[/"elapsed": [\d.e-]+/, '"elapsed": 0'],
 	[/<elapsed>[\d.e-]+/, "<elapsed>0"],
+	[/'tmp\w+\.proto'/, "'tmp.proto'"],
 	[/"_id":"tp-[0-9a-f-]+"/g, '"_id":"tp"'],
 	[/ \(version [^)]*\)\s*$/, ""],
 	[/DB::Exception: /, ""],

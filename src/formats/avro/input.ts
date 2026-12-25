@@ -17,7 +17,7 @@ import {
 import { readFormatSchema } from "../format-schema.ts";
 import { type Awaitable, type InputBlock, type InputParams, RowInput } from "../input-format.ts";
 import type { SchemaReader } from "../schema-reader.ts";
-import { hasRegistry, REGISTRY_HEAD, readSchemaId, registryOf, type SchemaRegistry } from "../schema-registry.ts";
+import { hasRegistry, MessageSchemas, readSchemaId, registryOf, type SchemaRegistry } from "../schema-registry.ts";
 import { AvroDecoder } from "./decoder.ts";
 import { avroError } from "./errors.ts";
 import { AvroFileReader } from "./file.ts";
@@ -117,48 +117,29 @@ const fetchingId = (id: number): string => `while fetching schema id = ${id}`;
 
 /** Messages that begin with the number of their schema, which is on a server. */
 class AvroConfluentInput extends AvroMessageInput {
-	readonly #registry: SchemaRegistry;
+	readonly #schemas: MessageSchemas;
 	readonly #records = new Map<number, RecordReader>();
-	/** The only schema whose rows are taken. */
-	#only: number | undefined;
-	/** The schema that is needed to go on. */
-	#wanted: number | undefined;
-	/** Why the schema could not be had. */
-	#failure: unknown;
 
 	constructor(header: Header, settings: FormatSettings, params: InputParams) {
 		super(header, settings, params);
-		this.#registry = registryOf(settings);
+		const { hasOneSchema, subject } = settings.registry;
+		this.#schemas = new MessageSchemas(settings, hasOneSchema ? subject : undefined);
 	}
 
 	override read(): Awaitable<InputBlock | undefined> {
-		const { hasOneSchema } = this.settings.registry;
-		if (this.#wanted !== undefined || (hasOneSchema && this.#only === undefined)) return this.#fetchAndRead();
-		const block = super.read();
-		return block || this.#wanted === undefined ? block : this.#fetchAndRead();
+		return this.#schemas.read(() => super.read());
 	}
 
-	async #fetchAndRead(): Promise<InputBlock | undefined> {
-		const { hasOneSchema, subject } = this.settings.registry;
-		if (hasOneSchema && this.#only === undefined) this.#only = (await this.#registry.latest(subject)).id;
-		const id = this.#wanted;
-		if (id !== undefined) {
-			this.#wanted = undefined;
-			try {
-				await this.#registry.byId(id);
-			} catch (error) {
-				this.#failure = error;
-			}
-		}
-		return this.read();
+	override prepareMessage(message: ByteReader): Promise<void> | undefined {
+		return this.#schemas.prepare(message);
 	}
 
-	#recordsOf(id: number): RecordReader | undefined {
+	#recordsOf(id: number): RecordReader {
 		let records = this.#records.get(id);
-		const text = records ? undefined : this.#registry.known(id);
-		if (text !== undefined) {
+		if (!records) {
 			const { cells, decoder, settings } = this;
-			const schema = parseRegistered(this.#registry, id, text, fetchingId(id));
+			const { registry } = this.#schemas;
+			const schema = parseRegistered(registry, id, registry.known(id)!, fetchingId(id));
 			this.#records.set(id, (records = new RecordReader(cells, schema, decoder, settings.nullAsDefault, settings)));
 		}
 		return records;
@@ -166,24 +147,10 @@ class AvroConfluentInput extends AvroMessageInput {
 
 	protected override readRow(): boolean {
 		const { input } = this;
-		if (this.#failure !== undefined) {
-			const failure = this.#failure;
-			this.#failure = undefined;
-			throw failure;
-		}
 		if (input.atEnd) return false;
-		const id = readSchemaId(input.bytes, input.position, input.end);
-		if (this.#only !== undefined && this.#only !== id) {
-			input.position = input.end;
-			return false;
-		}
-		const records = this.#recordsOf(id);
-		if (!records) {
-			this.#wanted = id;
-			return false;
-		}
-		input.position += REGISTRY_HEAD;
-		this.readRecord(records);
+		const id = this.#schemas.take(input);
+		if (id === undefined) return false;
+		this.readRecord(this.#recordsOf(id));
 		return true;
 	}
 }
@@ -287,7 +254,7 @@ export class AvroSchemaReader implements SchemaReader {
 		const registry = registryOf(settings);
 		const { subject, refreshes } = settings.registry;
 		return registry
-			.latest(subject, refreshes)
+			.latestOf(subject, refreshes)
 			.then(({ id, schema }) => headerOfSchema(parseRegistered(registry, id, schema, `while fetching schema for subject ${subject}`)));
 	}
 }

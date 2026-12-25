@@ -147,6 +147,16 @@ export class ArrayBuilder implements ColumnBuilder {
 		this.#offsets.push(this.data.size - this.#offsets.offsets[this.#offsets.size]!);
 	}
 
+	/** Takes back the end of the last row, so that more elements can go into it. */
+	reopen(): void {
+		this.#offsets.size--;
+	}
+
+	/** How many elements stand before a row. */
+	elementsBefore(row: number): number {
+		return this.#offsets.offsets[row]!;
+	}
+
 	append(value: Value): void {
 		for (const element of value as Value[]) this.data.append(element);
 		this.commit();
@@ -488,18 +498,23 @@ export class NullableBuilder implements ColumnBuilder {
 		return this.nested.size;
 	}
 
+	#reserve(rows: number): void {
+		if (rows <= this.#nulls.length) return;
+		const grown = new Uint8Array(Math.max(rows, this.#nulls.length * 2));
+		grown.set(this.#nulls);
+		this.#nulls = grown;
+	}
+
 	#mark(row: number, count: number, isNull: number): void {
-		if (row + count > this.#nulls.length) {
-			const grown = new Uint8Array(Math.max(row + count, this.#nulls.length * 2));
-			grown.set(this.#nulls);
-			this.#nulls = grown;
-		}
+		this.#reserve(row + count);
 		this.#nulls.fill(isNull, row, row + count);
 	}
 
 	/** Marks the row that was just put into {@link nested} as null or not. */
 	commit(isNull: boolean): void {
-		this.#mark(this.nested.size - 1, 1, isNull ? 1 : 0);
+		const rows = this.nested.size;
+		this.#reserve(rows);
+		this.#nulls[rows - 1] = isNull ? 1 : 0;
 	}
 
 	append(value: Value): void {

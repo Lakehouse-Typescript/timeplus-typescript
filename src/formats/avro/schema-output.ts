@@ -419,5 +419,5 @@ export function createAvroOutput(header: Header, settings: FormatSettings): Outp
 /** Fetches the schema that an output needs, if it is on a server. */
 export async function prepareAvroOutput(settings: FormatSettings): Promise<void> {
 	const { subject, refreshes } = settings.registry;
-	if (hasRegistry(settings)) await registryOf(settings).latest(subject, refreshes);
+	if (hasRegistry(settings)) await registryOf(settings).latestOf(subject, refreshes);
 }
