@@ -206,3 +206,22 @@ test("states and their results", async () => {
 	);
 	assert.equal(await run("SELECT sum_merge(s) FROM (SELECT number % 3 AS k, sum_state(number) AS s FROM numbers(10) GROUP BY k)"), "45");
 });
+
+test("rows that are split by the keys before", async () => {
+	assert.equal(await run("SELECT number % 2 AS k, count() AS c FROM numbers(7) SHUFFLE BY k GROUP BY k ORDER BY k"), "0\t4\n1\t3");
+	assert.equal(
+		await run("WITH t AS (SELECT number % 2 AS k FROM numbers(7)) SELECT k, count() FROM t SHUFFLE BY k GROUP BY k"),
+		"0\t4\n1\t3",
+	);
+	assert.equal(
+		await run("SELECT id, number, lag(number) FROM (SELECT number % 3 AS id, number FROM numbers(7)) PARTITION BY id"),
+		"0\t0\t0\n0\t3\t0\n0\t6\t3\n1\t1\t0\n1\t4\t1\n2\t2\t0\n2\t5\t2",
+	);
+});
+
+test("a constant key that a function takes too", async () => {
+	assert.equal(
+		await run("SELECT array_join([1, 2]), grouping([1, 2]), length([1, 2]) GROUP BY GROUPING SETS ((0), ([1, 2]))"),
+		"1\t0\t2\n2\t0\t2",
+	);
+});

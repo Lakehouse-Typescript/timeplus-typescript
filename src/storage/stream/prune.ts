@@ -170,7 +170,7 @@ async function listOf(set: PreparedSet, most: number, context: QueryContext): Pr
 	try {
 		filled = await set.forIndex(context.settings, (step, target) => fillSet(step, target, context));
 	} catch (error) {
-		if (error instanceof DbError && error.name === "NOT_IMPLEMENTED") return undefined;
+		if (error instanceof DbError && error.codeName === "NOT_IMPLEMENTED") return undefined;
 		throw error;
 	}
 	const elements = filled?.elements;

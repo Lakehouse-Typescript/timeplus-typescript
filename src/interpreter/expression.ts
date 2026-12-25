@@ -1,5 +1,5 @@
 import { aggregateFunctionNames } from "../aggregates/aggregate-function.ts";
-import { isAggregateFunctionName } from "../aggregates/index.ts";
+import { type AggregateFunction, isAggregateFunctionName } from "../aggregates/index.ts";
 import { type Column, ColumnConst, type Value } from "../columns/index.ts";
 import type { Header, NameAndType } from "../common/block.ts";
 import { stringToBytes } from "../common/bstr.ts";
@@ -38,6 +38,14 @@ export const EMIT_VERSION_COLUMN = "emit_version()";
 export interface UserFunctions {
 	find(name: string, context: FunctionContext): FunctionDefinition | undefined;
 	isAggregate(name: string): boolean;
+	/** An aggregate function for arguments of some types, by its name without suffixes. */
+	findAggregate(
+		name: string,
+		argumentTypes: readonly DataType[],
+		parameters: readonly Value[],
+		isChangelog: boolean,
+		context: FunctionContext,
+	): AggregateFunction | undefined;
 	/** The lambda of a function made with `CREATE FUNCTION name AS (x) -> …`. */
 	sql(name: string): FunctionCall | undefined;
 }
@@ -276,6 +284,11 @@ export class ExpressionBuilder {
 		this.#publish(level, dag.addAlias(index.get(name)!, alias));
 	}
 
+	#arrayName(node: Expression): string {
+		const name = columnName(node);
+		return this.#has(name) ? name : this.nameOf(node);
+	}
+
 	#addArrayJoin(source: string, name: string): void {
 		this.#levelOf(source);
 		const { dag, index } = this.#levels[0]!;
@@ -412,7 +425,8 @@ export class ExpressionBuilder {
 			case "array_join": {
 				if (node.args.length !== 1) throw new DbError("TYPE_MISMATCH", "array_join requires exactly 1 argument");
 				this.visit(node.args[0]!);
-				if (!onlyConstants) this.#addArrayJoin(this.nameOf(node.args[0]!), name);
+				// A key of `GROUP BY` that is the same constant counts, since it is empty in rows of other grouping sets.
+				if (!onlyConstants) this.#addArrayJoin(this.#arrayName(node.args[0]!), name);
 				return;
 			}
 			case "grouping":

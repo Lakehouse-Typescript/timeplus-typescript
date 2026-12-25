@@ -180,12 +180,14 @@ class SelectPlanner {
 	}
 
 	/** Takes `count()` over a whole table from the table itself. */
-	#countAtOnce(): PlanStep | undefined {
+	async #countAtOnce(): Promise<PlanStep | undefined> {
 		const { table, select, sets } = this.#query;
 		const aggregate = this.#count;
 		if (!aggregate || !table) return undefined;
 		const hasCondition = select.prewhere || select.where;
-		const rows = hasCondition ? table.totalRowsByPartition(select, sets, this.#context) : table.totalRows(this.#settings);
+		const rows = hasCondition
+			? table.totalRowsByPartition(select, sets, this.#context)
+			: ((await table.countRows?.(this.#settings)) ?? table.totalRows(this.#settings));
 		if (rows === undefined) return undefined;
 		const type = stateType(aggregate);
 		const state: CountState = { count: rows };
@@ -198,7 +200,7 @@ class SelectPlanner {
 	async #read(): Promise<void> {
 		const { select, context, options, rows, subquery, table, reading, source, additionalFilter, streaming } = this.#query;
 		const settings = this.#settings;
-		const count = this.#countAtOnce();
+		const count = await this.#countAtOnce();
 		if (count) {
 			this.#step = count;
 			this.#from = "with_mergeable_state";
@@ -309,7 +311,7 @@ class SelectPlanner {
 		this.#compute(analysis.convertBeforeJoin, "Convert JOIN columns");
 		if (joinPlan) this.#step = joinPlan.addTo(this.#step);
 		this.#filter(analysis.where, "WHERE");
-		if (this.#query.streaming) this.#shuffle();
+		this.#shuffle();
 
 		if (this.#analyzer.hasAggregation) {
 			if (this.#query.streaming) this.#aggregateStream();
@@ -448,21 +450,23 @@ class SelectPlanner {
 		this.#watchTime();
 	}
 
+	/** Rows that are split by some of the keys are split by all of them, and substreams are at least as good as `SHUFFLE BY`. */
+	#isSplitBy(kind: "light" | "substream", keys: readonly string[]): boolean {
+		const { shuffledBy } = this.#step.output;
+		const isKind = shuffledBy?.kind === kind || shuffledBy?.kind === "substream";
+		return isKind && shuffledBy!.columns.every((name) => keys.includes(name));
+	}
+
 	/** `PARTITION BY` and `SHUFFLE BY` after the join and the condition. */
 	#shuffle(): void {
 		const { partitionBy, shuffleBy } = this.#analysis;
-		const isSplitBy = (kind: "light" | "substream", keys: readonly string[]): boolean => {
-			const { shuffledBy } = this.#step.output;
-			// Rows that are split by some of the keys are split by all of them, and substreams are at least as good as `SHUFFLE BY`.
-			const isKind = shuffledBy?.kind === kind || shuffledBy?.kind === "substream";
-			return isKind && shuffledBy!.columns.every((name) => keys.includes(name));
-		};
-		if (partitionBy && !isSplitBy("substream", partitionBy.keys)) this.#splitIntoSubstreams();
+		if (partitionBy && !this.#isSplitBy("substream", partitionBy.keys)) this.#splitIntoSubstreams();
 		const isIndependent = this.#settings.bool("allow_independent_shard_processing");
-		if (shuffleBy && !isIndependent && !isSplitBy("light", shuffleBy.keys)) this.#shuffleByKeys();
+		if (shuffleBy && !isIndependent && !this.#isSplitBy("light", shuffleBy.keys)) this.#shuffleByKeys();
 
 		const { streaming, joinPlan } = this.#query;
-		const { window, ownEmit, readsAggregation } = streaming!;
+		if (!streaming) return;
+		const { window, ownEmit, readsAggregation } = streaming;
 		// An aggregation in the subquery sets the pace of this one.
 		if (this.#analyzer.hasAggregation && !window && !ownEmit && (joinPlan || !readsAggregation)) this.#watchTime();
 	}
@@ -470,7 +474,11 @@ class SelectPlanner {
 	#splitIntoSubstreams(): void {
 		const { actions, keys } = this.#analysis.partitionBy!;
 		this.#compute(actions, "Before PARTITION BY");
-		this.#step = new SubstreamShufflingStep(this.#step, keys, Math.max(this.#settings.number("max_threads"), 1));
+		this.#step = new SubstreamShufflingStep(this.#step, keys, this.#substreams);
+	}
+
+	get #substreams(): number {
+		return Math.max(this.#settings.number("max_threads"), 1);
 	}
 
 	#shuffleByKeys(): void {
@@ -509,15 +517,21 @@ class SelectPlanner {
 			order = sortDescriptionOfKeys(this.#query.select.groupBy ?? []);
 			this.#step = new SortingStep(this.#step, order, 0, sortingSettings(settings), "Enforced sorting for aggregation in order");
 		}
-		this.#step = new AggregatingStep(this.#step, this.#aggregationParams(), {
+		const params = this.#aggregationParams();
+		const { shuffledBy } = this.#step.output;
+		this.#step = new AggregatingStep(this.#step, params, {
 			final: this.#isFinal,
 			groupingSets: this.#analyzer.groupingSets,
 			maxThreads: settings.number("max_threads"),
 			memoryBoundMerging: settings.bool("enable_memory_bound_merging_of_aggregation_results"),
 			inOrderOfBuckets: this.#inOrderOfBuckets,
 			evenInput: this.#query.table?.features.evenReading,
+			shuffled: settings.bool("allow_independent_shard_processing") || this.#isSplitBy("light", params.keys),
 			...(order && { inputOrder: order, groupOrder: order }),
 		});
+		if (shuffledBy?.kind === "substream") {
+			this.#step = new SubstreamShufflingStep(this.#step, this.#analysis.partitionBy?.keys ?? [], this.#substreams);
+		}
 	}
 
 	#mergeAggregated(): void {
