@@ -10,10 +10,10 @@ registerStatement("use", async ({ database }, { catalog, session }) => {
 	return nothing;
 });
 
-registerStatement("set", async ({ changes, parameters = [] }, { session }) => {
+registerStatement("set", async ({ changes, parameters = [] }, { session, engine }) => {
 	// All or nothing: a wrong value in the middle must not leave the first ones changed.
 	const settings = session.settings.clone();
-	changeSettings(settings, changes);
+	changeSettings(settings, changes, engine.access);
 	session.settings = settings;
 	for (const { name, value } of parameters) session.parameters.set(name, value);
 	return nothing;

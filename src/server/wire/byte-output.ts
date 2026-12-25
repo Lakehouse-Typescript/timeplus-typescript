@@ -19,6 +19,16 @@ export class ByteOutput {
 		return this.#socket.writableNeedDrain;
 	}
 
+	/** Sends several pieces at once. */
+	sendAll(pieces: readonly Uint8Array[]): Promise<void> | undefined {
+		if (pieces.length === 1) return this.send(pieces[0]!);
+		this.#socket.cork();
+		let busy: Promise<void> | undefined;
+		for (const piece of pieces) busy = this.send(piece) ?? busy;
+		this.#socket.uncork();
+		return this.isBusy ? busy : undefined;
+	}
+
 	/** Sends bytes that will not be changed any more. The promise is kept when there is room for more. */
 	send(bytes: Uint8Array): Promise<void> | undefined {
 		if (!this.isOpen || this.#socket.write(bytes)) return undefined;

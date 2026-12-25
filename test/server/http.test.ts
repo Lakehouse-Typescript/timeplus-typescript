@@ -1,0 +1,136 @@
+import assert from "node:assert/strict";
+import { after, before, describe, it } from "node:test";
+import { gunzipSync, gzipSync } from "node:zlib";
+import { startServer, type TestServer, talk } from "./support.ts";
+
+/** The answers are those of Proton 3.0.33, with the names of the fields in their order. */
+describe("HTTP interface", () => {
+	let server: TestServer;
+	const auth = `Basic ${Buffer.from("proton:proton@t+").toString("base64")}`;
+	const ask = (body: string | Uint8Array, query = "", headers: Record<string, string> = {}, port = server.http) =>
+		fetch(`http://127.0.0.1:${port}/${query}`, { method: "POST", body: body as string, headers: { Authorization: auth, ...headers } });
+	const text = async (body: string, query = "", headers: Record<string, string> = {}) => (await ask(body, query, headers)).text();
+
+	before(async () => {
+		server = await startServer({ display_name: "proton" });
+	});
+	after(() => server.stop());
+
+	it("sends the header fields of Proton in their order", async () => {
+		const answer = await talk(server.http, `GET /?query=select%201&query_id=q1 HTTP/1.1\r\nHost: x\r\nAuthorization: ${auth}\r\n\r\n`);
+		assert.equal(
+			answer.replace(/^Date: .*\r$/m, "Date: D\r"),
+			[
+				"HTTP/1.1 200 OK",
+				"Date: D",
+				"Connection: Keep-Alive",
+				"Content-Type: text/tab-separated-values; charset=UTF-8",
+				"x-timeplus-server-display-name: proton",
+				"Transfer-Encoding: chunked",
+				"x-timeplus-query-id: q1",
+				"x-timeplus-format: TabSeparated",
+				"x-timeplus-timezone: Etc/UTC",
+				"Keep-Alive: timeout=60, max=99",
+				'x-timeplus-summary: {"read_rows":"0","read_bytes":"0","written_rows":"0","written_bytes":"0","total_rows_to_read":"0"}',
+				"",
+				"1",
+				"1",
+				"1",
+				"\n",
+				"0",
+				"\r\n",
+			].join("\r\n"),
+		);
+	});
+
+	it("tells errors with a status", async () => {
+		const unknown = await ask("select nope");
+		assert.equal(unknown.status, 404);
+		assert.equal(unknown.headers.get("x-timeplus-exception-code"), "47");
+		assert.match(await unknown.text(), /^Code: 47\. DB::Exception: .*\(UNKNOWN_IDENTIFIER\) \(version 3\.0\.33\)\n$/s);
+		assert.equal((await ask("selec")).status, 400);
+		const refused = await fetch(`http://127.0.0.1:${server.http}/?query=select%201&user=nobody`);
+		assert.equal(refused.status, 403);
+		assert.equal(
+			await refused.text(),
+			"Code: 516. DB::Exception: nobody: Authentication failed: password is incorrect or there is no user with such name. (AUTHENTICATION_FAILED) (version 3.0.33)\n",
+		);
+	});
+
+	it("takes data and parameters", async () => {
+		assert.equal(await text("create stream t (a int, b string) engine = Memory"), "");
+		assert.equal(await text("1\tx\n2\ty\n", "?query=insert%20into%20t%20(a,b)%20format%20TSV"), "");
+		assert.equal(await text('insert into t (a, b) format JSONEachRow {"a": 3, "b": "z"}'), "");
+		assert.equal(await text("select b from t where a = {n:int}", "?param_n=2"), "y\n");
+		const packed = await ask(gzipSync("select count() from t"), "", { "Content-Encoding": "gzip" });
+		assert.equal(await packed.text(), "3\n");
+	});
+
+	it("does not write for GET", async () => {
+		const answer = await fetch(`http://127.0.0.1:${server.http}/?query=create%20stream%20x%20(a%20int)`, {
+			headers: { Authorization: auth },
+		});
+		assert.equal(answer.status, 500);
+		assert.equal(
+			await answer.text(),
+			"Code: 164. DB::Exception: proton: Cannot execute query in readonly mode. For queries over HTTP, method GET implies readonly. You should use method POST for modifying queries. (READONLY) (version 3.0.33)\n",
+		);
+	});
+
+	it("keeps sessions", async () => {
+		assert.match(await text("set max_threads = 3"), /^Code: 113\. .*There is no session or session context has expired/);
+		assert.equal(await text("set max_threads = 3", "?session_id=s"), "");
+		assert.equal(await text("select value from system.settings where name = 'max_threads'", "?session_id=s"), "3\n");
+		assert.match(await text("select 1", "?session_id=other&session_check=1"), /^Code: 372\. DB::Exception: Session other not found\./);
+	});
+
+	it("reads tables from forms", async () => {
+		const form = new FormData();
+		form.append("query", "select sum(a) from data");
+		form.append("data_structure", "a int32, b string");
+		form.append("data", new Blob(["1\tx\n2\ty\n"]), "data.tsv");
+		const answer = await fetch(`http://127.0.0.1:${server.http}/`, { method: "POST", body: form });
+		assert.equal(await answer.text(), "3\n");
+	});
+
+	it("compresses when it is asked to", async () => {
+		const head = `POST /?enable_http_compression=1 HTTP/1.0\r\nAuthorization: ${auth}\r\nAccept-Encoding: gzip\r\nContent-Length: 8\r\n\r\nselect 7`;
+		const answer = await talk(server.http, head);
+		assert.match(answer, /\r\nContent-Encoding: gzip\r\n/);
+		assert.equal(gunzipSync(Buffer.from(answer.slice(answer.indexOf("\r\n\r\n") + 4), "latin1")).toString(), "7\n");
+	});
+
+	it("sends rows of streaming queries as they come", async () => {
+		assert.equal(await text("create stream s (a int)"), "");
+		const stop = new AbortController();
+		const rows = (async () => {
+			const answer = await fetch(`http://127.0.0.1:${server.http}/`, {
+				method: "POST",
+				body: "select a from s",
+				headers: { Authorization: auth },
+				signal: stop.signal,
+			});
+			return Buffer.from((await answer.body!.getReader().read()).value!).toString();
+		})();
+		const { queries } = server.server.engine;
+		const until = async (isDone: () => boolean): Promise<void> => {
+			for (let i = 0; i < 100 && !isDone(); i++) await new Promise((done) => setTimeout(done, 20));
+			assert.ok(isDone());
+		};
+		await until(() => queries.size > 0);
+		await new Promise((done) => setTimeout(done, 100));
+		await text("insert into s (a) values (5)");
+		assert.equal(await rows, "5");
+		stop.abort();
+		await until(() => queries.size === 0);
+	});
+
+	it("lets users use their databases only", async () => {
+		assert.equal(await text("create database d"), "");
+		const refused = await fetch(`http://127.0.0.1:${server.http}/`, { method: "POST", body: "create stream d.x (a int)" });
+		assert.equal(
+			await refused.text(),
+			"Code: 497. DB::Exception: default: Not enough privileges. To execute this query it's necessary to have grant CREATE TABLE ON d.x. (ACCESS_DENIED) (version 3.0.33)\n",
+		);
+	});
+});

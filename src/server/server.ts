@@ -13,14 +13,21 @@ import { DiskFiles } from "../storage/disk-files.ts";
 import { NodeScripts } from "../storage/node-scripts.ts";
 import { setServerTimeZone } from "../types/index.ts";
 import { embeddedConfig } from "./config/embedded.ts";
+import { UserAccess } from "./access.ts";
 import { loadConfig } from "./config/load.ts";
 import { Configuration } from "./config/node.ts";
 import type { Credentials, PortMode, ServerCore } from "./core.ts";
+import { serveHttp } from "./http/connection.ts";
+import type { HttpRoute } from "./http/exchange.ts";
+import { answerPing } from "./http/ping.ts";
+import { addConfiguredHeaders, makeRoutes } from "./http/routes.ts";
+import { NamedSessions } from "./http/sessions.ts";
 import { TcpConnection } from "./tcp/connection.ts";
 import { Users } from "./users.ts";
 
 const live: PortMode = { isSnapshot: false, isClickhouseCompatible: false };
 const snapshot: PortMode = { isSnapshot: true, isClickhouseCompatible: false };
+const compatible: PortMode = { isSnapshot: true, isClickhouseCompatible: true };
 
 export interface ServerOptions {
 	readonly config: Configuration;
@@ -58,7 +65,10 @@ export class Server implements ServerCore {
 	readonly displayName: string;
 	readonly config: Configuration;
 	readonly users: Users;
+	readonly passingSessions = new WeakSet<Session>();
 	isStopping = false;
+	readonly #userFiles: string;
+	readonly #sessions = new NamedSessions();
 	readonly #listeners: NetServer[] = [];
 	readonly #sockets = new Set<Socket>();
 
@@ -73,6 +83,7 @@ export class Server implements ServerCore {
 		this.users = new Users(usersConfig, config.string("default_profile", "default"));
 		const userFiles = resolve(config.string("user_files_path", join(data, "user_files")));
 		mkdirSync(userFiles, { recursive: true });
+		this.#userFiles = userFiles;
 		const timeZone = config.string("timezone") || "Etc/UTC";
 		setServerTimeZone(timeZone);
 		this.engine = new LocalEngine({
@@ -83,6 +94,7 @@ export class Server implements ServerCore {
 			settings: this.#globalSettings(),
 			timeZone,
 			facts: this.#facts(data),
+			access: new UserAccess(this.users, this.passingSessions),
 			...(log && { log }),
 		});
 	}
@@ -125,6 +137,10 @@ export class Server implements ServerCore {
 		return this.config.get(key);
 	}
 
+	addOriginHeaders(set: (name: string, value: string) => void): boolean {
+		return addConfiguredHeaders(set, this.config);
+	}
+
 	async logIn(name: string, credentials: Credentials, client: ClientInfo): Promise<Session> {
 		const user = await this.users.authenticate(name, credentials, client.address ?? "", (reason) =>
 			this.engine.log("error", "AccessControl", decodeUtf8(reason)),
@@ -142,13 +158,26 @@ export class Server implements ServerCore {
 		const tcp = (mode: PortMode) => (socket: Socket) => void new TcpConnection(this, socket, mode).run();
 		await this.#listen(ports.tcp, "native protocol (tcp)", tcp(live));
 		await this.#listen(ports.table_tcp, "snapshot server (tcp)", tcp(snapshot));
+		await this.#listen(ports.http, "http", this.#http(live));
+		await this.#listen(ports.table_http, "snapshot server (http)", this.#http(compatible));
+	}
+
+	#http(mode: PortMode): (socket: Socket) => void {
+		const routes: HttpRoute[] = makeRoutes({
+			config: this.config,
+			mode,
+			userFiles: this.#userFiles,
+			more: [{ matches: ({ path }) => path === "/proton/ping" || path === "/timeplusd/ping", handle: answerPing }],
+			metrics: ({ response }) => response.refuse(501),
+		});
+		return (socket) => void serveHttp(this, socket, routes, this.#sessions);
 	}
 
 	async #listen(port: number | undefined, name: string, accept: (socket: Socket) => void): Promise<void> {
 		if (port === undefined) return;
 		const hosts = this.config.list("", "listen_host");
 		for (const host of hosts.length > 0 ? hosts : ["::1", "0.0.0.0"]) {
-			const listener = createServer({ noDelay: true, keepAlive: true }, (socket) => {
+			const listener = createServer({ noDelay: true, keepAlive: true, allowHalfOpen: true }, (socket) => {
 				this.#sockets.add(socket);
 				socket.on("error", () => socket.destroy());
 				socket.on("close", () => this.#sockets.delete(socket));
@@ -176,6 +205,7 @@ export class Server implements ServerCore {
 		for (const listener of this.#listeners) listener.close();
 		for (const { abort } of this.engine.queries.values()) abort.abort(new DbError("ABORTED", "Server shutdown is called"));
 		for (const socket of this.#sockets) socket.destroy();
+		this.#sessions.clear();
 		await this.engine.stop();
 	}
 }

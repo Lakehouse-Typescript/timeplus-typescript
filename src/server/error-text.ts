@@ -1,4 +1,5 @@
 import { type DbError, isTextError, SystemError } from "../common/errors.ts";
+import { VERSION } from "../common/version.ts";
 
 /** The class of an error, as Proton tells it to clients. */
 export function errorClass(error: DbError): string {
@@ -9,4 +10,12 @@ export function errorClass(error: DbError): string {
 export function errorMessage(error: DbError): string {
 	if (error instanceof SystemError) return error.message.replace(/^.*?displayText\(\) = /, "");
 	return error.message + (error.place ?? "");
+}
+
+/** The text of an error in answers over HTTP. */
+export function errorText(error: DbError): string {
+	if (error instanceof SystemError) return `${error.display()} (version ${VERSION})`;
+	const text = errorMessage(error);
+	const stop = /[.!?]$/.test(text) ? "" : ".";
+	return `Code: ${error.code}. ${errorClass(error)}: ${text}${stop} (${error.codeName}) (version ${VERSION})`;
 }

@@ -5,7 +5,7 @@ import type { Loggers } from "../common/loggers.ts";
 import type { Settings } from "../common/settings.ts";
 import type { FunctionContext, FunctionServices } from "../functions/function.ts";
 import type { QueryOrigin } from "../functions/misc/server.ts";
-import type { Expression } from "../parser/ast.ts";
+import type { Expression, Statement } from "../parser/ast.ts";
 import type { Catalog } from "../storage/catalog.ts";
 import type { Files } from "../storage/files.ts";
 import type { WebAccess } from "../storage/http.ts";
@@ -43,6 +43,10 @@ export interface AccessControl {
 	checkSelect(table: Table, columns: readonly string[], context: QueryContext): void;
 	/** The condition of the row policies for the user. */
 	rowFilter(id: TableId, context: QueryContext): Expression | undefined;
+	/** Throws unless the user may run the statement. Asked before anything of it is done. */
+	checkStatement?(statement: Statement, context: QueryContext): void;
+	/** Throws unless a setting may get this value on top of the others. */
+	checkSetting?(settings: Settings, name: string, value: string): void;
 }
 
 /** What one database server, or one embedded database, shares among all of its sessions. */

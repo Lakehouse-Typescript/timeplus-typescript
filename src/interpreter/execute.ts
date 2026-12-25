@@ -136,6 +136,7 @@ async function run(statement: Statement, context: QueryContext, life: QueryLife 
 	applyTimeRange(statement, context);
 	checkTreeLimits(statement, settings.number("max_ast_depth"), settings.number("max_ast_elements"));
 	await life?.start(statement);
+	if (!context.internal) context.engine.access?.checkStatement?.(statement, context);
 	const runner = runners.get(statement.kind);
 	if (!runner) throw new DbError("NOT_IMPLEMENTED", `Statement ${statement.kind} is not supported`);
 	counters.add("Query");
