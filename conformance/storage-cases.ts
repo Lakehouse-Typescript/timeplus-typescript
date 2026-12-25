@@ -11,6 +11,8 @@ export interface StorageCase {
 	readonly settings?: Record<string, string>;
 	/** Columns and subcolumns that are read one by one. */
 	readonly columnsRead?: readonly string[];
+	/** The server cannot load such parts again, not even its own. */
+	readonly losesParts?: boolean;
 }
 
 const wide = "min_bytes_for_wide_part = 0, min_rows_for_wide_part = 0";
@@ -111,6 +113,7 @@ export const storageCases: readonly StorageCase[] = [
 		columns: `(${many})`,
 		rest: "ORDER BY k SETTINGS compress_marks = 1, compress_primary_key = 1, index_granularity = 100",
 		select: manySelect(950),
+		losesParts: true,
 	},
 	{
 		name: "small blocks",

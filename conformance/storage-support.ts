@@ -1,11 +1,8 @@
 /** Tables of a running Proton server and their files, to compare our own files with. */
 import { existsSync } from "node:fs";
-import "../src/functions/core/index.ts";
-import "../src/functions/dates/index.ts";
-import "../src/functions/hashing/index.ts";
 import { encodeUtf8 } from "../src/common/bstr.ts";
-import { Settings } from "../src/common/settings.ts";
-import { type Engine, QueryContext, Session } from "../src/interpreter/context.ts";
+import { LocalEngine } from "../src/engine.ts";
+import { QueryContext, Session } from "../src/interpreter/context.ts";
 import { type CreateQuery, parseStatement } from "../src/parser/index.ts";
 import { ColumnsDescription } from "../src/storage/columns.ts";
 import { DiskFiles } from "../src/storage/disk-files.ts";
@@ -18,19 +15,7 @@ import { reference } from "./reference.ts";
 const data = process.env.PROTON_DATA ?? "/home/user/timeplus-io/proton-3.0.33/tmp_data_8463/data";
 
 export function makeContext(files: Files = new MemoryFiles(), settings: Record<string, string> = {}): QueryContext {
-	const engine: Engine = {
-		files,
-		catalog: { database: () => undefined, databases: () => [], find: () => undefined, get: () => undefined as never },
-		settings: new Settings(Object.entries(settings)),
-		background: { schedule: () => () => {}, stop: async () => {} },
-		services: {},
-		timeZone: "UTC",
-		queries: new Map(),
-		startTime: Date.now(),
-		macros: new Map(),
-		log: () => {},
-	};
-	return new QueryContext(new Session(engine));
+	return new QueryContext(new Session(new LocalEngine({ files, settings, timeZone: "UTC" })));
 }
 
 /** Runs statements on the server and gives the text of the last answer. Throws at the first error. */

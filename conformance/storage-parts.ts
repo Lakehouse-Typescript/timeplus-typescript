@@ -1,11 +1,12 @@
 /**
- * Compares parts: reads those that a Proton server wrote, and writes the same rows to compare the files byte by byte.
+ * Compares parts: reads those that a Proton server wrote, writes the same rows to compare the files byte by byte, and lets the server
+ * attach what was written. The files of the server must be writable.
  *
  *     node --experimental-strip-types --no-warnings conformance/storage-parts.ts [text in the names of cases]
  */
 import { Block } from "../src/common/block.ts";
 import { blockSize } from "../src/common/compression/index.ts";
-import { MemoryFiles } from "../src/storage/files.ts";
+import { type Files, MemoryFiles } from "../src/storage/files.ts";
 import { Checksums } from "../src/storage/mergetree/checksums.ts";
 import { checksumsCompression, decompressAll } from "../src/storage/mergetree/codecs.ts";
 import { readColumnList } from "../src/storage/mergetree/column-list.ts";
@@ -20,6 +21,7 @@ import { insertRows, makeContext, run, serverTable } from "./storage-support.ts"
 
 const table = "stg_parts";
 const rowsTable = "stg_rows";
+const attachedTable = "stg_attached";
 const only = process.argv[2] ?? "";
 let failed = 0;
 let compared = 0;
@@ -70,7 +72,15 @@ function sameInside(file: string, mine: ReadFile, theirs: ReadFile): boolean {
 	return false;
 }
 
-for (const { name, columns, engine = "MergeTree", rest, select, settings = {}, columnsRead } of storageCases) {
+function copyFolder(from: Files, folder: string, to: Files, target: string): void {
+	to.makeFolder(target);
+	for (const file of from.list(folder)) {
+		if (from.isFolder(`${folder}/${file}`)) copyFolder(from, `${folder}/${file}`, to, `${target}/${file}`);
+		else to.write(`${target}/${file}`, from.read(`${folder}/${file}`));
+	}
+}
+
+for (const { name, columns, engine = "MergeTree", rest, select, settings = {}, columnsRead, losesParts } of storageCases) {
 	if (!name.includes(only)) continue;
 	const report = (text: string): void => {
 		failed++;
@@ -134,6 +144,25 @@ for (const { name, columns, engine = "MergeTree", rest, select, settings = {}, c
 		if (ours.join() !== server.parts.join()) report(`parts ${ours} and not ${server.parts}`);
 		for (const part of ours) compareFolder(`t/${part}`, `${server.path}/${part}`);
 
+		if (losesParts) continue;
+		await run(`DROP STREAM IF EXISTS ${attachedTable}`, `CREATE STREAM ${attachedTable} ${columns} ENGINE = ${engine} ${rest}`);
+		await run(`SYSTEM STOP MERGES ${attachedTable}`);
+		const { path } = await serverTable(attachedTable, context);
+		for (const part of ours) {
+			copyFolder(files, `t/${part}`, server.files, `${path}/detached/${part}`);
+			await run(`ALTER STREAM ${attachedTable} ATTACH PART '${part}'`);
+		}
+		const rowsOf = (from: string): Promise<string> => run(`SELECT * FROM ${from} ORDER BY _partition_id, _part_offset`);
+		if ((await rowsOf(attachedTable)) !== (await rowsOf(table))) report("the server reads other rows from the attached parts");
+		const checkOf = async (of: string): Promise<string> => {
+			const answer = await run(`CHECK TABLE ${of} SETTINGS check_query_single_value_result = 0`);
+			return answer.replace(/^\S+/gm, "");
+		};
+		// The server complains about some of its own parts too.
+		const [mine, theirs] = [await checkOf(attachedTable), await checkOf(table)];
+		if (mine !== theirs) report(`check of the attached parts:\n  ${mine}\n  ${theirs}`);
+		compared += 2;
+
 		function compareFolder(mine: string, theirs: string): void {
 			const ourFiles = files.list(mine);
 			const serverFiles = server.files.list(theirs);
@@ -174,6 +203,6 @@ for (const { name, columns, engine = "MergeTree", rest, select, settings = {}, c
 		report(error instanceof Error ? (error.stack ?? error.message) : String(error));
 	}
 }
-await run(`DROP STREAM IF EXISTS ${table}`, `DROP STREAM IF EXISTS ${rowsTable}`);
+await run(...[table, rowsTable, attachedTable].map((name) => `DROP STREAM IF EXISTS ${name}`));
 console.log(`${compared} comparisons, ${failed} differences, ${otherwise} files only compressed otherwise`);
 process.exitCode = failed > 0 ? 1 : 0;
