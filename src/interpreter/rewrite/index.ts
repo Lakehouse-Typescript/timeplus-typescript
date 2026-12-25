@@ -9,11 +9,12 @@
  *    `optimizeCounts`, `shareJsonValues`, `translateQualifiedNames`, `optimizeLogicalExpressions`, `normalizeQuery`, `removeUnneededColumns`,
  *    (scalar subqueries), `markLegacyTuples`, `pushPredicatesDown`, `optimizeConditions`, `optimizeQuery`, `collectArrayJoin`,
  *    `resolveJoinStrictness`, `collectAggregates`, `collectWindowFunctions`, `markAfterWindow`, `collectRequiredColumns`, `replaceAliasColumns`;
- * 5. `moveToPrewhere`.
+ * 5. `moveToPrewhere` if the table can use it, and `repeatPrewhere`.
  *
  * Trees are changed in place. A function that may have to replace the whole tree gives the new one back.
  */
 
+export { optimizeCounts } from "./aggregate-calls.ts";
 export {
 	type ArrayJoinNames,
 	assertNoAggregates,
@@ -28,22 +29,22 @@ export {
 	renameDuplicatedColumns,
 	replaceAliasColumns,
 } from "./collect.ts";
+export { optimizeConditions, optimizeLogicalExpressions } from "./conditions.ts";
 export { type AggregateTraits, type Constant, type Counters, newCounters, type Rewritable, type RewriteContext } from "./context.ts";
 export { applyEmitLast, checkEmit } from "./emit.ts";
 export { joinKindAndStrictness, joinOf, type RewriteJoinsOptions, resolveJoinStrictness, rewriteJoins, splitConjunction } from "./joins.ts";
 export { expandColumnList, translateQualifiedNames } from "./names.ts";
-export { markLegacyTuples, type NormalizeOptions, normalizeFunctionNames, normalizeQuery } from "./normalize.ts";
 export {
-	moveToPrewhere,
-	optimizeConditions,
-	optimizeCounts,
-	optimizeLogicalExpressions,
-	optimizeQuery,
-	type PrewhereOptions,
-	pushPredicatesDown,
-	type QueryTables,
-} from "./optimize.ts";
+	markLegacyTuples,
+	type NormalizeOptions,
+	normalizeFunctionNames,
+	normalizeQuery,
+	replacePositionalArguments,
+} from "./normalize.ts";
+export { optimizeQuery, type QueryTables } from "./optimize.ts";
 export { type ParseValue, queryParameters, replaceQueryParameters } from "./parameters.ts";
+export { type PushDownOptions, type PushedDown, pushPredicatesDown } from "./predicates.ts";
+export { moveToPrewhere, type PrewhereOptions, repeatPrewhere } from "./prewhere.ts";
 export { collectSeekPoints, parseTimePoint, type SeekPoint } from "./seek.ts";
 export { applyWithGlobal, normalizeUnions, separateIntersectExcept } from "./statement.ts";
 export {

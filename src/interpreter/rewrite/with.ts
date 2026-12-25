@@ -85,6 +85,11 @@ export function applyWithAlias(select: SelectQuery): void {
 /** Table functions whose first argument can be a query. */
 const takingQueries = new Set(["changelog", "dedup", "hop", "python_table", "rowify", "session", "table", "tumble"]);
 
+/** True for table functions whose first argument can be a query. */
+export function takesQuery(name: string): boolean {
+	return takingQueries.has(name);
+}
+
 const builtInTableFunctions = new Set([
 	...takingQueries,
 	...["call", "cosn", "dictionary", "executable", "file", "generate_random", "iceberg", "input", "null", "numbers", "numbers_mt", "python"],
@@ -147,7 +152,7 @@ export function applyWithSubquery(select: SelectQuery): void {
 		});
 		if (node.kind === "function") {
 			if (isInOperator(node.name)) replaceArgument(node, 1, inner);
-			if (takingQueries.has(node.name)) replaceArgument(node, 0, inner);
+			if (takesQuery(node.name)) replaceArgument(node, 0, inner);
 		}
 	};
 	visit(select, new Map());

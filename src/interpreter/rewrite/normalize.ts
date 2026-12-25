@@ -106,7 +106,7 @@ function replaceExists(node: Expression): Expression {
 const clauseNames = { groupBy: "GROUP BY", orderBy: "ORDER BY", limitBy: "LIMIT BY" } as const;
 
 /** `GROUP BY 1` means the first column of the result. */
-function replacePositionalArguments(select: SelectQuery, context: RewriteContext): void {
+export function replacePositionalArguments(select: SelectQuery, context: RewriteContext): void {
 	const checkNoAggregates = (node: Expression): void => {
 		if (node.kind !== "function") return;
 		if (context.findAggregateFunction(node.name)) {
