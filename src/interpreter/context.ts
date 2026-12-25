@@ -1,3 +1,4 @@
+import type { Value } from "../columns/index.ts";
 import type { Block } from "../common/block.ts";
 import { type ErrorCounts, EventCounters } from "../common/counters.ts";
 import { DbError } from "../common/errors.ts";
@@ -85,6 +86,8 @@ export interface Engine {
 	partLog?: ((event: PartEvent) => void) | undefined;
 	/** Writes what the logs have collected into their tables. */
 	flushLogs?(): Promise<void>;
+	/** Takes a row for a log in the database `system`, by the names of its columns. */
+	addToLog?(name: "mat_view_dlq", row: Readonly<Record<string, Value>>): void;
 	/** Which messages {@link log} passes on. */
 	readonly loggers?: Loggers;
 	log(level: "error" | "warning" | "information" | "debug" | "trace", source: string, message: string): void;

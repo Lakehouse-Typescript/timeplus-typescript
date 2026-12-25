@@ -28,6 +28,8 @@ export function targetId({ database, table }: { database?: string; table?: strin
 }
 
 /** Throws if other tables could not do without this one. Those of a database that goes as a whole do not count for each other. */
+const isView = (table: Table | undefined): boolean => table?.inlineQuery !== undefined || table?.engine === "MaterializedView";
+
 export function checkDependents(
 	{ id }: Table,
 	{ catalog, settings }: QueryContext,
@@ -36,7 +38,7 @@ export function checkDependents(
 	if (!settings.bool("enable_dependency_check") && !settings.bool("check_table_dependencies")) return;
 	const dependents = catalog.dependencies.dependents(id).filter(({ database }) => !wholeDatabase || database !== id.database);
 	if (dependents.length === 0) return;
-	const views = settings.bool("enable_dependency_check") ? dependents.filter((dependent) => catalog.find(dependent)?.inlineQuery) : [];
+	const views = settings.bool("enable_dependency_check") ? dependents.filter((dependent) => isView(catalog.find(dependent))) : [];
 	if (views.length > 0) {
 		const names = views.map((view) => nameWithUuid(catalog.find(view)!.id)).join(", ");
 		throw new DbError("HAVE_DEPENDENT_OBJECTS", `Cannot ${verb} '${nameWithUuid(id)}', because some views depend on it: ${names}`);

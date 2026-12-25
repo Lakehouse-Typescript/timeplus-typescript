@@ -1,5 +1,6 @@
 import type { QueryContext } from "../../interpreter/context.ts";
 import type { Files } from "../files.ts";
+import { MaterializedViewTable } from "../matview/table.ts";
 import { MergeTreeTable } from "../mergetree/table.ts";
 import { StreamTable } from "../stream/table.ts";
 import type { Table } from "../table.ts";
@@ -18,6 +19,7 @@ export const isMergeTree = (table: Table | undefined): table is MergeTreeTable =
 
 /** The tables with the parts of a table: only itself, those of the shards of a stream, or none. */
 export function mergeTreesOf(table: Table | undefined): readonly MergeTreeTable[] {
+	if (table instanceof MaterializedViewTable) return mergeTreesOf(table.inner);
 	if (table instanceof StreamTable) return table.shards.flatMap(({ storage }) => storage ?? []);
 	return isMergeTree(table) ? [table] : [];
 }

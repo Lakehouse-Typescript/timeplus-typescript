@@ -49,6 +49,7 @@ import type { Scripts } from "./storage/scripts.ts";
 import { systemTables } from "./storage/system/index.ts";
 import { countPart, PartLog } from "./storage/system/part-log.ts";
 import { schemaViews, storedTables } from "./storage/system/stored.ts";
+import { type LogRow, SystemLog } from "./storage/system/system-log.ts";
 import { defaultUserFiles, type UserFiles, userFileFacts } from "./storage/user-files.ts";
 import { CheckpointCoordinator } from "./streaming/checkpoints/index.ts";
 
@@ -126,6 +127,8 @@ export class LocalEngine implements Engine {
 	readonly loggers = new Loggers();
 	readonly log: Engine["log"];
 	readonly #partLog = new PartLog(this);
+	readonly #deadLetters = new SystemLog(this, "mat_view_dlq", 5000);
+	readonly #systemLogs = [this.#partLog, this.#deadLetters];
 
 	constructor(options: EngineOptions = {}) {
 		this.files = options.files ?? new MemoryFiles();
@@ -171,12 +174,16 @@ export class LocalEngine implements Engine {
 	}
 
 	partLog(event: PartEvent): void {
-		this.#partLog.add(event);
+		this.#partLog.record(event);
 		countPart(event, this.counters);
 	}
 
-	flushLogs(): Promise<void> {
-		return this.#partLog.flush();
+	addToLog(name: "mat_view_dlq", row: LogRow): void {
+		this.#deadLetters.add(row);
+	}
+
+	async flushLogs(): Promise<void> {
+		for (const log of this.#systemLogs) await log.flush();
 	}
 
 	/** Ends all work and writes down what is only in memory. */

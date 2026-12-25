@@ -281,7 +281,7 @@ class CommandChecker {
 }
 
 /** Writes a changed definition into the query that would make the table. */
-function changedQuery(query: CreateQuery, metadata: TableMetadata): CreateQuery {
+function changedQuery(query: CreateQuery, metadata: TableMetadata, commands: readonly AlterCommand[]): CreateQuery {
 	const hasColumns = query.columns !== undefined;
 	const canLackColumns =
 		query.object === "dictionary" || query.object === "external_stream" || query.object === "external_table" || metadata.columns.size === 0;
@@ -319,6 +319,14 @@ function changedQuery(query: CreateQuery, metadata: TableMetadata): CreateQuery 
 			...((settings.length > 0 || storage.settings) && { settings: [...settings] }),
 		};
 	}
+	if (query.object === "materialized_view") {
+		const { ttl, settings } = metadata;
+		if (query.storageSettings || commands.some(({ kind }) => kind === "modify_setting" || kind === "reset_setting")) {
+			changed.storageSettings = [...settings];
+		}
+		if (ttl?.definition.length) changed.innerTtl = [...ttl.definition];
+		else delete changed.innerTtl;
+	}
 	if (metadata.comment) changed.comment = metadata.comment;
 	else delete changed.comment;
 	return changed;
@@ -350,7 +358,7 @@ async function alterDefinition(table: Table, commands: readonly AlterCommand[], 
 	}
 	const metadata = applyCommands(table.metadata, commands, context);
 	const save = (): void => {
-		if (table.definition) table.definition = changedQuery(table.definition, metadata);
+		if (table.definition) table.definition = changedQuery(table.definition, metadata, commands);
 		databaseOf(context.catalog.getDatabase(table.id.database)).save(table, context.session.user);
 		if (table.definition) context.catalog.dependencies.set(table.id, dependenciesOf(table.definition, context));
 	};

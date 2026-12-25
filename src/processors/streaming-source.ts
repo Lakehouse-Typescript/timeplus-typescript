@@ -74,6 +74,9 @@ export abstract class StreamingSource extends Operator {
 		return this.#saved !== this.position;
 	}
 
+	/** Does not give these records, since the query cannot do anything with them. */
+	leaveOut(_ranges: readonly SequenceRange[]): void {}
+
 	/** Goes on with the record `sn`; for a query that has read the ones before from somewhere else. */
 	restartAt(_sn: number): void {
 		throw new DbError("NOT_IMPLEMENTED", `${this.name} cannot start at a sequence number`);

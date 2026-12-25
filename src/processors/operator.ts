@@ -73,6 +73,14 @@ export abstract class Operator {
 		return false;
 	}
 
+	/** True while the operator gives old rows, which come before those that do not end. */
+	get isInHistory(): boolean {
+		return false;
+	}
+
+	/** Leaves out the old rows, since an earlier run of the query has seen them. */
+	skipHistory(): void {}
+
 	/** Takes the state of an earlier run over, before the first call of {@link next}. */
 	restore(_states: CheckpointStates): void {}
 }

@@ -9,7 +9,7 @@ import { backQuote, parseStatement, type SelectUnion } from "../../parser/index.
 import { Chunk } from "../../processors/chunk.ts";
 import type { Next } from "../../processors/operator.ts";
 import type { PlanRun } from "../../processors/run.ts";
-import { type SourceFacts, StreamingSource } from "../../processors/streaming-source.ts";
+import { type SequenceRange, type SourceFacts, StreamingSource } from "../../processors/streaming-source.ts";
 import { types } from "../../types/index.ts";
 import { resolveSubcolumn } from "../../types/subcolumns.ts";
 import type { ColumnsDescription } from "../columns.ts";
@@ -115,6 +115,7 @@ export class StreamSource extends StreamingSource {
 	/** The record whose rows were given last. */
 	#given = -1;
 	#givenTime = 0;
+	#leftOut: readonly SequenceRange[] = [];
 	#seen: SeenKeys | undefined;
 	/** Reads what is not in the log any more. */
 	#history: AsyncGenerator<Chunk, void> | undefined;
@@ -161,6 +162,19 @@ export class StreamSource extends StreamingSource {
 		};
 	}
 
+	override leaveOut(ranges: readonly SequenceRange[]): void {
+		this.#leftOut = ranges;
+	}
+
+	/** Says that the rows of a record are given. Returns false if they must not be. */
+	#give(sn: number): boolean {
+		this.#processed = sn;
+		if (this.#leftOut.some(({ start, end }) => sn >= start && sn <= end)) return false;
+		this.#given = sn;
+		this.#givenTime = Date.now();
+		return true;
+	}
+
 	override restartAt(sn: number): void {
 		this.#reader.seek(sn);
 		this.#processed = this.#reader.next - 1;
@@ -186,12 +200,10 @@ export class StreamSource extends StreamingSource {
 		const { columns, shard } = this.#options;
 		while (this.#next < this.#entries.length || this.#fetch()) {
 			const { sn, appendTime, data } = this.#entries[this.#next++]!;
-			this.#processed = sn;
+			if (!this.#give(sn)) continue;
 			const { operation, idempotentKey, schemaVersion, block } = this.#records.read(data);
 			if (operation !== operations.insert || block.rows === 0) continue;
 			if (idempotentKey !== "" && this.#seen && !this.#seen.add(idempotentKey, sn)) continue;
-			this.#given = sn;
-			this.#givenTime = Date.now();
 			return columns.chunk(block, { sn, appendTime, schemaVersion, shard: shard.shard });
 		}
 		return undefined;
@@ -232,9 +244,8 @@ export class StreamSource extends StreamingSource {
 			const run = await this.#queryParts(after, last);
 			try {
 				for await (const { sn, block } of bySequence(run, columns.stored)) {
-					yield columns.chunk(block, { sn, appendTime: 0, schemaVersion: schemas.version, shard: shard.shard });
-					this.#processed = sn;
 					isFound = true;
+					if (this.#give(sn)) yield columns.chunk(block, { sn, appendTime: 0, schemaVersion: schemas.version, shard: shard.shard });
 				}
 			} finally {
 				run.close();

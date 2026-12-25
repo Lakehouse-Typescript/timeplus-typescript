@@ -1,6 +1,5 @@
 import type { Header } from "../common/block.ts";
 import { DbError } from "../common/errors.ts";
-import type { CheckpointStates } from "../processors/checkpoint.ts";
 import { type Chunk, type ChunkContext, emptyChunk } from "../processors/chunk.ts";
 import { type Next, Operator } from "../processors/operator.ts";
 import { withoutConstants } from "../processors/operators/union.ts";
@@ -92,9 +91,12 @@ export class StreamingConcat extends Operator {
 		return this.#live.next();
 	}
 
-	/** A query that goes on after a restart has seen the old rows. */
-	override restore(_states: CheckpointStates): void {
-		this.#leaveHistory();
+	override get isInHistory(): boolean {
+		return !this.#isLive;
+	}
+
+	override skipHistory(): void {
+		if (!this.#isLive) this.#leaveHistory();
 	}
 
 	override close(): void {

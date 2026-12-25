@@ -26,6 +26,8 @@ export class StreamingUnion extends Operator {
 	readonly #before: readonly number[];
 	/** The input that is asked first. */
 	#turn = 0;
+	/** The input whose rows were given last. */
+	last: Operator | undefined;
 
 	constructor(header: Header, inputs: readonly Operator[]) {
 		super(header, inputs);
@@ -34,6 +36,11 @@ export class StreamingUnion extends Operator {
 		});
 		let streams = 0;
 		this.#before = inputs.map((input) => (streams += input.streams) - input.streams);
+	}
+
+	/** Inputs that have given rows already which still wait here. */
+	get waiting(): readonly Operator[] {
+		return this.#sides.flatMap(({ input, ready }) => (ready?.chunk?.rows ? input : []));
 	}
 
 	override get streams(): number {
@@ -72,6 +79,7 @@ export class StreamingUnion extends Operator {
 					break;
 				}
 				this.#turn = (side.index + 1) % count;
+				if (chunk.rows > 0) this.last = side.input;
 				return this.#mark(withoutConstants(chunk, this.header), side.index);
 			}
 		}

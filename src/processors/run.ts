@@ -11,8 +11,9 @@ import { MemoryLimit } from "./memory.ts";
 import type { Next, Operator, Pace } from "./operator.ts";
 import { LimitTransform } from "./operators/limit.ts";
 import { SortingTransform } from "./operators/sorting.ts";
+import { StreamingUnion } from "./operators/streaming-union.ts";
 import { buildPlan, type PlanStep } from "./plan.ts";
-import { type StreamingSource, streamingSourcesOf } from "./streaming-source.ts";
+import { StreamingSource, streamingSourcesOf } from "./streaming-source.ts";
 
 /** Milliseconds that a query may work before other work has its turn. */
 const TURN = 10;
@@ -227,15 +228,40 @@ export class PlanRun implements AsyncIterable<Chunk> {
 		return streamingSourcesOf(this.#root);
 	}
 
-	/** The sources whose rows the query has failed with; all of them if that is not known. */
+	/** The sources that the last rows came from before the query has failed. */
 	get blamedSources(): readonly StreamingSource[] {
-		return streamingSourcesOf(this.#failed ?? this.#root);
+		const find = (operator: Operator): readonly StreamingSource[] => {
+			if (operator instanceof StreamingSource) return [operator];
+			const inputs = operator instanceof StreamingUnion && operator.last ? [operator.last] : operator.inputs;
+			return inputs.flatMap(find);
+		};
+		return find(this.#failed ?? this.#root);
+	}
+
+	/**
+	 * For a query without states that has failed: the record that each source has to go on with, so that the rows of all others are
+	 * neither lost nor given twice. The failed ones are read again, or left out with `skips`. Undefined if there is no such point.
+	 */
+	restartPoints(skips: boolean): readonly number[] | undefined {
+		if (this.#stateful.length > this.sources.length || this.#operators.some(({ isInHistory }) => isInHistory)) return undefined;
+		const again = new Set(this.#operators.flatMap((one) => (one instanceof StreamingUnion ? one.waiting.flatMap(streamingSourcesOf) : [])));
+		if (!skips) for (const source of this.blamedSources) again.add(source);
+		return this.sources.map((source) => {
+			const { start } = source.facts.processed;
+			return again.has(source) && start >= 0 ? start : source.position + 1;
+		});
 	}
 
 	/** Goes on with the states of an earlier run. Must be called before the first call of {@link next}. */
 	restore(states: CheckpointStates): void {
-		// From the end to the sources: a step that leaves out an input which it has seen already must do that first.
-		for (const operator of this.#stateful.toReversed()) operator.restore(states);
+		for (const operator of this.#operators) operator.skipHistory();
+		for (const operator of this.#stateful) operator.restore(states);
+	}
+
+	/** Goes on with the records that {@link restartPoints} of an earlier run has given. */
+	restartAt(points: readonly number[]): void {
+		for (const operator of this.#operators) operator.skipHistory();
+		for (const [i, source] of this.sources.entries()) source.restartAt(points[i]!);
 	}
 
 	follow(follower: RunFollower): void {

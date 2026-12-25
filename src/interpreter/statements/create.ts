@@ -271,6 +271,7 @@ async function addTable(query: CreateQuery, columns: ColumnsDescription, context
 			throw error;
 		}
 	}
+	if (query.object === "materialized_view" && !query.to && !query.attach && uuid) query.toInnerUuid ??= randomUuid();
 	const id: TableId = { database: database.name, name, uuid };
 	const path = changes.dataPath(id);
 	const { files } = context.engine;

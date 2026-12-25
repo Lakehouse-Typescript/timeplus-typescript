@@ -119,8 +119,9 @@ function makesParameterizedView(statement: Statement): boolean {
 	return query?.kind === "create" && isParameterizedView(query);
 }
 
-async function run(statement: Statement, context: QueryContext, life: QueryLife | undefined): Promise<QueryResult> {
-	const { settings, counters } = context;
+/** Applies the settings of a statement, and does with its tree what comes before anything else. */
+export function prepareStatement(statement: Statement, context: QueryContext): void {
+	const { settings } = context;
 	if (settings.string("query_mode") === "snapshot") settings.set("query_mode", statement.kind === "create" ? "stream" : "table");
 	applySettingsOf(statement, context);
 	if (context.isRecovery) settings.set("exec_mode", "recover");
@@ -135,6 +136,11 @@ async function run(statement: Statement, context: QueryContext, life: QueryLife 
 	normalizeUnions(statement, settings.string("union_default_mode"));
 	applyTimeRange(statement, context);
 	checkTreeLimits(statement, settings.number("max_ast_depth"), settings.number("max_ast_elements"));
+}
+
+async function run(statement: Statement, context: QueryContext, life: QueryLife | undefined): Promise<QueryResult> {
+	const { counters } = context;
+	prepareStatement(statement, context);
 	await life?.start(statement);
 	if (!context.internal) context.engine.access?.checkStatement?.(statement, context);
 	const runner = runners.get(statement.kind);

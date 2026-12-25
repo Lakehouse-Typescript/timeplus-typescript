@@ -15,6 +15,13 @@ interface TableItem {
 	readonly database?: Database;
 }
 
+const isMaterialized = ({ engine }: Table): boolean => engine === "MaterializedView";
+
+/** The rows of a view count as those of another table, even if that is part of the view. */
+const hasOwnData = (table: Table): boolean => table.dataPath !== undefined && !isMaterialized(table);
+
+/** Engines that count how often a table was changed. */
+const versioned: ReadonlySet<string> = new Set(["Stream", "MaterializedView"]);
 const viewKinds: ReadonlySet<string | undefined> = new Set<CreateQuery["object"]>(["view", "materialized_view"]);
 const isView = ({ definition }: Table): boolean => viewKinds.has(definition?.object);
 
@@ -99,18 +106,21 @@ export const tableTables = [
 				"string",
 				({ table, database }) => (database && table.metadata.samplingKey ? formatNode(table.metadata.samplingKey.definition) : ""),
 			],
-			storage_policy: ["string", ({ table, database }) => (database && table.dataPath !== undefined ? "default" : "")],
+			storage_policy: ["string", ({ table, database }) => (database && hasOwnData(table) ? "default" : "")],
 			total_rows: ["nullable(uint64)", ({ table, database }, context) => (database && table.totalRows(context.settings)) ?? null],
-			total_bytes: ["nullable(uint64)", ({ table, database }, context) => (database && table.totalBytes(context.settings)) ?? null],
+			total_bytes: [
+				"nullable(uint64)",
+				({ table, database }, context) => (isMaterialized(table) ? null : ((database && table.totalBytes(context.settings)) ?? null)),
+			],
 			lifetime_rows: ["nullable(uint64)", () => null],
 			lifetime_bytes: ["nullable(uint64)", () => null],
 			comment: ["string", ({ table, database }) => database && table.metadata.comment],
-			has_own_data: ["uint8", ({ table, database }) => database && table.dataPath !== undefined],
+			has_own_data: ["uint8", ({ table, database }) => database && hasOwnData(table)],
 			loading_dependencies_database: ["array(string)", (item, context) => databasesOf(needs(item, context))],
 			loading_dependencies_table: ["array(string)", (item, context) => namesOf(needs(item, context))],
 			loading_dependent_database: ["array(string)", (item, context) => databasesOf(dependents(item, context, "others"))],
 			loading_dependent_table: ["array(string)", (item, context) => namesOf(dependents(item, context, "others"))],
-			schema_version: ["int32", ({ table, database }) => database && (table.engine === "Stream" ? table.metadata.version : 1)],
+			schema_version: ["int32", ({ table, database }) => database && (versioned.has(table.engine) ? table.metadata.version : 1)],
 			read_bytes: ["uint64"],
 			read_rows: ["uint64"],
 			written_bytes: ["uint64"],

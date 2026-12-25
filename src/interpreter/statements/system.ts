@@ -1,13 +1,13 @@
 import { Block } from "../../common/block.ts";
 import { DbError } from "../../common/errors.ts";
 import type { LogLevel } from "../../common/loggers.ts";
-import type { SystemQuery } from "../../parser/ast.ts";
+import type { AlterCommand, LiteralValue, SystemQuery } from "../../parser/ast.ts";
 import { backQuote } from "../../parser/index.ts";
 import { mergeTreesOf } from "../../storage/system/catalog-items.ts";
 import type { ControlAction, Table } from "../../storage/table.ts";
 import { types } from "../../types/index.ts";
 import type { QueryContext } from "../context.ts";
-import { registerStatement } from "../execute.ts";
+import { executeStatement, registerStatement } from "../execute.ts";
 import { nothing, rowsOf } from "./common.ts";
 
 /** `SYSTEM …`: statements that steer the server and the work that its tables do by themselves. */
@@ -63,8 +63,18 @@ async function controlStream(action: ControlAction, query: SystemQuery, context:
 
 async function controlView(action: ControlAction, query: SystemQuery, context: QueryContext): Promise<void> {
 	const table = findTable(query, context);
-	if (table?.engine === "MaterializedView" && table.control) return table.control(action, query, context);
-	throw new DbError("UNKNOWN_STREAM", `Materialized view ${targetName(query, context)} is not found`);
+	if (table?.engine !== "MaterializedView" || !table.control) {
+		throw new DbError("UNKNOWN_STREAM", `Materialized view ${targetName(query, context)} is not found`);
+	}
+	await table.control(action, query, context);
+	if (!query.permanent) return;
+	const { database, name } = table.id;
+	const value: LiteralValue = { type: "bool", value: true };
+	const command: AlterCommand =
+		action === "pause"
+			? { kind: "modify_query_setting", settings: [{ name: "pause_on_start", value }] }
+			: { kind: "reset_query_setting", names: ["pause_on_start"] };
+	await executeStatement({ kind: "alter", object: "stream", database, table: name, commands: [command] }, context.child());
 }
 
 /** Tasks cannot be created yet, so there is never one with the name. */
