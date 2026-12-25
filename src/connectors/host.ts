@@ -28,6 +28,9 @@ export interface ConnectOptions {
 	readonly timeout: number;
 }
 
+/** Whether a name can only mean this machine. */
+export const isOwnMachine = (host: string): boolean => /^(localhost|127\..*|::1)$/.test(host);
+
 /** Bytes that go both ways. */
 export interface Connection {
 	/** Done when more can be written. */
@@ -56,6 +59,8 @@ export interface Host {
 	connect(address: Address, options: ConnectOptions): Promise<Connection>;
 	/** `fetch` for servers whose certificates are not the usual ones. */
 	fetchWith(tls: TlsOptions): typeof fetch;
+	/** How connections to a server are encrypted if nothing else is said about it. */
+	usualTls?(server: string): TlsOptions;
 	/** All files of the machine. Paths begin at the root. */
 	readonly files: Files;
 	/** The path from the root for one that may begin somewhere else. */

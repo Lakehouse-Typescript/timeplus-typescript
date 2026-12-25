@@ -193,10 +193,15 @@ function requestWith(tls: TlsOptions): typeof fetch {
 
 /** The machine as a {@link Host}. */
 export class NodeHost implements Host {
+	readonly usualTls: Host["usualTls"];
 	readonly files = new DiskFiles("/");
 	readonly environment = process.env;
 	readonly name = hostname();
 	readonly fullPath = (path: string): string => resolve(path);
+
+	constructor({ usualTls }: Pick<Host, "usualTls"> = {}) {
+		this.usualTls = usualTls;
+	}
 
 	connect({ host, port }: Address, { tls, timeout }: ConnectOptions): Promise<Connection> {
 		// A path names a socket of the machine itself.

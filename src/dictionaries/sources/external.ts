@@ -120,7 +120,7 @@ export function linkClickHouse(
 	const options = {
 		...{ host, port, user, password, database },
 		codec: defaultCodec,
-		tls: isSecure ? { verifies: true } : undefined,
+		tls: isSecure ? (network.usualTls?.(host) ?? { verifies: true }) : undefined,
 		settings: formatSettingsFrom(settings),
 		connectTimeout: settings.number("connect_timeout") * 1000,
 		timeout: settings.number("receive_timeout") * 1000,

@@ -1,11 +1,11 @@
 import assert from "node:assert/strict";
 import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
-import { request } from "node:https";
+import { type RequestOptions, request } from "node:https";
 import { connect as connectPlainly } from "node:net";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { after, before, describe, it } from "node:test";
-import { connect, type SecureContextOptions, type TLSSocket } from "node:tls";
+import { connect, type TLSSocket } from "node:tls";
 import { TcpLink } from "../../src/client/link.ts";
 import { ClientTls } from "../../src/client/tls.ts";
 import { Configuration } from "../../src/server/config/node.ts";
@@ -38,7 +38,7 @@ describe("encrypted connections", () => {
 		rmSync(folder, { recursive: true });
 	});
 
-	const get = (port: number, options: SecureContextOptions = {}, query = "select 1"): Promise<string> =>
+	const get = (port: number, options: RequestOptions = {}, query = "select 1"): Promise<string> =>
 		new Promise((done, failed) => {
 			const path = `/?user=proton&password=proton%40t%2B&query=${encodeURIComponent(query)}`;
 			const call = request({ port, path, ca: own.certificate, ...options });
@@ -115,6 +115,31 @@ describe("encrypted connections", () => {
 			"Poco::Exception. Code: 1000, e.code() = 0, SSL Exception: error:0A000086:SSL routines::certificate verify failed (version 3.0.33)\n",
 		);
 		assert.deepEqual(answers.slice(2), ["5\n", "5\n", "5\n", "5\n"]);
+	});
+
+	it("fills dictionaries from other servers as the configuration says", async () => {
+		const structure = "(id uint64, name string) PRIMARY KEY id LAYOUT(FLAT()) LIFETIME(0)";
+		const answers: string[] = [];
+		const settings = [
+			["loadDefaultCAFile", "false"],
+			["caConfig", join(folder, "server.crt")],
+			["invalidCertificateHandler.name", "AcceptCertificateHandler"],
+		];
+		for (const [name, value] of settings) {
+			const asking = await start({ [`openSSL.client.${name}`]: value! });
+			for (const kind of ["CLICKHOUSE", "TIMEPLUS"]) {
+				const login = `HOST 'localhost' PORT ${server.tcp} USER 'proton' PASSWORD 'proton@t+' SECURE 1`;
+				const source = `${kind}(${login} QUERY 'SELECT to_uint64(1), \\'one\\'')`;
+				await get(asking.http, { method: "POST" }, `CREATE DICTIONARY ${kind} ${structure} SOURCE(${source})`);
+				answers.push(await get(asking.http, {}, `SELECT dict_get('${kind}', 'name', to_uint64(1))`));
+			}
+			await asking.stop();
+		}
+		assert.match(answers[0]!, /certificate/);
+		assert.match(answers[1]!, /certificate/);
+		// A server of Timeplus answers clients of ClickHouse in a form that they do not know, but it does answer.
+		for (const i of [2, 4]) assert.match(answers[i]!, /Unknown serialization kind/);
+		for (const i of [3, 5]) assert.equal(answers[i], "one\n");
 	});
 
 	it("has a client that looks at the certificate of the server", async () => {

@@ -2,7 +2,7 @@ import { Block, type Header } from "../../../common/block.ts";
 import { defaultCodec } from "../../../common/compression/index.ts";
 import { DbError } from "../../../common/errors.ts";
 import { ClickHouseConnection, type ClickHouseOptions } from "../../../connectors/clickhouse/connection.ts";
-import type { Host, TlsOptions } from "../../../connectors/host.ts";
+import { type Host, isOwnMachine, type TlsOptions } from "../../../connectors/host.ts";
 import { type Lease, Pool } from "../../../connectors/pool.ts";
 import { castColumn } from "../../../interpreter/cast.ts";
 import type { QueryContext } from "../../../interpreter/context.ts";
@@ -15,7 +15,6 @@ import type { ExternalSettings } from "../settings.ts";
 /** A server of ClickHouse as the settings of an external table describe it. */
 
 const verifyModes: ReadonlySet<string> = new Set(["none", "relaxed", "strict", "once"]);
-const isOwnMachine = (host: string): boolean => host === "localhost" || host === "::1" || host.startsWith("127.");
 
 const files = [
 	["ca", "ssl_ca_cert_file", "CA certificate"],

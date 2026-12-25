@@ -2,7 +2,7 @@ import { readFileSync, statSync } from "node:fs";
 import { join } from "node:path";
 import { getCACertificates, type SecureContextOptions } from "node:tls";
 import { DbError, SystemError } from "../../common/errors.ts";
-import type { Host } from "../../connectors/host.ts";
+import { type Host, isOwnMachine, type TlsOptions as OutgoingTls } from "../../connectors/host.ts";
 import { Configuration, newNode } from "./node.ts";
 
 /** Reads how connections are encrypted: the elements `openSSL.server` and `openSSL.client` of a configuration. */
@@ -91,6 +91,20 @@ export function readTls(whole: Configuration, side: "server" | "client"): TlsOpt
 	};
 }
 
+/** What `openSSL.client` says about connections to other systems. The name in the certificate of this machine matters only if it is strict. */
+export function outgoingTls(config: Configuration, server = ""): OutgoingTls {
+	const { context, verification, onBadCertificate, checksName } = readTls(config, "client");
+	const text = (pem: SecureContextOptions["ca"]): string | undefined => pem && [pem].flat().map(String).join("\n");
+	return {
+		ca: text(context.ca),
+		certificate: text(context.cert as SecureContextOptions["ca"]),
+		key: text(context.key as SecureContextOptions["ca"]),
+		keyPassword: context.passphrase,
+		verifies: verification !== "none" && onBadCertificate !== "accept",
+		checksName: checksName && (verification === "strict" || !isOwnMachine(server)),
+	};
+}
+
 /** `fetch`, with the certificates that `openSSL.client` names. Their files are read with the first request. */
 export function configuredFetch(config: Configuration, host: Host): typeof fetch {
 	const client = config.section("openSSL.client");
@@ -98,20 +112,9 @@ export function configuredFetch(config: Configuration, host: Host): typeof fetch
 	const accepts = client?.string("invalidCertificateHandler.name") === "AcceptCertificateHandler";
 	if (!client || !(isLoose || accepts || client.has("caConfig") || client.has("certificateFile") || client.has("privateKeyFile")))
 		return fetch;
-	const text = (pem: SecureContextOptions["ca"]): string | undefined => pem && [pem].flat().map(String).join("\n");
 	let own: typeof fetch | undefined;
 	return async (input, init) => {
-		if (!own) {
-			const { context, verification, checksName } = readTls(config, "client");
-			own = host.fetchWith({
-				ca: text(context.ca),
-				certificate: text(context.cert as SecureContextOptions["ca"]),
-				key: text(context.key as SecureContextOptions["ca"]),
-				keyPassword: context.passphrase,
-				verifies: verification !== "none" && !accepts,
-				checksName,
-			});
-		}
+		own ??= host.fetchWith(outgoingTls(config));
 		return own(input, init);
 	};
 }

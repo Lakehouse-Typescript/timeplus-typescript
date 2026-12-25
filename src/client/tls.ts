@@ -1,5 +1,6 @@
 import { isIP, type Socket } from "node:net";
 import { checkServerIdentity, connect, type TLSSocket } from "node:tls";
+import { isOwnMachine } from "../connectors/host.ts";
 import { Configuration, newNode } from "../server/config/node.ts";
 import { readTls, type TlsOptions } from "../server/config/tls.ts";
 
@@ -18,8 +19,6 @@ const problems: Readonly<Record<string, string>> = {
 	UNABLE_TO_GET_ISSUER_CERT_LOCALLY: "unable to get local issuer certificate",
 	UNABLE_TO_VERIFY_LEAF_SIGNATURE: "unable to verify the first certificate",
 };
-
-const isThisMachine = (host: string): boolean => /^(localhost|127\..*|::1)$/.test(host);
 
 const nameText = (name: object): string =>
 	Object.entries(name)
@@ -61,7 +60,7 @@ export class ClientTls {
 			port,
 			servername: isIP(host) ? "" : host,
 			rejectUnauthorized: false,
-			checkServerIdentity: checksName && !isThisMachine(host) ? checkServerIdentity : () => undefined,
+			checkServerIdentity: checksName && !isOwnMachine(host) ? checkServerIdentity : () => undefined,
 		});
 	}
 

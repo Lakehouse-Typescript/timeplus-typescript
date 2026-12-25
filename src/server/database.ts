@@ -22,7 +22,7 @@ import { ConfiguredDictionaries } from "./config/dictionaries.ts";
 import type { LiveConfig } from "./config/live.ts";
 import { loadConfig } from "./config/load.ts";
 import { Configuration } from "./config/node.ts";
-import { configuredFetch } from "./config/tls.ts";
+import { configuredFetch, outgoingTls } from "./config/tls.ts";
 import { nodeNetwork } from "./network.ts";
 
 /** The database of a server that has one of its own, in the folder that the configuration names. */
@@ -117,7 +117,7 @@ export function readUsers(config: Configuration, file: string): Configuration {
 
 export function openDatabase({ config, live, configPath, displayName, ports, log, logLevel }: DatabaseOptions): LocalEngine {
 	const data = resolve(config.string("path", "./proton-data/"));
-	const host = new NodeHost();
+	const host = new NodeHost({ usualTls: (server) => outgoingTls(config, server) });
 	const userFiles = resolve(config.string("user_files_path", join(data, "user_files")));
 	const timeZone = config.string("timezone") || "Etc/UTC";
 	setServerTimeZone(timeZone);
