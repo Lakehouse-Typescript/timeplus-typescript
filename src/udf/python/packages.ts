@@ -2,6 +2,7 @@ import { decodeUtf8, encodeUtf8 } from "../../common/bstr.ts";
 import type { ErrorCodeName } from "../../common/error-codes.ts";
 import { DbError } from "../../common/errors.ts";
 import { nodeModule } from "../../common/node.ts";
+import { randomUuid } from "../../common/uuid.ts";
 
 /** Packages for functions in Python, which `pip` gets and removes. */
 
@@ -26,7 +27,25 @@ export interface PythonPackage {
 	readonly version: string;
 }
 
+/** One thing that `pip` had to do. */
+export interface PackageTask {
+	readonly id: string;
+	/** The name of the package, or `requirements.txt`. */
+	readonly name: string;
+	readonly operation: "install" | "uninstall";
+	status: "Scheduled" | "Installing" | "Completed" | "Failed";
+	version: string;
+	error: DbError | undefined;
+	/** Milliseconds since 1970. */
+	readonly created: number;
+	started: number | undefined;
+	completed: number | undefined;
+}
+
 type Watch = (stop: () => void) => void;
+
+/** Tasks that are remembered. */
+const MOST_TASKS = 1000;
 
 const MOST_REQUIREMENTS = 1024;
 /** What `pip` may print. */
@@ -105,10 +124,51 @@ export class PythonPackages {
 	readonly #python: PythonInstallation;
 	/** Called when there are other packages than before. */
 	readonly #onChange: () => void;
+	readonly #tasks: PackageTask[] = [];
+	/** Tasks come one after the other. */
+	#last: Promise<void> = Promise.resolve();
 
 	constructor(python: PythonInstallation, onChange: () => void) {
 		this.#python = python;
 		this.#onChange = onChange;
+	}
+
+	get tasks(): readonly PackageTask[] {
+		return this.#tasks;
+	}
+
+	/** Does something when everything before it is done. The body gives the version that is there afterwards. */
+	async #inTurn(operation: PackageTask["operation"], name: string, body: () => Promise<string>): Promise<void> {
+		const task: PackageTask = {
+			id: randomUuid(),
+			name,
+			operation,
+			status: "Scheduled",
+			version: "",
+			error: undefined,
+			created: Date.now(),
+			started: undefined,
+			completed: undefined,
+		};
+		if (this.#tasks.length >= MOST_TASKS) this.#tasks.shift();
+		this.#tasks.push(task);
+		const done = this.#last.then(async () => {
+			task.status = "Installing";
+			task.started = Date.now();
+			try {
+				task.version = await body();
+				task.status = "Completed";
+				this.#onChange();
+			} catch (error) {
+				task.status = "Failed";
+				if (error instanceof DbError) task.error = error;
+				throw error;
+			} finally {
+				task.completed = Date.now();
+			}
+		});
+		this.#last = done.catch(() => {});
+		await done;
 	}
 
 	#run(args: readonly string[], watch: Watch): Promise<{ code: number; out: string; err: string }> {
@@ -177,7 +237,7 @@ export class PythonPackages {
 			await this.#withFile(linesOf(requirements), async (path) => {
 				await during("Failed to install Python package 'requirements text'", async () => {
 					await during("Failed to validate requirements installation", () => tryOut("-r", path));
-					await install("-r", path);
+					await this.#inTurn("install", "requirements.txt", () => install("-r", path).then(() => ""));
 				});
 			});
 		} else {
@@ -192,10 +252,12 @@ export class PythonPackages {
 				await tryOut(full).catch(async (error: unknown) => {
 					throw error instanceof DbError ? await this.#explained(error, full, watch) : error;
 				});
-				await install(full);
+				await this.#inTurn("install", namesIn(full).name, async () => {
+					await install(full);
+					return this.#installedVersion(full, watch);
+				});
 			});
 		}
-		this.#onChange();
 	}
 
 	/** More about a package that cannot be installed. */
@@ -232,8 +294,7 @@ export class PythonPackages {
 			if ((await this.#installedVersion(name, watch)) === "") {
 				throw failed("PYTHON_PIP_ERROR", `Package '${names.name}' is not installed and cannot be uninstalled`);
 			}
-			await this.#pip(["uninstall", "-y", names.plain], watch);
+			await this.#inTurn("uninstall", name, () => this.#pip(["uninstall", "-y", names.plain], watch).then(() => ""));
 		});
-		this.#onChange();
 	}
 }

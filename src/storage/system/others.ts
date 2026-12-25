@@ -3,6 +3,7 @@ import { VERSION } from "../../common/version.ts";
 import type { DictionaryEntry } from "../../dictionaries/loader.ts";
 import type { QueryContext } from "../../interpreter/context.ts";
 import type { SettingChange } from "../../parser/ast.ts";
+import type { PackageTask } from "../../udf/python/packages.ts";
 import type { DefinitionHistory } from "../definition-history.ts";
 import type { NamedCollection } from "../named-collections.ts";
 import type { Table } from "../table.ts";
@@ -185,21 +186,21 @@ export const otherTables = [
 		},
 		items: none,
 	}),
-	defineTable<never>({
+	defineTable<PackageTask>({
 		name: "python_package_tasks",
 		columns: {
-			task_id: ["string"],
-			status: ["string"],
-			package_name: ["string"],
-			installed_version: ["string"],
-			operation: ["string"],
-			error_code: ["int32"],
-			error_message: ["string"],
-			created_at: ["datetime64(3)"],
-			started_at: ["nullable(datetime64(3))"],
-			completed_at: ["nullable(datetime64(3))"],
+			task_id: ["string", (task) => task.id],
+			status: ["string", (task) => task.status],
+			package_name: ["string", (task) => task.name],
+			installed_version: ["string", (task) => task.version],
+			operation: ["string", (task) => task.operation],
+			error_code: ["int32", (task) => task.error?.code ?? 0],
+			error_message: ["string", (task) => task.error?.message ?? ""],
+			created_at: ["datetime64(3)", (task) => task.created],
+			started_at: ["nullable(datetime64(3))", (task) => task.started ?? null],
+			completed_at: ["nullable(datetime64(3))", (task) => task.completed ?? null],
 		},
-		items: none,
+		items: ({ engine: { userFunctions } }) => (userFunctions.code.isAvailable("python") ? userFunctions.code.packages.tasks : []),
 	}),
 	defineTable<never>({
 		name: "asynchronous_inserts",
