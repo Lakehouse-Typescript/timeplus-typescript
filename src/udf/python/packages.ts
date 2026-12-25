@@ -13,13 +13,17 @@ export interface PythonInstallation {
 	readonly folder?: string | undefined;
 }
 
+/** Where `pip` looks for packages, if not where it usually does. */
+export interface PackageIndexes {
+	readonly indexUrl?: string | undefined;
+	readonly extraIndexUrls?: readonly string[] | undefined;
+}
+
 /** What `SYSTEM INSTALL PYTHON PACKAGE` asks for: one package, or a list of them in the form of `requirements.txt`. */
-export interface WantedPackages {
+export interface WantedPackages extends PackageIndexes {
 	readonly name?: string;
 	readonly version?: string;
 	readonly requirements?: string;
-	readonly indexUrl?: string;
-	readonly extraIndexUrls?: readonly string[];
 }
 
 export interface PythonPackage {
@@ -48,6 +52,9 @@ type Watch = (stop: () => void) => void;
 const MOST_TASKS = 1000;
 
 const MOST_REQUIREMENTS = 1024;
+/** The name of a task for a list of packages. */
+const LIST_NAME = "requirements.txt";
+const INVALID_LIST = "Failed to validate requirements installation";
 /** What `pip` may print. */
 const LONGEST_OUTPUT = 1 << 26;
 
@@ -73,6 +80,12 @@ function checkUrl(url: string, option: string): string {
 	return text;
 }
 
+/** The options of `pip` for its indexes. Throws if one of them is no address. */
+export const indexOptions = ({ indexUrl = "", extraIndexUrls = [] }: PackageIndexes): string[] => [
+	...(indexUrl === "" ? [] : ["--index-url", checkUrl(indexUrl, "--index-url")]),
+	...extraIndexUrls.flatMap((url) => ["--extra-index-url", checkUrl(url, "--extra-index-url")]),
+];
+
 const word = "[a-zA-Z0-9](?:[a-zA-Z0-9._-]*[a-zA-Z0-9])?";
 const gap = "[ \\t\\r\\n\\f]*";
 const bound = `[><=!~]+${gap}[a-zA-Z0-9._-]+`;
@@ -96,10 +109,17 @@ function namesIn(text: string): { name: string; plain: string } {
 	return { name, plain: trim(name.split("[", 1)[0]!) };
 }
 
-function linesOf(requirements: string): string[] {
+/** The lines of a list of packages that are not empty and no comments. */
+export const effectiveLines = (requirements: string): string[] =>
+	requirements
+		.split("\n")
+		.map(trim)
+		.filter((line) => line !== "" && !line.startsWith("#"));
+
+/** The packages in a list. Throws if there are none, or something else. */
+export function requirementsIn(requirements: string): string[] {
 	if (trim(requirements) === "") throw refused("Requirements text cannot be empty");
-	const lines = requirements.split("\n").map(trim);
-	const wanted = lines.filter((line) => line !== "" && !line.startsWith("#"));
+	const wanted = effectiveLines(requirements);
 	for (const [i, line] of wanted.entries()) {
 		if (line.startsWith("-")) {
 			throw refused(`Requirements line '${line}' is not supported. Please pass index options via API fields instead`);
@@ -137,10 +157,21 @@ export class PythonPackages {
 		return this.#tasks;
 	}
 
+	/** Where the packages are. */
+	get folder(): string | undefined {
+		return this.#python.folder;
+	}
+
+	/** Takes a task out of the list if it is done. */
+	forget(id: string): void {
+		const at = this.#tasks.findIndex((task) => task.id === id && task.completed !== undefined);
+		if (at >= 0) this.#tasks.splice(at, 1);
+	}
+
 	/** Does something when everything before it is done. The body gives the version that is there afterwards. */
-	async #inTurn(operation: PackageTask["operation"], name: string, body: () => Promise<string>): Promise<void> {
+	async #inTurn(operation: PackageTask["operation"], name: string, body: () => Promise<string>, id = randomUuid()): Promise<void> {
 		const task: PackageTask = {
-			id: randomUuid(),
+			id,
 			name,
 			operation,
 			status: "Scheduled",
@@ -225,19 +256,14 @@ export class PythonPackages {
 	}
 
 	async install(wanted: WantedPackages, watch: Watch = () => {}): Promise<void> {
-		const { name = "", version = "", requirements = "", indexUrl = "", extraIndexUrls = [] } = wanted;
+		const { name = "", version = "", requirements = "" } = wanted;
 		if (requirements === "" && name === "") throw refused("Python package name cannot be empty");
-		const options = [
-			...(indexUrl === "" ? [] : ["--index-url", checkUrl(indexUrl, "--index-url")]),
-			...extraIndexUrls.flatMap((url) => ["--extra-index-url", checkUrl(url, "--extra-index-url")]),
-		];
-		const install = (...what: string[]) => this.#pip(["install", "--user", ...options, ...what], watch);
-		const tryOut = (...what: string[]) => this.#pip(["install", "--dry-run", "--quiet", "--user", ...options, ...what], watch);
+		const { tryOut, install } = this.#installer(indexOptions(wanted), watch);
 		if (requirements !== "") {
-			await this.#withFile(linesOf(requirements), async (path) => {
+			await this.#withFile(requirementsIn(requirements), async (path) => {
 				await during("Failed to install Python package 'requirements text'", async () => {
-					await during("Failed to validate requirements installation", () => tryOut("-r", path));
-					await this.#inTurn("install", "requirements.txt", () => install("-r", path).then(() => ""));
+					await during(INVALID_LIST, () => tryOut("-r", path));
+					await this.#inTurn("install", LIST_NAME, () => install("-r", path).then(() => ""));
 				});
 			});
 		} else {
@@ -258,6 +284,24 @@ export class PythonPackages {
 				});
 			});
 		}
+	}
+
+	#installer(options: readonly string[], watch: Watch) {
+		return {
+			install: (...what: string[]) => this.#pip(["install", "--user", ...options, ...what], watch),
+			tryOut: (...what: string[]) => this.#pip(["install", "--dry-run", "--quiet", "--user", ...options, ...what], watch),
+		};
+	}
+
+	/** Installs a list of packages as a single task, with everything that can go wrong. */
+	async installList(lines: readonly string[], { id, ...indexes }: PackageIndexes & { readonly id: string }, watch: Watch): Promise<void> {
+		const { tryOut, install } = this.#installer(indexOptions(indexes), watch);
+		const body = (path: string) => async () => {
+			await during(INVALID_LIST, () => tryOut("-r", path));
+			await install("-r", path);
+			return "";
+		};
+		await this.#withFile(lines, (path) => this.#inTurn("install", LIST_NAME, body(path), id));
 	}
 
 	/** More about a package that cannot be installed. */

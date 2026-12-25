@@ -7,6 +7,7 @@ import { DbError, toDbError } from "../common/errors.ts";
 import type { EngineOptions, LocalEngine } from "../engine.ts";
 import type { ClientInfo, Session } from "../interpreter/context.ts";
 import { Collector } from "../storage/system/collector.ts";
+import type { PythonRequirements } from "../udf/python/requirements.ts";
 import { Admission } from "./admission.ts";
 import { embeddedConfig } from "./config/embedded.ts";
 import { LiveConfig } from "./config/live.ts";
@@ -24,6 +25,7 @@ import { levelsIn } from "./logs.ts";
 import { messageSources } from "./message-sources.ts";
 import { PostgresConnection } from "./postgresql/connection.ts";
 import { metricsHandler } from "./prometheus.ts";
+import { pythonRequirements } from "./python-requirements.ts";
 import { restHandler } from "./rest/handler.ts";
 import { TcpConnection } from "./tcp/connection.ts";
 import { TlsGate } from "./tls.ts";
@@ -108,6 +110,7 @@ export class Server implements ServerCore {
 	readonly #watches: FileWatch[] = [];
 	readonly #ownsEngine: boolean;
 	readonly #collector: Collector;
+	#requirements: PythonRequirements | undefined;
 	/** Whether a port that cannot be opened is an error. Otherwise the server does with those that it gets, as long as there is one. */
 	readonly #needsAllPorts: boolean;
 	readonly #hosts: readonly string[];
@@ -228,6 +231,16 @@ export class Server implements ServerCore {
 		return session;
 	}
 
+	/** Gets the packages that the configuration wants for functions in Python. The server also starts without them. */
+	#followRequirements(): void {
+		try {
+			this.#requirements = pythonRequirements(this.config, this.engine);
+			this.#requirements?.start();
+		} catch (error) {
+			this.engine.log("error", "Application", `Failed to start Python requirements reconciler: ${toDbError(error).display()}`);
+		}
+	}
+
 	/** How many milliseconds are between two rounds of collecting rows for a log, if the configuration has the log. */
 	#pauseOf(log: string): number | undefined {
 		return this.config.has(log) ? this.config.number(`${log}.collect_interval_milliseconds`, 1000) : undefined;
@@ -236,6 +249,7 @@ export class Server implements ServerCore {
 	/** Loads the data and opens the ports. */
 	async start(): Promise<void> {
 		if (this.#ownsEngine) {
+			this.#followRequirements();
 			await this.engine.start();
 			this.#watch();
 			this.#collector.start({ states: this.#pauseOf("introspection_state_log"), traffic: this.#pauseOf("stream_metric_log") });
@@ -357,6 +371,7 @@ export class Server implements ServerCore {
 		for (const socket of this.#sockets) socket.destroy();
 		this.#sessions.clear();
 		this.#collector.stop();
+		await this.#requirements?.stop();
 		if (this.#ownsEngine) await this.engine.stop();
 	}
 }

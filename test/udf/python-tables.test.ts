@@ -88,6 +88,8 @@ test("call gives rows to a function", options, async () => {
 });
 
 test("names of packages are checked before pip is asked", options, async () => {
+	// Should one get through all the same, there is nowhere to get it from.
+	process.env.PIP_NO_INDEX = "1";
 	const client = start();
 	const install = (rest: string): Promise<string> => client.run(`SYSTEM INSTALL PYTHON PACKAGE ${rest}`);
 	assert.match(await install("'a' INDEX_URL 'nowhere'"), /^Code: 36\. .*Invalid --index-url value 'nowhere'/);

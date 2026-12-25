@@ -112,6 +112,14 @@ test("aggregate functions keep a state for each group", options, async () => {
 		await client.run("SELECT collected_merge(s) FROM (SELECT collected_state(number::int32) AS s FROM numbers(2))"),
 		"i+i[0, 1]",
 	);
+	await client.run(
+		"SET numpy_optimize_enable = 1",
+		made("AGGREGATE FUNCTION", "arrays(x int32)", "string", source.replace("collected", "arrays")),
+	);
+	assert.match(
+		await client.run("SELECT arrays(1::int32)"),
+		/^Code: 997\. .*Numpy is not enabled, because Proton is not compiled with numpy/,
+	);
 });
 
 test("the process ends with the query that was stopped", options, async () => {

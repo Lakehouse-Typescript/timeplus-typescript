@@ -73,7 +73,7 @@ function decodeKey(text: string): Uint8Array {
 }
 
 /** Headers for all requests: those of the configuration, and the key that the server is to encrypt with. */
-function readHeaders(config: PlaceConfig): S3Headers {
+export function readHeaders(config: PlaceConfig): S3Headers {
 	const headers: [string, string][] = [];
 	for (const { name, text } of config.node.children) {
 		if (!name.startsWith("header")) continue;
