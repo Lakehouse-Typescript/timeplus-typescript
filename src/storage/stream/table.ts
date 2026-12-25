@@ -10,6 +10,7 @@ import type { AlterCommand, Partition, SelectQuery } from "../../parser/index.ts
 import type { PlanStep } from "../../processors/plan.ts";
 import { ReadFromPreparedSourceStep } from "../../processors/steps/index.ts";
 import { types } from "../../types/index.ts";
+import { type Activity, noTraffic, trafficFor } from "../activity.ts";
 import { alterName } from "../alter-commands.ts";
 import { checkNoDependents } from "../dependent-views.ts";
 import type { StorageSettings } from "../mergetree/settings.ts";
@@ -84,6 +85,7 @@ export class StreamTable extends Table {
 	readonly kind: StorageKind;
 	readonly shards: readonly StreamShard[];
 	readonly schemas: SchemaHistory;
+	override readonly activity: Required<Activity> = { since: Date.now(), all: noTraffic(), direct: noTraffic() };
 	readonly #semantic: StorageSemantic;
 	readonly #sharding: Sharding;
 	readonly #version: string | undefined;
@@ -165,9 +167,9 @@ export class StreamTable extends Table {
 	}
 
 	override async read(request: ReadRequest): Promise<PlanStep> {
-		const { id, metadata, semantic, schemas, shards } = this;
+		const { id, metadata, semantic, schemas, shards, activity } = this;
 		const wanted = await shardsToRead(this.#sharding, request);
-		const step = readStream({ id, metadata, semantic, version: this.#version, schemas, shards, wanted }, request);
+		const step = readStream({ id, metadata, semantic, version: this.#version, schemas, shards, wanted, activity }, request);
 		if (step) return step;
 		const { header } = this.#storages[0]?.read(request) ?? new LogColumns(request.columns, metadata.columns);
 		return new ReadFromPreparedSourceStep(header, [], { processor: "NullSource", description: "Read from NullSource" });
@@ -199,6 +201,7 @@ export class StreamTable extends Table {
 		if (shards.length > 1 && !this.#sharding.isRandom) for (const { name } of this.#sharding.required) names.add(name);
 		return new StreamSink({
 			context,
+			traffic: trafficFor(this.activity, context),
 			shards,
 			sharding: this.#sharding,
 			schema: this.#physicalHeader(this.metadata),

@@ -12,8 +12,9 @@ import { TableWriter } from "../../interpreter/table-writer.ts";
 import type { SelectUnion, SettingChange } from "../../parser/ast.ts";
 import { cloneNode, formatNode } from "../../parser/index.ts";
 import type { PlanRun } from "../../processors/run.ts";
-import type { SequenceRange } from "../../processors/streaming-source.ts";
+import type { SequenceRange, SourceFacts } from "../../processors/streaming-source.ts";
 import { type CheckpointFacts, type QueryCheckpoints, viewQueryId } from "../../streaming/checkpoints/index.ts";
+import { noTraffic, type Traffic } from "../activity.ts";
 import type { ColumnDescription } from "../columns.ts";
 import { nameOf, type Table, type TableId } from "../table.ts";
 import { DeadLetters } from "./dead-letters.ts";
@@ -70,7 +71,9 @@ export interface PipelineFacts {
 	/** Milliseconds since 1970 when the error came. */
 	readonly errorTime: number;
 	readonly retries: number;
+	/** This and the next one are those of the last query if there is none at the moment. */
 	readonly checkpoint: CheckpointFacts | undefined;
+	readonly sources: readonly SourceFacts[];
 }
 
 const stopped = (message = "Materialized view is stopped"): DbError => new DbError("MATERIALIZED_VIEW_STOPPED", message);
@@ -80,6 +83,8 @@ export class ViewPipeline {
 	readonly #engine: Engine;
 	readonly #owner: PipelineOwner;
 	readonly #letters: DeadLetters;
+	/** What the queries of the view have read and written so far. */
+	readonly traffic: Traffic = noTraffic();
 	#status: PipelineStatus = "None";
 	/** True while {@link #work} runs. */
 	#isActive = false;
@@ -103,6 +108,7 @@ export class ViewPipeline {
 	#sameErrors = { codeName: "", count: 0 };
 	#error: DbError | undefined;
 	#errorTime = 0;
+	#last: Pick<PipelineFacts, "checkpoint" | "sources"> = { checkpoint: undefined, sources: [] };
 
 	constructor(engine: Engine, owner: PipelineOwner) {
 		this.#engine = engine;
@@ -119,12 +125,14 @@ export class ViewPipeline {
 	}
 
 	get facts(): PipelineFacts {
+		const { run, checkpoints } = this.#attempt ?? {};
 		return {
 			status: this.#status,
 			error: this.#error,
 			errorTime: this.#errorTime,
 			retries: this.#retries,
-			checkpoint: this.#attempt?.checkpoints?.facts,
+			checkpoint: checkpoints?.facts ?? this.#last.checkpoint,
+			sources: run?.sources.map((source) => source.facts) ?? this.#last.sources,
 		};
 	}
 
@@ -171,6 +179,8 @@ export class ViewPipeline {
 				// The states of the query are needed to find out where it can go on.
 				await this.#prepareRestart(attempt, failure);
 			}
+			const { checkpoint, sources } = this.facts;
+			this.#last = { checkpoint, sources };
 			this.#close(attempt, failure);
 			this.#attempt = undefined;
 			attempt.end();
@@ -253,12 +263,20 @@ export class ViewPipeline {
 		this.#validate();
 		this.#status = "Executing";
 		attempt.startTime = Date.now();
+		const { traffic } = this;
+		const { readRows, readBytes } = traffic;
+		// Silent sources give chunks without rows, so that this goes on even if the query has nothing to give.
 		for await (const chunk of run) {
+			traffic.readRows = readRows + context.progress.readRows;
+			traffic.readBytes = readBytes + context.progress.readBytes;
 			if (chunk.rows === 0) continue;
 			const columns = positions.map((from, i) => {
 				return castColumn(chunk.columns[from]!.full(), run.header[from]!.type, header[i]!.type, context);
 			});
-			await writer.write(chunk.with(columns));
+			const written = chunk.with(columns);
+			await writer.write(written);
+			traffic.writtenRows += written.rows;
+			traffic.writtenBytes += written.byteSize;
 		}
 		context.checkCancelled();
 		if (run.isComplete)

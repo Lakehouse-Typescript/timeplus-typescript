@@ -7,6 +7,7 @@ import type { AlterCommand, SelectQuery, SelectUnion, TableExpression } from "..
 import { walk } from "../../parser/index.ts";
 import type { PlanStep } from "../../processors/plan.ts";
 import { viewQueryId } from "../../streaming/checkpoints/index.ts";
+import type { Activity } from "../activity.ts";
 import { ColumnsDescription } from "../columns.ts";
 import type { StreamTable } from "../stream/table.ts";
 import {
@@ -47,6 +48,7 @@ export class MaterializedViewTable extends Table implements PipelineOwner {
 	/** The stream that belongs to the view, unless the rows go into another table. */
 	readonly inner: StreamTable | undefined;
 	readonly pipeline: ViewPipeline;
+	override readonly activity: Activity;
 	readonly #targetName: { readonly database: string; readonly name: string } | undefined;
 	readonly #context: QueryContext;
 	readonly #isNew: boolean;
@@ -59,6 +61,7 @@ export class MaterializedViewTable extends Table implements PipelineOwner {
 		this.#context = context;
 		this.#isNew = !attach;
 		this.pipeline = new ViewPipeline(context.engine, this);
+		this.activity = { since: Date.now(), all: this.pipeline.traffic };
 	}
 
 	get select(): SelectUnion {

@@ -29,6 +29,7 @@ import type { JoinSide } from "../processors/join/join.ts";
 import type { PlanStep } from "../processors/plan.ts";
 import type { StreamingWindow } from "../streaming/windows.ts";
 import type { DataType } from "../types/index.ts";
+import type { Activity } from "./activity.ts";
 import type { ColumnsDescription } from "./columns.ts";
 
 export interface TableId {
@@ -386,6 +387,8 @@ export interface PartitionResult {
 export abstract class Table {
 	id: TableId;
 	metadata: TableMetadata;
+	/** Absent if nobody counts it. */
+	readonly activity?: Activity;
 	/** `CREATE …` as it is kept, and as `SHOW CREATE` prints it. */
 	definition: CreateQuery | undefined;
 

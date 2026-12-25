@@ -168,6 +168,15 @@ export class QueryFolder {
 		return this.#files.exists(path) ? this.#files.modified(path) : 0;
 	}
 
+	/** Bytes of all files. */
+	get size(): number {
+		const sizeOf = (path: string): number => {
+			if (!this.#files.isFolder(path)) return this.#files.size(path);
+			return this.#files.list(path).reduce((sum, name) => sum + sizeOf(`${path}/${name}`), 0);
+		};
+		return this.exists ? sizeOf(this.#path) : 0;
+	}
+
 	remove(): void {
 		this.#files.remove(this.#path);
 	}

@@ -19,6 +19,18 @@ export const embeddedConfig = `<proton>
     <cluster>true</cluster>
   </prometheus>
   <path>./proton-data/</path>
+  <stream_metric_log>
+    <database>system</database>
+    <table>stream_metric_log</table>
+    <flush_interval_milliseconds>5000</flush_interval_milliseconds>
+    <collect_interval_milliseconds>5000</collect_interval_milliseconds>
+  </stream_metric_log>
+  <introspection_state_log>
+    <database>system</database>
+    <table>introspection_state_log</table>
+    <flush_interval_milliseconds>5000</flush_interval_milliseconds>
+    <collect_interval_milliseconds>5000</collect_interval_milliseconds>
+  </introspection_state_log>
   <users>
     <default>
       <password></password>

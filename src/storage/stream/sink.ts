@@ -3,6 +3,7 @@ import type { CompressionCodec } from "../../common/compression/codec.ts";
 import { DbError, toDbError } from "../../common/errors.ts";
 import type { QueryContext } from "../../interpreter/context.ts";
 import type { Chunk } from "../../processors/chunk.ts";
+import type { Traffic } from "../activity.ts";
 import { encodeRecord, operations } from "../nativelog/record.ts";
 import type { Sink } from "../table.ts";
 import type { StreamShard } from "./shard.ts";
@@ -10,6 +11,8 @@ import type { RecordLimits, Sharding } from "./sharding.ts";
 
 export interface StreamSinkOptions {
 	readonly context: QueryContext;
+	/** Counts what is written. */
+	readonly traffic: readonly Traffic[];
 	readonly shards: readonly StreamShard[];
 	readonly sharding: Sharding;
 	/** Columns of the definition, and its version. */
@@ -46,7 +49,7 @@ export class StreamSink implements Sink {
 		if (header.length !== schema.length) this.#positions = header.map(({ name }) => schema.findIndex((column) => column.name === name));
 	}
 
-	write({ columns, rows }: Chunk): void {
+	write({ columns, rows, byteSize }: Chunk): void {
 		if (rows === 0) return;
 		const { sharding, shards, version, codec } = this.#options;
 		const block = new Block(
@@ -73,6 +76,10 @@ export class StreamSink implements Sink {
 				const { codeName } = toDbError(error);
 				throw new DbError(codeName, `Failed to ingest data, error_message='${codeName}'`);
 			}
+		}
+		for (const traffic of this.#options.traffic) {
+			traffic.writtenRows += rows;
+			traffic.writtenBytes += byteSize;
 		}
 	}
 

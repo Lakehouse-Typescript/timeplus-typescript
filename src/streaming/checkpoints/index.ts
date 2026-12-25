@@ -2,6 +2,7 @@ export {
 	CheckpointCoordinator,
 	type CheckpointedQuery,
 	type CheckpointFacts,
+	isViewQuery,
 	type QueryCheckpoints,
 	viewQueryId,
 } from "./coordinator.ts";

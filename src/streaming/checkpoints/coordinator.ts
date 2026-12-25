@@ -142,8 +142,7 @@ export class QueryCheckpoints {
 		this.#calledOff = undefined;
 		if (this.#hasEnded || this.#pending) return;
 		if (this.#mustRetry || this.#query.run.sources.some(({ hasNews }) => hasNews)) this.#request();
-		// Looks again a bit earlier, so that queries that were quiet do not all write at the same time.
-		else this.#schedule(this.#delay() * (0.5 + Math.random() / 2));
+		else this.#schedule(Math.min(this.#retryDelay(), this.#delay()));
 	}
 
 	#delay(): number {
@@ -323,6 +322,11 @@ export class CheckpointCoordinator {
 		return folder.isComplete || folder.last !== undefined;
 	}
 
+	/** Bytes that the states of a query take. */
+	storageSize(id: string): number {
+		return this.#store.folder(id).size;
+	}
+
 	/** The text of a query that can go on. */
 	savedQuery(id: string): string {
 		const text = this.#store.folder(id).query;
@@ -343,6 +347,8 @@ export class CheckpointCoordinator {
 		await Promise.all(Array.from(this.#running.values(), (checkpoints) => checkpoints.stop(error)));
 	}
 }
+
+export const isViewQuery = (queryId: string): boolean => queryId.startsWith(".mv-");
 
 /** Id of the query that fills a materialized view. */
 export const viewQueryId = ({ uuid, database, name }: { uuid?: string | undefined; database: string; name: string }): string =>

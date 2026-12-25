@@ -2,9 +2,10 @@ import { DbError } from "../../common/errors.ts";
 import type { QueryContext } from "../../interpreter/context.ts";
 import type { AlterCommand } from "../../parser/ast.ts";
 import type { FormatSettings } from "../../serialization/index.ts";
+import { type Activity, noTraffic, type Traffic as PlainTraffic } from "../activity.ts";
 import type { EngineArguments } from "../engines/registry.ts";
 import { isCommentChange, type Sink, Table, type TableFeatures, type TableMetadata } from "../table.ts";
-import { streamSettings, type ExternalSettings } from "./settings.ts";
+import { type ExternalSettings, streamSettings } from "./settings.ts";
 
 /** What stands behind `CREATE EXTERNAL STREAM`: a table whose rows are somewhere else and keep coming. */
 
@@ -13,13 +14,9 @@ export interface ExternalStreamArguments extends EngineArguments {
 	readonly settings: ExternalSettings;
 }
 
-/** What has gone through a stream since it was made or loaded. */
-export interface Traffic {
-	readRows: number;
-	readBytes: number;
+/** What has gone through a stream since it was made or loaded, with the messages that could not be read or written. */
+export interface Traffic extends PlainTraffic {
 	readFailed: number;
-	writtenRows: number;
-	writtenBytes: number;
 	writtenFailed: number;
 }
 
@@ -50,7 +47,8 @@ export abstract class ExternalStream extends Table {
 	/** The name of the engine in messages and in `EXPLAIN`. */
 	abstract readonly kind: string;
 	readonly settings: ExternalSettings;
-	readonly traffic: Traffic = { readRows: 0, readBytes: 0, readFailed: 0, writtenRows: 0, writtenBytes: 0, writtenFailed: 0 };
+	readonly traffic: Traffic = { ...noTraffic(), readFailed: 0, writtenFailed: 0 };
+	override readonly activity: Activity = { since: Date.now(), all: this.traffic };
 	#dataFormat: string | undefined;
 
 	constructor({ id, metadata, settings }: ExternalStreamArguments) {

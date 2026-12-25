@@ -5,6 +5,7 @@ import { encodeUtf8 } from "../common/bstr.ts";
 import { DbError } from "../common/errors.ts";
 import type { EngineOptions, LocalEngine } from "../engine.ts";
 import type { ClientInfo, Session } from "../interpreter/context.ts";
+import { Collector } from "../storage/system/collector.ts";
 import { embeddedConfig } from "./config/embedded.ts";
 import { loadConfig } from "./config/load.ts";
 import { Configuration } from "./config/node.ts";
@@ -78,6 +79,7 @@ export class Server implements ServerCore {
 	readonly config: Configuration;
 	isStopping = false;
 	readonly #ownsEngine: boolean;
+	readonly #collector: Collector;
 	/** Whether a port that cannot be opened is an error. Otherwise the server does with those that it gets, as long as there is one. */
 	readonly #needsAllPorts: boolean;
 	readonly #hosts: readonly string[];
@@ -107,6 +109,7 @@ export class Server implements ServerCore {
 				log,
 				logLevel: levels.all,
 			});
+		this.#collector = new Collector(this.engine);
 		for (const source of engine ? [] : messageSources) this.engine.loggers.isOn("trace", source);
 		for (const [name, level] of engine ? [] : levels.sources) {
 			this.engine.loggers.isOn("trace", name);
@@ -135,9 +138,17 @@ export class Server implements ServerCore {
 		return session;
 	}
 
+	/** How many milliseconds are between two rounds of collecting rows for a log, if the configuration has the log. */
+	#pauseOf(log: string): number | undefined {
+		return this.config.has(log) ? this.config.number(`${log}.collect_interval_milliseconds`, 1000) : undefined;
+	}
+
 	/** Loads the data and opens the ports. */
 	async start(): Promise<void> {
-		if (this.#ownsEngine) await this.engine.start();
+		if (this.#ownsEngine) {
+			await this.engine.start();
+			this.#collector.start({ states: this.#pauseOf("introspection_state_log"), traffic: this.#pauseOf("stream_metric_log") });
+		}
 		const tcp = (mode: PortMode) => (socket: Socket) => void new TcpConnection(this, socket, mode).run();
 		await this.#listen("tcp", "native protocol (tcp): ", tcp(live));
 		await this.#listen("table_tcp", "snapshot server (tcp): ", tcp(snapshot));
@@ -214,6 +225,7 @@ export class Server implements ServerCore {
 		}
 		for (const socket of this.#sockets) socket.destroy();
 		this.#sessions.clear();
+		this.#collector.stop();
 		if (this.#ownsEngine) await this.engine.stop();
 	}
 }

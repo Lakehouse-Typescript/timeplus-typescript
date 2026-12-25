@@ -7,6 +7,7 @@ import { Chunk } from "../../processors/chunk.ts";
 import type { Next } from "../../processors/operator.ts";
 import { type SourceFacts, StreamingSource } from "../../processors/streaming-source.ts";
 import { type Clock, steadyClock } from "../../streaming/clock.ts";
+import type { Traffic } from "../activity.ts";
 import type { ColumnsDescription } from "../columns.ts";
 import { DefaultsFiller } from "../defaults.ts";
 import { randomColumn } from "./columns.ts";
@@ -29,6 +30,8 @@ export interface RandomSourceOptions {
 	/** All rows that there are; 0 means that they do not end. */
 	readonly total: number;
 	readonly maxBytes: number;
+	/** Counts the rows that are made. */
+	readonly traffic?: Traffic;
 	readonly clock?: Clock;
 }
 
@@ -168,10 +171,16 @@ export class RandomSource extends StreamingSource {
 		// Proton puts the event time in the place of the number if both are asked for.
 		const time = columns.find(({ name }) => name === eventTime)?.column;
 		const isTime = time instanceof ColumnVector && time.kind === "i64";
-		return new Chunk(
+		const chunk = new Chunk(
 			columns.map(({ name, column }) => (name === sequence && isTime ? time : column)),
 			rows,
 		);
+		const { traffic } = this.#options;
+		if (traffic) {
+			traffic.readRows += rows;
+			traffic.readBytes += chunk.byteSize;
+		}
+		return chunk;
 	}
 
 	protected override save(output: ByteWriter): void {

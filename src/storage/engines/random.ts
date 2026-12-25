@@ -7,6 +7,7 @@ import { StreamingUnion } from "../../processors/operators/streaming-union.ts";
 import { UnionOperator } from "../../processors/operators/union.ts";
 import type { PlanStep } from "../../processors/plan.ts";
 import { types } from "../../types/index.ts";
+import { type Activity, noTraffic } from "../activity.ts";
 import { Pcg64 } from "../random/pcg64.ts";
 import { RandomSource, type RandomSourceOptions } from "../random/source.ts";
 import { readFromStorage } from "../rows-table.ts";
@@ -21,6 +22,7 @@ const defaults = { eps: 1000, interval_time: 5, shards: 1 };
 /** `CREATE RANDOM STREAM`: rows that are made up while a query reads them, so many in a second. */
 export class RandomTable extends Table {
 	readonly engine = "Random";
+	override readonly activity: Activity = { since: Date.now(), all: noTraffic() };
 	readonly #seed: bigint;
 	readonly #rowsPerSecond: number;
 	readonly #interval: number;
@@ -68,6 +70,7 @@ export class RandomTable extends Table {
 					random: new Pcg64(seeds.long()),
 					columns: this.metadata.columns,
 					context,
+					traffic: this.activity.all,
 					shard,
 					blockSize,
 					streaming: isStreaming,

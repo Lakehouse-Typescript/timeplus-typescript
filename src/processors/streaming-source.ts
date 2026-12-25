@@ -18,7 +18,7 @@ export interface SourceFacts {
 	readonly description: string;
 	/** The records that it has given last; -1 if there were none. */
 	readonly processed: SequenceRange;
-	/** Milliseconds since 1970 when that was, or 0. */
+	/** Milliseconds since 1970 when the last of them was written, as far as the source knows that, or 0. */
 	readonly processedTime: number;
 	/** The last record that a checkpoint knows of. */
 	readonly saved: number;

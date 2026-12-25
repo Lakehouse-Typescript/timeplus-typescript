@@ -15,6 +15,7 @@ import { ChangelogConvertStep } from "../../streaming/changelog-convert.ts";
 import { ConcatStep, DelayStep, markStep } from "../../streaming/concat.ts";
 import { types } from "../../types/index.ts";
 import { resolveSubcolumn } from "../../types/subcolumns.ts";
+import { type Activity, trafficFor } from "../activity.ts";
 import { parseSequenceInfo } from "../mergetree/sequence-info.ts";
 import type { MergeTreeTable } from "../mergetree/table.ts";
 import { EARLIEST_SN, LATEST_SN } from "../nativelog/entry.ts";
@@ -36,6 +37,7 @@ export interface StreamToRead {
 	readonly shards: readonly StreamShard[];
 	/** Numbers of the shards that the query wants. */
 	readonly wanted: readonly number[];
+	readonly activity: Activity;
 }
 
 export const isKeyed = (semantic: StorageSemantic): boolean => semantic !== "append" && semantic !== "changelog";
@@ -64,8 +66,9 @@ export class ReadFromLogStep extends PlanStep {
 	}
 
 	build(_inputs: readonly Operator[], context: QueryContext): Operator {
-		const { schemas } = this.#stream;
+		const { schemas, activity } = this.#stream;
 		return new StreamSource({
+			traffic: trafficFor(activity, context),
 			name: this.#processor,
 			shard: this.#shard,
 			schemas,

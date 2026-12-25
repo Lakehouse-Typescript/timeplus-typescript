@@ -12,6 +12,7 @@ import type { PlanRun } from "../../processors/run.ts";
 import { type SequenceRange, type SourceFacts, StreamingSource } from "../../processors/streaming-source.ts";
 import { types } from "../../types/index.ts";
 import { resolveSubcolumn } from "../../types/subcolumns.ts";
+import type { Traffic } from "../activity.ts";
 import type { ColumnsDescription } from "../columns.ts";
 import { concatBlocks } from "../mergetree/blocks.ts";
 import type { LogEntry } from "../nativelog/entry.ts";
@@ -93,6 +94,8 @@ export interface StreamSourceOptions {
 	/** The first record, or one of the numbers that stand for the oldest and the next one. */
 	readonly start: number;
 	readonly context: QueryContext;
+	/** Counts what is read. */
+	readonly traffic: readonly Traffic[];
 }
 
 /** How many records are looked for at a time in the parts. */
@@ -167,11 +170,11 @@ export class StreamSource extends StreamingSource {
 	}
 
 	/** Says that the rows of a record are given. Returns false if they must not be. */
-	#give(sn: number): boolean {
+	#give(sn: number, appendTime: number): boolean {
 		this.#processed = sn;
 		if (this.#leftOut.some(({ start, end }) => sn >= start && sn <= end)) return false;
 		this.#given = sn;
-		this.#givenTime = Date.now();
+		this.#givenTime = appendTime;
 		return true;
 	}
 
@@ -188,6 +191,15 @@ export class StreamSource extends StreamingSource {
 		return this.#take() ?? this.#wait();
 	}
 
+	#chunk(block: Block, facts: RecordFacts): Chunk {
+		const chunk = this.#options.columns.chunk(block, facts);
+		for (const traffic of this.#options.traffic) {
+			traffic.readRows += chunk.rows;
+			traffic.readBytes += chunk.byteSize;
+		}
+		return chunk;
+	}
+
 	#wait(): Next {
 		const { shard } = this.#options;
 		if (this.#history) return this.#readHistory(this.#history);
@@ -197,14 +209,14 @@ export class StreamSource extends StreamingSource {
 
 	/** Rows of the next record that has some, if there is one now. */
 	#take(): Chunk | undefined {
-		const { columns, shard } = this.#options;
+		const { shard } = this.#options;
 		while (this.#next < this.#entries.length || this.#fetch()) {
 			const { sn, appendTime, data } = this.#entries[this.#next++]!;
-			if (!this.#give(sn)) continue;
+			if (!this.#give(sn, appendTime)) continue;
 			const { operation, idempotentKey, schemaVersion, block } = this.#records.read(data);
 			if (operation !== operations.insert || block.rows === 0) continue;
 			if (idempotentKey !== "" && this.#seen && !this.#seen.add(idempotentKey, sn)) continue;
-			return columns.chunk(block, { sn, appendTime, schemaVersion, shard: shard.shard });
+			return this.#chunk(block, { sn, appendTime, schemaVersion, shard: shard.shard });
 		}
 		return undefined;
 	}
@@ -245,7 +257,7 @@ export class StreamSource extends StreamingSource {
 			try {
 				for await (const { sn, block } of bySequence(run, columns.stored)) {
 					isFound = true;
-					if (this.#give(sn)) yield columns.chunk(block, { sn, appendTime: 0, schemaVersion: schemas.version, shard: shard.shard });
+					if (this.#give(sn, 0)) yield this.#chunk(block, { sn, appendTime: 0, schemaVersion: schemas.version, shard: shard.shard });
 				}
 			} finally {
 				run.close();
