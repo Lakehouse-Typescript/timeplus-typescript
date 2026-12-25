@@ -1,0 +1,278 @@
+/** Blocks of LZ4: a fast compressor, a thorough one, and the decompressor. */
+import { viewOf } from "../hash/words.ts";
+
+/** Matches are at least 4 bytes long and at most 64 KB back. */
+const MIN_MATCH = 4;
+const MAX_DISTANCE = 0xffff;
+/** The last match starts at least 12 bytes before the end, and the last 5 bytes are always literals. */
+const MATCH_LIMIT = 12;
+const LAST_LITERALS = 5;
+
+/** The most bytes that {@link lz4Compress} can write for so many bytes. */
+export function lz4Bound(size: number): number {
+	return size + Math.floor(size / 255) + 16;
+}
+
+/**
+ * Decompresses `source[start, end)` to `out[at, limit)`, which must become exactly full. Matches may reach back to `out[floor]`. Gives false for
+ * bytes that are no valid block.
+ */
+export function lz4DecompressInto(
+	source: Uint8Array,
+	start: number,
+	end: number,
+	out: Uint8Array,
+	at: number,
+	limit: number,
+	floor: number = at,
+): boolean {
+	return lz4Decode(source, start, end, out, at, limit, floor) === limit;
+}
+
+/** As {@link lz4DecompressInto}, but the output may stay shorter. Gives the end of the output, or -1 for bytes that are no valid block. */
+export function lz4Decode(
+	source: Uint8Array,
+	start: number,
+	end: number,
+	out: Uint8Array,
+	at: number,
+	limit: number,
+	floor: number,
+): number {
+	const from = new DataView(source.buffer, source.byteOffset, source.byteLength);
+	const to = new DataView(out.buffer, out.byteOffset, out.byteLength);
+	// Up to these places whole words can be copied without a look at the end of the arrays.
+	const safeSource = source.length - 32;
+	const safeOut = limit - 32;
+	let p = start;
+	let o = at;
+	while (p < end) {
+		const token = source[p++]!;
+		let length = token >>> 4;
+		if (length === 15) {
+			let more = 255;
+			while (more === 255) {
+				if (p >= end) return -1;
+				more = source[p++]!;
+				length += more;
+			}
+		}
+		if (length > 0) {
+			const stop = o + length;
+			if (stop > limit || p + length > end) return -1;
+			if (length <= 32 && p <= safeSource && o <= safeOut) {
+				to.setInt32(o, from.getInt32(p, true), true);
+				to.setInt32(o + 4, from.getInt32(p + 4, true), true);
+				to.setInt32(o + 8, from.getInt32(p + 8, true), true);
+				to.setInt32(o + 12, from.getInt32(p + 12, true), true);
+				if (length > 16) {
+					to.setInt32(o + 16, from.getInt32(p + 16, true), true);
+					to.setInt32(o + 20, from.getInt32(p + 20, true), true);
+					to.setInt32(o + 24, from.getInt32(p + 24, true), true);
+					to.setInt32(o + 28, from.getInt32(p + 28, true), true);
+				}
+			} else if (length < 64) for (let i = 0; i < length; i++) out[o + i] = source[p + i]!;
+			else out.set(source.subarray(p, p + length), o);
+			p += length;
+			o = stop;
+		}
+		if (p >= end) return o;
+		if (p + 2 > end) return -1;
+		const distance = source[p]! | (source[p + 1]! << 8);
+		p += 2;
+		length = (token & 15) + MIN_MATCH;
+		if (length === 15 + MIN_MATCH) {
+			let more = 255;
+			while (more === 255) {
+				if (p >= end) return -1;
+				more = source[p++]!;
+				length += more;
+			}
+		}
+		const stop = o + length;
+		let m = o - distance;
+		if (distance === 0 || m < floor || stop > limit) return -1;
+		if (distance >= 8 && stop <= safeOut) {
+			to.setInt32(o, to.getInt32(m, true), true);
+			to.setInt32(o + 4, to.getInt32(m + 4, true), true);
+			to.setInt32(o + 8, to.getInt32(m + 8, true), true);
+			to.setInt32(o + 12, to.getInt32(m + 12, true), true);
+			for (o += 16, m += 16; o < stop; o += 8, m += 8) {
+				to.setInt32(o, to.getInt32(m, true), true);
+				to.setInt32(o + 4, to.getInt32(m + 4, true), true);
+			}
+			o = stop;
+		} else if (distance === 1 && length > 16) {
+			out.fill(out[m]!, o, stop);
+			o = stop;
+		} else while (o < stop) out[o++] = out[m++]!;
+	}
+	return o;
+}
+
+const HASH_BITS = 14;
+const table = new Int32Array(1 << HASH_BITS);
+/** Positions in the table count from here, so that it need not be cleared for each block. */
+let tableBase = 1;
+
+function writeLength(out: Uint8Array, o: number, length: number): number {
+	for (; length >= 255; length -= 255) out[o++] = 255;
+	out[o++] = length;
+	return o;
+}
+
+/** Writes one sequence: literals and then a match, which is left out at the end of a block (length 0). */
+function writeSequence(
+	source: Uint8Array,
+	from: DataView,
+	anchor: number,
+	literals: number,
+	distance: number,
+	length: number,
+	out: Uint8Array,
+	to: DataView,
+	o: number,
+): number {
+	const extra = length === 0 ? 0 : length - MIN_MATCH;
+	out[o++] = (Math.min(literals, 15) << 4) | Math.min(extra, 15);
+	if (literals >= 15) o = writeLength(out, o, literals - 15);
+	if (literals <= 16 && anchor + 16 <= source.length && o + 16 <= out.length) {
+		to.setInt32(o, from.getInt32(anchor, true), true);
+		to.setInt32(o + 4, from.getInt32(anchor + 4, true), true);
+		to.setInt32(o + 8, from.getInt32(anchor + 8, true), true);
+		to.setInt32(o + 12, from.getInt32(anchor + 12, true), true);
+	} else if (literals < 64) for (let i = 0; i < literals; i++) out[o + i] = source[anchor + i]!;
+	else out.set(source.subarray(anchor, anchor + literals), o);
+	o += literals;
+	if (length === 0) return o;
+	out[o] = distance;
+	out[o + 1] = distance >>> 8;
+	o += 2;
+	if (extra >= 15) o = writeLength(out, o, extra - 15);
+	return o;
+}
+
+/** The end of the bytes from `p` that are the same as those from `m`. */
+function matchEnd(from: DataView, p: number, m: number, limit: number): number {
+	while (p + 4 <= limit) {
+		const different = from.getInt32(p, true) ^ from.getInt32(m, true);
+		if (different !== 0) return p + ((31 - Math.clz32(different & -different)) >>> 3);
+		p += 4;
+		m += 4;
+	}
+	while (p < limit && from.getUint8(p) === from.getUint8(m)) {
+		p++;
+		m++;
+	}
+	return p;
+}
+
+/** Compresses `source[start, end)` to `out` from `at`, which needs {@link lz4Bound} bytes of room, and gives the end of the output. */
+export function lz4CompressInto(source: Uint8Array, start: number, end: number, out: Uint8Array, at: number): number {
+	const from = viewOf(source);
+	const to = new DataView(out.buffer, out.byteOffset, out.byteLength);
+	let o = at;
+	let anchor = start;
+	if (end - start > MATCH_LIMIT) {
+		if (tableBase + end - start > 0x7fff0000) {
+			table.fill(0);
+			tableBase = 1;
+		}
+		const base = tableBase - start;
+		tableBase += end - start + MAX_DISTANCE + 1;
+		const lastMatch = end - MATCH_LIMIT;
+		const matchLimit = end - LAST_LITERALS;
+		let p = start;
+		table[Math.imul(from.getInt32(p, true), 0x9e3779b1) >>> (32 - HASH_BITS)] = p + base;
+		p++;
+		let tries = 1 << 6;
+		while (p <= lastMatch) {
+			const word = from.getInt32(p, true);
+			const slot = Math.imul(word, 0x9e3779b1) >>> (32 - HASH_BITS);
+			let m = table[slot]! - base;
+			table[slot] = p + base;
+			if (m < start || p - m > MAX_DISTANCE || from.getInt32(m, true) !== word) {
+				// Bytes without matches are skipped faster and faster.
+				p += tries++ >>> 6;
+				continue;
+			}
+			tries = 1 << 6;
+			while (p > anchor && m > start && source[p - 1] === source[m - 1]) {
+				p--;
+				m--;
+			}
+			const stop = matchEnd(from, p + MIN_MATCH, m + MIN_MATCH, matchLimit);
+			o = writeSequence(source, from, anchor, p - anchor, p - m, stop - p, out, to, o);
+			p = stop;
+			anchor = p;
+			if (p <= lastMatch) table[Math.imul(from.getInt32(p - 2, true), 0x9e3779b1) >>> (32 - HASH_BITS)] = p - 2 + base;
+		}
+	}
+	return writeSequence(source, from, anchor, end - anchor, 0, 0, out, to, o);
+}
+
+const HIGH_BITS = 15;
+let heads: Int32Array | undefined;
+let chain: Int32Array | undefined;
+
+/** As {@link lz4CompressInto}, but searches longer for better matches: `level` is 1 to 12, and 0 means 9. */
+export function lz4CompressHighInto(source: Uint8Array, start: number, end: number, out: Uint8Array, at: number, level = 0): number {
+	const from = viewOf(source);
+	const to = new DataView(out.buffer, out.byteOffset, out.byteLength);
+	const attempts = 1 << (level < 1 ? 8 : Math.min(level, 12) - 1);
+	heads ??= new Int32Array(1 << HIGH_BITS);
+	chain ??= new Int32Array(1 << 16);
+	const first = heads.fill(-1);
+	const before = chain;
+	const lastMatch = end - MATCH_LIMIT;
+	const matchLimit = end - LAST_LITERALS;
+	let next = start;
+	let found = 0;
+	/** The length of the best match at `p`; its place goes to `found`. */
+	const search = (p: number, least: number): number => {
+		for (; next <= p; next++) {
+			const slot = Math.imul(from.getInt32(next, true), 0x9e3779b1) >>> (32 - HIGH_BITS);
+			before[next & 0xffff] = first[slot]!;
+			first[slot] = next;
+		}
+		const word = from.getInt32(p, true);
+		let best = least;
+		let m = before[p & 0xffff]!;
+		for (let left = attempts; left > 0 && m >= start && p - m <= MAX_DISTANCE; left--) {
+			if (p + best < matchLimit && source[m + best] === source[p + best] && from.getInt32(m, true) === word) {
+				const length = matchEnd(from, p + MIN_MATCH, m + MIN_MATCH, matchLimit) - p;
+				if (length > best) {
+					best = length;
+					found = m;
+				}
+			}
+			const older = before[m & 0xffff]!;
+			if (older >= m) break;
+			m = older;
+		}
+		return best;
+	};
+	let o = at;
+	let anchor = start;
+	let p = start;
+	while (p <= lastMatch) {
+		let length = search(p, MIN_MATCH - 1);
+		if (length < MIN_MATCH) {
+			p++;
+			continue;
+		}
+		let m = found;
+		// A longer match one byte later is worth a literal.
+		while (p + 1 <= lastMatch) {
+			const longer = search(p + 1, length);
+			if (longer <= length) break;
+			p++;
+			length = longer;
+			m = found;
+		}
+		o = writeSequence(source, from, anchor, p - anchor, p - m, length, out, to, o);
+		p += length;
+		anchor = p;
+	}
+	return writeSequence(source, from, anchor, end - anchor, 0, 0, out, to, o);
+}
