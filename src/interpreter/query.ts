@@ -1,7 +1,7 @@
 import type { Header } from "../common/block.ts";
 import type { SelectQuery, SelectUnion } from "../parser/ast.ts";
 import type { PlanStep } from "../processors/plan.ts";
-import type { StorageSemantic } from "../storage/table.ts";
+import type { StreamFacts } from "../storage/table.ts";
 import type { QueryContext } from "./context.ts";
 import { SelectInterpreter } from "./select.ts";
 import { IntersectInterpreter, UnionInterpreter } from "./union.ts";
@@ -60,19 +60,11 @@ export function subqueryOptions(options: SelectOptions): SelectOptions {
 	return { ...options, stage: "complete", depth: options.depth + 1, isSubquery: true };
 }
 
-/** What the rows of a query mean. */
-export interface RowSemantic {
-	readonly storage: StorageSemantic;
-	readonly streaming: boolean;
-}
-
 /** A query after analysis. Its columns are known; the plan is made when it is asked for. */
 export interface QueryInterpreter {
 	readonly header: Header;
-	readonly semantic: RowSemantic;
+	readonly facts: StreamFacts;
 	readonly hasAggregation: boolean;
-	/** Aggregates over a stream without windows, so that results change with time. */
-	readonly hasGlobalStreamingAggregation: boolean;
 	readonly ignoresLimits: boolean;
 	readonly ignoresQuota: boolean;
 	/** The query that uses this one aggregates, and has no use for totals. */
@@ -99,24 +91,28 @@ function isIntersect({ modes }: SelectUnion): boolean {
 	return modes.length === 1 && /^(except|intersect)/.test(modes[0]!);
 }
 
-const headersKey = "headers of subqueries";
+/** What is known of a query without its plan. */
+export type QueryDescription = Pick<QueryInterpreter, "header" | "facts" | "hasAggregation">;
 
-/** The columns of a subquery. They are kept for as long as the query runs, since they are asked for many times. */
+const descriptionsKey = "descriptions of subqueries";
+
+/** Describes a subquery. The answers are kept for as long as the query runs, since they are asked for many times. */
 export async function describeQuery(
 	query: QueryNode,
-	key: string,
+	text: string,
 	context: QueryContext,
 	options: Partial<SelectOptions> = {},
-): Promise<Pick<QueryInterpreter, "header" | "semantic">> {
-	let known = context.storage.get(headersKey) as Map<string, Pick<QueryInterpreter, "header" | "semantic">> | undefined;
+): Promise<QueryDescription> {
+	let known = context.storage.get(descriptionsKey) as Map<string, QueryDescription> | undefined;
 	if (!known) {
 		known = new Map();
-		context.storage.set(headersKey, known);
+		context.storage.set(descriptionsKey, known);
 	}
+	const key = `${context.settings.string("query_mode")} ${text}`;
 	const found = known.get(key);
 	if (found) return found;
-	const { header, semantic } = await interpretQuery(query, context, { ...options, onlyAnalyze: true });
-	const result = { header, semantic };
+	const { header, facts, hasAggregation } = await interpretQuery(query, context, { ...options, onlyAnalyze: true });
+	const result = { header, facts, hasAggregation };
 	known.set(key, result);
 	return result;
 }

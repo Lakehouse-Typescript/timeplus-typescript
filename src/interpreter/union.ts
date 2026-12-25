@@ -13,12 +13,13 @@ import {
 	OffsetStep,
 	UnionStep,
 } from "../processors/steps/index.ts";
+import type { StreamFacts } from "../storage/table.ts";
 import { types } from "../types/index.ts";
 import { getLeastSupertype } from "../types/supertype.ts";
 import { ActionsDag } from "./actions.ts";
 import { castFunction } from "./cast.ts";
 import type { QueryContext } from "./context.ts";
-import { defaultOptions, interpretQuery, type QueryInterpreter, type QueryNode, type RowSemantic, type SelectOptions } from "./query.ts";
+import { defaultOptions, interpretQuery, type QueryInterpreter, type QueryNode, type SelectOptions } from "./query.ts";
 import { resolveExpressions } from "./resolve.ts";
 import { QueryRewriteContext } from "./rewrite-context.ts";
 
@@ -56,17 +57,17 @@ abstract class CombinedInterpreter implements QueryInterpreter {
 
 	abstract plan(): Promise<PlanStep>;
 
-	get semantic(): RowSemantic {
-		const streaming = this.children.some((child) => child.semantic.streaming);
-		return { storage: this.children[0]!.semantic.storage, streaming };
+	get facts(): StreamFacts {
+		const all = this.children.map((child) => child.facts);
+		if (all.some(({ changelog }) => changelog !== all[0]!.changelog)) {
+			throw new DbError("NOT_IMPLEMENTED", "Mixing different storage types in a union query is currently not supported");
+		}
+		const streaming = all.some((child) => child.streaming);
+		return { ...all[0]!, streaming, aggregates: all.some(({ aggregates }) => aggregates) };
 	}
 
 	get hasAggregation(): boolean {
 		return this.children.some((child) => child.hasAggregation);
-	}
-
-	get hasGlobalStreamingAggregation(): boolean {
-		return this.children.some((child) => child.hasGlobalStreamingAggregation);
 	}
 
 	get ignoresLimits(): boolean {
@@ -248,7 +249,7 @@ export class IntersectInterpreter extends CombinedInterpreter {
 		// Proton gives these queries none of the options, but nothing of a query that is only analyzed should run.
 		const inner = { ...defaultOptions, onlyAnalyze: options.onlyAnalyze };
 		for (const query of queries) children.push(await interpretQuery(query, context, inner));
-		if (children.some((child) => child.semantic.streaming)) {
+		if (children.some((child) => child.facts.streaming)) {
 			throw new DbError("NOT_IMPLEMENTED", "Streaming query is not supported in intersect select");
 		}
 		const header = commonHeader(

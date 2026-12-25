@@ -4,6 +4,8 @@ import { findHints } from "../common/hints.ts";
 import type { ActionsDag } from "../interpreter/actions.ts";
 import type { QueryContext } from "../interpreter/context.ts";
 import type { Stage } from "../interpreter/query.ts";
+import type { SeekPoint } from "../interpreter/rewrite/seek.ts";
+import { type StreamSemantic, semanticOf } from "../interpreter/rewrite/semantic.ts";
 import type { PreparedSet, PreparedSets } from "../interpreter/set.ts";
 import type { TableJoin } from "../interpreter/table-join.ts";
 import type {
@@ -24,6 +26,7 @@ import type { Chunk } from "../processors/chunk.ts";
 import type { AggregateDescription, JoinDescription, SortDescription } from "../processors/descriptions.ts";
 import type { JoinSide } from "../processors/join/join.ts";
 import type { PlanStep } from "../processors/plan.ts";
+import type { StreamingWindow } from "../streaming/windows.ts";
 import type { DataType } from "../types/index.ts";
 import type { ColumnsDescription } from "./columns.ts";
 
@@ -161,16 +164,18 @@ export interface PrewhereDescription {
 
 /** From where a streaming query reads. */
 export interface StreamingRead {
-	/** `seek_to`: `latest`, `earliest`, a time in milliseconds, or a sequence number for each shard. */
-	readonly seekTo: string;
+	/** `seek_to` and conditions on the event time or the sequence number: one point for all shards, or one for each. */
+	readonly seekTo: readonly SeekPoint[];
 	/** Read what the columnar part has, and go on with the log after that. */
 	readonly backfill: boolean;
 	/** Rows must come in the order of their event time while old ones are read. */
 	readonly inOrder: boolean;
-	/** Column with the event time. */
-	readonly timeColumn?: string | undefined;
-	/** Give changelog rows with `_tp_delta`, for streams that have them. */
-	readonly changelog: boolean;
+}
+
+/** What a query gets when it reads a table or another query. */
+export interface StreamFacts extends StreamSemantic {
+	/** It aggregates a stream without windows, so that its rows change with time. */
+	readonly aggregates: boolean;
 }
 
 /** What a query wants from a table. A table may use the hints or not, except {@link final}, {@link sample} and {@link prewhere}. */
@@ -189,6 +194,8 @@ export interface ReadRequest {
 	readonly sets?: PreparedSets | undefined;
 	/** Set if the query is a streaming one. */
 	readonly streaming?: StreamingRead | undefined;
+	/** The query wants a changelog: rows that are replaced come again with `_tp_delta = -1`. */
+	readonly changes?: { /** Leave out rows with an older version. */ readonly dropLateRows: boolean } | undefined;
 	readonly final: boolean;
 	readonly sample?: { readonly size: number; readonly offset: number } | undefined;
 	readonly prewhere?: PrewhereDescription | undefined;
@@ -224,6 +231,8 @@ export interface TableFeatures {
 	readonly subcolumns?: boolean;
 	/** Can be read as a never ending stream. */
 	readonly streaming?: boolean;
+	/** Reading that starts at a time gives no row from before it. */
+	readonly accurateSeek?: boolean;
 	readonly partitions?: boolean;
 	readonly ttl?: boolean;
 	readonly mutations?: boolean;
@@ -357,9 +366,10 @@ export abstract class Table {
 		return this.metadata;
 	}
 
-	/** A `SELECT` from it does not end, unless it says `table(…)`. */
-	readsForever(_context: QueryContext): boolean {
-		return this.features.streaming ?? false;
+	/** What a `SELECT` from it gives, and whether that ends. Views have to look at their query for it. */
+	facts(context: QueryContext): StreamFacts | Promise<StreamFacts> {
+		const streaming = (this.features.streaming ?? false) && context.settings.string("query_mode") !== "table";
+		return { ...semanticOf(this.semantic, streaming), aggregates: false };
 	}
 
 	/** Stands for a subquery or a view inside of a table function such as `tumble`. */
@@ -400,6 +410,16 @@ export abstract class Table {
 
 	/** The column to read if a query only wants to know how many rows there are. */
 	get preferredColumn(): string | undefined {
+		return undefined;
+	}
+
+	/** Set for `tumble`, `hop` and `session`. */
+	get windowKind(): StreamingWindow["kind"] | undefined {
+		return undefined;
+	}
+
+	/** Checks the sizes of the window, if there is one. */
+	makeWindow(): StreamingWindow | undefined {
 		return undefined;
 	}
 

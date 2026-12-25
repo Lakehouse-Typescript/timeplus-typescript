@@ -1,5 +1,5 @@
-import { CountFunction, type CountState } from "../aggregates/sums.ts";
 import { wrapState } from "../aggregates/aggregate-function.ts";
+import { CountFunction, type CountState } from "../aggregates/sums.ts";
 import type { Header } from "../common/block.ts";
 import { DbError } from "../common/errors.ts";
 import type { Settings } from "../common/settings.ts";
@@ -7,12 +7,12 @@ import { columnName } from "../parser/index.ts";
 import { stateType } from "../processors/aggregation-params.ts";
 import { Chunk } from "../processors/chunk.ts";
 import type { SortDescription, WindowDescription } from "../processors/descriptions.ts";
-import type { PlanStep } from "../processors/plan.ts";
 import { sizeLimits } from "../processors/limits.ts";
+import type { PlanStep } from "../processors/plan.ts";
 import {
 	AggregatingStep,
-	aggregationParams,
 	ArrayJoinStep,
+	aggregationParams,
 	CubeStep,
 	DelayedCreatingSetsStep,
 	DistinctStep,
@@ -33,6 +33,11 @@ import {
 	totalsModeFrom,
 	WindowStep,
 } from "../processors/steps/index.ts";
+import { StreamingAggregatingStep } from "../streaming/aggregation.ts";
+import { type EmitParams, makeEmitParams } from "../streaming/emit-params.ts";
+import { StreamingLimitStep, StreamingOffsetStep, StreamingSortingStep } from "../streaming/order.ts";
+import { LightShufflingStep, SubstreamShufflingStep } from "../streaming/shuffling.ts";
+import { WatermarkStep } from "../streaming/watermark.ts";
 import { types } from "../types/index.ts";
 import { ActionsDag } from "./actions.ts";
 import type { Analysis, FilterAnalysis, QueryAnalyzer } from "./analyzer.ts";
@@ -51,6 +56,7 @@ import {
 } from "./order-by.ts";
 import { interpretQuery, isAfter, type Stage, subqueryOptions } from "./query.ts";
 import type { PreparedSelect } from "./select.ts";
+import { streamingAggregationParams } from "./streaming-aggregation.ts";
 import { subqueryContext } from "./subquery.ts";
 
 /** Makes the steps of a query after its analysis. */
@@ -98,6 +104,7 @@ class SelectPlanner {
 	/** How far the source of the rows has come with it. */
 	#from: Stage;
 	#step!: PlanStep;
+	#emitParams: EmitParams | undefined;
 
 	constructor(query: PreparedSelect) {
 		this.#query = query;
@@ -148,7 +155,7 @@ class SelectPlanner {
 
 	#readNothing(): void {
 		const { source, streaming, reading } = this.#query;
-		this.#step = new ReadNothingStep(source, streaming);
+		this.#step = new ReadNothingStep(source, streaming !== undefined);
 		this.#filter(reading.rowFilter, "Row-level security filter");
 		const { prewhere } = reading;
 		if (!prewhere) return;
@@ -177,7 +184,7 @@ class SelectPlanner {
 	}
 
 	async #read(): Promise<void> {
-		const { select, context, options, rows, subquery, table, reading, source, additionalFilter } = this.#query;
+		const { select, context, options, rows, subquery, table, reading, source, additionalFilter, streaming } = this.#query;
 		const settings = this.#settings;
 		const count = this.#countAtOnce();
 		if (count) {
@@ -237,6 +244,14 @@ class SelectPlanner {
 				maxBlockSize,
 				stage: this.#from,
 				singleStream,
+				...(streaming && {
+					streaming: {
+						seekTo: streaming.seekTo,
+						backfill: settings.bool("enable_backfill_from_historical_store"),
+						inOrder: streaming.inOrder,
+					},
+					changes: streaming.tracksChanges ? { dropLateRows: false } : undefined,
+				}),
 			});
 		} else throw new DbError("LOGICAL_ERROR", "Logical error in InterpreterSelectQuery: nowhere to read");
 		if (this.#from === "fetch_columns") this.#compute(reading.aliases, "Add stream aliases");
@@ -251,13 +266,21 @@ class SelectPlanner {
 		if (select.orderBy && select.limit) this.#distinct(false, true);
 		if (select.limitBy) this.#limitBy();
 		const rows = select.limit && rowsWithin(this.#limits);
-		if (rows) this.#step = new LimitStep(this.#step, rows, 0, {}, "preliminary LIMIT (with OFFSET)");
+		if (rows) this.#limitEarly(rows, 0);
+	}
+
+	/** `LIMIT` ahead of other steps. Without the offset for steps that still need the rows that it skips. */
+	#limitEarly(limit: number, offset: number, name = "with"): void {
+		const { streaming } = this.#query;
+		const Step = streaming ? StreamingLimitStep : LimitStep;
+		this.#step = new Step(this.#step, limit, offset, {}, `preliminary ${streaming ? "Streaming " : ""}LIMIT (${name} OFFSET)`);
 	}
 
 	/** Everything up to the aggregation; servers can do it for each part of the rows on its own. */
 	#addFirstStage(): void {
 		const { reading, additionalFilter, joinPlan } = this.#query;
 		const analysis = this.#analysis;
+		this.#watchWindows();
 		if (!this.#query.options.onlyAnalyze) this.#filter(reading.rowFilter, "Row-level security filter");
 		this.#filter(additionalFilter, "Additional filter");
 		this.#compute(analysis.beforeArrayJoin, "Before ARRAY JOIN");
@@ -270,9 +293,12 @@ class SelectPlanner {
 		this.#compute(analysis.convertBeforeJoin, "Convert JOIN columns");
 		if (joinPlan) this.#step = joinPlan.addTo(this.#step);
 		this.#filter(analysis.where, "WHERE");
+		if (this.#query.streaming) this.#shuffle();
 
-		if (this.#analyzer.hasAggregation) this.#aggregate();
-		else if (this.#analyzer.hasWindows) this.#compute(analysis.beforeWindow, "Before window functions");
+		if (this.#analyzer.hasAggregation) {
+			if (this.#query.streaming) this.#aggregateStream();
+			else this.#aggregate();
+		} else if (this.#analyzer.hasWindows) this.#compute(analysis.beforeWindow, "Before window functions");
 		else {
 			this.#compute(analysis.beforeOrderBy, "Before ORDER BY");
 			this.#distinct(true, true);
@@ -320,8 +346,8 @@ class SelectPlanner {
 		const limitsEarly = appliesLimit && isEarly && !hasTotalsInFrom(select) && !hasArrayJoin;
 		if (limitsEarly) {
 			const rows = rowsWithin(this.#limits);
-			if (appliesOffset) this.#step = new LimitStep(this.#step, limit, offset, {}, "preliminary LIMIT (without OFFSET)");
-			else if (rows !== undefined) this.#step = new LimitStep(this.#step, rows, 0, {}, "preliminary LIMIT (with OFFSET)");
+			if (appliesOffset) this.#limitEarly(limit, offset, "without");
+			else if (rows !== undefined) this.#limitEarly(rows, 0);
 		}
 		if (!isAggregated) {
 			this.#distinct(false, false);
@@ -332,7 +358,9 @@ class SelectPlanner {
 		if (this.#to === "complete") this.#compute(analysis.projection, "Projection");
 		if (extremes) this.#step = new ExtremesStep(this.#step);
 		if (appliesLimit && appliesOffset && !limitsEarly && !select.limitWithTies) this.#limit();
-		if (appliesOffset && !select.limit && select.offset) this.#step = new OffsetStep(this.#step, offset);
+		if (appliesOffset && !select.limit && select.offset) {
+			this.#step = new (this.#query.streaming ? StreamingOffsetStep : OffsetStep)(this.#step, offset);
+		}
 	}
 
 	get #keys(): string[] {
@@ -375,6 +403,85 @@ class SelectPlanner {
 			this.#to === "with_mergeable_state" &&
 			(settings.bool("distributed_aggregation_memory_efficient") || settings.bool("enable_memory_bound_merging_of_aggregation_results"))
 		);
+	}
+
+	/** `EMIT` with its defaults. */
+	get #emit(): EmitParams {
+		const { select, streaming } = this.#query;
+		this.#emitParams ??= makeEmitParams(select.emit, streaming!.window, this.#analyzer.hasAggregation);
+		return this.#emitParams;
+	}
+
+	/** Aggregations by windows need to know how far the time has come before anything can drop rows. */
+	#watchWindows(): void {
+		const { streaming, joinPlan } = this.#query;
+		if (!streaming?.window || streaming.ownEmit || !this.#analyzer.hasAggregation) return;
+		const { partitionBy, shuffleBy } = this.#analysis;
+		// The rows can be split ahead of the join if the keys are all from the left side.
+		const isBeforeJoin = (actions: ActionsDag): boolean =>
+			!joinPlan ||
+			(!joinPlan.joinsStreams && actions.requiredNames.every((name) => this.#step.header.some((column) => column.name === name)));
+		if (partitionBy) {
+			if (!isBeforeJoin(partitionBy.actions)) {
+				const title = { tumble: "Tumble", hop: "Hop", session: "Session" }[streaming.window.kind];
+				throw new DbError("NOT_IMPLEMENTED", `The join query with partition by clause doesn't support to use '${title}' window function`);
+			}
+			this.#splitIntoSubstreams();
+		} else if (shuffleBy && isBeforeJoin(shuffleBy.actions)) this.#shuffleByKeys();
+		this.#watchTime();
+	}
+
+	/** `PARTITION BY` and `SHUFFLE BY` after the join and the condition. */
+	#shuffle(): void {
+		const { partitionBy, shuffleBy } = this.#analysis;
+		const isSplitBy = (kind: "light" | "substream", keys: readonly string[]): boolean => {
+			const { shuffledBy } = this.#step.output;
+			// Rows that are split by some of the keys are split by all of them, and substreams are at least as good as `SHUFFLE BY`.
+			const isKind = shuffledBy?.kind === kind || shuffledBy?.kind === "substream";
+			return isKind && shuffledBy!.columns.every((name) => keys.includes(name));
+		};
+		if (partitionBy && !isSplitBy("substream", partitionBy.keys)) this.#splitIntoSubstreams();
+		const isIndependent = this.#settings.bool("allow_independent_shard_processing");
+		if (shuffleBy && !isIndependent && !isSplitBy("light", shuffleBy.keys)) this.#shuffleByKeys();
+
+		const { streaming, joinPlan } = this.#query;
+		const { window, ownEmit, readsAggregation } = streaming!;
+		// An aggregation in the subquery sets the pace of this one.
+		if (this.#analyzer.hasAggregation && !window && !ownEmit && (joinPlan || !readsAggregation)) this.#watchTime();
+	}
+
+	#splitIntoSubstreams(): void {
+		const { actions, keys } = this.#analysis.partitionBy!;
+		this.#compute(actions, "Before PARTITION BY");
+		this.#step = new SubstreamShufflingStep(this.#step, keys, Math.max(this.#settings.number("max_threads"), 1));
+	}
+
+	#shuffleByKeys(): void {
+		const { actions, keys } = this.#analysis.shuffleBy!;
+		this.#compute(actions, "Before SHUFFLE BY");
+		const streams = this.#settings.number("substreams") || this.#settings.number("max_threads");
+		this.#step = new LightShufflingStep(this.#step, keys, streams);
+	}
+
+	/** Each key has a session of its own with `EMIT AFTER SESSION CLOSE`, so there is no common watermark. */
+	#watchTime(): void {
+		if (this.#emit.mode === "after session close") return;
+		this.#step = new WatermarkStep(this.#step, this.#emit, !this.#settings.bool("emit_during_backfill"));
+	}
+
+	#aggregateStream(): void {
+		if (!this.#isFinal) throw new DbError("UNSUPPORTED", "Distributed merge is not implemented for streaming query");
+		if (this.#hasOverflowRow) throw new DbError("UNSUPPORTED", "Overflow aggregation is not implemented for streaming query");
+		this.#compute(this.#analysis.beforeAggregation, "Before GROUP BY");
+		const params = streamingAggregationParams({
+			params: this.#aggregationParams(),
+			keys: this.#analyzer.keys,
+			input: this.#step.header,
+			streaming: this.#query.streaming!,
+			emit: this.#emit,
+			settings: this.#settings,
+		});
+		this.#step = new StreamingAggregatingStep(this.#step, params);
 	}
 
 	#aggregate(): void {
@@ -439,7 +546,9 @@ class SelectPlanner {
 
 	#sort(): void {
 		const limit = limitForSorting(this.#query.select, this.#context);
-		this.#step = new SortingStep(this.#step, this.#order, limit, sortingSettings(this.#settings), "Sorting for ORDER BY");
+		this.#step = this.#query.streaming
+			? new StreamingSortingStep(this.#step, this.#order, limit, "Streaming Sorting for ORDER BY")
+			: new SortingStep(this.#step, this.#order, limit, sortingSettings(this.#settings), "Sorting for ORDER BY");
 	}
 
 	#mergeSorted(what: string): void {
@@ -479,9 +588,11 @@ class SelectPlanner {
 		// The totals would be about only a part of the rows otherwise.
 		const alwaysReadTillEnd = select.withTotals ? !select.orderBy : hasTotalsInFrom(select);
 		const withTies = select.limitWithTies ?? false;
-		if (withTies && !select.orderBy) throw new DbError("LOGICAL_ERROR", "LIMIT WITH TIES without ORDER BY");
+		const { streaming } = this.#query;
+		const title = `${streaming ? "Streaming " : ""}LIMIT WITH TIES`;
+		if (withTies && !select.orderBy) throw new DbError("LOGICAL_ERROR", `${title} without ORDER BY`);
 		const options = { alwaysReadTillEnd, withTies, order: withTies ? this.#order : [] };
-		this.#step = new LimitStep(this.#step, limit, offset, options, withTies ? "LIMIT WITH TIES" : "");
+		this.#step = new (streaming ? StreamingLimitStep : LimitStep)(this.#step, limit, offset, options, withTies ? title : "");
 	}
 }
 

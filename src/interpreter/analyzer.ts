@@ -12,7 +12,7 @@ import { describeAggregates, describeWindows } from "./aggregate-calls.ts";
 import type { QueryContext } from "./context.ts";
 import { EMIT_VERSION_COLUMN, ExpressionBuilder, type ExpressionOptions } from "./expression.ts";
 import type { GroupingInfo } from "./grouping.ts";
-import { replacePositionalArguments, type RewriteContext } from "./rewrite/index.ts";
+import { type RewriteContext, replacePositionalArguments } from "./rewrite/index.ts";
 import { deltaColumn } from "./rewrite/walk.ts";
 import type { PreparedSets } from "./set.ts";
 import type { TableJoin } from "./table-join.ts";

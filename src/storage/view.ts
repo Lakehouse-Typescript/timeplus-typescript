@@ -6,7 +6,7 @@ import { castFunction } from "../interpreter/cast.ts";
 import type { QueryContext } from "../interpreter/context.ts";
 import { parseParameter } from "../interpreter/parameters.ts";
 import { describeQuery, interpretQuery } from "../interpreter/query.ts";
-import { queryParameters, replaceQueryParameters } from "../interpreter/rewrite/index.ts";
+import { queryParameters, replaceQueryParameters, rewriteAsChangelogQuery } from "../interpreter/rewrite/index.ts";
 import type { SelectUnion } from "../parser/ast.ts";
 import { cloneNode, formatNode } from "../parser/index.ts";
 import type { PlanStep } from "../processors/plan.ts";
@@ -14,7 +14,7 @@ import { ExpressionStep } from "../processors/steps/index.ts";
 import { type DataType, isNullable, types } from "../types/index.ts";
 import { ColumnsDescription } from "./columns.ts";
 import { metadataOf, pickColumns } from "./rows-table.ts";
-import { type ReadRequest, Table, type TableId, type TableMetadata } from "./table.ts";
+import { type ReadRequest, type StreamFacts, Table, type TableId, type TableMetadata } from "./table.ts";
 import { registerTableFunctions } from "./table-functions/registry.ts";
 
 const hasJoin = ({ queries }: SelectUnion): boolean =>
@@ -56,8 +56,14 @@ export class ViewTable extends Table {
 		return { prewhere: false };
 	}
 
-	override async read({ columns, context, viewQuery }: ReadRequest): Promise<PlanStep> {
+	override async facts(context: QueryContext): Promise<StreamFacts> {
+		const { facts } = await describeQuery(this.inlineQuery, formatNode(this.inlineQuery), context);
+		return facts;
+	}
+
+	override async read({ columns, context, viewQuery, changes }: ReadRequest): Promise<PlanStep> {
 		const query = cloneNode(viewQuery ?? this.inlineQuery);
+		if (changes) rewriteAsChangelogQuery(query);
 		const options = { depth: 1, isSubquery: true, limitSettingsDone: context.settings.number("limit") === 0 };
 		const interpreter = await interpretQuery(query, context, options, columns);
 		let step = await interpreter.plan();

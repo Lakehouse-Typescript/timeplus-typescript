@@ -14,6 +14,7 @@ import "./storage/engines/merge-tree.ts";
 import "./storage/engines/null.ts";
 import "./storage/engines/view.ts";
 import "./storage/table-functions/simple.ts";
+import "./storage/table-functions/streaming.ts";
 import "./storage/view.ts";
 import { Block } from "./common/block.ts";
 import { Settings } from "./common/settings.ts";

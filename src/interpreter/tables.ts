@@ -1,6 +1,6 @@
 import type { NameAndType } from "../common/block.ts";
 import type { Expression } from "../parser/ast.ts";
-import type { StorageSemantic } from "../storage/table.ts";
+import type { StreamFacts } from "../storage/table.ts";
 
 /** How a query names one of its tables. Empty strings stand for what is not there. */
 export interface TableAlias {
@@ -21,7 +21,7 @@ export interface TableColumns {
 	/** Shown by `*` only with `asterisk_include_materialized_columns`. */
 	materialized: readonly NameAndType[];
 	/** What the rows of the table mean if it is read as a stream. */
-	semantic?: { storage: StorageSemantic; streaming: boolean } | undefined;
+	facts?: StreamFacts | undefined;
 }
 
 export type Aliases = Map<string, Expression>;

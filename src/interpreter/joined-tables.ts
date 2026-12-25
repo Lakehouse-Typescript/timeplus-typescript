@@ -99,9 +99,9 @@ export class JoinedTables {
 		const { settings } = this.#context;
 		if (subquery) {
 			const options = { isSubquery: true, parameterizedView: this.#options.parameterizedView };
-			const { header, semantic } = await describeQuery(subquery.query, formatNode(subquery.query), this.#context, options);
+			const { header, facts } = await describeQuery(subquery.query, formatNode(subquery.query), this.#context, options);
 			const columns = unique(header);
-			return { table: { ...noAlias, alias }, columns, hidden: withSubcolumns(columns), alias: [], materialized: [], semantic };
+			return { table: { ...noAlias, alias }, columns, hidden: withSubcolumns(columns), alias: [], materialized: [], facts };
 		}
 		const source = table ? getTable(resolveTableId(table, this.#context), this.#context) : await runTableFunction(func!, this.#context);
 		const description = source.queryMetadata.columns;
@@ -125,7 +125,7 @@ export class JoinedTables {
 			hidden: [...materialized, ...aliases, ...source.virtuals, ...hiddenOnes, ...withSubcolumns(columns)],
 			alias: all || settings.bool("asterisk_include_alias_columns") ? aliases : [],
 			materialized: all || settings.bool("asterisk_include_materialized_columns") ? materialized : [],
-			semantic: { storage: source.semantic, streaming: source.readsForever(this.#context) },
+			facts: await source.facts(this.#context),
 		};
 	}
 

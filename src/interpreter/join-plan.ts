@@ -1,6 +1,7 @@
 import type { Header } from "../common/block.ts";
 import { DbError } from "../common/errors.ts";
 import type { Settings } from "../common/settings.ts";
+import type { TableExpression } from "../parser/ast.ts";
 import type { JoinDescription } from "../processors/descriptions.ts";
 import type { JoinSide } from "../processors/join/join.ts";
 import type { PlanStep } from "../processors/plan.ts";
@@ -12,7 +13,6 @@ import {
 	SortingStep,
 	sortingSettings,
 } from "../processors/steps/index.ts";
-import type { TableExpression } from "../parser/ast.ts";
 import { ActionsDag } from "./actions.ts";
 import type { QueryContext } from "./context.ts";
 import type { SelectOptions } from "./query.ts";
@@ -136,6 +136,11 @@ export class JoinPlan {
 		const answer = table.joinSide?.({ join: this.#join, columns: this.#columns, context: this.#context });
 		if (answer) this.#filled = { ...answer, algorithm };
 		else if (algorithm === "HashJoin") throw new DbError("LOGICAL_ERROR", `Storage ${table.engine} cannot be joined`);
+	}
+
+	/** Both sides never end, so that rows of both are kept to be joined with later ones. */
+	get joinsStreams(): boolean {
+		return this.#right?.streaming ?? false;
 	}
 
 	/** Puts the join on top of the left side. */

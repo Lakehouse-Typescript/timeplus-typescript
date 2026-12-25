@@ -2,15 +2,16 @@ import type { Header, NameAndType } from "../common/block.ts";
 import { DbError } from "../common/errors.ts";
 import { formatNames } from "../common/hints.ts";
 import type { Expression, FunctionCall, SelectQuery, SelectUnion } from "../parser/ast.ts";
-import { formatNode } from "../parser/index.ts";
+import { cloneNode, formatNode } from "../parser/index.ts";
 import type { ColumnSize, Table } from "../storage/table.ts";
 import type { DataType } from "../types/index.ts";
 import { maximumSize } from "../types/memory-size.ts";
 import { findSubcolumn, hasDynamicSubcolumns } from "../types/subcolumns.ts";
+import type { ActionsDag } from "./actions.ts";
 import { evaluateSync } from "./constant.ts";
 import type { QueryContext } from "./context.ts";
 import { buildExpressions, type ExpressionOptions } from "./expression.ts";
-import type { ActionsDag } from "./actions.ts";
+import { findTable, resolveTableId } from "./find-table.ts";
 import { collectJoinKeys } from "./join-keys.ts";
 import { withSubcolumns } from "./joined-tables.ts";
 import { describeQuery, type SelectOptions } from "./query.ts";
@@ -31,13 +32,13 @@ import {
 	optimizeQuery,
 	type PushedDown,
 	pushPredicatesDown,
+	type Rewritable,
+	type RewriteContext,
 	removeUnneededColumns,
 	renameDuplicatedColumns,
 	replaceAliasColumns,
-	type Rewritable,
-	type RewriteContext,
-	rewritePartitionBy,
 	resolveJoinStrictness,
+	rewritePartitionBy,
 	shareJsonValues,
 	translateQualifiedNames,
 } from "./rewrite/index.ts";
@@ -134,7 +135,7 @@ class ColumnCollector {
 		query: Rewritable,
 		join: TableJoin | undefined,
 		arrayJoin: ArrayJoinNames | undefined,
-		{ deltaIsMade = false, needed = [] }: { deltaIsMade?: boolean; needed?: readonly string[] } = {},
+		{ deltaIsMade = false, needed = [], text }: { deltaIsMade?: boolean; needed?: readonly string[]; text?: string | undefined } = {},
 	): void {
 		const isSelect = query.kind === "select";
 		const found = collectRequiredColumns(query);
@@ -168,7 +169,8 @@ class ColumnCollector {
 			if (column) columns.push(column);
 			if (column || (deltaIsMade && name === deltaColumn)) unknown.delete(name);
 		}
-		if (unknown.size > 0) this.#fail(unknown, found.names, query, found.hasJoin ? join : undefined, arrays);
+		if (unknown.size > 0)
+			this.#fail(unknown, found.names, text ?? formatNode(query, { multiline: true }), found.hasJoin ? join : undefined, arrays);
 		this.columns = columns;
 	}
 
@@ -183,11 +185,11 @@ class ColumnCollector {
 	#fail(
 		unknown: Iterable<string>,
 		required: ReadonlySet<string>,
-		query: Rewritable,
+		text: string,
 		join: TableJoin | undefined,
 		arrays: ReadonlySet<string>,
 	): never {
-		let message = `Missing columns:${quoted(unknown)} while processing query: '${formatNode(query, { multiline: true })}', required columns:${quoted(required)}`;
+		let message = `Missing columns:${quoted(unknown)} while processing query: '${text}', required columns:${quoted(required)}`;
 		if (this.#table) {
 			const hints = [...required].flatMap((name) => this.#table!.columnHints(name));
 			if (hints.length > 0) message += `, maybe you meant: ${formatNames(hints)}`;
@@ -236,7 +238,15 @@ export async function resolveSelect(
 	await replaceScalarSubqueries(select, context, options);
 	if (settings.bool("legacy_column_name_of_tuple_literal")) markLegacyTuples(select);
 	const resultNames = await namesOfUnions(select, context, options);
-	const pushed = pushPredicatesDown(select, { tables, resultNames: (query) => resultNames.get(query) ?? [] }, rewriteContext);
+	const pushDownOptions = {
+		tables,
+		resultNames: (query: SelectQuery) => resultNames.get(query) ?? [],
+		viewQuery: (node: Expression) => {
+			const view = node.kind === "identifier" ? findTable(resolveTableId(node, context), context)?.inlineQuery : undefined;
+			return view && cloneNode(view);
+		},
+	};
+	const pushed = pushPredicatesDown(select, pushDownOptions, rewriteContext);
 	optimizeConditions(select, aliases, rewriteContext);
 	if (!options.ignoreOptimizations) {
 		optimizeQuery(
@@ -337,6 +347,8 @@ export interface ExpressionsOptions extends Pick<ExpressionOptions, "sets" | "no
 	readonly project?: boolean;
 	/** Scalar subqueries get values that only have the right type. */
 	readonly onlyAnalyze?: boolean;
+	/** What errors show as the query. */
+	readonly text?: string;
 }
 
 /** Rewrites expressions that stand alone, such as defaults, keys and conditions of tables, and says how to compute them. */
@@ -367,7 +379,7 @@ export async function resolveExpressions(
 		expression = optimizeConditions(expression, normalized.aliases, rewriteContext) as Expression;
 		if (!options.allowAggregates) assertNoAggregates(expression, "in wrong place", rewriteContext);
 		const collector = new ColumnCollector(available, source);
-		collector.collect(expression, undefined, undefined);
+		collector.collect(expression, undefined, undefined, { text: options.text });
 		for (const { name } of collector.columns) needed.add(name);
 		expressions.push(expression);
 	}

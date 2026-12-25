@@ -30,6 +30,8 @@ export interface AggregateFunction<S = unknown> {
 	createGroups?(): GroupedStates<S>;
 	/** The result for no rows at all is null, as for `sum_or_null`. */
 	readonly nullForEmpty?: boolean;
+	/** The function says itself when a query over a stream gives results; only functions of users do. */
+	readonly ownEmit?: boolean;
 }
 
 /** The states of groups that are numbered from 0. */

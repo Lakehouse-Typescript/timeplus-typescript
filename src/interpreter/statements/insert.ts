@@ -111,7 +111,7 @@ async function insertFrom(select: SelectUnion, table: Table, given: Header, cont
 		const isNull = nullAsDefault && canBeNull(from[i]!.type) && !canBeNull(type);
 		return { name, type: isNull ? withNull(type) : type };
 	});
-	const { streaming } = interpreter.semantic;
+	const { streaming } = interpreter.facts;
 	const writer = await TableWriter.open(table, header, context, { fromQuery: true, streaming });
 	try {
 		const run = await startPlan(plan, inner);

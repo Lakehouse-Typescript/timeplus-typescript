@@ -3,25 +3,41 @@ import { DbError } from "../common/errors.ts";
 import type { Expression, SelectQuery, SelectUnion, TableExpression } from "../parser/ast.ts";
 import { cloneNode, formatNode, parseExpression } from "../parser/index.ts";
 import type { PlanStep } from "../processors/plan.ts";
-import type { Table } from "../storage/table.ts";
-import { type Analysis, type FilterAnalysis, QueryAnalyzer } from "./analyzer.ts";
+import type { StreamFacts, Table } from "../storage/table.ts";
+import { sessionEnd, sessionStart, windowEnd, windowStart } from "../streaming/names.ts";
+import type { StreamingWindow } from "../streaming/windows.ts";
+import { type Analysis, type FilterAnalysis, QueryAnalyzer, type StreamingAnalysis } from "./analyzer.ts";
 import type { QueryContext } from "./context.ts";
 import { JoinPlan } from "./join-plan.ts";
 import { JoinedTables } from "./joined-tables.ts";
-import { describeQuery, type QueryInterpreter, type RowSemantic, type SelectOptions } from "./query.ts";
+import { describeQuery, type QueryInterpreter, type SelectOptions } from "./query.ts";
 import { type ResolvedQuery, resolveSelect } from "./resolve.ts";
 import {
+	addEventTimeCondition,
+	analyzeShape,
 	applyEmitLast,
 	applyWithAlias,
 	applyWithSubquery,
 	checkEmit,
+	checkEmitVersion,
+	collectSeekPoints,
+	emitsChangelog,
+	joinKindAndStrictness,
 	moveToPrewhere,
+	parseSeekTo,
+	type QuerySemantics,
 	type RewriteContext,
 	repeatPrewhere,
 	resolveJoinStrictness,
 	rewriteJoins,
+	type SeekPoint,
+	semanticOf,
+	semanticsOfQuery,
+	substituteStreamingFunctions,
+	trackChanges,
 	unnestSubqueries,
 } from "./rewrite/index.ts";
+import { deltaColumn } from "./rewrite/walk.ts";
 import { QueryRewriteContext } from "./rewrite-context.ts";
 import { planSelect } from "./select-plan.ts";
 import { PreparedSets } from "./set.ts";
@@ -53,7 +69,8 @@ export interface PreparedSelect {
 	readonly table: Table | undefined;
 	readonly subquery: SelectUnion | undefined;
 	readonly rows: PlanStep | undefined;
-	readonly streaming: boolean;
+	/** Set if the query never ends. */
+	readonly streaming: StreamingSelect | undefined;
 	/** The query of a view, with conditions of this query in it. */
 	readonly viewQuery: SelectUnion | undefined;
 	readonly resolved: ResolvedQuery;
@@ -68,18 +85,41 @@ export interface PreparedSelect {
 	readonly header: Header;
 }
 
+/** What is known of a query that reads a stream. */
+export interface StreamingSelect {
+	readonly semantics: QuerySemantics;
+	/** The first table has to give its rows as a changelog. */
+	readonly tracksChanges: boolean;
+	/** From where the first table is read. */
+	readonly seekTo: readonly SeekPoint[];
+	/** Old rows must come in the order of their event time. */
+	readonly inOrder: boolean;
+	readonly window: StreamingWindow | undefined;
+	readonly emitVersion: boolean;
+	/** The rows come from an aggregation without windows, which gives them in batches of its own. */
+	readonly readsAggregation: boolean;
+	/** An aggregate function says itself when it has results. */
+	readonly ownEmit: boolean;
+}
+
+const plainFacts: StreamFacts = { ...semanticOf("append", false), aggregates: false };
+
+/** Columns with the time at which rows came in. Only the log has them. */
+const arrivalColumns = ["_tp_append_time", "_tp_ingest_time", "_tp_process_time"];
+
 /** One `SELECT` without unions. */
 export class SelectInterpreter implements QueryInterpreter {
 	readonly prepared: PreparedSelect;
 	readonly ignoresLimits: boolean;
 	readonly ignoresQuota: boolean;
-	readonly semantic: RowSemantic;
+	readonly facts: StreamFacts;
 
 	private constructor(prepared: PreparedSelect, ignoresLimits: boolean) {
 		this.prepared = prepared;
 		this.ignoresLimits = ignoresLimits || prepared.options.ignoreLimits;
 		this.ignoresQuota = ignoresLimits || prepared.options.ignoreQuota;
-		this.semantic = { storage: "append", streaming: prepared.streaming };
+		const { streaming } = prepared;
+		this.facts = streaming ? { ...streaming.semantics.output, aggregates: this.hasAggregation && !streaming.window } : plainFacts;
 	}
 
 	static async create(
@@ -102,10 +142,6 @@ export class SelectInterpreter implements QueryInterpreter {
 		return this.prepared.analyzer.hasAggregation;
 	}
 
-	get hasGlobalStreamingAggregation(): boolean {
-		return this.prepared.streaming && this.hasAggregation;
-	}
-
 	ignoreTotals(): void {
 		delete this.prepared.select.withTotals;
 	}
@@ -126,7 +162,17 @@ class SelectAnalysis {
 	#table: Table | undefined;
 	#subquery: SelectUnion | undefined;
 	#subqueryHeader: Header = [];
-	#streaming = false;
+	/** What the first table or the subquery in its place gives. */
+	#facts: StreamFacts = plainFacts;
+	#semantics: QuerySemantics;
+	#tracksChanges = false;
+	#readsAggregation = false;
+	#seekTo: readonly SeekPoint[] = [];
+	#rightSeekTo: SeekPoint | undefined;
+	#window: StreamingWindow | undefined;
+	#emitVersion = false;
+	/** Columns of the result that somebody wants; empty for all. */
+	#required: readonly string[];
 	#join: TableJoin | undefined;
 	#sets = new PreparedSets();
 	#rowPolicy: Expression | undefined;
@@ -139,6 +185,8 @@ class SelectAnalysis {
 		this.#context = context;
 		this.#options = options;
 		this.#input = input;
+		this.#required = input.required ?? [];
+		this.#semantics = semanticsOfQuery(plainFacts, { hasAggregates: false, emitsChangelog: false });
 		this.#rewrite = new QueryRewriteContext(context);
 		this.#prepareTree();
 		this.#tables = new JoinedTables(select, subqueryContext(context), options);
@@ -146,6 +194,10 @@ class SelectAnalysis {
 
 	get #settings() {
 		return this.#context.settings;
+	}
+
+	get #streaming(): boolean {
+		return this.#facts.streaming;
 	}
 
 	/** All that is done before the tables are known. */
@@ -162,15 +214,21 @@ class SelectAnalysis {
 			applyWithSubquery(select);
 		}
 		if (this.#settings.bool("unnest_subqueries")) unnestSubqueries(select);
+		if (!select.emit) return;
 		checkEmit(select);
 		applyEmitLast(select, this.#rewrite);
+		if (select.emit?.session) this.#settings.set("default_hash_table", "hybrid");
+		applySettings(select.settings, this.#context);
 	}
 
 	async run(): Promise<void> {
 		const { rows } = this.#input;
 		await this.#resolveTables();
+		if (this.#streaming && !rows) await this.#trackChanges();
+		this.#seek();
 		this.#join = this.#tables.makeJoin(this.#select);
 		if (this.#table) this.#checkTable(this.#table);
+		this.#prepareStreamingFunctions();
 
 		const movesToPrewhere = this.#movesToPrewhere();
 		let analysis = await this.#analyze(movesToPrewhere);
@@ -190,6 +248,17 @@ class SelectAnalysis {
 				this.#context,
 			);
 			this.ignoresLimits = table.id.database === "system" && withoutLimits.has(table.id.name) && this.#tables.tables.length <= 1;
+		}
+		const names = analysis.source.map(({ name }) => name);
+		const streaming = this.#streaming ? this.#finishStreaming(analysis.analyzer, analysis.analysis, names) : undefined;
+		if (!streaming && emitsChangelog(this.#select) && !this.#settings.bool("remote_fetch_concat")) {
+			throw new DbError("NOT_IMPLEMENTED", "Emit changelog is only supported in streaming processing query");
+		}
+		if (this.#window && !names.includes(windowStart) && !names.includes(windowEnd)) {
+			throw new DbError(
+				"WINDOW_COLUMN_NOT_REFERENCED",
+				"Neither window_start nor window_end is referenced in the query, but streaming window function is used",
+			);
 		}
 		const { rowFilter, ...rest } = analysis;
 		const reading = table
@@ -212,7 +281,7 @@ class SelectAnalysis {
 			table,
 			subquery: this.#subquery,
 			rows,
-			streaming: this.#streaming,
+			streaming,
 			sets: this.#sets,
 			reading,
 			...rest,
@@ -223,31 +292,135 @@ class SelectAnalysis {
 	async #resolveTables(): Promise<void> {
 		const { rows, table } = this.#input;
 		const tables = this.#tables;
+		const select = this.#select;
 		if (!rows) this.#table = table ?? (await tables.leftTable());
 		if (rows || !(await tables.resolve())) tables.useColumns(this.#table, rows?.header ?? []);
 		if (!rows && tables.tables.length > 1) {
-			rewriteJoins(this.#select, tables.tables, { changelog: false, isSubquery: this.#options.isSubquery }, this.#rewrite);
-			tables.reset(this.#select);
+			const options = { changelog: emitsChangelog(select), isSubquery: this.#options.isSubquery };
+			rewriteJoins(select, tables.tables, options, this.#rewrite);
+			tables.reset(select);
 			await tables.resolve();
 			if (this.#table && tables.leftSubquery) this.#table = undefined;
 		}
 		if (rows) {
 			this.#subqueryHeader = rows.header;
-			this.#streaming = rows.streaming;
-		} else if (this.#table) this.#streaming = this.#table.readsForever(this.#context);
+			this.#facts = { ...plainFacts, streaming: rows.streaming };
+		} else if (this.#table) this.#facts = await this.#table.facts(this.#context);
 		else await this.#describeSubquery();
+		this.#semantics = this.#findSemantics();
 	}
 
 	async #describeSubquery(): Promise<void> {
 		this.#subquery = this.#tables.leftSubquery;
 		if (!this.#subquery) return;
-		const { header, semantic } = await describeQuery(this.#subquery, formatNode(this.#subquery), subqueryContext(this.#context), {
+		const { header, facts } = await describeQuery(this.#subquery, formatNode(this.#subquery), subqueryContext(this.#context), {
 			isSubquery: true,
 			depth: this.#options.depth + 1,
 			parameterizedView: this.#options.parameterizedView,
 		});
 		this.#subqueryHeader = header.map(({ name, type }) => ({ name, type }));
-		this.#streaming = semantic.streaming;
+		this.#facts = facts;
+	}
+
+	#findSemantics(): QuerySemantics {
+		const select = this.#select;
+		const right = this.#tables.tables[1]?.facts;
+		const join = right && joinKindAndStrictness(select, this.#rewrite);
+		const { aggregates } = this.#streaming ? analyzeShape(select, this.#rewrite) : { aggregates: false };
+		this.#readsAggregation = this.#facts.aggregates && !right;
+		return semanticsOfQuery(this.#facts, {
+			join: join && { right, ...join },
+			hasAggregates: aggregates,
+			emitsChangelog: emitsChangelog(select),
+			readsAggregation: this.#readsAggregation && aggregates && !this.#table?.windowKind,
+			appendOnly: this.#settings.bool("enforce_append_only"),
+		});
+	}
+
+	/** Has the tables and subqueries give changelogs where the query needs them, and adds `_tp_delta` to a result that is one. */
+	async #trackChanges(): Promise<void> {
+		const { trackLeft, trackRight, input, output } = this.#semantics;
+		if (!trackLeft && !trackRight && !output.changelog) return;
+		this.#tracksChanges = trackLeft;
+		const options = {
+			trackLeft,
+			trackRight,
+			changelogOutput: output.changelog,
+			changelogInput: input.changelog,
+			isSubquery: this.#options.isSubquery,
+		};
+		const { inputRewritten, deltaRequired } = trackChanges(this.#select, options);
+		if (inputRewritten) {
+			this.#table = undefined;
+			this.#subquery = undefined;
+			this.#tables.reset(this.#select);
+			await this.#resolveTables();
+			this.#tracksChanges ||= this.#semantics.trackLeft;
+		}
+		if (deltaRequired && this.#required.length > 0 && !this.#required.includes(deltaColumn)) {
+			this.#required = [...this.#required, deltaColumn];
+		}
+	}
+
+	/** Looks at the setting `seek_to`. */
+	#seek(): void {
+		const text = this.#settings.string("seek_to");
+		const points = parseSeekTo(text, Date.now());
+		if (!this.#streaming) return;
+		this.#seekTo = points;
+		if (points[0]?.by !== "time") return;
+		if (points.length > 1) {
+			throw new DbError("NOT_IMPLEMENTED", "It doesn't support time based `seek_to` settings for multiple shards");
+		}
+		if (this.#table && !this.#table.features.accurateSeek) addEventTimeCondition(this.#select, points[0].point);
+	}
+
+	/** Without the setting, conditions on the event time and the sequence number tell where to start. */
+	#seekByConditions(): void {
+		if (!this.#streaming || this.#settings.string("seek_to") !== "") return;
+		const [left, right] = collectSeekPoints(this.#select, this.#tables.tables, this.#rewrite);
+		// The analysis may run again, and conditions can be gone by then.
+		if (left && this.#seekTo[0]?.text === "") this.#seekTo = [left];
+		this.#rightSeekTo ??= right;
+	}
+
+	#prepareStreamingFunctions(): void {
+		const changelog = this.#semantics.input.changelog;
+		const kind = this.#table?.windowKind;
+		const title = kind && ({ tumble: "Tumble", hop: "Hop", session: "Session" } as const)[kind];
+		const options = { streaming: this.#streaming, changelog, window: title };
+		this.#emitVersion = substituteStreamingFunctions(this.#select, options, this.#rewrite).emitVersion;
+		this.#window = this.#table?.makeWindow();
+		if (this.#window && changelog) {
+			throw new DbError("NOT_IMPLEMENTED", `The window '${title}' is not supported in changelog query processing`);
+		}
+	}
+
+	/** The last checks of a query over a stream, and settings that follow from it. */
+	#finishStreaming(analyzer: QueryAnalyzer, analysis: Analysis, names: readonly string[]): StreamingSelect {
+		const settings = this.#settings;
+		if (analyzer.hasWindows) throw new DbError("NOT_IMPLEMENTED", "Window functions are not supported in streaming queries");
+		const seekTo = this.#seekTo;
+		if (settings.bool("enable_backfill_from_historical_store")) {
+			const seeksBySequence = seekTo[0]?.by === "sequence" && !["", "earliest"].includes(seekTo[0].text);
+			const isReplay = settings.number("replay_speed") > 0;
+			if (seeksBySequence || isReplay || arrivalColumns.some((name) => names.includes(name))) {
+				settings.set("enable_backfill_from_historical_store", "0");
+			}
+		}
+		const { hasAggregation } = analyzer;
+		const isWindowed = settings.bool("emit_during_backfill") && hasAggregation && this.#window !== undefined;
+		if (isWindowed || (!hasAggregation && hasStatefulFunctions(analysis))) settings.set("force_backfill_in_order", "1");
+		return {
+			semantics: this.#semantics,
+			tracksChanges: this.#tracksChanges,
+			seekTo,
+			inOrder: settings.bool("force_backfill_in_order"),
+			window: this.#window,
+			emitVersion: this.#emitVersion,
+			readsAggregation: this.#readsAggregation,
+			ownEmit: analyzer.aggregates.some((aggregate) => aggregate.function.ownEmit),
+		};
 	}
 
 	#checkTable({ id }: Table): void {
@@ -300,7 +473,9 @@ class SelectAnalysis {
 		const context = this.#context;
 		const options = this.#options;
 		const table = this.#table;
-		const required = this.#input.required ?? [];
+		const required = this.#required;
+		const streaming = this.#streaming;
+		const { input, output } = this.#semantics;
 		const isPreparedInput = this.#input.rows !== undefined;
 
 		const inline = table?.inlineQuery;
@@ -310,11 +485,12 @@ class SelectAnalysis {
 			{ columns: this.#subqueryHeader, table },
 			this.#tables.tables,
 			this.#join,
-			{ ...options, required, streaming: this.#streaming, changelogInput: false, changelogOutput: false },
+			{ ...options, required, streaming, changelogInput: input.changelog, changelogOutput: output.changelog },
 			context,
 			this.#rewrite,
 		);
-		const viewQuery = hideView?.();
+		const viewQuery = hideView?.() ?? resolved.pushedDown.proxyQuery;
+		if (this.#emitVersion) checkEmitVersion({ streaming, aggregates: resolved.aggregates.length > 0 });
 
 		const names = resolved.columns.map(({ name }) => name);
 		const left = this.#tables.left;
@@ -327,6 +503,7 @@ class SelectAnalysis {
 			}
 		}
 		if (select.prewhere && select.where) repeatPrewhere(select);
+		this.#seekByConditions();
 
 		if (!options.onlyAnalyze) await prepareSets(select, this.#sets, context, options.depth);
 		const analyzer = new QueryAnalyzer(
@@ -338,7 +515,7 @@ class SelectAnalysis {
 				aggregates: resolved.aggregates,
 				windowFunctions: resolved.windowFunctions,
 				afterWindow: resolved.afterWindow,
-				changelogInput: false,
+				changelogInput: input.changelog,
 				requiredResult: new Set(required),
 				onlyAnalyze: options.onlyAnalyze,
 			},
@@ -368,13 +545,26 @@ class SelectAnalysis {
 		if (additionalFilter) neededAfterPrewhere.push(...additionalFilter.actions.requiredNames);
 
 		const right = this.#tables.right;
-		const joinPlan = this.#join && right && (await JoinPlan.create(this.#join, right, context, this.#rewrite, options, this.#streaming));
+		const joinPlan = this.#join && right && (await JoinPlan.create(this.#join, right, context, this.#rewrite, options, streaming));
 		const analysis = analyzer.analyze({
 			neededAfterPrewhere,
 			...(joinPlan && { convertLeft: (header: Header) => joinPlan.convert(header) }),
+			streaming: streaming ? this.#streamingAnalysis(analyzer) : undefined,
 		});
 		const header = analysis.projection.outputs.map(({ name, type }) => ({ name, type }));
 		return { resolved, viewQuery, analyzer, analysis, joinPlan, source, rowFilter, additionalFilter, header };
+	}
+
+	/** What the analysis has to know about a query over a stream. */
+	#streamingAnalysis({ hasAggregation, aggregates }: QueryAnalyzer): StreamingAnalysis {
+		const window = this.#window;
+		const ownEmit = aggregates.some((aggregate) => aggregate.function.ownEmit);
+		return {
+			partitionFirst: hasAggregation && window !== undefined && !ownEmit,
+			emitVersion: this.#emitVersion,
+			changelogOutput: this.#semantics.output.changelog,
+			sessionColumns: window?.kind === "session" ? [window.timeColumn, sessionStart, sessionEnd] : [],
+		};
 	}
 
 	#checkFeatures(table: Table | undefined): void {
@@ -389,6 +579,13 @@ class SelectAnalysis {
 			throw new DbError("ILLEGAL_PREWHERE", table ? `Storage ${table.engine} doesn't support PREWHERE` : "Illegal PREWHERE");
 		}
 	}
+}
+
+/** Some function of the query, such as `lag`, needs the rows in their order. */
+function hasStatefulFunctions(analysis: Analysis): boolean {
+	const { beforeArrayJoin, beforeJoin, where, partitionBy, shuffleBy, beforeOrderBy, beforeLimitBy, projection } = analysis;
+	const steps = [beforeArrayJoin, beforeJoin, where?.actions, partitionBy?.actions, shuffleBy?.actions, beforeOrderBy, beforeLimitBy];
+	return [...steps, projection].some((actions) => actions?.hasStateful);
 }
 
 /** Reads `{'table': 'condition', …}`, the form of settings that are maps. */
