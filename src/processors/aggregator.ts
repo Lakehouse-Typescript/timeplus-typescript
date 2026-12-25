@@ -1,12 +1,20 @@
-import { type AggregateFunction, createGroups, type GroupedStates, wrapState } from "../aggregates/aggregate-function.ts";
+import {
+	type AggregateFunction,
+	createGroups,
+	findAggregateFamily,
+	type GroupedStates,
+	wrapState,
+} from "../aggregates/aggregate-function.ts";
 import { type AggregateStateValue, type Column, ColumnAggregateState, ColumnConst, ColumnVector } from "../columns/index.ts";
 import type { Header } from "../common/block.ts";
 import { DbError } from "../common/errors.ts";
+import type { DataType } from "../types/index.ts";
 import type { AggregationParams } from "./aggregation-params.ts";
 import { Chunk } from "./chunk.ts";
 import type { AggregateDescription } from "./descriptions.ts";
 import { aggregationTable } from "./hash-table/choose.ts";
 import { KeyColumns, type KeyTable, NO_GROUP } from "./hash-table/key-table.ts";
+import { addInLanes, usesLanes } from "./lanes.ts";
 import { plainColumn } from "./plain-column.ts";
 
 /** Where the columns with some names are. */
@@ -40,6 +48,17 @@ export function functionsOf(header: Header, aggregates: readonly AggregateDescri
 	return header.map(({ name }) => aggregates.find((aggregate) => aggregate.name === name)?.function);
 }
 
+/** Keys for which Proton has an array of 256 groups. */
+function isByte(type: DataType): boolean {
+	const column = type.createColumn();
+	return column instanceof ColumnVector && column.data.BYTES_PER_ELEMENT === 1;
+}
+
+/** The last combinator of the function is `_array`. */
+function hasArrays({ function: call }: AggregateDescription): boolean {
+	return call.name.endsWith("_array") && !findAggregateFamily(call.name);
+}
+
 export interface AggregatorOptions {
 	/** States come that were grouped before, so tables take other hashes. This changes only the order of groups. */
 	readonly regrouping?: boolean;
@@ -58,6 +77,8 @@ export class Aggregator {
 	readonly #argumentPositions: readonly (readonly number[])[];
 	readonly #keyTypes;
 	readonly #options: AggregatorOptions;
+	/** The functions that take rows in {@link addInLanes}. */
+	readonly #inLanes: readonly boolean[];
 	#table: KeyTable | undefined;
 	#keys = new KeyColumns();
 	#states: GroupedStates[];
@@ -76,6 +97,8 @@ export class Aggregator {
 		this.#keyPositions = positionsOf(header, params.keys);
 		this.#keyTypes = this.#keyPositions.map((position) => header[position]!.type);
 		this.#argumentPositions = params.aggregates.map(({ name, arguments: args }) => positionsOf(header, params.onlyMerge ? [name] : args));
+		const hasSmallKey = this.#keyTypes.length === 1 && isByte(this.#keyTypes[0]!) && !params.aggregates.some(hasArrays);
+		this.#inLanes = this.#functions.map((call) => hasSmallKey && usesLanes(call));
 		this.#states = this.#functions.map(createGroups);
 		this.#clear();
 	}
@@ -106,6 +129,7 @@ export class Aggregator {
 			const signs = delta && picked ? Int8Array.from(picked, (row) => delta[row]!) : delta;
 			const count = picked ? picked.length : rows;
 			if (typeof groups === "number") states.addToOne(groups, list, 0, count, signs);
+			else if (this.#inLanes[i] && !picked && !delta) addInLanes(this.#functions[i]!, states, groups, this.size, list, count);
 			else states.add(groups, list, 0, count, signs);
 		});
 	}

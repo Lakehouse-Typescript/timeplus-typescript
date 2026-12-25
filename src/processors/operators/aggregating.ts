@@ -116,6 +116,35 @@ export class AggregatingTransform extends GeneratorOperator {
 	}
 }
 
+/**
+ * Chunks of several sources in the order in which a single thread of Proton takes them. If each source has one chunk at most, they come one
+ * after the other. Otherwise the last source begins, if that is not a set without keys, and then they take turns; the first of them that
+ * has more to give comes twice in a row.
+ */
+function* takeTurns(sources: readonly Iterator<Chunk, void>[], hasKeys: readonly boolean[]): Generator<Chunk, void> {
+	const all = sources.map((source, i) => ({
+		source,
+		chunks: [source.next(), source.next()].flatMap(({ value }) => value ?? []),
+		hasKeys: hasKeys[i]!,
+	}));
+	const queue = [...all.filter((turn) => turn.hasKeys), ...all.filter((turn) => !turn.hasKeys)].filter(({ chunks }) => chunks.length > 0);
+	const last = all.at(-1)!;
+	if (last.hasKeys && last.chunks.length > 0 && queue.some(({ chunks }) => chunks.length > 1)) {
+		queue.unshift(...queue.splice(queue.indexOf(last), 1));
+	}
+	let isFirst = true;
+	for (let turn = queue.shift(); turn; turn = queue.shift()) {
+		const { source, chunks } = turn;
+		yield chunks.shift()!;
+		if (chunks.length === 0) continue;
+		const { value } = source.next();
+		if (value) chunks.push(value);
+		if (isFirst) queue.unshift(turn);
+		else queue.push(turn);
+		isFirst = false;
+	}
+}
+
 /** `GROUP BY GROUPING SETS`: groups all rows once for each set of keys. */
 export class GroupingSetsTransform extends GeneratorOperator {
 	readonly name = "AggregatingTransform";
@@ -152,20 +181,26 @@ export class GroupingSetsTransform extends GeneratorOperator {
 			}
 			if (open.size === 0) break;
 		}
-		for (const [i, aggregator] of aggregators.entries()) {
-			const { usedKeys } = this.#sets[i]!;
-			// A set without columns has no rows either.
-			if (usedKeys.length === 0 && params.aggregates.length === 0) continue;
-			for (const chunk of resultOf(aggregator, this.#final)) {
-				const { columns, rows } = chunk;
-				const all: Column[] = [groupingSetColumn(i, rows)];
-				for (const [position, name] of params.keys.entries()) {
-					const used = usedKeys.indexOf(name);
-					all.push(used >= 0 ? columns[used]! : this.header[position + 1]!.type.defaults(rows));
-				}
-				all.push(...columns.slice(usedKeys.length));
-				yield chunk.with(all, rows);
+		yield* takeTurns(
+			aggregators.map((aggregator, i) => this.#results(aggregator, i)),
+			this.#sets.map(({ usedKeys }) => usedKeys.length > 0),
+		);
+	}
+
+	*#results(aggregator: Aggregator, set: number): Generator<Chunk, void> {
+		const { keys, aggregates } = this.#params;
+		const { usedKeys } = this.#sets[set]!;
+		// A set without columns has no rows either.
+		if (usedKeys.length === 0 && aggregates.length === 0) return;
+		for (const chunk of resultOf(aggregator, this.#final)) {
+			const { columns, rows } = chunk;
+			const all: Column[] = [groupingSetColumn(set, rows)];
+			for (const [position, name] of keys.entries()) {
+				const used = usedKeys.indexOf(name);
+				all.push(used >= 0 ? columns[used]! : this.header[position + 1]!.type.defaults(rows));
 			}
+			all.push(...columns.slice(usedKeys.length));
+			yield chunk.with(all, rows);
 		}
 	}
 }

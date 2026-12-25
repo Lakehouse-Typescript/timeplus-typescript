@@ -22,7 +22,8 @@ export class SortKeys {
 		this.#positions = order.map(({ name }) => header.findIndex((column) => column.name === name));
 		this.#types = this.#positions.map((position) => header[position]?.type);
 		const type = this.#types[0]?.id ?? "";
-		this.unordered = order.length === 1 && !order[0]!.collator && !/^u?int|^(float|decimal|date|enum|ip|uuid|string|fixed_)/.test(type);
+		this.unordered =
+			order.length === 1 && !order[0]!.collator && !/^u?int\d|^(bool|float|decimal|date|enum|ip|uuid|string|fixed_)/.test(type);
 	}
 
 	get length(): number {

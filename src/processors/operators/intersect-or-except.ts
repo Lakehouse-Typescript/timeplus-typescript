@@ -3,6 +3,7 @@ import type { Chunk } from "../chunk.ts";
 import { NO_GROUP } from "../hash-table/key-table.ts";
 import { GeneratorOperator, type Operator } from "../operator.ts";
 import { KeyFinder } from "./distinct.ts";
+import { extremesOfAll } from "./extremes.ts";
 
 export type SetOperation = "intersect" | "except";
 
@@ -14,6 +15,11 @@ export class IntersectOrExceptOperator extends GeneratorOperator {
 	constructor(header: Header, inputs: readonly Operator[], operation: SetOperation) {
 		super(header, inputs);
 		this.#operation = operation;
+	}
+
+	/** The extremes of both inputs, even if their rows are not in the result. */
+	override extremes(): Chunk | undefined {
+		return extremesOfAll(this.inputs);
 	}
 
 	protected async *run(): AsyncGenerator<Chunk, void> {

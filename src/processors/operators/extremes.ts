@@ -2,7 +2,7 @@ import {
 	type Column,
 	ColumnAggregateState,
 	type ColumnArray,
-	type ColumnLowCardinality,
+	ColumnLowCardinality,
 	ColumnMap,
 	ColumnNullable,
 	ColumnTuple,
@@ -21,7 +21,7 @@ function extremesOf(column: Column): Column {
 		case "const":
 			return column.gather(new Uint32Array(2));
 		case "low_cardinality":
-			return extremesOf((column as ColumnLowCardinality).decode());
+			return ColumnLowCardinality.encode(extremesOf((column as ColumnLowCardinality).decode()));
 		case "tuple":
 			return new ColumnTuple((column as ColumnTuple).elements.map(extremesOf), 2);
 		case "map":
@@ -69,6 +69,14 @@ function extremesOf(column: Column): Column {
 	}
 }
 
+/** Between chunks null and nan are neither less nor greater than anything. */
+function isLess(a: Column, b: Column, row: number): boolean {
+	if (a.kind === "low_cardinality") return isLess((a as ColumnLowCardinality).decode(), (b as ColumnLowCardinality).decode(), row);
+	if (a.kind === "f32" || a.kind === "f64") return (a as ColumnVector).data[row]! < (b as ColumnVector).data[row]!;
+	if (!(a instanceof ColumnNullable) || !(b instanceof ColumnNullable)) return a.compare(row, b, row, -1) < 0;
+	return a.nulls[row] === 0 && b.nulls[row] === 0 && isLess(a.nested, b.nested, row);
+}
+
 /** Keeps the least and the greatest value of each column. */
 export class Extremes {
 	#columns: Column[] | undefined;
@@ -84,8 +92,8 @@ export class Extremes {
 			const next = found[i]!;
 			if (column.isConst || column.kind === "aggregate_state") return column;
 			const plain = next.full();
-			const low = plain.compare(0, column, 0, 1) < 0 ? plain : column;
-			const high = plain.compare(1, column, 1, 1) > 0 ? plain : column;
+			const low = isLess(plain, column, 0) ? plain : column;
+			const high = isLess(column, plain, 1) ? plain : column;
 			if (low === high) return low;
 			const builder = column.builder(2);
 			builder.appendFrom(low, 0);
@@ -97,6 +105,15 @@ export class Extremes {
 	chunk(): Chunk | undefined {
 		return this.#columns && new Chunk(this.#columns, 2);
 	}
+}
+
+/** The extremes of the extremes of several inputs. */
+export function extremesOfAll(inputs: readonly Operator[]): Chunk | undefined {
+	const found = inputs.map((input) => input.extremes()).filter((chunk): chunk is Chunk => chunk !== undefined);
+	if (found.length < 2) return found[0];
+	const extremes = new Extremes();
+	for (const { columns } of found) extremes.add(columns);
+	return extremes.chunk();
 }
 
 /** Finds the least and the greatest value of each column, for the setting `extremes`. */

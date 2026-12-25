@@ -23,13 +23,15 @@ function identity(rows: number): Uint32Array {
 function sortRange(key: SortKey, compare: Compare, order: Uint32Array, from: number, to: number, whole = false): void {
 	const less = (a: number, b: number): boolean => compare(a, b) < 0;
 	const keys = to - from >= RADIX_FROM && key.type?.id !== "ipv4" ? radixKeys(key.column, key.nullsDirection) : undefined;
-	if (!keys) {
+	const isWideDecimal = !whole && to - from >= RADIX_FROM && (key.type?.id === "decimal128" || key.type?.id === "decimal256");
+	if (!keys && !isWideDecimal) {
 		unstableSort(order, from, to, less);
 		return;
 	}
 	if (trySort(order, from, to, less)) return;
 	if (whole) for (let row = 0; row < to; row++) order[row] = row;
-	radixSort(order, from, to, keys);
+	if (keys) radixSort(order, from, to, keys);
+	else order.subarray(from, to).sort((a, b) => key.direction * compare(a, b));
 	if (key.direction < 0) order.subarray(from, to).reverse();
 }
 

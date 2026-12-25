@@ -67,6 +67,11 @@ export abstract class KeyTable {
 
 	/** Makes room for a number of keys that is known before. */
 	reserve(_count: number): void {}
+
+	/** Leaves out the next number, which is that of a key that is kept elsewhere. */
+	leaveOut(): void {
+		this.size++;
+	}
 }
 
 /** Keys of one or two bytes: each value has its place. */
@@ -277,6 +282,11 @@ class BytesTable extends KeyTable {
 	override reserve(count: number): void {
 		if (this.#map instanceof BytesMap) this.#map.reserve(count);
 	}
+
+	override leaveOut(): void {
+		super.leaveOut();
+		this.keys.appendBytes(this.keys.chars, 0, 0);
+	}
 }
 
 function stringValues([column]: readonly Column[], rows: number): ColumnString {
@@ -319,7 +329,7 @@ class NullableTable extends KeyTable {
 				if (nulls[row] === 0 || (skip && skip[row] !== 0)) continue;
 				this.#null = this.size;
 				this.note(row);
-				inner.size++;
+				inner.leaveOut();
 			}
 		}
 		inner.insert([nested], rows, groups, nulls);
