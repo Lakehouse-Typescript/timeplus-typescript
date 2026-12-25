@@ -112,21 +112,26 @@ class CountedValues {
 		return this.#entries.size;
 	}
 
-	/** Also if the value is there already, since nan is not the same as another nan. */
+	/** Where a value stands in the map: nan is not the same as another nan, and -0 has another hash than 0. */
+	static #place(key: Value): unknown {
+		return Number.isNaN(key) ? {} : Object.is(key, -0) ? "-0" : key;
+	}
+
 	insert(key: Value, count: number): void {
-		const place = Number.isNaN(key) ? {} : key;
+		const place = CountedValues.#place(key);
 		if (!this.#entries.has(place)) this.#entries.set(place, { key, count });
 	}
 
 	add(key: Value): void {
-		const known = Number.isNaN(key) ? undefined : this.#entries.get(key);
+		const known = this.#entries.get(CountedValues.#place(key));
 		if (known) known.count++;
 		else if (this.#entries.size !== this.#limit) this.insert(key, 1);
 	}
 
 	remove(key: Value): void {
-		const known = Number.isNaN(key) ? undefined : this.#entries.get(key);
-		if (known && --known.count === 0) this.#entries.delete(key);
+		const place = CountedValues.#place(key);
+		const known = this.#entries.get(place);
+		if (known && --known.count === 0) this.#entries.delete(place);
 	}
 
 	merge(other: CountedValues): void {

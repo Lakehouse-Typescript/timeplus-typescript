@@ -249,18 +249,15 @@ export function plainParameter(value: Value): Value {
 	return value instanceof VariantValue ? value.value : value;
 }
 
-/** Numbers as `FieldVisitorConvertToNumber` makes them. */
+function noNumber(value: Value, target: string): never {
+	const kind = value === null ? "NULL" : typeof value === "string" ? "String" : Array.isArray(value) ? "Array" : "Object";
+	return fail("CANNOT_CONVERT_TYPE", `Cannot convert ${kind} to ${target}`);
+}
+
+/** A parameter as a float (`FieldVisitorConvertToNumber<Float64>`). */
 export function numberParameter(value: Value | undefined): number {
 	const plain = plainParameter(value ?? null);
-	if (typeof plain === "number") return plain;
-	if (typeof plain === "bigint" || typeof plain === "boolean") return Number(plain);
-	if (plain === null) throw new DbError("CANNOT_CONVERT_TYPE", "Cannot convert NULL to number");
-	if (typeof plain === "string") {
-		const number = Number(plain);
-		if (plain === "" || Number.isNaN(number)) throw new DbError("CANNOT_PARSE_TEXT", `Cannot parse input: expected number, got '${plain}'`);
-		return number;
-	}
-	throw new DbError("CANNOT_CONVERT_TYPE", `Cannot convert ${Array.isArray(plain) ? "Array" : "value"} to number`);
+	return typeof plain === "number" || typeof plain === "bigint" || typeof plain === "boolean" ? Number(plain) : noNumber(plain, "double");
 }
 
 /** Whether a parameter is an integer and not a float or something else. */
@@ -268,10 +265,18 @@ export function isIntegerParameter(value: Value | undefined): value is number | 
 	return typeof value === "bigint" || (typeof value === "number" && Number.isInteger(value));
 }
 
-/** An unsigned 64-bit integer from a parameter, wrapped around as in C++. */
+/** A parameter as an unsigned integer with 64 bits (`FieldVisitorConvertToNumber<UInt64>`). Negative integers wrap around. */
 export function unsignedParameter(value: Value | undefined): number {
-	const number = numberParameter(value);
-	return number < 0 ? Number(BigInt.asUintN(64, BigInt(Math.trunc(number)))) : Math.trunc(number);
+	const plain = plainParameter(value ?? null);
+	if (isIntegerParameter(plain) && !(value instanceof VariantValue))
+		return plain < 0 ? Number(BigInt.asUintN(64, BigInt(plain))) : Number(plain);
+	if (typeof plain === "boolean") return Number(plain);
+	if (typeof plain !== "number" && typeof plain !== "bigint") return noNumber(plain, "unsigned long");
+	const number = Number(plain);
+	if (!Number.isFinite(number)) return fail("CANNOT_CONVERT_TYPE", "Cannot convert infinite value to integer type");
+	if (number > 2 ** 64 || number < 0)
+		return fail("CANNOT_CONVERT_TYPE", "Cannot convert out of range floating point value to integer type");
+	return Math.trunc(number);
 }
 
 /** The text of a parameter in the name of a type. */

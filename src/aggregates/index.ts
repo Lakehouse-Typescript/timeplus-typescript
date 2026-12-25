@@ -5,6 +5,7 @@ import { registerGroupArrays } from "./group-array.ts";
 import { registerOtherGroupArrays } from "./group-array-others.ts";
 import { registerUniqueArrays } from "./group-array-unique.ts";
 import { registerSums } from "./sums.ts";
+import { registerUnique } from "./unique.ts";
 
 registerSums();
 registerExtremes();
@@ -13,6 +14,7 @@ registerRetractableExtremes();
 registerGroupArrays();
 registerOtherGroupArrays();
 registerUniqueArrays();
+registerUnique();
 
 export * from "./aggregate-function.ts";
 export {

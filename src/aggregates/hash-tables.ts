@@ -10,16 +10,18 @@ import { grown } from "./support.ts";
 /** Up to this degree tables grow four times at once. */
 const FAST_GROWTH_DEGREE = 23;
 
-function degreeFor(count: number, initial: number): number {
+/** The degree of a table for `count` keys, as Proton chooses it when it knows the number before. */
+export function degreeFor(count: number, initial: number): number {
 	return count <= 1 ? initial : Math.max(initial, 31 - Math.clz32(count - 1) + 2);
 }
 
-export type WordHash = "intHash64" | "crc32";
+/** `none` is for keys that are hashes themselves; such tables only double when they grow. */
+export type WordHash = "intHash64" | "crc32" | "none";
 
 /** The table of numbers with up to 64 bits, given as words. Numbers with fewer bits are filled up with zeros. */
 export class WordTable {
 	readonly #initial: number;
-	readonly #crc: boolean;
+	readonly #hashKind: WordHash;
 	#degree: number;
 	/** Two words for each place. */
 	#cells: Int32Array;
@@ -33,13 +35,14 @@ export class WordTable {
 	constructor(degree = 8, hash: WordHash = "intHash64", numbered = false) {
 		this.#initial = degree;
 		this.#degree = degree;
-		this.#crc = hash === "crc32";
+		this.#hashKind = hash;
 		this.#cells = new Int32Array(2 << degree);
 		if (numbered) this.#numbers = new Int32Array(1 << degree);
 	}
 
 	#hash(low: number, top: number): number {
-		return this.#crc ? crc32cWords(-1, low, top) : intHash64Words(low, top);
+		const kind = this.#hashKind;
+		return kind === "crc32" ? crc32cWords(-1, low, top) : kind === "none" ? low : intHash64Words(low, top);
 	}
 
 	/** The place of a key or the empty place where it belongs. */
@@ -69,8 +72,25 @@ export class WordTable {
 		cells[2 * place] = low;
 		cells[2 * place + 1] = top;
 		if (this.#numbers) this.#numbers[place] = this.size;
-		if (++this.size > 1 << (this.#degree - 1)) this.#grow(this.#degree + (this.#degree >= FAST_GROWTH_DEGREE ? 1 : 2));
+		if (++this.size > 1 << (this.#degree - 1)) {
+			this.#grow(this.#degree + (this.#degree >= FAST_GROWTH_DEGREE || this.#hashKind === "none" ? 1 : 2));
+		}
 		return true;
+	}
+
+	/** Adds the keys of rows `[start, end)`, which are given as two words for each row. */
+	addRows(words: Int32Array, start: number, end: number): void {
+		let lastLow = 0;
+		let lastTop = 0;
+		for (let row = start; row < end; row++) {
+			const low = words[2 * row]!;
+			const top = words[2 * row + 1]!;
+			// the same value often comes several times in a row
+			if (low === lastLow && top === lastTop && row > start) continue;
+			this.add(low, top);
+			lastLow = low;
+			lastTop = top;
+		}
 	}
 
 	has(low: number, top: number): boolean {
@@ -145,7 +165,7 @@ export class WordTable {
 	}
 
 	clone(): WordTable {
-		const copy = new WordTable(this.#initial, this.#crc ? "crc32" : "intHash64");
+		const copy = new WordTable(this.#initial, this.#hashKind);
 		copy.#degree = this.#degree;
 		copy.#cells = this.#cells.slice();
 		copy.#numbers = this.#numbers?.slice();

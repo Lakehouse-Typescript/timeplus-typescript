@@ -219,8 +219,10 @@ export function updateSipHash(column: Column, row: number, hash: SipHash, type?:
 		}
 		case "string": {
 			const { chars, offsets } = column as ColumnString;
-			hash.updateWords(offsets[row + 1]! - offsets[row]!, 0);
+			// strings end with a zero byte in Proton, which counts
+			hash.updateWords(offsets[row + 1]! - offsets[row]! + 1, 0);
 			hash.update(chars, offsets[row]!, offsets[row + 1]!);
+			hash.updateU8(0);
 			return;
 		}
 		case "fixed_string": {

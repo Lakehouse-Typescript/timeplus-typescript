@@ -305,7 +305,38 @@ function* groupArrays(): Generator<Case> {
 	}
 }
 
+function* unique(): Generator<Case> {
+	const estimates = ["unique", "unique_hll12", "unique_combined", "unique_combined64"];
+	for (const name of [...estimates, "unique_exact", "unique_up_to"]) {
+		yield* unary(name, everything);
+		for (const type of ["uint8", "float64", "string", "array", "tuple", "uuid", "decimal64"])
+			yield { name, args: [v(type), v("int32", 2)] };
+		yield { name, args: [v("string"), v("nullables", 2), v("string", 3)] };
+		yield { name, args: [nullable(v("string")), nullable(v("uint8"), 8)] };
+		yield { name, args: [v("float32")], rows: 3000 };
+		for (const type of ["uint64", "int32", "string", "array", "uuid"])
+			for (const rows of [3000, 40000]) yield { name, args: [v(type)], rows };
+		yield { name, args: [] };
+		yield { name, parameters: "3", args: [v("uint8")] };
+		yield { name, args: ["if(number % 2 = 0, -0., 0.)"] };
+	}
+	const many = "number * 7919";
+	for (const rows of [70000, 150000, 700000]) for (const name of estimates) yield { name, args: [many], rows };
+	yield { name: "unique_exact", args: [many], rows: 90000 };
+	for (const parameters of ["12", "13", "14", "15", "16", "18", "20", "11", "21", "'a'", "12.5", "-1", "12, 13", "null", "[12]"]) {
+		for (const rows of [100, 30000])
+			for (const type of ["int32", "string"]) yield { name: "unique_combined", parameters, args: [v(type)], rows };
+	}
+	yield { name: "unique_combined", parameters: "20", args: [many], rows: 700000 };
+	yield { name: "unique_combined64", parameters: "20", args: [many], rows: 700000 };
+	yield { name: "unique_combined64", parameters: "12", args: [many], rows: 700000 };
+	for (const type of [...everything])
+		for (const parameters of ["0", "1", "20", "100"]) yield { name: "unique_up_to", parameters, args: [v(type)] };
+	for (const parameters of ["101", "'a'", "1, 2", "-1"]) yield { name: "unique_up_to", parameters, args: [v("int8")] };
+}
+
 export function* cases(): Generator<Case> {
+	yield* unique();
 	yield* groupArrays();
 	yield* extremeRows();
 	yield* extremes();
