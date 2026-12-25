@@ -24,19 +24,17 @@ function knowledgeOf({ constraints }: TableMetadata): Knowledge {
 	const key = constraints ?? noConstraints;
 	let result = known.get(key);
 	if (result) return result;
-	const groups = (constraints ?? [])
-		.filter(({ mode }) => mode === "assume")
-		.flatMap(({ definition }) => {
-			const form = NormalForm.of(definition.expression);
-			if (!form) {
-				throw new DbError(
-					"TOO_MANY_TEMPORARY_COLUMNS",
-					"Cannot convert expression '{}' to CNF, because it produces to many clauses." +
-						"Size of boolean formula in CNF can be exponential of size of source formula.",
-				);
-			}
-			return form.moveNotOutOfFunctions().groups;
-		});
+	const groups = (constraints ?? []).flatMap(({ definition }) => {
+		const form = NormalForm.of(definition.expression);
+		if (!form) {
+			throw new DbError(
+				"TOO_MANY_TEMPORARY_COLUMNS",
+				"Cannot convert expression '{}' to CNF, because it produces to many clauses." +
+					"Size of boolean formula in CNF can be exponential of size of source formula.",
+			);
+		}
+		return form.moveNotOutOfFunctions().groups;
+	});
 	const atoms = new Map<bigint, { group: number; atom: Atom }[]>();
 	groups.forEach((group, i) => {
 		for (const atom of group) {

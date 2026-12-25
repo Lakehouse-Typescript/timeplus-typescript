@@ -8,7 +8,16 @@ import "../src/functions/core/index.ts";
 import { conversionMonotonicity } from "../src/functions/core/convert-monotonicity.ts";
 import "../src/functions/dates/index.ts";
 import { type AggregateTraits, type Counters, newCounters, type RewriteContext } from "../src/interpreter/rewrite/index.ts";
-import { backQuoteIfNeeded, cloneNode, type Expression, formatNode, type SelectQuery } from "../src/parser/index.ts";
+import {
+	backQuoteIfNeeded,
+	type CreateFunctionQuery,
+	cloneNode,
+	type Expression,
+	type FunctionCall,
+	formatNode,
+	parseStatement,
+	type SelectQuery,
+} from "../src/parser/index.ts";
 import { formatSettingsFrom, getSerialization } from "../src/serialization/index.ts";
 import { type DataType, parseType } from "../src/types/index.ts";
 
@@ -160,6 +169,8 @@ function notHere(name: string): never {
 export class ServerFunctions {
 	readonly #byName = new Map<string, KnownFunction>();
 	readonly #anyCase = new Map<string, KnownFunction>();
+	/** Lambdas of functions made with SQL. */
+	readonly #bodies = new Map<string, Expression>();
 	readonly #server: SyncServer;
 
 	constructor(server: SyncServer) {
@@ -170,6 +181,7 @@ export class ServerFunctions {
 	reload(): void {
 		this.#byName.clear();
 		this.#anyCase.clear();
+		this.#bodies.clear();
 		const found = rows(this.#server.run("SELECT name, is_aggregate, case_insensitive, alias_to FROM system.functions FORMAT TSV"));
 		for (const [name, isAggregate, anyCase, aliasTo] of found as [string, string, string, string][]) {
 			const known = { name: aliasTo || name, isAggregate: isAggregate === "1", anyCase: anyCase === "1" };
@@ -179,6 +191,12 @@ export class ServerFunctions {
 			this.#byName.set(name, known);
 			if (known.anyCase) this.#anyCase.set(name.toLowerCase(), known);
 		}
+		const own = rows(this.#server.run("SELECT name, create_query FROM system.functions WHERE origin = 'SQLUserDefined' FORMAT TSV"));
+		for (const [name, text] of own as [string, string][]) this.#bodies.set(name, (parseStatement(text) as CreateFunctionQuery).body!);
+	}
+
+	sqlFunction(name: string): FunctionCall | undefined {
+		return this.#bodies.get(name) as FunctionCall | undefined;
 	}
 
 	#find(name: string, isAggregate: boolean): KnownFunction | undefined {
@@ -261,6 +279,10 @@ export class ServerContext implements RewriteContext {
 
 	findAggregateFunction(name: string): AggregateTraits | undefined {
 		return this.#functions.findAggregateFunction(name);
+	}
+
+	sqlFunction(name: string): FunctionCall | undefined {
+		return this.#functions.sqlFunction(name);
 	}
 
 	evaluate(expression: Expression) {

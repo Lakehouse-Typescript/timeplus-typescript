@@ -26,7 +26,10 @@ const serverSettings = rows(server.run("SELECT name, value FROM system.settings 
 
 /** Statements that reach outside of the database of the test. */
 const reachesOut =
-	/\b(CREATE|DROP|DETACH|ATTACH|RENAME)\s+DATABASE\b|\b(CREATE|DROP|ALTER)\s+(OR\s+REPLACE\s+)?(AGGREGATE\s+)?(FUNCTION|USER|ROLE|QUOTA|ROW\s+POLICY|SETTINGS\s+PROFILE|NAMED\s+COLLECTION|FORMAT\s+SCHEMA|DISK|STORAGE\s+POLICY|DICTIONARY|EXTERNAL|TASK|ALERT|INPUT)\b|^\s*(SYSTEM|KILL|GRANT|REVOKE|USE)\b|\bdefault\./im;
+	/\b(CREATE|DROP|DETACH|ATTACH|RENAME)\s+DATABASE\b|\b(CREATE|DROP|ALTER)\s+(OR\s+REPLACE\s+)?(USER|ROLE|QUOTA|ROW\s+POLICY|SETTINGS\s+PROFILE|NAMED\s+COLLECTION|FORMAT\s+SCHEMA|DISK|STORAGE\s+POLICY|DICTIONARY|EXTERNAL|TASK|ALERT|INPUT)\b|^\s*(SYSTEM|KILL|GRANT|REVOKE|USE)\b|\bdefault\./im;
+
+/** Functions belong to all databases, so tests with them only run with `OWN_SERVER=1`. */
+const createsFunctions = /\b(CREATE|DROP)\s+(OR\s+REPLACE\s+)?(AGGREGATE\s+)?FUNCTION\b/i;
 
 /** Parts of a script between semicolons that are not in strings or comments. */
 export function splitScript(text: string): string[] {
@@ -112,7 +115,7 @@ function compare(test: string, query: SelectUnion, { settings, parameters, optio
 
 function runTest(name: string): void {
 	const script = readFileSync(`${directory}/${name}.sql`, "latin1");
-	if (reachesOut.test(script)) {
+	if (reachesOut.test(script) || (createsFunctions.test(script) && !process.env.OWN_SERVER)) {
 		skipped++;
 		return;
 	}
@@ -126,9 +129,10 @@ function runTest(name: string): void {
 	for (const sql of splitScript(script)) {
 		let statement: Statement;
 		try {
-			statement = parseStatement(sql);
+			statement = parseStatement(sql, { clickhouseCompatible: settings.bool("is_clickhouse_compatible") });
 		} catch {
 			server.run(sql, options);
+			if (createsFunctions.test(sql)) functions.reload();
 			continue;
 		}
 		if (statement.kind === "union") compare(name, statement, session);
@@ -149,6 +153,7 @@ function runTest(name: string): void {
 				}
 			}
 			sources.clear();
+			if (createsFunctions.test(sql)) functions.reload();
 		}
 	}
 	server.run(`DROP DATABASE IF EXISTS ${database} CASCADE`);

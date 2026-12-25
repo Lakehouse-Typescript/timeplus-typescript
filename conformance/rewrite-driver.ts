@@ -677,15 +677,14 @@ export class QueryRewriter {
 			}
 		}
 		const expressions = keyList(sortingKey);
-		const key = expressions.length && {
-			sortingKey: {
-				definition: expressions[0]!,
-				expressions,
-				names: expressions.map(columnName),
-				types: [],
-				actions: { requiredNames: expressions.flatMap((node) => [...collectRequiredColumns(node).names]) },
-			} as unknown as KeyDescription,
-		};
+		const sortingKeys = {
+			definition: expressions[0]!,
+			expressions,
+			names: expressions.map(columnName),
+			types: [],
+			actions: { requiredNames: expressions.flatMap((node) => [...collectRequiredColumns(node).names]) },
+		} as unknown as KeyDescription;
+		const key = expressions.length && { sortingKey: sortingKeys, primaryKey: sortingKeys };
 		const created: Partial<CreateQuery> = definition ? (parseStatement(definition) as CreateQuery) : {};
 		const metadata: TableMetadata = {
 			...base,
