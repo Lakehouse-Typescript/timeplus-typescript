@@ -476,6 +476,46 @@ function* statisticalTests(): Generator<Case> {
 	yield { name: "analysis_of_variance", args: [v("real64"), v("uint64")] };
 }
 
+function* crossTabs(): Generator<Case> {
+	for (const name of ["cramers_v", "cramers_v_bias_corrected", "contingency", "theils_u"]) {
+		for (const type of everything) yield { name, args: [v(type), v("small", 2)] };
+		for (const type of ["enum8", "string", "float32", "floats"]) yield { name, args: [v("small"), v(type, 2)] };
+		for (const rows of [0, 1, 2, 3, 10, 1000, 20000]) {
+			yield { name, args: [v("small"), v("bool", 2)], rows };
+			yield { name, args: [v("string"), v("enum8", 2)], rows };
+		}
+		yield { name, args: [nullable(v("small")), v("small", 2)] };
+		yield { name, args: [lowCardinality(v("string")), v("small", 2)] };
+		yield { name: `${name}_if`, args: [v("small"), v("small", 2), condition] };
+		yield { name, args: [v("small")] };
+		yield { name, parameters: "1", args: [v("small"), v("small", 2)] };
+	}
+	yield* unary("entropy", everything);
+	for (const rows of [0, 1, 2, 10, 1000, 20000]) {
+		for (const type of ["small", "int16", "int64", "float64", "uint128", "int256", "string"])
+			yield { name: "entropy", args: [v(type)], rows };
+		yield { name: "entropy", args: [v("small"), v("string"), v("array")], rows };
+	}
+	yield { name: "entropy", args: [lowCardinality(v("string"))] };
+	yield { name: "entropy_if", args: [v("small"), condition] };
+	yield { name: "entropy", args: [] };
+	const name = "categorical_information_value";
+	const [a, b, c] = [2, 3, 5].map((part, i) => named(`cast(${hash(60 + i)} % ${part} = 0, 'uint8')`, `1 of ${part}`)) as [
+		string,
+		string,
+		string,
+	];
+	for (const rows of [0, 1, 2, 10, 1000]) {
+		yield { name, args: [a, b], rows };
+		yield { name, args: [v("small"), v("bool"), a, b, c], rows };
+	}
+	yield { name, args: [nullable(a), nullable(b), c] };
+	yield { name: `${name}_if`, args: [a, b, c, condition] };
+	yield { name, args: ["null", b] };
+	yield { name, args: [v("int8"), b] };
+	yield { name, args: [b] };
+}
+
 /** The order of values in tables of uuids shows whether their two halves are hashed in the order of Proton. */
 function* uuids(): Generator<Case> {
 	const key = "reinterpret_as_uuid(sip_hash128(number % 300, 9))";
@@ -531,6 +571,7 @@ function* unique(): Generator<Case> {
 export function* cases(): Generator<Case> {
 	yield* moments();
 	yield* statisticalTests();
+	yield* crossTabs();
 	yield* quantiles();
 	yield* uuids();
 	yield* unique();

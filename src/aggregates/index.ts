@@ -4,6 +4,7 @@ import { registerRetractableExtremes } from "./extremes-retract.ts";
 import { registerGroupArrays } from "./group-array.ts";
 import { registerOtherGroupArrays } from "./group-array-others.ts";
 import { registerUniqueArrays } from "./group-array-unique.ts";
+import { registerCrossTab } from "./cross-tab.ts";
 import { registerMoments } from "./moments.ts";
 import { registerQuantiles } from "./quantiles.ts";
 import { registerStatisticalTests } from "./statistical-tests.ts";
@@ -21,6 +22,7 @@ registerUnique();
 registerQuantiles();
 registerMoments();
 registerStatisticalTests();
+registerCrossTab();
 
 export * from "./aggregate-function.ts";
 export {

@@ -13,7 +13,7 @@ export type Shape =
 	| { readonly kind: "row"; readonly sip: boolean; readonly tuple: boolean };
 
 /** Bytes that hold the value of one row and nothing else, so that they can be hashed as they are. */
-function isInOnePiece(type: DataType): boolean {
+export function isInOnePiece(type: DataType): boolean {
 	switch (type.id) {
 		case "string":
 		case "fixed_string":

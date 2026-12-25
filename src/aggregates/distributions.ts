@@ -55,6 +55,7 @@ function beta(a: number, b: number, x: number, upper: boolean): number {
 function complementaryError(x: Precise): Precise {
 	const value = x.toNumber();
 	if (value < 0) return Precise.from(2).minus(complementaryError(x.negated()));
+	if (value > 40) return Precise.from(0);
 	const square = x.times(x);
 	if (value > 5) {
 		// x * exp(-x²) / sqrt(pi) divided by a continued fraction: x² + 1/2 / (1 + 2/2 / (x² + 3/2 / (1 + …
@@ -73,9 +74,71 @@ function complementaryError(x: Precise): Precise {
 	return ONE.minus(sum.scaled(1).times(square.negated().exp()).over(PI.sqrt()));
 }
 
+/** The factors of the rational functions that Boost has for the error function up to `end`, from the lowest power on. */
+const errorFactors = [
+	{
+		end: 0.5,
+		base: 1.044948577880859375,
+		above:
+			"0.0834305892146531832907 -0.338165134459360935041 -0.0509990735146777432841 -0.00772758345802133288487 -0.000322780120964605683831",
+		below: "1.0 0.455004033050794024546 0.0875222600142252549554 0.00858571925074406212772 0.000370900071787748000569",
+	},
+	{
+		end: 1.5,
+		base: 0.405935764312744140625,
+		above:
+			"-0.098090592216281240205 0.178114665841120341155 0.191003695796775433986 0.0888900368967884466578 0.0195049001251218801359 0.00180424538297014223957",
+		below:
+			"1.0 1.84759070983002217845 1.42628004845511324508 0.578052804889902404909 0.12385097467900864233 0.0113385233577001411017 0.337511472483094676155e-5",
+	},
+	{
+		end: 2.5,
+		base: 0.50672817230224609375,
+		above:
+			"-0.0243500476207698441272 0.0386540375035707201728 0.04394818964209516296 0.0175679436311802092299 0.00323962406290842133584 0.000235839115596880717416",
+		below: "1.0 1.53991494948552447182 0.982403709157920235114 0.325732924782444448493 0.0563921837420478160373 0.00410369723978904575884",
+	},
+	{
+		end: 4.5,
+		base: 0.5405750274658203125,
+		above:
+			"0.00295276716530971662634 0.0137384425896355332126 0.00840807615555585383007 0.00212825620914618649141 0.000250269961544794627958 0.113212406648847561139e-4",
+		below:
+			"1.0 1.04217814166938418171 0.442597659481563127003 0.0958492726301061423444 0.0105982906484876531489 0.000479411269521714493907",
+	},
+	{
+		end: 28,
+		base: 0.5579090118408203125,
+		above:
+			"0.00628057170626964891937 0.0175389834052493308818 -0.212652252872804219852 -0.687717681153649930619 -2.5518551727311523996 -3.22729451764143718517 -2.8175401114513378771",
+		below:
+			"1.0 2.79257750980575282228 11.0567237927800161565 15.930646027911794143 22.9367376522880577224 13.5064170191802889145 5.48409182238641741584",
+	},
+].map(({ end, base, above, below }) => ({
+	end,
+	base,
+	above: above.split(" ").map(Precise.parse),
+	below: below.split(" ").map(Precise.parse),
+}));
+
+const evaluate = (factors: readonly Precise[], x: Precise): Precise => factors.reduceRight((sum, factor) => sum.times(x).plus(factor));
+
+/** 1 - erf(x) with the small errors of Boost, some 1e-17 of the value. */
+function boostComplementaryError(value: number): Precise {
+	if (value < -0.5) return Precise.from(2).minus(boostComplementaryError(-value));
+	const x = Precise.from(value);
+	const square = x.times(x);
+	const range = errorFactors.findIndex(({ end }) => Math.abs(value) < end);
+	if (range < 0) return Precise.from(0);
+	const { base, above, below } = errorFactors[range]!;
+	const at = range === 0 ? square : range === 4 ? ONE.over(x) : x.minus([0, 0.5, 1.5, 3.5][range]!);
+	const factor = evaluate(above, at).over(evaluate(below, at)).plus(base);
+	return range === 0 ? ONE.minus(x.times(factor)) : factor.times(square.negated().exp()).over(x);
+}
+
 /** The part of the normal distribution below `x`. */
 export function normalPart(x: number): number {
-	return complementaryError(Precise.from(-(x / Math.SQRT2))).toNumber() / 2;
+	return boostComplementaryError(-(x / Math.SQRT2)).toNumber() / 2;
 }
 
 /** The double where {@link complementaryError} is `part`, from 0 to 1. */

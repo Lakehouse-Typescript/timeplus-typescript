@@ -400,7 +400,8 @@ export class BytesTable {
 	}
 }
 
-const wordAt = (bytes: Uint8Array, at: number): number =>
+/** Four bytes as a word. */
+export const wordAt = (bytes: Uint8Array, at: number): number =>
 	bytes[at]! | (bytes[at + 1]! << 8) | (bytes[at + 2]! << 16) | (bytes[at + 3]! << 24);
 
 /** `StringRefHash` with the instructions of SSE 4.2: CRC-32C over whole words, and the last word again where the length is odd. */

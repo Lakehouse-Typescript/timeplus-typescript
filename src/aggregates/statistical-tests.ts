@@ -50,7 +50,7 @@ export function isNumber(type: DataType): boolean {
 /** For each row, whether it belongs to the second sample: the lowest byte of the second argument is not zero. */
 class SecondSample {
 	#column: Column | undefined;
-	#words = new Int32Array(0);
+	#words: Int32Array = new Int32Array(0);
 
 	of(type: DataType, column: Column): Int32Array {
 		if (this.#column !== column) {

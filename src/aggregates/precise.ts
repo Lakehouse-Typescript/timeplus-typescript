@@ -39,6 +39,13 @@ export class Precise {
 		return new Precise(value < 0 ? -digits : digits, Math.max(exponent, 1) - 1075);
 	}
 
+	/** Reads a decimal number with an optional exponent of 10. */
+	static parse(this: void, text: string): Precise {
+		const [digits, exponent = "0"] = text.split("e") as [string, string?];
+		const [whole, fraction = ""] = digits.split(".") as [string, string?];
+		return Precise.from(BigInt(whole + fraction)).over(Precise.from(10n ** BigInt(fraction.length - Number(exponent))));
+	}
+
 	get sign(): number {
 		return this.digits > 0n ? 1 : this.digits < 0n ? -1 : 0;
 	}

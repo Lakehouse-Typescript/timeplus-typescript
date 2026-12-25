@@ -138,6 +138,19 @@ function decodeError(answer: string): { code: number; message: string } {
 	return match ? { code: Number(match[1]), message: match[2]!.replace(/\.?: While executing \w+$/, "") } : { code: -1, message: answer };
 }
 
+const errorText = (answer: string): string => Object.values(decodeError(answer)).join(" ");
+
+/** The error of a step that should fail. */
+function errorOf(step: () => unknown): string {
+	try {
+		step();
+	} catch (error) {
+		if (error instanceof DbError) return `${error.code} ${error.message.replace(/\.$/, "")}`;
+		throw error;
+	}
+	return "none";
+}
+
 const stats = { cases: 0, checks: 0, failed: 0, errors: 0 };
 
 async function run(one: Case): Promise<void> {
@@ -247,12 +260,19 @@ async function run(one: Case): Promise<void> {
 		"RowBinaryWithNamesAndTypes",
 		options,
 	);
-	if (grouped.code !== 0) throw new Mismatch(`GROUP BY: ${grouped.text}`);
-	const many = readExpected(grouped.bytes);
 	for (let row = 0; row < count; row++) all[row] = Number((numbers.get(row) as bigint) % BigInt(GROUPS));
 	const several = createGroups(aggregate);
 	several.ensure(GROUPS);
 	several.add(all, inputs, 0, count);
+	if (grouped.code !== 0) {
+		check(
+			"GROUP BY",
+			errorOf(() => several.results(Uint32Array.from({ length: Math.min(count, GROUPS) }, (_, i) => i))),
+			errorText(grouped.text),
+		);
+		return;
+	}
+	const many = readExpected(grouped.bytes);
 	const present = Uint32Array.from(many.keys());
 	const bytesOfGroups = Array.from(present, (group) => stateBytes(aggregate, several.get(group)));
 	const results = several.results(present);
@@ -271,8 +291,6 @@ async function run(one: Case): Promise<void> {
 		"RowBinaryWithNamesAndTypes",
 		options,
 	);
-	if (merged.code !== 0) throw new Mismatch(`merge: ${merged.text}`);
-	const [together] = readExpected(merged.bytes) as [Expected];
 	const parts = Array.from({ length: PARTS }, () => aggregate.create());
 	for (let row = 0; row < count; row++) aggregate.add(parts[Number((numbers.get(row) as bigint) % BigInt(PARTS))]!, inputs, row);
 	// writing a state can change how it lies in memory
@@ -285,6 +303,15 @@ async function run(one: Case): Promise<void> {
 		aggregate.merge(sum, part);
 		target.merge(0, part);
 	}
+	if (merged.code !== 0) {
+		check(
+			"merged",
+			errorOf(() => resultBytes(aggregate, sum)),
+			errorText(merged.text),
+		);
+		return;
+	}
+	const [together] = readExpected(merged.bytes) as [Expected];
 	const sumBytes = stateBytes(aggregate, sum);
 	compare("merged", resultBytes(aggregate, sum), sumBytes, together);
 	const targetBytes = stateBytes(aggregate, target.get(0));

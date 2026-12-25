@@ -2,10 +2,10 @@
 import { type Column, type ColumnBuilder, ColumnVector, type Value } from "../columns/index.ts";
 import type { ByteReader, ByteWriter } from "../common/bytes.ts";
 import { DbError, fail } from "../common/errors.ts";
-import { crc32cWords, high, intHash32Words, intHash64Words, joinWords } from "../common/hash/index.ts";
+import { high, intHash32Words, intHash64Words, joinWords } from "../common/hash/index.ts";
 import { type DataType, types } from "../types/index.ts";
 import type { GroupedStates } from "./aggregate-function.ts";
-import { BytesTable, type BytesHash, WordTable, writeWords } from "./hash-tables.ts";
+import { BytesTable, WordTable, writeWords } from "./hash-tables.ts";
 import {
 	BoundAggregate,
 	BoundStates,
@@ -30,6 +30,7 @@ import {
 	wideWords,
 } from "./unique-hashes.ts";
 import { HashKeyTable, HyperLogLog, UniqueSets } from "./unique-sets.ts";
+import { wideCrc } from "./weight-tables.ts";
 
 const JS_SAFE = 2 ** 32;
 
@@ -434,16 +435,6 @@ class CombinedFunction extends HashedFunction<CombinedState> {
 }
 
 type ExactSet = WordTable | BytesTable | HashKeyTable;
-
-/** `HashCRC32` of numbers with more than 64 bits. */
-const wideCrc: BytesHash = (bytes, start, end) => {
-	let hash = -1;
-	for (let at = start; at < end; at += 8) hash = crc32cWords(hash, wordAt(bytes, at), wordAt(bytes, at + 4));
-	return hash;
-};
-
-const wordAt = (bytes: Uint8Array, at: number): number =>
-	bytes[at]! | (bytes[at + 1]! << 8) | (bytes[at + 2]! << 16) | (bytes[at + 3]! << 24);
 
 /** `unique_exact`: all values, or hashes with 128 bits of strings and of several values. */
 class ExactFunction extends HashedFunction<ExactSet> {

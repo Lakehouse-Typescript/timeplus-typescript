@@ -3,7 +3,7 @@ import type { Column, ColumnVector } from "../columns/index.ts";
 import type { ByteReader, ByteWriter } from "../common/bytes.ts";
 import { intHash32Words } from "../common/hash/index.ts";
 import { eachLevel, type Levels, QuantileFunction, type QuantileOptions, readSize, unsignedWords, writeSize } from "./quantile-base.ts";
-import { Weights } from "./quantile-weighted.ts";
+import { Weights } from "./weight-tables.ts";
 import type { RowStep } from "./support.ts";
 import { NumberList, type NumberValue } from "./value-list.ts";
 
