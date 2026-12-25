@@ -10,6 +10,7 @@ import {
 	type GroupedStates,
 	registerAggregateFunctions,
 } from "./aggregate-function.ts";
+import { decimalToNumber } from "./numbers.ts";
 
 /** What {@link BoundAggregate.withNulls} is told. */
 export interface NullOptions {
@@ -246,7 +247,23 @@ export function illegalType(message: string): never {
 
 /** A parameter without the mark of its type. `new VariantValue("float64", 1)` stands for `1.` and not `1`. */
 export function plainParameter(value: Value): Value {
-	return value instanceof VariantValue ? value.value : value;
+	if (!(value instanceof VariantValue)) return value;
+	const scale = scaleOfParameter(value);
+	return scale === undefined ? value.value : decimalToNumber(value.value as number | bigint, scale);
+}
+
+/** The scale of decimals and points in time with parts of seconds; they keep their type in parameters. */
+function scaleOfParameter({ type }: VariantValue): number | undefined {
+	const scale = /^(?:decimal\(\d+, |datetime64\()(\d+)/.exec(type)?.[1];
+	return scale === undefined ? undefined : Number(scale);
+}
+
+function decimalText(value: Value, scale: number): string {
+	const digits = String(value)
+		.replace("-", "")
+		.padStart(scale + 1, "0");
+	const text = `${digits.slice(0, digits.length - scale)}.${digits.slice(digits.length - scale)}`.replace(/\.?0*$/, "");
+	return (value as number | bigint) < 0 ? `-${text}` : text;
 }
 
 function noNumber(value: Value, target: string): never {
@@ -285,6 +302,8 @@ export const unsignedParameter = (value: Value | undefined): number => Number(wo
 /** The text of a parameter in the name of a type. */
 export function parameterText(value: Value): string {
 	if (value instanceof VariantValue) {
+		const scale = scaleOfParameter(value);
+		if (scale !== undefined) return `'${decimalText(value.value, scale)}'`;
 		return /^float/.test(value.type) && Number.isInteger(value.value) ? `${value.value}.` : parameterText(value.value);
 	}
 	if (value === null) return "NULL";
@@ -306,7 +325,7 @@ export function parameterText(value: Value): string {
 }
 
 /** The kind of a parameter as messages call it. */
-function parameterKind(value: Value): string {
+export function parameterKind(value: Value): string {
 	if (value instanceof VariantValue) return value.type.replace(/\(.*/s, "");
 	if (value === null) return "null";
 	if (typeof value === "string") return "string";

@@ -927,6 +927,83 @@ function* mappedArrays(): Generator<Case> {
 	}
 }
 
+function* plots(): Generator<Case> {
+	for (const type of everything) {
+		yield { name: "histogram", parameters: "5", args: [v(type)] };
+		// Proton walks over all places between the first and the last one
+		if (!/^(uint(32|64|128|256)|datetime)$/.test(type)) yield { name: "sparkbar", parameters: "9", args: [v(type), v("int16", 2)] };
+		yield { name: "sparkbar", parameters: "9", args: [named("number % 97", "small"), v(type)] };
+		yield { name: "sparkbar", parameters: "200", args: [named("number % 97", "small"), v(type)] };
+		yield { name: "sparkbar", parameters: "9, 3, 20", args: [v(type), v("int16", 2)] };
+	}
+	const normal = [
+		named("to_float64(city_hash64(number) % 1000)", "0..999"),
+		named("sin(number)", "sin"),
+		named("number", "number"),
+		named("pow(1.1, number % 700)", "powers"),
+		named("to_float32(1 / (number + 1))", "1/n"),
+		nullable("to_float64(city_hash64(number) % 100)", 5),
+	];
+	for (const parameters of ["1", "2", "3", "10", "50", "250", "0", "251", "-1", "3.", "4294967299", "'a'", "1, 2"]) {
+		for (const arg of normal) for (const rows of [0, 1, 30, 2000]) yield { name: "histogram", parameters, args: [arg], rows };
+	}
+	yield { name: "histogram", parameters: "5", args: [named("number / 0", "inf")] };
+	yield { name: "histogram_if", parameters: "3", args: [v("int8"), condition] };
+	const xs: [string, string][] = [
+		["to_uint8(number)", "uint8"],
+		["to_uint16(number * 7)", "uint16"],
+		["to_uint32(city_hash64(number) % 60)", "uint32"],
+		["to_uint64(number * number)", "uint64"],
+		["to_uint128(number * 5)", "uint128"],
+		["to_uint256(city_hash64(number) % 1000)", "uint256"],
+		["to_date(city_hash64(number) % 40 + 10000)", "date"],
+		["to_datetime(city_hash64(number) % 4000 + 10000)", "datetime"],
+	];
+	const ys = [
+		"to_int8(number % 5 - 2)",
+		"city_hash64(number, 1) % 1000",
+		"to_float32(city_hash64(number, 2) % 77 / 7)",
+		"sin(number)",
+		"to_int128(number) - 20",
+		"to_uint32(number * 1e8)",
+		"if(number % 3 = 0, nan, 1.5)",
+		"3",
+		"to_uint8(100)",
+		"to_int16(30000)",
+	];
+	for (const [x, label] of xs) {
+		for (const y of ys) {
+			for (const rows of [1, 5, 300]) {
+				yield { name: "sparkbar", parameters: "9", args: [named(x, label), named(y, y)], rows };
+				yield { name: "sparkbar", parameters: "77", args: [named(x, label), named(y, y)], rows };
+				yield { name: "sparkbar", parameters: "11, 3, 40", args: [named(x, label), named(y, y)], rows };
+				yield { name: "sparkbar", parameters: "50, 10, 40", args: [named(x, label), named(y, y)], rows };
+			}
+		}
+	}
+	const [x, y] = [named("number", "x"), named("number", "y")];
+	for (const parameters of [
+		"0",
+		"1",
+		"-1",
+		"1.5",
+		"9, 1",
+		"9, -1, 5",
+		"9, 5, 1",
+		"9, 'a', 'b'",
+		"1000000, 0, 10",
+
+		"1, 2, 3, 4",
+		"null",
+	]) {
+		yield { name: "sparkbar", parameters, args: [x, y] };
+	}
+	yield { name: "sparkbar", args: [x, y] };
+	yield { name: "sparkbar", parameters: "9", args: [x] };
+	yield { name: "sparkbar", parameters: "9", args: [x, y, y] };
+	yield { name: "sparkbar_if", parameters: "9", args: [x, y, condition] };
+}
+
 /** The order of values in tables of uuids shows whether their two halves are hashed in the order of Proton. */
 function* uuids(): Generator<Case> {
 	const key = "reinterpret_as_uuid(sip_hash128(number % 300, 9))";
@@ -987,6 +1064,7 @@ export function* cases(): Generator<Case> {
 	yield* topK();
 	yield* pointsInTime();
 	yield* mappedArrays();
+	yield* plots();
 	yield* quantiles();
 	yield* uuids();
 	yield* unique();

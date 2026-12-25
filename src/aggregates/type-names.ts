@@ -54,6 +54,7 @@ export function valueParameter(value: Value, type: DataType): Value {
 	if (type instanceof ArrayType) return (value as Value[]).map((element) => valueParameter(element, type.nested));
 	if (/^float/.test(type.id)) return Number.isInteger(value) ? new VariantValue("float64", value) : value;
 	if (type.id === "bool") return Boolean(value);
+	if (/^(u?int(128|256)|decimal|datetime64)/.test(type.id)) return new VariantValue(type.name, value);
 	return typeof value === "bigint" ? safeInteger(value) : value;
 }
 
