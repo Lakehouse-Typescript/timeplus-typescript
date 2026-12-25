@@ -56,10 +56,11 @@ export class BlockSorter {
 	#runs: SortedRun[] = [];
 	#rows = 0;
 	#allBytes = 0;
+	/** Blocks that came since the last file. */
+	#blockCount = 0;
 	#allRows = 0;
 	/** Bytes of the rows that did not go to a file yet. */
 	#bytes = 0;
-	#isMerged = false;
 
 	/** Without `data`, files stay in memory. */
 	constructor(header: Header, order: RowOrder, options: SortedBlocksOptions, data: TemporaryData | undefined) {
@@ -74,14 +75,15 @@ export class BlockSorter {
 		return this.#allRows;
 	}
 
-	/** Bytes in memory. The rows are there twice while they are merged. */
+	/** Bytes in memory. The rows of several blocks are there twice while they are merged, and that is the size that limits are for. */
 	get byteSize(): number {
-		const inFiles = this.#data ? 0 : this.#allBytes - this.#bytes;
-		return inFiles + (this.#isMerged ? this.#bytes : 2 * this.#bytes);
+		const withoutFiles = this.#data ? 0 : this.#allBytes - this.#bytes;
+		return withoutFiles + (this.#blockCount > 1 ? 2 : 1) * this.#bytes;
 	}
 
 	async add(block: SortedRows, bytes: number, breathe: Breathe): Promise<void> {
 		this.#blocks.push(block);
+		this.#blockCount++;
 		this.#rows += block.rows;
 		this.#bytes += bytes;
 		this.#allRows += block.rows;
@@ -95,6 +97,7 @@ export class BlockSorter {
 		this.#blocks = [];
 		this.#runs.push(await this.#write(this.#merge(blocks, breathe), this.#bytes));
 		this.#rows = 0;
+		this.#blockCount = 0;
 		this.#bytes = 0;
 	}
 
@@ -176,7 +179,6 @@ export class BlockSorter {
 			columns[i] = column.gather(order);
 			await breathe();
 		}
-		this.#isMerged = true;
 		return { kind: "memory", sizes: blocksOf(rows, this.#options.blockSize), stored: { header, rows, columns } };
 	}
 
