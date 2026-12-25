@@ -1,0 +1,37 @@
+concat('a', to_string(number), 'b')	string	a0b	a1b	a2b	a3b
+concat('a', number, null)	nullable(nothing)	\N
+concat([1], [number])	array(uint64)	[1,0]	[1,1]	[1,2]	[1,3]
+concat('a')	string	a
+concat()	string
+concat_assume_injective(number, '-', number)	string	0-0	1-1	2-2	3-3
+format('{} {{}} {}', 'a', to_string(number))	string	a {} 0	a {} 1	a {} 2	a {} 3
+format('{1} {0} {1}', 'a', to_string(number))	string	0 a 0	1 a 1	2 a 2	3 a 3
+format('{1} {}', 'a', 'b')	36	Cannot switch from automatic field numbering to manual field specification
+format('{', 'a')	36	Last open curly brace is not closed
+substring('hello', number)	string		hello	ello	llo
+substring('hello', -number - 1, 2)	string	o	lo	ll	el
+substring(materialize('hello'), number, number)	string		h	el	llo
+substring_utf8('привет', number + 1, 2)	string	пр	ри	ив	ве
+mid('hello', 2, -1)	string	ell
+substring('hello', 'a')	43	Illegal type string of second argument of function substring
+substring(1, 2)	43	Illegal type uint8 of argument of function substring
+left('hello', number)	string		h	he	hel
+right('hello', -number)	string		ello	llo	lo
+left_utf8('привет', number)	string		п	пр	при
+right_utf8('привет', number)	string		т	ет	вет
+left_pad(to_string(number), 4, '*')	string	***0	***1	***2	***3
+right_pad('abc', number + 2, '12')	string	ab	abc	abc1	abc12
+left_pad_utf8('ü', 3, 'ж')	string	жжü
+lpad('a', 3)	string	  a
+rpad_utf8('a', 3, 'ы')	46	Unknown function rpad_utf8
+left_pad('a', 1e7::uint32 * 100, 'b')	6	Cannot parse string '1e7' as uint32: parsing error at position 1 (parsed just '1'). Note: there are to_uint32_or_zero and to_uint32_or_null functions, which returns zero/null instead of throwing exception
+repeat('ab', number)	string		ab	abab	ababab
+repeat('ab', -1)	43	Illegal type int8 of argument of function repeat
+repeat('ab', 'c')	43	Illegal type string of argument of function repeat
+reverse('abc')	string	cba
+reverse([1, 2, number])	array(uint64)	[0,2,1]	[1,2,1]	[2,2,1]	[3,2,1]
+reverse_utf8('привет')	string	тевирп
+append_trailing_char_if_absent('a', '/')	string	a/
+append_trailing_char_if_absent('a/', '/')	string	a/
+append_trailing_char_if_absent('a', '//')	36	Second argument of function append_trailing_char_if_absent must be a one-character string
+to_string_cut_to_zero('ab\0cd')	string	ab

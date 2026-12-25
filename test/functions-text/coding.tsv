@@ -1,0 +1,27 @@
+hex('abc')	string	616263
+hex(255 + number)	string	FF	0100	0101	0102
+hex(1.5)	string	000000000000F83F
+unhex('61626')	string	&
+bin(number)	string	00000000	00000001	00000010	00000011
+unbin('0110000101100010')	string	ab
+base58_encode('hello')	string	Cn8eVZg
+base58_decode('Cn8eVZg')	string	hello
+base58_decode('0')	36	Invalid Base58 value, cannot be decoded
+try_base58_decode('0')	string
+base64_encode('hello')	string	aGVsbG8=
+to_base64('ab')	string	YWI=
+base64_decode('aGVsbG8=')	string	hello
+from_base64('aGVsbG8')	string	hello
+base64_decode('a!')	117	Failed to base64_decode input 'a!'
+try_base64_decode('a!')	string
+encode_xml_component('<a href="x">')	string	&lt;a href=&quot;x&quot;&gt;
+decode_xml_component('&lt;&#x41;&#66;&amp;&nothing;')	string	<AB&&nothing;
+extract_text_from_html('<p>a  <b>b</b><script>c</script><!-- d --><![CDATA[ e]]></p>')	string	a b e
+extract_key_value_pairs('a:1, b:"x y";c:')	map(string, string)	{'a':'1','b':'x y','c':''}
+extract_key_value_pairs('a=1&b=2', '=', '&')	map(string, string)	{'a':'1','b':'2'}
+str_to_map('a:1')	map(string, string)	{'a':'1'}
+extract_key_value_pairs_with_escaping('a:x\\ny b:\\x41')	map(string, string)	{'a':'x\ny'}
+extract_key_value_pairs('a:1', ':', ':')	36	Invalid arguments, key_value_delimiter conflicts with pair delimiters
+normalize_query('select 1, 2, 3 from t where a = \'x\'')	string	select ?.. from t where a = ?
+normalize_query_keep_names('select 1 as abc123def456abc123def456abc123def456')	string	select ? as abc123def456abc123def456abc123def456
+normalized_query_hash('select 1') = normalized_query_hash('select 2')	bool	true

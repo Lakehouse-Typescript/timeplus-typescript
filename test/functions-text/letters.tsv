@@ -1,0 +1,34 @@
+lower(concat('The ', to_string(number), 'th Straße, ПРИВЕТ'))	string	the 0th straße, ПРИВЕТ	the 1th straße, ПРИВЕТ	the 2th straße, ПРИВЕТ	the 3th straße, ПРИВЕТ
+upper(concat('The ', to_string(number), 'th Straße, ПРИВЕТ'))	string	THE 0TH STRAßE, ПРИВЕТ	THE 1TH STRAßE, ПРИВЕТ	THE 2TH STRAßE, ПРИВЕТ	THE 3TH STRAßE, ПРИВЕТ
+lower_utf8(concat('The ', to_string(number), 'th Straße, ПРИВЕТ'))	string	the 0th straße, привет	the 1th straße, привет	the 2th straße, привет	the 3th straße, привет
+upper_utf8(concat('The ', to_string(number), 'th Straße, ПРИВЕТ'))	string	THE 0TH STRAßE, ПРИВЕТ	THE 1TH STRAßE, ПРИВЕТ	THE 2TH STRAßE, ПРИВЕТ	THE 3TH STRAßE, ПРИВЕТ
+lcase('ABC')	string	abc
+upper(1)	43	Illegal type uint8 of argument of function upper
+length(concat('The ', to_string(number), 'th Straße, ПРИВЕТ'))	uint64	29
+length_utf8(concat('The ', to_string(number), 'th Straße, ПРИВЕТ'))	uint64	22
+char_length('привет')	uint64	6
+length([1, 2, 3])	uint64	3
+length(map('a', 1))	46	Unknown function map: Or unknown aggregate function map. Maybe you meant: ['max']
+length(1)	43	Illegal type uint8 of argument of function length
+empty('')	bool	true
+empty([number])	bool	false
+not_empty(to_string(number))	bool	true
+empty('00000000-0000-0000-0000-000000000000'::uuid)	bool	true
+ascii('a')	int32	97
+ascii('')	int32	0
+char(65 + number, 66.7)	string	AB	BB	CB	DB
+visible_width('привет世界\t')	uint64	9
+is_valid_utf8('привет')	uint8	1
+is_valid_utf8('\xff')	uint8	0
+to_valid_utf8('a\xff\xffb')	string	a�b
+trim_left('  a  ')	string	a  	a  	a  	a
+trim_right('  a  ')	string	  a
+trim_both('  a  ')	string	a
+trim(BOTH 'ab' FROM 'abcab')	string	c
+translate('hello', 'el', 'ip')	string	hippo
+translate('hello', 'el', 'i')	36	Second and third arguments must be the same length
+translate_utf8('привет', 'пв', 'ab')	string	aриbет
+starts_with(to_string(number), '1')	bool	false	true	false	false
+ends_with('hello', 'lo')	bool	true
+starts_with([1, 2], [1])	bool	true
+starts_with('a', 1)	43	Illegal types string uint8 of arguments of function starts_with. Both must be string or array

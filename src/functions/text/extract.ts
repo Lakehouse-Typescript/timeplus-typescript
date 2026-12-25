@@ -114,6 +114,7 @@ function allGroupsFunction(name: string, byGroup: boolean, aliases: readonly str
 	return {
 		name,
 		aliases,
+		exactNames: aliases,
 		arity: 2,
 		returnType(args) {
 			checkHaystackAndNeedle(name, args as readonly Argument[]);
@@ -208,6 +209,7 @@ register({
 function countFunction(name: string, caseless: boolean): FunctionDefinition {
 	return {
 		name,
+		anyCase: false,
 		arity: 2,
 		dynamicResult: types.uint64,
 		returnType(args) {

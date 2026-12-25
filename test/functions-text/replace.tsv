@@ -1,0 +1,23 @@
+replace('hello', 'l', 'LL')	string	heLLLLo
+replace_one('hello', 'l', to_string(1))	string	he1lo
+replace_all('hello', '', 'x')	69	Length of the second argument of function replace must be greater than 0
+replace_regexp_one('hello', 'l', '[\\0]')	string	he[l]lo
+replace_regexp_all('hello', 'l', '[\\0]')	string	he[l][l]o
+replace_regexp_all('hello', '(.)(.)', '\\2\\1')	string	ehllo
+replace_regexp_all('hello', '', '-')	69	Length of the second argument of function replace must be greater than 0
+replace_regexp_all('hello', 'l', '\\1')	36	Id 1 in replacement string is an invalid substitution, regexp has only 0 capturing groups
+replace_regexp_all('hello', '^', '> ')	string	> hello
+split_by_char(',', 'a,,b')	array(string)	['a','','b']
+split_by_char(',', 'a,b,c', 2)	array(string)	['a','b']
+split_by_char('ab', 'a')	36	Illegal separator for function split_by_char. Must be exactly one byte
+split_by_string(', ', 'a, b, c')	array(string)	['a','b','c']
+split_by_string('', 'abc')	array(string)	['a','b','c']
+split_by_regexp('[,;]+', 'a,;b;c')	array(string)	['a','b','c']
+split_by_regexp('', 'abc')	array(string)	['a','b','c']
+split_by_whitespace('  a  b ')	array(string)	['a','b']
+split_by_non_alpha('a, b-c 1')	array(string)	['a','b','c','1']
+alpha_tokens('a1b2cd')	array(string)	['a','b','cd']
+tokens('a, b-c')	array(string)	['a','b','c']
+ngrams('привет', 4)	array(string)	['прив','риве','ивет']
+ngrams('abc', 4)	array(string)	[]
+ngrams('abc', 0)	array(string)	['','','']

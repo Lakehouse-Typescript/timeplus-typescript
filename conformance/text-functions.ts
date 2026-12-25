@@ -656,6 +656,31 @@ Object.assign(groups, {
 			`SELECT ${name}()`,
 		]);
 	},
+	demangle() {
+		const symbols = [
+			"_Z1fv",
+			"_ZN1A1BIiJcdEEC2ERKS1_",
+			"_ZNSt6vectorIiSaIiEE9push_backEOi",
+			"_ZTV1A",
+			"_Z1fv.cold",
+			"i",
+			"a",
+			"",
+			"abc",
+			"_Z",
+			"_Z1f",
+		];
+		const quoted = [...symbols.map((symbol) => `'${symbol}'`), "'_Z1fv\\0abc'", "'привет'", "unhex('ff')"];
+		const enabled = (sql: string) => `${sql} SETTINGS allow_introspection_functions = 1`;
+		return [
+			...quoted.flatMap((text) => calls("demangle", [text])).map(enabled),
+			...kinds.flatMap((kind) => calls("demangle", [kind])).map(enabled),
+			enabled("SELECT demangle()"),
+			enabled("SELECT demangle('a', 'b')"),
+			"SELECT demangle('a')",
+			"SELECT demangle()",
+		];
+	},
 } satisfies typeof groups);
 
 const chosen = process.argv.slice(2);

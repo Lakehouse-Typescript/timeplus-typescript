@@ -1,0 +1,26 @@
+position('hello', 'l')	uint64	3
+position('hello', 'l', number + 3)	uint64	3	4	0	0
+position('hello', '')	uint64	1
+position('l' IN 'hello')	uint64	3
+locate('l', 'hello')	uint64	0
+position_case_insensitive('HELLO', 'l')	uint64	3
+position_utf8('привет', 'в')	uint64	4
+position_case_insensitive_utf8('ПРИВЕТ', 'в')	uint64	4
+position('hello', to_string(number))	uint64	0
+position('a', 1)	43	Illegal type uint8 of argument of function position
+count_substrings('aaaa', 'aa')	uint64	2
+count_substrings_case_insensitive('aAaA', 'aa')	uint64	2
+count_substrings_case_insensitive_utf8('ППпп', 'пП')	uint64	2
+has_token('hello big world', 'big')	bool	true
+has_token('hello big world', 'bi')	bool	false
+has_token('hello big world', 'big world')	36	Needle must not contain whitespace or separator characters
+has_token_case_insensitive('hello BIG world', 'big')	bool	true
+multi_search_any('hello', ['x', 'l'])	bool	true
+multi_search_first_index('hello', ['x', 'l'])	uint64	2
+multi_search_first_position('hello', ['lo', 'l'])	uint64	3
+multi_search_all_positions(to_string(number * 11), ['1', '2'])	array(uint64)	[0,0]	[1,0]	[0,1]	[0,0]
+multi_search_all_positions_case_insensitive_utf8('ПРИВЕТ', ['в', 'x'])	array(uint64)	[4,0]
+multi_search_any('hello', ['a', 1])	386	There is no supertype for types string, uint8 are incompatible, and a function or an expression cannot return those incompatible data types. because some of them are String/FixedString and some of them are not
+ngram_distance('hello', 'hallo')	float32	1
+ngram_distance_case_insensitive_utf8('ПРИВЕТ', 'привет')	float32	0
+ngram_search('hello world', 'hello')	float32	1

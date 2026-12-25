@@ -1,6 +1,7 @@
 /** Texts in HTML and XML: `extract_text_from_html`, `encode_xml_component` and `decode_xml_component`. */
 import { bytesToString, stringToBytes } from "../../common/bstr.ts";
 import { DbError } from "../../common/errors.ts";
+import { findByte } from "../../common/search.ts";
 import { writeUtf8 } from "../../common/utf8.ts";
 import { register } from "../core/define.ts";
 import { illegalType } from "../function.ts";
@@ -44,12 +45,10 @@ const encodeXml: Convert = (chars, start, end, writer) => {
 	writer.add(chars, copied, end);
 };
 
-/** The first place of a byte from `from` on, or `end`. */
-function findByte(chars: Uint8Array, byte: number, from: number, end: number): number {
-	let at = from;
-	while (at < end && chars[at] !== byte) at++;
-	return at;
-}
+const placeOrEnd = (chars: Uint8Array, byte: number, from: number, end: number): number => {
+	const at = findByte(chars, byte, from, end);
+	return at < 0 ? end : at;
+};
 
 const AMPERSAND = 0x26;
 const SEMICOLON = 0x3b;
@@ -67,9 +66,9 @@ function readEntity(entity: string): number {
 
 const decodeXml: Convert = (chars, start, end, writer) => {
 	let copied = start;
-	for (let at = findByte(chars, AMPERSAND, start, end); at < end; at = findByte(chars, AMPERSAND, at + 1, end)) {
+	for (let at = placeOrEnd(chars, AMPERSAND, start, end); at < end; at = placeOrEnd(chars, AMPERSAND, at + 1, end)) {
 		const longest = Math.min(at + 2 + longestNumber, end);
-		const entityEnd = findByte(chars, SEMICOLON, at + 1, longest);
+		const entityEnd = placeOrEnd(chars, SEMICOLON, at + 1, longest);
 		const code = entityEnd === longest ? -1 : readEntity(bytesToString(chars, at + 1, entityEnd));
 		if (code < 0) continue;
 		writer.add(chars, copied, at);
@@ -114,7 +113,7 @@ function startsWith(chars: Uint8Array, at: number, end: number, prefix: Uint8Arr
 function skipComment(chars: Uint8Array, from: number, end: number): number {
 	let start = from;
 	for (;;) {
-		const at = findByte(chars, GREATER, start, end);
+		const at = placeOrEnd(chars, GREATER, start, end);
 		// A comment without an end goes on to the last `>` in it.
 		if (at === end) return start;
 		const isEnd = at > start + 2 && chars[at - 1] === 0x2d && chars[at - 2] === 0x2d;
@@ -125,8 +124,8 @@ function skipComment(chars: Uint8Array, from: number, end: number): number {
 
 /** The place of the `>` that ends a CDATA section, or `end`. */
 function findDataEnd(chars: Uint8Array, from: number, end: number): number {
-	let at = findByte(chars, GREATER, from, end);
-	while (at < end && !(chars[at - 1] === 0x5d && chars[at - 2] === 0x5d)) at = findByte(chars, GREATER, at + 1, end);
+	let at = placeOrEnd(chars, GREATER, from, end);
+	while (at < end && !(chars[at - 1] === 0x5d && chars[at - 2] === 0x5d)) at = placeOrEnd(chars, GREATER, at + 1, end);
 	return at;
 }
 
@@ -135,11 +134,11 @@ function skipElement(chars: Uint8Array, from: number, end: number, name: Uint8Ar
 	if (!startsWith(chars, from + 1, end, name)) return from;
 	const behindName = from + 1 + name.length;
 	if (!isSpace(chars[behindName]!) && chars[behindName] !== GREATER) return from;
-	const tagEnd = findByte(chars, GREATER, behindName, end);
+	const tagEnd = placeOrEnd(chars, GREATER, behindName, end);
 	if (tagEnd === end) return behindName;
 	let at = tagEnd + 1;
 	for (;;) {
-		at = findByte(chars, LESS, at, end);
+		at = placeOrEnd(chars, LESS, at, end);
 		if (at + 1 >= end) return at;
 		if (startsWith(chars, at, end, dataStart)) {
 			const from = at + dataStart.length;
@@ -164,7 +163,7 @@ const extractText: Convert = (chars, start, end, writer) => {
 	for (let at = start; at < end; ) {
 		const needsSpace = writer.length > first && writer.chars[writer.length - 1] !== SPACE;
 		while (at < end && isSpace(chars[at]!)) at++;
-		const stop = findByte(chars, LESS, at, end);
+		const stop = placeOrEnd(chars, LESS, at, end);
 		if (needsSpace && at < stop) writer.addByte(SPACE);
 		while (at < stop) {
 			const from = at;
@@ -186,7 +185,7 @@ const extractText: Convert = (chars, start, end, writer) => {
 				at = skipElement(chars, at, end, name);
 				if (at > before) break;
 			}
-			if (at === before) at = Math.min(findByte(chars, GREATER, at, end) + 1, end);
+			if (at === before) at = Math.min(placeOrEnd(chars, GREATER, at, end) + 1, end);
 		}
 	}
 };

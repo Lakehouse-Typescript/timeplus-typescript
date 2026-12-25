@@ -1,0 +1,32 @@
+to_string(number * 7) like '%1%'	bool	false	false	true	true
+'hello' like 'h_l%o'	bool	true
+'привет' like 'п____т'	bool	true
+'100%' like '100\\%'	bool	true
+'a' like 'a\\'	25	Invalid escape sequence at the end of LIKE pattern
+'HELLO' ilike 'h%'	bool	true
+'hello' not like 'H%'	bool	true
+not_ilike('hello', 'H%')	bool	false
+match(to_string(number), '[13]')	bool	false	true	false	true
+match('abc', '(')	427	OptimizedRegularExpression: cannot compile re2: (, error: missing ): (. Look at https://github.com/google/re2/wiki/Syntax for reference. Please note that if you specify regex as an SQL string literal, the slashes have to be additionally escaped. For example, to match an opening brace, write '\(' -- the first slash is for SQL and the second one is for regex
+match('ab\ncd', 'b.c')	bool	true
+extract('key=value', '(\\w+)=(\\w+)')	string	key
+extract('key=value', '=.*')	string	=value
+extract_all('a1b22', '\\d+')	array(string)	['1','22']
+extract_all('abc', '')	array(string)	[]
+extract_groups('key=value', '(\\w+)=(\\w+)')	array(string)	['key','value']
+extract_all_groups_vertical('a=1 b=2', '(\\w)=(\\w)')	array(array(string))	[['a','1'],['b','2']]
+extract_all_groups_horizontal('a=1 b=2', '(\\w)=(\\w)')	array(array(string))	[['a','b'],['1','2']]
+extract_all_groups_vertical('a', 'a')	36	There are no groups in regexp: a
+regexp_extract('a=1', '(\\w)=(\\w)', number % 3)	string	a=1	a	1	a=1
+regexp_extract('a=1', '(\\w)=(\\w)', number)	353	Index value 3 for regexp pattern `(\w)=(\w)` in function regexp_extract is out-of-range, should be in [0, 3)
+count_matches('aXbX', 'x')	uint64	0
+count_matches_case_insensitive('aXbX', 'x')	uint64	2
+count_matches('abc', '')	uint64	0
+regexp_quote_meta('a.b\0[c]')	string	a\\.b\\\0\\[c\\]
+multi_match_any('abc', ['x', 'b.'])	bool	true
+multi_match_any_index('abc', ['a', 'b.', 'x'])	uint64	2
+multi_match_all_indices('abc', ['a'])	48	multi-search all indices is not implemented when vectorscan is off
+multi_fuzzy_match_any('abc', 1, ['a'])	48	Edit distance multi-search is not implemented when vectorscan is off
+grok('12 apples', '%{INT:count} %{WORD:what}')	map(string, string)	{'count':'12','what':'apples'}
+grok('x', '%{INT:count}')	map(string, string)	{}
+grok('x', '%{NOTHING}')	2	No support pattern name 'NOTHING', you can define a new grok pattern
