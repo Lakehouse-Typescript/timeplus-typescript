@@ -35,11 +35,13 @@ function time64InZone(name: string, args: readonly ArgumentInfo[]): DateTime64Ty
 	const [scaleArgument] = args;
 	if (!scaleArgument) return new DateTime64Type(3);
 	const scale = constantValue(scaleArgument);
-	if (!isInteger(scaleArgument.type) || scale === undefined) {
+	if (!(isInteger(scaleArgument.type) || scaleArgument.type.id === "bool") || scale === undefined) {
 		const message = `Illegal type ${scaleArgument.type.name} of 0 argument of function ${name}. Expected const integer.`;
 		throw new DbError("ILLEGAL_TYPE_OF_ARGUMENT", message);
 	}
-	return new DateTime64Type(Number(BigInt.asUintN(32, BigInt(scale as number | bigint))), args.length === 2 ? resultZone(args, 1) : "");
+	// A number below 0 counts as a large one with as many bits.
+	const bits = Math.min(32, Number(/\d+$/.exec(scaleArgument.type.id)?.[0] ?? 8));
+	return new DateTime64Type(Number(BigInt.asUintN(bits, BigInt(scale as number | bigint))), args.length === 2 ? resultZone(args, 1) : "");
 }
 
 const constantTime = (seconds: number, rows: number) => new ColumnConst(new ColumnVector("u32", Uint32Array.of(seconds)), rows);
