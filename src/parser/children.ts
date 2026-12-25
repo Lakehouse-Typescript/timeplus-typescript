@@ -12,9 +12,12 @@ type Slots = Record<string, unknown>;
 /** Objects inside of nodes that are no nodes themselves, such as the frame of a window or `{ limit, by }`. */
 const isNode = (value: object): value is AnyNode => typeof (value as Partial<AnyNode>).kind === "string";
 
+/** Values of literals and types are never changed, so copies can share them. */
+const isShared = (key: string, owner: object): boolean =>
+	key === "type" || (key === "value" && (owner as Partial<AnyNode>).kind === "literal");
+
 /** Properties that have an object as value which is no part of the query. */
-const isValue = (key: string, owner: object): boolean =>
-	(key === "value" && (owner as Partial<AnyNode>).kind === "literal") || key === "changes" || key === "settings" || key === "type";
+const isValue = (key: string, owner: object): boolean => key === "changes" || key === "settings" || isShared(key, owner);
 
 function visit(owner: object, change: (node: AnyNode) => AnyNode): void {
 	const slots = owner as Slots;
@@ -53,7 +56,7 @@ function copyValue(value: unknown): unknown {
 	if (typeof value !== "object" || value === null) return value;
 	if (Array.isArray(value)) return value.map(copyValue);
 	const copy = { ...value } as Slots;
-	for (const key in copy) if (typeof copy[key] === "object" && !isValue(key, value)) copy[key] = copyValue(copy[key]);
+	for (const key in copy) if (typeof copy[key] === "object" && !isShared(key, value)) copy[key] = copyValue(copy[key]);
 	return copy;
 }
 

@@ -1,6 +1,6 @@
 import type { JoinKind, JoinStrictness, TableExpression, TablesElement } from "./ast.ts";
 import { expressions, subqueryRule } from "./expressions.ts";
-import { aliasWithAsRule, aliasWithoutAsRule, isNamedFrom, quotedTableNameRule, tableNameRule } from "./identifiers.ts";
+import { aliasWithAsRule, aliasWithoutAsRule, isNamedFrom, tableNameRule } from "./identifiers.ts";
 import { Token } from "./lexer.ts";
 import { type Keyword, keyword, type Parser, type Rule, rule } from "./parser.ts";
 import { conditionRule, tableFunctionRule } from "./simple-expressions.ts";
@@ -186,6 +186,3 @@ export const tablesRule: Rule<TablesElement[]> = rule(TABLES, (parser) => {
 	for (let next = firstTableRule(parser); next; next = nextTableRule(parser)) elements.push(next);
 	return elements.length > 0 ? elements : undefined;
 });
-
-/** Name of a table or of a database, which some statements also take as a string. */
-export { quotedTableNameRule };

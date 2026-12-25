@@ -321,11 +321,4 @@ export interface QueryOutput {
 
 export type { TypeNode };
 
-/** Copies a tree. */
-export function cloneNode<T>(node: T): T {
-	if (node === null || typeof node !== "object") return node;
-	if (Array.isArray(node)) return node.map(cloneNode) as T;
-	const copy: Record<string, unknown> = {};
-	for (const key in node) copy[key] = cloneNode(node[key]);
-	return copy as T;
-}
+export { cloneNode } from "./children.ts";
