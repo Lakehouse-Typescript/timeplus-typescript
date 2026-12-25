@@ -33,10 +33,12 @@ function toExtended(value: bigint): bigint {
 
 /** An integer of 128 or 256 bits as a double, rounded the way Proton does it. */
 export function wideToDouble(value: bigint): number {
-	return Number(toExtended(value));
+	// One word fits into the 80-bit float as it is.
+	return value <= word && value >= -word ? Number(value) : Number(toExtended(value));
 }
 
 export function wideToSingle(value: bigint): number {
+	if (value <= Number.MAX_SAFE_INTEGER && value >= Number.MIN_SAFE_INTEGER) return Math.fround(Number(value));
 	return Number(roundToBits(toExtended(value), 24));
 }
 

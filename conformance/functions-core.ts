@@ -48,6 +48,23 @@ const edges: Record<string, readonly string[]> = {
 };
 
 const types = Object.keys(edges);
+Object.assign(edges, {
+	"nullable(nothing)": ["NULL"],
+	"nullable(decimal(9, 2))": ["1.5", "NULL"],
+	"nullable(datetime64(3))": ["2020-02-29 12:34:56.789", "NULL"],
+	"low_cardinality(nullable(string))": ["", "a", "NULL"],
+	"low_cardinality(uint16)": ["0", "1"],
+	"array(uint8)": ["[]", "[1]"],
+	"array(nullable(string))": ["[]", "['a',NULL]"],
+	"array(array(int16))": ["[]", "[[-1],[]]"],
+	"tuple(uint8, string)": ["(1,'a')", "(0,'')"],
+	"tuple(a int16, b nullable(int8))": ["(1,NULL)", "(-300,1)"],
+	"variant(string, uint8)": ["a", "1"],
+	dynamic: ["a", "1"],
+	json: ["{}", '{"a":1}'],
+});
+/** With types that arithmetic and casts are not tried on. */
+const allTypes = Object.keys(edges);
 const numbers = types.slice(0, types.indexOf("date"));
 const decimals = Object.keys(edges).filter((type) => type.startsWith("decimal"));
 
@@ -91,6 +108,26 @@ async function allPairs(names: readonly string[], lefts: readonly string[], righ
 	}
 }
 
+/** Compares conditions with results of two types: conditions that are constant or not or null, and results that are constant or not. */
+async function conditions(left: string, right: string): Promise<void> {
+	const [a, b] = pairs(left, right) as [Input, Input];
+	const rows = edges[left]!.length * edges[right]!.length;
+	const every = (values: readonly string[]) => Array.from({ length: rows }, (_, row) => values[row % values.length]!);
+	// Proton drops conditions that are plain numbers before the types are known.
+	const [yes, no] = [constant("1 = 1"), constant("1 = 0")];
+	const x = castTo(edges[left]!.at(-1)!, left);
+	const y = castTo(edges[right]!.at(-1)!, right);
+	const mask = column("uint8", every(["1", "0", "0", "2", "1"]));
+	const withNulls = column("nullable(uint8)", every(["1", "0", "NULL"]));
+	for (const condition of [mask, withNulls, yes, no, constant("NULL")]) await comparer.compare("if", [condition, a, b]);
+	await comparer.compare("if", [mask, x, b]);
+	await comparer.compare("if", [mask, a, y]);
+	await comparer.compare("if", [mask, x, y]);
+	await comparer.compare("multi_if", [mask, a, withNulls, b, y]);
+	await comparer.compare("multi_if", [withNulls, x, mask, y, a]);
+	await comparer.compare("multi_if", [no, a, mask, b, constant("NULL")]);
+}
+
 const groups: Record<string, () => Promise<void>> = {
 	async arithmetic() {
 		await allPairs(["plus", "minus", "multiply", "divide", "int_div", "int_div_or_zero", "int_div_or_null"], numbers, numbers);
@@ -109,6 +146,27 @@ const groups: Record<string, () => Promise<void>> = {
 	async logic() {
 		await allPairs(["and", "or", "xor"], [...numbers, "nullable(uint8)"], [...numbers, "nullable(uint8)", "string"]);
 		for (const type of types) await comparer.compare("not", [column(type, literals(type))]);
+	},
+	async conditions() {
+		for (const left of allTypes) {
+			await Promise.all(allTypes.map((right) => conditions(left, right)));
+		}
+		for (const type of allTypes) {
+			const results = [constant("1"), constant("0")];
+			await comparer.compare("if", [column(type, literals(type)), ...results]);
+			await comparer.compare("multi_if", [column(type, literals(type)), ...results]);
+			await comparer.compare("if", [castTo(edges[type]!.at(-1)!, type), ...results]);
+		}
+	},
+	async nulls() {
+		const singles = ["is_null", "is_not_null", "assume_not_null", "to_nullable", "is_nullable", "is_zero_or_null"];
+		for (const type of allTypes) {
+			for (const name of singles) {
+				await comparer.compare(name, [column(type, literals(type))]);
+				await comparer.compare(name, [castTo(edges[type]!.at(-1)!, type)]);
+			}
+		}
+		await allPairs(["if_null", "coalesce", "null_if"], allTypes, allTypes);
 	},
 	async cast() {
 		await casts("cast", types);

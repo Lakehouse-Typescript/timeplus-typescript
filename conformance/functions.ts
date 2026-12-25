@@ -11,7 +11,7 @@
  *
  * Values are SQL literals. The server converts them and sends them back together with the result, so nothing else of the engine is needed.
  */
-import { type Column, ColumnConst, type Value, VariantValue } from "../src/columns/index.ts";
+import { type Column, ColumnConst, JsonObjectValue, type Value, VariantValue } from "../src/columns/index.ts";
 import { decodeUtf8 } from "../src/common/bstr.ts";
 import { DbError, toDbError } from "../src/common/errors.ts";
 import { Settings } from "../src/common/settings.ts";
@@ -68,6 +68,7 @@ export function showValue(value: Value): string {
 	if (typeof value === "string") return JSON.stringify(decodeUtf8(value));
 	if (Array.isArray(value)) return `[${value.map(showValue).join(", ")}]`;
 	if (value instanceof VariantValue) return `${value.type}:${showValue(value.value)}`;
+	if (value instanceof JsonObjectValue) return `{${Array.from(value.paths, ([path, inner]) => `${path}: ${showValue(inner)}`).join(", ")}}`;
 	return Object.is(value, -0) ? "-0" : String(value);
 }
 
@@ -77,6 +78,11 @@ export function sameValue(a: Value, b: Value, tolerance = 0): boolean {
 	if (typeof a === "number" && typeof b === "number") return Math.abs(a - b) <= tolerance * Math.max(Math.abs(a), Math.abs(b)) && a !== b;
 	if (Array.isArray(a) && Array.isArray(b)) return a.length === b.length && a.every((item, i) => sameValue(item, b[i]!, tolerance));
 	if (a instanceof VariantValue && b instanceof VariantValue) return a.type === b.type && sameValue(a.value, b.value, tolerance);
+	if (a instanceof JsonObjectValue && b instanceof JsonObjectValue) {
+		// The server also sends the paths that only other rows have.
+		const [ours, theirs] = [a, b].map((object) => [...object.paths].filter(([, inner]) => inner !== null).flat()) as [Value[], Value[]];
+		return sameValue(ours, theirs, tolerance);
+	}
 	return false;
 }
 

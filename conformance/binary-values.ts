@@ -1,6 +1,6 @@
 /** Reads the answers of Proton in the format RowBinary into columns, apart from the code that is to be tested. */
 import type { Column, Value } from "../src/columns/index.ts";
-import { VariantValue } from "../src/columns/index.ts";
+import { JsonObjectValue, VariantValue } from "../src/columns/index.ts";
 import { ByteReader } from "../src/common/bytes.ts";
 import { decodeDataType } from "../src/serialization/binary-types.ts";
 import {
@@ -9,6 +9,7 @@ import {
 	DecimalType,
 	FixedStringType,
 	IntegerType,
+	type JsonType,
 	LowCardinalityType,
 	MapType,
 	NullableType,
@@ -82,6 +83,14 @@ export function readBinaryValue(type: DataType, input: ByteReader): Value {
 		case "dynamic": {
 			const inner = decodeDataType(input);
 			return inner.id === "nothing" ? null : new VariantValue(inner.name, readBinaryValue(inner, input));
+		}
+		case "json": {
+			const { typedPaths } = type as JsonType;
+			const paths = Array.from({ length: input.varUInt() }, (): [string, Value] => {
+				const path = input.string();
+				return [path, readBinaryValue(typedPaths.get(path) ?? parseType("dynamic"), input)];
+			});
+			return new JsonObjectValue(new Map(paths));
 		}
 		default:
 			throw new Error(`Cannot read ${type.name} from RowBinary`);

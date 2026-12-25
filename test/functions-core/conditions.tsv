@@ -15,3 +15,8 @@ multi_if(number < 1, 'a', number < 2, null, number < 3, 'c', 'd')	nullable(strin
 multi_if(cast(number < 2, 'uint8'), 'a', cast(number < 3, 'low_cardinality(uint8)'), 'b', 'x')	string	a	a	b	x
 multi_if(1, 2)	42	Invalid number of arguments for function multi_if
 case when number = 1 then 'one' when number = 2 then 'two' end	nullable(string)	\N	one	two	\N
+if(to_uint8(number + 1), number + 0.5, 0.1)	float64	0.5	1.5	2.500000000000001	3.500000000000001
+if(to_uint8(number + 1), (materialize(5.5), 1), (0.1, 2))	tuple(float64, uint8)	(5.5,1)	(5.5,1)	(5.500000000000002,1)	(5.500000000000002,1)
+if(number % 2, to_decimal32(1, 2), to_decimal64(1, 4))	48	Conditional functions with different decimal scales
+if(number % 2, [to_decimal32(1, 2)], [to_decimal64(1, 4)])	array(decimal(18, 4))	[1]	[0.01]	[1]	[0.01]
+if(number % 2, (cast('ab', 'fixed_string(4)'), 1), ('x', 2))	tuple(string, uint8)	('x',2)	('ab\0\0',1)	('x',2)	('ab\0\0',1)

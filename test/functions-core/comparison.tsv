@@ -1,3 +1,9 @@
+cast(number - 2, 'int256') = cast(-1, 'int128')	bool	false
+cast(number - 3, 'int128') > cast(-1, 'int256')	bool	false	false	false	true
+cast(number - 3, 'int256') <= to_uint64(0)	bool	true
+to_int128('10000000000') > cast(6, 'decimal(9, 2)')	bool	true
+cast(6, 'decimal(9, 2)') < 10000000000	407	Can't compare decimal number due to overflow
+cast('abcdefghijklmnop', 'fixed_string(16)') = to_ipv6('::1')	bool	false
 number = 1	bool	false	true	false	false
 1 < number	bool	false	false	true	true
 to_int8(-1) < to_uint64(number)	bool	true

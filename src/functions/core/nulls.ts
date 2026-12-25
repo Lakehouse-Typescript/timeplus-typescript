@@ -1,6 +1,17 @@
 import { type Column, ColumnConst, ColumnLowCardinality, ColumnNullable, ColumnVector } from "../../columns/index.ts";
 import { DbError } from "../../common/errors.ts";
-import { type DataType, getLeastSupertype, isLowCardinality, isNullable, makeNullable, removeNullable, types } from "../../types/index.ts";
+import {
+	type DataType,
+	getLeastSupertype,
+	isDecimal,
+	isLowCardinality,
+	isNullable,
+	LowCardinalityType,
+	makeNullable,
+	NullableType,
+	removeNullable,
+	types,
+} from "../../types/index.ts";
 import type { Argument, FunctionDefinition } from "../function.ts";
 import { castColumn } from "./cast.ts";
 import { argument, callFunction, dataOf, register } from "./define.ts";
@@ -69,9 +80,12 @@ const assumeNotNull: FunctionDefinition = {
 	ownNulls: true,
 	cheap: true,
 	returnType: ([arg]) => removeNullable(arg!.type),
-	execute([arg], _resultType, rows) {
+	execute([arg]) {
 		const { type, column } = arg!;
-		if (onlyNull(type) && rows > 0) throw new DbError("ILLEGAL_COLUMN", "Cannot create non-empty column with type Nothing");
+		if (onlyNull(type)) {
+			if (column.isConst) throw new DbError("ILLEGAL_COLUMN", "Cannot create non-empty column with type Nothing");
+			throw new DbError("ILLEGAL_TYPE_OF_ARGUMENT", "Cannot create column of type nothing");
+		}
 		return withoutNulls(column);
 	},
 };
@@ -89,14 +103,14 @@ const toNullable: FunctionDefinition = {
 	ownNulls: true,
 	ownLowCardinality: true,
 	cheap: true,
-	returnType: ([arg]) => makeNullable(arg!.type),
-	execute([arg], _resultType, rows) {
+	returnType([arg]) {
+		const { type } = arg!;
+		if (isLowCardinality(type)) return new LowCardinalityType(makeNullable(type.nested));
+		return isNullable(type) ? type : new NullableType(type);
+	},
+	execute([arg], resultType, rows, context) {
 		const { column, type } = arg!;
-		if (isLowCardinality(type)) {
-			if (isNullable(type.nested)) return column;
-			const { dictionary, indexes } = column as ColumnLowCardinality;
-			return new ColumnLowCardinality(new ColumnNullable(dictionary, new Uint8Array(dictionary.size)), indexes);
-		}
+		if (isLowCardinality(type)) return castColumn(column, type, resultType, context);
 		return isNullable(type) ? column : new ColumnNullable(column, new Uint8Array(rows));
 	},
 };
@@ -136,9 +150,11 @@ const nullIf: FunctionDefinition = {
 	cheap: true,
 	returnType: ([arg]) => makeNullable(arg!.type),
 	execute(args, resultType, rows, context) {
-		const equal = callFunction("equals", args, rows, context);
+		// If the condition were constant as well, the value would not be kept under the null.
+		const sides = args.every(({ column }) => column.isConst) ? args.map((arg) => ({ ...arg, column: arg.column.full() })) : args;
+		const equal = callFunction("equals", sides, rows, context);
 		const nothing = argument(resultType, resultType.constant(null, rows));
-		const { type, column } = callFunction("if", [equal, nothing, args[0]!], rows, context);
+		const { type, column } = callFunction("if", [equal, nothing, sides[0]!], rows, context);
 		// If the other side is always null, the value comes back as it is.
 		return type.equals(resultType) ? column : castColumn(column, type, resultType, context);
 	},
@@ -172,7 +188,7 @@ const coalesce: FunctionDefinition = {
 		if (kept.length === 1) return kept[0]!.column;
 		const last = kept.pop()!;
 		const pairs = kept.flatMap((arg) => presentValue(arg, rows));
-		const { column } = callFunction("multi_if", [...pairs, last], rows, context);
+		const { column } = callFunction(pairs.length === 2 ? "if" : "multi_if", [...pairs, last], rows, context);
 		return isNullable(resultType) ? column : withoutNulls(column);
 	},
 };
@@ -184,10 +200,11 @@ const isZeroOrNull: FunctionDefinition = {
 	cheap: true,
 	returnType([arg]) {
 		const { type } = arg!;
-		if (!removeNullable(type).isNumber && removeNullable(type).id !== "bool") {
+		const isDecimalNumber = isDecimal(removeNullable(type));
+		if (!removeNullable(type).isNumber && removeNullable(type).id !== "bool" && !isDecimalNumber) {
 			throw new DbError("BAD_ARGUMENTS", "The argument of function is_zero_or_null must have simple numeric type, possibly nullable");
 		}
-		if (numberShape(removeNullable(type))!.bytes > 8) {
+		if (isDecimalNumber || numberShape(removeNullable(type))!.bytes > 8) {
 			throw new DbError("ILLEGAL_COLUMN", "The argument of function is_zero_or_null must have simple numeric type, possibly nullable");
 		}
 		return types.bool;

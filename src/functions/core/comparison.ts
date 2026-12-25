@@ -169,7 +169,10 @@ export function compareNumbers(comparison: Comparison, a: Column, b: Column, row
 	return bytes(out);
 }
 
-/** Proton compares a negative int128 on the right without its sign, so that every negative int256 is greater than it. */
+/**
+ * Proton takes a negative int128 for a large number when it stands behind a negative int256, so that the first one is never equal or less.
+ * Every order is found by asking what is less, with the sides changed for `>` and `<=`; `=` starts with the side that is not constant.
+ */
 function withWideMistake(result: Column, first: Column, second: Column, answer: number): Column {
 	const signs = [first, second].map((column) => {
 		const { data, words } = dataOf(column) as ColumnWide;
@@ -301,11 +304,11 @@ function compareAlike(comparison: Comparison, a: Column, b: Column, rows: number
 
 const scaleOf = (type: DataType) => (isDecimal(type) || isDateTime64(type) ? type.scale : undefined);
 
-/** The kind of integers that decimals are compared in. */
-function decimalKind(left: DataType, right: DataType, a: Column, b: Column): "i32" | "i64" | "i128" | "i256" {
-	const width = (column: Column) => ({ i32: 4, i64: 8, i128: 16, i256: 32 })[dataOf(column).kind as "i32"] ?? 4;
-	const size = Math.max(scaleOf(left) === undefined ? 0 : width(a), scaleOf(right) === undefined ? 0 : width(b));
-	return ({ 4: "i32", 8: "i64", 16: "i128", 32: "i256" } as const)[size as 4];
+/** The kind of integers that decimals are compared in: that of the larger side, but a plain number on the right does not count. */
+function decimalKind(left: Column, right: Argument): "i32" | "i64" | "i128" | "i256" {
+	const width = (column: Column) => Math.max(4, vectorWidth[dataOf(column).kind]);
+	const size = scaleOf(right.type) === undefined ? width(left) : Math.max(width(left), width(right.column));
+	return ({ 4: "i32", 8: "i64", 16: "i128", 32: "i256" } as const)[size as 4 | 8 | 16 | 32];
 }
 
 function compareDecimals(comparison: Comparison, left: Argument, right: Argument, rows: number, checked: boolean): Column {
@@ -314,7 +317,7 @@ function compareDecimals(comparison: Comparison, left: Argument, right: Argument
 	const a = left.column;
 	const b = right.column;
 	if (scaleA === scaleB && dataOf(a).kind === dataOf(b).kind) return compareNumbers(comparison, a, b, rows);
-	const kind = decimalKind(left.type, right.type, a, b);
+	const kind = decimalKind(a, right);
 	const [least, most] = integerLimits(kind);
 	const factorA = wrapBigint(10n ** BigInt(Math.max(scaleB - scaleA, 0)), kind);
 	const factorB = wrapBigint(10n ** BigInt(Math.max(scaleA - scaleB, 0)), kind);
@@ -427,9 +430,11 @@ function compareColumns(comparison: Comparison, args: readonly [Argument, Argume
 	const rightNumber = hasNumbers(right.type) || right.type.id === "date" || right.type.id === "date32";
 	if (leftNumber && rightNumber && !dates) {
 		const result = compareNumbers(comparison, a, b, rows);
-		const [first, second] = a.isConst && !b.isConst ? [right, left] : [left, right];
+		const swaps =
+			comparison.answers[0] === comparison.answers[2] ? a.isConst && !b.isConst : /^(greater|less_or_equals)$/.test(comparison.name);
+		const [first, second] = swaps ? [right, left] : [left, right];
 		if (first.type.id !== "int256" || second.type.id !== "int128") return result;
-		return withWideMistake(result, first.column, second.column, comparison.answers[first === left ? 2 : 0]);
+		return withWideMistake(result, first.column, second.column, /^(equals|less|greater)$/.test(comparison.name) ? 0 : 1);
 	}
 	if (isTuple(left.type) && isTuple(right.type)) return compareTuples(comparison, left, right, rows, context);
 	if (isString(left.type) && isString(right.type)) {

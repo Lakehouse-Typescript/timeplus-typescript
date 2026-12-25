@@ -16,3 +16,10 @@ to_nullable(number)	nullable(uint64)	0	1	2	3
 is_nullable(to_nullable(1))	uint8	1
 is_zero_or_null(null_if(number, 1))	bool	true	true	false	false
 1 / cast(null, 'nullable(decimal(7, 2))')	nullable(decimal(7, 2))	\N
+to_nullable(cast(to_string(number), 'low_cardinality(string)'))	low_cardinality(nullable(string))	0	1	2	3
+to_nullable([number])	43	Nested type array(uint64) cannot be inside Nullable type
+to_nullable(number::dynamic)	43	Nested type dynamic cannot be inside Nullable type
+is_zero_or_null(to_decimal32(number, 2))	44	The argument of function is_zero_or_null must have simple numeric type, possibly nullable
+assume_not_null(materialize(null))	43	Cannot create column of type nothing
+assume_not_null(null_if(5, 5))	uint8	5
+coalesce(null_if('a', 'a'), cast('ab', 'fixed_string(4)'))	string	ab
