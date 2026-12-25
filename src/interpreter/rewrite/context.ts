@@ -1,9 +1,10 @@
-import type { AggregateFunctionFamily } from "../../aggregates/aggregate-function.ts";
+import { type AggregateFunctionFamily, findAggregateFamily } from "../../aggregates/aggregate-function.ts";
 import type { Value } from "../../columns/index.ts";
 import type { NameAndType } from "../../common/block.ts";
 import { DbError } from "../../common/errors.ts";
+import { findHints, hintsSuffix } from "../../common/hints.ts";
 import type { Settings } from "../../common/settings.ts";
-import type { FunctionDefinition } from "../../functions/function.ts";
+import { type FunctionDefinition, functionNames } from "../../functions/function.ts";
 import type { Expression, FunctionCall, SelectQuery } from "../../parser/index.ts";
 import type { DataType } from "../../types/index.ts";
 
@@ -30,8 +31,6 @@ export interface RewriteContext {
 	readonly counters: Counters;
 	/** An ordinary or user-defined function. Knows aliases and names that may be written in any case. */
 	findFunction(name: string): FunctionDefinition | undefined;
-	/** The error for a function that does not exist, with names that look like it. */
-	unknownFunction?(name: string): DbError;
 	/** What is known about an aggregate function, given its name with combinators such as `sum_if`. User-defined ones are found too. */
 	findAggregateFunction(name: string): AggregateTraits | undefined;
 	/** The lambda of a function made with `CREATE FUNCTION name AS (x) -> …`. */
@@ -53,5 +52,7 @@ export function newCounters(): Counters {
 export function functionNamed(name: string, context: RewriteContext): FunctionDefinition {
 	const found = context.findFunction(name);
 	if (found) return found;
-	throw context.unknownFunction?.(name) ?? new DbError("UNKNOWN_FUNCTION", `Unknown function ${name}`);
+	const isAggregate = findAggregateFamily(name) !== undefined;
+	const note = isAggregate ? ". There is an aggregate function with the same name, but ordinary function is expected here" : "";
+	throw new DbError("UNKNOWN_FUNCTION", `Unknown function ${name}${note}${hintsSuffix(findHints(name, functionNames()))}`);
 }
