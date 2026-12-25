@@ -77,3 +77,23 @@ test("A condition that always holds is a step of its own behind a lambda", async
 	assert.equal(await client.run(query("array_map(x -> x, []::array(uint8))")), "0");
 	assert.equal(await client.run(query("range(number)")), "1");
 });
+
+test("A call that fails for its constant fails also after the same call with other rows", async () => {
+	const client = new TestClient();
+	const join = (key: string) =>
+		`SELECT count() FROM (SELECT number AS n FROM numbers(0)) AS a INNER JOIN (SELECT ${key} AS k FROM numbers(3)) AS b ON a.n::string = b.k::string`;
+	assert.equal(await client.run(join("null_if(number::int32, 100)")), "0");
+	assert.match(await client.run(join("to_int32_or_null('')")), /^Code: 349\. /);
+	assert.equal(await client.run(join("to_int32_or_null('5')")), "0");
+	assert.match(await client.run(join("to_int32_or_null('')")), /^Code: 349\. /);
+});
+
+test("Grouping sets have no names to read in the order of the keys", async () => {
+	const client = new TestClient();
+	const query = (from: string, group: string) =>
+		`SELECT count() FROM ${from} GROUP BY ${group} SETTINGS optimize_aggregation_in_order = 1, query_plan_aggregation_in_order = 0`;
+	const error = "Code: 49. DB::Exception: Trying to get name of not a column: ExpressionList. (LOGICAL_ERROR)";
+	assert.equal(await client.run(query("numbers(2)", "GROUPING SETS ((number), ())")), error);
+	assert.equal(await client.run(query("numbers(2)", "number WITH ROLLUP")), "1\n1\n2");
+	assert.equal(await client.run(query("(SELECT number FROM numbers(2))", "GROUPING SETS ((number), ())")), "1\n1\n2");
+});

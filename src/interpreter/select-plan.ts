@@ -235,6 +235,11 @@ class SelectPlanner {
 			if (!hasArrayJoin) limit = wanted;
 		}
 		if (maxBlockSize === 0) throw new DbError("PARAMETER_OUT_OF_BOUND", "Setting 'max_block_size' cannot be zero");
+		const isInOrder = settings.bool("optimize_aggregation_in_order") && !settings.bool("query_plan_aggregation_in_order");
+		if (isInOrder && select.groupingSets && !subquery) {
+			// To read in the order of the keys Proton asks for their names, and a list of keys has none.
+			throw new DbError("LOGICAL_ERROR", "Trying to get name of not a column: ExpressionList");
+		}
 
 		if (rows) this.#step = rows;
 		else if (subquery) {
