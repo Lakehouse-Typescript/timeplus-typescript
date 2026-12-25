@@ -63,7 +63,8 @@ const pathAndFile = ["_path", "_file"].map((name) => ({ name, type: new LowCardi
 const isMissing = (place: UserFiles, path: string): boolean => path !== NOWHERE && !place.files.exists(relativePath(place, path));
 const sizeOf = (place: UserFiles, path: string): number => (path === NOWHERE ? 0 : place.files.size(relativePath(place, path)));
 
-function* bytesOf(place: UserFiles, path: string): Generator<Uint8Array, void> {
+/** The bytes of a file at an absolute path, in pieces. */
+export function* bytesOf(place: UserFiles, path: string): Generator<Uint8Array, void> {
 	if (path === NOWHERE) return;
 	if (isUserFolder(place, path)) {
 		const reason = "errno: 21, strerror: Is a directory";

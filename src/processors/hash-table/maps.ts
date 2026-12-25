@@ -10,16 +10,30 @@ import { bytesHash } from "./hashes.ts";
 const FAST_GROWTH_DEGREE = 23;
 const FIRST_DEGREE = 8;
 
+/** Tables of dictionaries are filled up to this part of their cells, and grow in smaller steps from this degree on. */
+export interface LoadLimit {
+	readonly maxLoad: number;
+}
+const SLOW_GROWTH_DEGREE = 19;
+
 /** How a table grows: four times at once while it is small, or always by two, as tables of strings do. */
-export type Growth = "fast" | "smooth";
+export type Growth = "fast" | "smooth" | LoadLimit;
 
 function nextDegree(degree: number, growth: Growth): number {
-	return degree + (growth === "smooth" || degree >= FAST_GROWTH_DEGREE ? 1 : 2);
+	if (growth === "smooth") return degree + 1;
+	return degree + (degree >= (growth === "fast" ? FAST_GROWTH_DEGREE : SLOW_GROWTH_DEGREE) ? 1 : 2);
 }
 
+/** How many keys a table of this size holds before it grows. */
+const keysIn = (degree: number, growth: Growth): number =>
+	typeof growth === "string" ? 1 << (degree - 1) : Math.floor(2 ** degree * growth.maxLoad);
+
 /** The size that Proton takes if it knows the number of keys before. */
-export function degreeFor(count: number): number {
-	return count <= 1 ? FIRST_DEGREE : Math.max(FIRST_DEGREE, 31 - Math.clz32(count - 1) + 2);
+export function degreeFor(count: number, growth: Growth = "fast"): number {
+	if (count <= 1) return FIRST_DEGREE;
+	const degree = 31 - Math.clz32(count - 1) + 2;
+	if (typeof growth === "string" || degree < FIRST_DEGREE) return Math.max(FIRST_DEGREE, degree);
+	return 2 ** (degree - 1) * growth.maxLoad < count ? degree : degree - 1;
 }
 
 /** The hash of the words of a key. */
@@ -34,6 +48,7 @@ export class WordsMap {
 	readonly #hash: WordsHash;
 	readonly #growth: Growth;
 	#degree = FIRST_DEGREE;
+	#limit: number;
 	#cells: Int32Array;
 	#zero = -1;
 	/** Number of keys. */
@@ -43,7 +58,13 @@ export class WordsMap {
 		this.width = width;
 		this.#hash = hash;
 		this.#growth = growth;
+		this.#limit = keysIn(FIRST_DEGREE, growth);
 		this.#cells = new Int32Array((width + 2) << FIRST_DEGREE);
+	}
+
+	/** Number of cells. */
+	get capacity(): number {
+		return 1 << this.#degree;
 	}
 
 	get byteSize(): number {
@@ -89,7 +110,7 @@ export class WordsMap {
 		for (let i = 0; i < width; i++) cells[cell + i] = words[at + i]!;
 		cells[cell + width] = hash;
 		cells[cell + width + 1] = next + 1;
-		if (++this.size > 1 << (this.#degree - 1)) this.#grow(nextDegree(this.#degree, this.#growth));
+		if (++this.size > this.#limit) this.#grow(nextDegree(this.#degree, this.#growth));
 		return next;
 	}
 
@@ -104,6 +125,7 @@ export class WordsMap {
 		const step = width + 2;
 		const old = step << this.#degree;
 		this.#degree = degree;
+		this.#limit = keysIn(degree, this.#growth);
 		const cells = new Int32Array(step << degree);
 		cells.set(this.#cells);
 		this.#cells = cells;
@@ -121,7 +143,7 @@ export class WordsMap {
 	}
 
 	reserve(count: number): void {
-		const degree = degreeFor(count);
+		const degree = degreeFor(count, this.#growth);
 		if (degree > this.#degree) this.#grow(degree);
 	}
 
@@ -140,6 +162,7 @@ export class NumberMap {
 	readonly #growth: Growth;
 	readonly #better: boolean;
 	#degree = FIRST_DEGREE;
+	#limit: number;
 	#cells = new Int32Array(3 << FIRST_DEGREE);
 	#zero = -1;
 	size = 0;
@@ -147,7 +170,13 @@ export class NumberMap {
 	/** `better` takes a hash that spreads keys more evenly. */
 	constructor(growth: Growth = "fast", better = false) {
 		this.#growth = growth;
+		this.#limit = keysIn(FIRST_DEGREE, growth);
 		this.#better = better;
+	}
+
+	/** Number of cells. */
+	get capacity(): number {
+		return 1 << this.#degree;
 	}
 
 	get byteSize(): number {
@@ -182,7 +211,7 @@ export class NumberMap {
 		cells[cell] = low;
 		cells[cell + 1] = high;
 		cells[cell + 2] = next + 1;
-		if (++this.size > 1 << (this.#degree - 1)) this.#grow(nextDegree(this.#degree, this.#growth));
+		if (++this.size > this.#limit) this.#grow(nextDegree(this.#degree, this.#growth));
 		return next;
 	}
 
@@ -195,6 +224,7 @@ export class NumberMap {
 	#grow(degree: number): void {
 		const old = 3 << this.#degree;
 		this.#degree = degree;
+		this.#limit = keysIn(degree, this.#growth);
 		const cells = new Int32Array(3 << degree);
 		cells.set(this.#cells);
 		this.#cells = cells;
@@ -216,7 +246,7 @@ export class NumberMap {
 	}
 
 	reserve(count: number): void {
-		const degree = degreeFor(count);
+		const degree = degreeFor(count, this.#growth);
 		if (degree > this.#degree) this.#grow(degree);
 	}
 
@@ -239,6 +269,7 @@ export class BytesMap {
 	readonly #growth: Growth;
 	readonly #hash: BytesHash;
 	#degree = FIRST_DEGREE;
+	#limit: number;
 	#cells = new Int32Array(2 << FIRST_DEGREE);
 	#zero = -1;
 	size = 0;
@@ -246,7 +277,13 @@ export class BytesMap {
 	constructor(keys: StringBuilder, growth: Growth = "fast", hash: BytesHash = bytesHash) {
 		this.keys = keys;
 		this.#growth = growth;
+		this.#limit = keysIn(FIRST_DEGREE, growth);
 		this.#hash = hash;
+	}
+
+	/** Number of cells. */
+	get capacity(): number {
+		return 1 << this.#degree;
 	}
 
 	get byteSize(): number {
@@ -286,7 +323,7 @@ export class BytesMap {
 		if (known !== 0) return known - 1;
 		cells[2 * place] = hash;
 		cells[2 * place + 1] = next + 1;
-		if (++this.size > 1 << (this.#degree - 1)) this.#grow(nextDegree(this.#degree, this.#growth));
+		if (++this.size > this.#limit) this.#grow(nextDegree(this.#degree, this.#growth));
 		return next;
 	}
 
@@ -299,6 +336,7 @@ export class BytesMap {
 	#grow(degree: number): void {
 		const old = 1 << this.#degree;
 		this.#degree = degree;
+		this.#limit = keysIn(degree, this.#growth);
 		const cells = new Int32Array(2 << degree);
 		cells.set(this.#cells);
 		this.#cells = cells;
@@ -318,7 +356,7 @@ export class BytesMap {
 	}
 
 	reserve(count: number): void {
-		const degree = degreeFor(count);
+		const degree = degreeFor(count, this.#growth);
 		if (degree > this.#degree) this.#grow(degree);
 	}
 

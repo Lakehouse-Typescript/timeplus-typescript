@@ -4,6 +4,8 @@ import { type ErrorCounts, EventCounters } from "../common/counters.ts";
 import { DbError } from "../common/errors.ts";
 import type { Loggers } from "../common/loggers.ts";
 import type { Settings } from "../common/settings.ts";
+import type { DictionaryLoader } from "../dictionaries/loader.ts";
+import type { RemoteDatabases } from "../dictionaries/sources/remote.ts";
 import type { FunctionContext, FunctionServices } from "../functions/function.ts";
 import type { QueryOrigin } from "../functions/misc/server.ts";
 import type { Expression, Statement } from "../parser/ast.ts";
@@ -46,6 +48,8 @@ export interface AccessControl {
 	rowFilter(id: TableId, context: QueryContext): Expression | undefined;
 	/** Throws unless the user may run the statement. Asked before anything of it is done. */
 	checkStatement?(statement: Statement, context: QueryContext): void;
+	/** Throws unless the user may look values up in a dictionary. */
+	checkDictionary?(id: TableId, context: QueryContext): void;
 	/** Throws unless a setting may get this value on top of the others. */
 	checkSetting?(settings: Settings, name: string, value: string): void;
 }
@@ -57,6 +61,10 @@ export interface Engine {
 	readonly userFiles: UserFiles;
 	/** What the engine `URL` and the function `url` may use. Absent if queries must not ask other servers. */
 	readonly web?: WebAccess | undefined;
+	/** Lets dictionaries read other databases. Absent if they must not. */
+	readonly remotes?: RemoteDatabases | undefined;
+	/** The dictionaries of the catalog, by the uuid of their tables. */
+	readonly dictionaries: DictionaryLoader;
 	readonly namedCollections: NamedCollections;
 	/** What the engine `Executable` may run. Absent if queries must not run programs. */
 	readonly scripts?: Scripts | undefined;
@@ -71,6 +79,8 @@ export interface Engine {
 	readonly services: FunctionServices;
 	/** Absent if everybody may do everything. */
 	readonly access?: AccessControl | undefined;
+	/** A session of a user; throws if the password is wrong. Absent if there are no passwords. */
+	logIn?(user: string, password: string): Promise<Session>;
 	/** Name of the time zone of the server. */
 	readonly timeZone: string;
 	/** Queries that run now, by their id. */

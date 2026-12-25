@@ -1,4 +1,5 @@
 import "./aggregates/index.ts";
+import "./dictionaries/index.ts";
 import "./functions/arrays/index.ts";
 import "./functions/core/index.ts";
 import "./functions/dates/index.ts";
@@ -33,6 +34,8 @@ import "./storage/view.ts";
 import { ErrorCounts, EventCounters } from "./common/counters.ts";
 import { Loggers } from "./common/loggers.ts";
 import { Settings } from "./common/settings.ts";
+import { DictionaryLoader } from "./dictionaries/loader.ts";
+import type { RemoteDatabases } from "./dictionaries/sources/remote.ts";
 import type { FunctionServices } from "./functions/function.ts";
 import type { ServerFacts } from "./functions/misc/server.ts";
 import { type AccessControl, type Background, type Engine, QueryContext, Session } from "./interpreter/context.ts";
@@ -95,6 +98,10 @@ export interface EngineOptions {
 	readonly web?: WebAccess;
 	/** Lets queries run programs. */
 	readonly scripts?: Scripts;
+	/** Lets dictionaries read from other databases. */
+	readonly remotes?: RemoteDatabases;
+	/** Checks a password where users are known. Sources of dictionaries that read from this engine name their user. */
+	readonly logIn?: Engine["logIn"];
 	/** Settings that every session starts with. */
 	readonly settings?: Readonly<Record<string, string | number | boolean>>;
 	readonly timeZone?: string;
@@ -110,6 +117,9 @@ export class LocalEngine implements Engine {
 	readonly userFiles: UserFiles;
 	readonly web: WebAccess | undefined;
 	readonly scripts: Scripts | undefined;
+	readonly remotes: RemoteDatabases | undefined;
+	readonly logIn: Engine["logIn"];
+	readonly dictionaries = new DictionaryLoader(this);
 	readonly namedCollections: NamedCollections;
 	readonly catalog: LocalCatalog;
 	readonly logs: LogStore;
@@ -135,6 +145,8 @@ export class LocalEngine implements Engine {
 		this.userFiles = options.userFiles ?? defaultUserFiles(this.files);
 		this.web = options.web;
 		this.scripts = options.scripts;
+		this.remotes = options.remotes;
+		this.logIn = options.logIn;
 		this.namedCollections = new NamedCollections(this.files);
 		this.settings = new Settings();
 		for (const [name, value] of Object.entries(options.settings ?? {})) {
@@ -189,9 +201,10 @@ export class LocalEngine implements Engine {
 	/** Ends all work and writes down what is only in memory. */
 	async stop(): Promise<void> {
 		await this.checkpoints.stop();
-		if (this.files.root !== undefined && this.#partLog.hasRows) await this.flushLogs();
+		if (this.files.root !== undefined && this.#systemLogs.some(({ hasRows }) => hasRows)) await this.flushLogs();
 		await this.catalog.shutdown();
 		this.logs.stop();
+		this.dictionaries.stop();
 		await this.background.stop();
 	}
 }

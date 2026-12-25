@@ -142,6 +142,7 @@ const commands: Readonly<Record<string, Command>> = {
 	"JEMALLOC DISABLE PROFILE": noJemalloc,
 	"JEMALLOC FLUSH PROFILE": noJemalloc,
 	"RELOAD DICTIONARY": reloadDictionary,
+	"RELOAD DICTIONARIES": (_, { engine }) => engine.dictionaries.reloadAll(),
 	"STOP MERGES": (query, context) => switchMerges("merges", false, query, context),
 	"START MERGES": (query, context) => switchMerges("merges", true, query, context),
 	"STOP TTL MERGES": (query, context) => switchMerges("ttl merges", false, query, context),

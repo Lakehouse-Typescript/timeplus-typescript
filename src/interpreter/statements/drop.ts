@@ -21,6 +21,16 @@ function checkKind(table: Table, object: DropQuery["object"]): void {
 	if (object === "input" && !table.definition?.input) fail("an Input");
 }
 
+/** A dictionary has to be called one. */
+function checkDrop({ id, definition }: Table, object: DropQuery["object"]): void {
+	if (object === "dictionary" || definition?.object !== "dictionary") return;
+	const name = `${id.database}.${id.name}`;
+	throw new DbError(
+		"CANNOT_DETACH_DICTIONARY_AS_STREAM",
+		`Cannot drop/detach dictionary ${name} as stream, use DROP DICTIONARY or DETACH DICTIONARY query instead`,
+	);
+}
+
 async function detach(table: Table, permanently: boolean, context: QueryContext): Promise<void> {
 	if (table.features.streaming) throw new DbError("NOT_IMPLEMENTED", "DETACH STREAM is not supported");
 	if (isExternalTable(table)) throw new DbError("NOT_IMPLEMENTED", "Cannot DETACH external table");
@@ -69,7 +79,10 @@ async function changeTable(query: DropQuery, context: QueryContext): Promise<voi
 	checkKind(table, object);
 	if (action === "detach") await detach(table, query.permanently ?? false, context);
 	else if (action === "truncate") await truncate(table, context);
-	else await dropTable(table, context);
+	else {
+		checkDrop(table, object);
+		await dropTable(table, context);
+	}
 }
 
 async function changeDatabase({ action, database: name, ifExists, cascade, permanently }: DropQuery, context: QueryContext): Promise<void> {

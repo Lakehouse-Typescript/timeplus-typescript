@@ -49,7 +49,7 @@ registerStatement("show_create", async (query, context) => {
 		const { database = context.currentDatabase, table: name = "", uuid } = definition;
 		return rowsOf(showVersions(query, { database, name, uuid }, context));
 	}
-	const text = definitionText(definition, settings.bool("show_uuid"));
+	const text = definitionText(definition, settings.bool("show_uuid"), { hidePasswords: true });
 	if (settings.bool("verbose") && query.object === "stream") {
 		return oneRow(["statement", types.string, text], ["placements", types.string, ""]);
 	}

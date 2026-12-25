@@ -1,4 +1,6 @@
 import { DbError } from "../../common/errors.ts";
+import { VERSION } from "../../common/version.ts";
+import type { DictionaryEntry } from "../../dictionaries/loader.ts";
 import type { QueryContext } from "../../interpreter/context.ts";
 import type { SettingChange } from "../../parser/ast.ts";
 import type { DefinitionHistory } from "../definition-history.ts";
@@ -10,6 +12,10 @@ import { defineTable } from "./system-table.ts";
 /** Facts about the server, and things that are configured, loaded or cached. */
 
 const none = (): never[] => [];
+
+/** Whether something is there that is loaded when it is needed. */
+const loadStatus =
+	"enum8('NOT_LOADED' = 0, 'LOADED' = 1, 'FAILED' = 2, 'LOADING' = 3, 'FAILED_AND_RELOADING' = 4, 'LOADED_AND_RELOADING' = 5, 'NOT_EXIST' = 6)";
 
 interface InputItem {
 	readonly table: Table;
@@ -92,46 +98,43 @@ export const otherTables = [
 			);
 		},
 	}),
-	defineTable<never>({
+	defineTable<DictionaryEntry>({
 		name: "dictionaries",
 		columns: {
-			database: ["string"],
-			name: ["string"],
-			uuid: ["uuid"],
-			status: [
-				"enum8('NOT_LOADED' = 0, 'LOADED' = 1, 'FAILED' = 2, 'LOADING' = 3, 'FAILED_AND_RELOADING' = 4, 'LOADED_AND_RELOADING' = 5, 'NOT_EXIST' = 6)",
-			],
-			origin: ["string"],
-			type: ["string"],
-			"key.names": ["array(string)"],
-			"key.types": ["array(string)"],
-			"attribute.names": ["array(string)"],
-			"attribute.types": ["array(string)"],
-			bytes_allocated: ["uint64"],
-			hierarchical_index_bytes_allocated: ["uint64"],
-			query_count: ["uint64"],
-			hit_rate: ["float64"],
-			found_rate: ["float64"],
-			element_count: ["uint64"],
-			load_factor: ["float64"],
-			source: ["string"],
-			lifetime_min: ["uint64"],
-			lifetime_max: ["uint64"],
-			loading_start_time: ["datetime"],
-			last_successful_update_time: ["datetime"],
-			loading_duration: ["float32"],
-			last_exception: ["string"],
-			comment: ["string"],
+			database: ["string", ({ id }) => id.database],
+			name: ["string", ({ id }) => id.name],
+			uuid: ["uuid", ({ id }) => id.uuid],
+			status: [loadStatus, ({ status }) => status],
+			origin: ["string", ({ id }) => id.uuid ?? `${id.database}.${id.name}`],
+			type: ["string", ({ dictionary }) => dictionary?.typeName],
+			"key.names": ["array(string)", ({ config }) => config.structure.keyNames],
+			"key.types": ["array(string)", ({ config }) => config.structure.keyTypes.map(({ name }) => name)],
+			"attribute.names": ["array(string)", ({ config }) => config.structure.attributes.map(({ name }) => name)],
+			"attribute.types": ["array(string)", ({ config }) => config.structure.attributes.map(({ type }) => type.name)],
+			bytes_allocated: ["uint64", ({ dictionary }) => dictionary?.bytesAllocated],
+			hierarchical_index_bytes_allocated: ["uint64", ({ dictionary }) => dictionary?.hierarchicalIndexBytes],
+			query_count: ["uint64", ({ dictionary }) => dictionary?.queries],
+			hit_rate: ["float64", ({ dictionary }) => dictionary?.hitRate],
+			found_rate: ["float64", ({ dictionary }) => dictionary?.foundRate],
+			element_count: ["uint64", ({ dictionary }) => dictionary?.elementCount],
+			load_factor: ["float64", ({ dictionary }) => dictionary?.loadFactor],
+			source: ["string", ({ dictionary }) => dictionary?.source.description],
+			lifetime_min: ["uint64", ({ dictionary }) => dictionary?.config.lifetime.min],
+			lifetime_max: ["uint64", ({ dictionary }) => dictionary?.config.lifetime.max],
+			loading_start_time: ["datetime", ({ loadingStart }) => loadingStart],
+			last_successful_update_time: ["datetime", ({ lastSuccess }) => lastSuccess],
+			loading_duration: ["float32", ({ loadingDuration }) => loadingDuration / 1000],
+			last_exception: ["string", ({ error }) => error && `${error.display()} (version ${VERSION})`],
+			comment: ["string", ({ table }) => table.metadata.comment],
 		},
-		items: none,
+		virtuals: { key: ["string", ({ config }) => config.structure.keyDescription] },
+		items: ({ engine }) => engine.dictionaries.entries,
 	}),
 	defineTable<never>({
 		name: "models",
 		columns: {
 			name: ["string"],
-			status: [
-				"enum8('NOT_LOADED' = 0, 'LOADED' = 1, 'FAILED' = 2, 'LOADING' = 3, 'FAILED_AND_RELOADING' = 4, 'LOADED_AND_RELOADING' = 5, 'NOT_EXIST' = 6)",
-			],
+			status: [loadStatus],
 			origin: ["string"],
 			type: ["string"],
 			loading_start_time: ["datetime"],

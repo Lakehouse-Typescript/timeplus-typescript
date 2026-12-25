@@ -137,9 +137,11 @@ export interface DownloadOptions {
 	readonly settings: Settings;
 	/** A file that is not there is taken for an empty one. */
 	readonly skipsMissing?: boolean;
+	/** Sent with `POST`; without it the request is a `GET`. */
+	readonly body?: Uint8Array;
 }
 
-/** The body of an answer to `GET`. Asks again when the connection fails, and goes on from where it was. */
+/** The body of an answer. Asks again when the connection fails, and goes on from where it was. */
 export class Download implements AsyncIterable<Uint8Array> {
 	readonly #given: string;
 	readonly #options: DownloadOptions;
@@ -265,14 +267,19 @@ export class Download implements AsyncIterable<Uint8Array> {
 	}
 
 	#fetch(): Promise<Response> {
-		const { web, headers = [] } = this.#options;
+		const { web, headers = [], body } = this.#options;
 		checkUrl(web, this.#url);
 		if (!/^https?:\/\//i.test(this.#url)) throw new DbError("UNSUPPORTED_URI_SCHEME", `Unsupported scheme in URI '${this.#url}'`);
 		const own = headersFor(headers, this.#user);
 		if (this.#position > 0) own.set("Range", `bytes=${this.#position}-`);
 		this.#abort = new AbortController();
 		return this.#limited(
-			web!.fetch(this.#url, { headers: own, redirect: this.#follows ? "follow" : "manual", signal: this.#abort.signal }),
+			web!.fetch(this.#url, {
+				...(body && { method: "POST", body: body as Uint8Array<ArrayBuffer> }),
+				headers: own,
+				redirect: this.#follows ? "follow" : "manual",
+				signal: this.#abort.signal,
+			}),
 		);
 	}
 }

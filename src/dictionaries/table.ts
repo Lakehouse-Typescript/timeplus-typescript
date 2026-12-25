@@ -1,0 +1,153 @@
+import type { NameAndType } from "../common/block.ts";
+import { DbError } from "../common/errors.ts";
+import { untilReady } from "../functions/not-ready.ts";
+import type { QueryContext } from "../interpreter/context.ts";
+import { stringArgument } from "../interpreter/evaluate.ts";
+import type { AlterCommand } from "../parser/ast.ts";
+import { backQuote } from "../parser/index.ts";
+import { Chunk } from "../processors/chunk.ts";
+import { GeneratorOperator } from "../processors/operator.ts";
+import type { PlanStep } from "../processors/plan.ts";
+import { ColumnsDescription } from "../storage/columns.ts";
+import { type EngineArguments, registerTableEngine } from "../storage/engines/registry.ts";
+import { metadataOf, pickColumns, readWithSources } from "../storage/rows-table.ts";
+import { type ControlAction, type ReadRequest, Table, type TableId, type TableMetadata } from "../storage/table.ts";
+import { registerTableFunctions } from "../storage/table-functions/registry.ts";
+import { functionId } from "../storage/table-functions/simple.ts";
+import { type DictionaryConfig, readDefinition } from "./definition.ts";
+import type { Dictionary } from "./dictionary.ts";
+import type { DictionaryEntry } from "./loader.ts";
+import type { DictionaryStructure } from "./structure.ts";
+
+/** Reads all rows of a dictionary. */
+class DictionaryReader extends GeneratorOperator {
+	readonly name = "DictionarySource";
+	readonly #dictionary: Dictionary;
+	readonly #maxBlockSize: number;
+	readonly #context: QueryContext;
+
+	constructor(header: readonly NameAndType[], dictionary: Dictionary, maxBlockSize: number, context: QueryContext) {
+		super(header);
+		this.#dictionary = dictionary;
+		this.#maxBlockSize = maxBlockSize;
+		this.#context = context;
+	}
+
+	protected async *run(): AsyncGenerator<Chunk, void> {
+		const names = this.header.map(({ name }) => name);
+		for await (const { columns, rows } of this.#dictionary.read(names, this.#maxBlockSize, this.#context)) {
+			const picked = names.map((name) => columns.find((column) => column.name === name)!.column);
+			yield new Chunk(picked, rows);
+			await this.breathe();
+		}
+	}
+}
+
+/** Shows the rows of a dictionary as a table. */
+abstract class DictionaryView extends Table {
+	readonly engine = "Dictionary";
+
+	protected abstract entry(context: QueryContext): DictionaryEntry;
+
+	override async read(request: ReadRequest): Promise<PlanStep> {
+		const { columns, maxBlockSize, context } = request;
+		const dictionary = await untilReady(async () => this.entry(context).get());
+		const known = dictionary.structure.tableHeader;
+		const missing = columns.find((name) => !known.some((column) => column.name === name));
+		if (missing !== undefined) {
+			throw new DbError("NO_SUCH_COLUMN_IN_STREAM", `No such column name ${missing} in dictionary ${dictionary.fullName}`);
+		}
+		const header = pickColumns(this, columns);
+		const processor = "DictionarySource";
+		return readWithSources(this, request, header, (own) => new DictionaryReader(header, dictionary, maxBlockSize, own), { processor });
+	}
+
+	override checkAlter(commands: readonly AlterCommand[], _context: QueryContext): void {
+		this.allowOnly(commands, ({ kind }) => kind === "modify_comment");
+	}
+}
+
+/** What `CREATE DICTIONARY` makes. */
+export class DictionaryTable extends DictionaryView {
+	readonly #context: QueryContext;
+	readonly #entry: DictionaryEntry;
+
+	constructor(id: TableId, metadata: TableMetadata, config: DictionaryConfig, context: QueryContext) {
+		super(id, metadata);
+		this.#context = context;
+		this.#entry = context.engine.dictionaries.add(this, config);
+	}
+
+	protected override entry(): DictionaryEntry {
+		return this.#entry;
+	}
+
+	override control(action: ControlAction): Promise<void> {
+		if (action !== "reload") throw new DbError("NOT_IMPLEMENTED", `Dictionaries cannot be told to ${action}`);
+		return this.#entry.reload();
+	}
+
+	override shutdown(): void {
+		this.#context.engine.dictionaries.remove(this);
+	}
+}
+
+/** Shows a dictionary under another name, for `ENGINE = Dictionary(name)` and the table function. */
+class DictionaryAlias extends DictionaryView {
+	readonly #name: string;
+
+	constructor(id: TableId, metadata: TableMetadata, name: string) {
+		super(id, metadata);
+		this.#name = name;
+	}
+
+	protected override entry({ engine, currentDatabase }: QueryContext): DictionaryEntry {
+		return engine.dictionaries.require(this.#name, currentDatabase);
+	}
+}
+
+const describe = (columns: readonly NameAndType[]): string => columns.map(({ name, type }) => `${name} ${type.name}`).join(", ");
+
+function checkColumns(name: string, columns: ColumnsDescription, structure: DictionaryStructure): void {
+	const known = structure.tableHeader;
+	for (const { name: column, type } of columns.ordinary) {
+		if (known.some((one) => one.name === column && one.type.equals(type))) continue;
+		const message = `Not found column ${column} ${type.name} in dictionary ${backQuote(name)}. There are only columns ${describe(known)}`;
+		throw new DbError("THERE_IS_NO_COLUMN", message);
+	}
+}
+
+async function createAlias({ id, args, columns, query, context, attach }: EngineArguments): Promise<Table> {
+	if (args.length !== 1) {
+		throw new DbError("NUMBER_OF_ARGUMENTS_DOESNT_MATCH", "Storage Dictionary requires single parameter: name of dictionary");
+	}
+	const name = await stringArgument(args[0]!, "dictionary_name", context);
+	args[0] = { kind: "literal", value: { type: "string", value: name } };
+	if (!attach) {
+		const { structure } = await untilReady(async () => context.engine.dictionaries.get(name, "default"));
+		checkColumns(name, columns, structure);
+	}
+	return new DictionaryAlias(id, { ...metadataOf(columns), comment: query.comment ?? "" }, name);
+}
+
+registerTableEngine("Dictionary", {
+	features: {},
+	create(args) {
+		const { query, id, context } = args;
+		if (query.object !== "dictionary") return createAlias(args);
+		const config = readDefinition(query, id, context);
+		const metadata = { ...metadataOf(ColumnsDescription.of(config.structure.tableHeader)), comment: query.comment ?? "" };
+		return new DictionaryTable(id, metadata, config, context);
+	},
+});
+
+registerTableFunctions({
+	name: "dictionary",
+	async execute(call, context) {
+		const { args } = call;
+		if (args.length !== 1) throw new DbError("NUMBER_OF_ARGUMENTS_DOESNT_MATCH", "Function ('dictionary') requires 1 arguments");
+		const name = await stringArgument(args[0]!, "dictionary_name", context);
+		const { structure } = context.engine.dictionaries.require(name, context.currentDatabase).config;
+		return new DictionaryAlias(functionId(call), metadataOf(ColumnsDescription.of(structure.tableHeader)), name);
+	},
+});
