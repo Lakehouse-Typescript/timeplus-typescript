@@ -1,0 +1,206 @@
+import { request as requestPlain } from "node:http";
+import { request as requestSecure } from "node:https";
+import { connect as connectPlain, isIP, type Socket } from "node:net";
+import { hostname } from "node:os";
+import { Readable } from "node:stream";
+import { type ConnectionOptions, connect as connectSecure, type PeerCertificate } from "node:tls";
+import { DiskFiles } from "../storage/disk-files.ts";
+import {
+	type Address,
+	type Connection,
+	ConnectionError,
+	type ConnectionFailure,
+	type ConnectOptions,
+	type Host,
+	type TlsOptions,
+} from "./host.ts";
+
+/** Connections, files and variables of the machine that Node.js runs on. */
+
+const reasons: Readonly<Record<string, ConnectionFailure>> = {
+	ECONNREFUSED: "refused",
+	ECONNRESET: "reset",
+	EPIPE: "reset",
+	ENOTFOUND: "unknown host",
+	EAI_AGAIN: "unknown host",
+	EHOSTUNREACH: "unreachable",
+	ENETUNREACH: "unreachable",
+	ETIMEDOUT: "timeout",
+};
+
+/** Bytes that may wait to be read before the other side has to stop. */
+const mostWaiting = 1 << 22;
+
+function failureOf(error: unknown, isSecure = false): ConnectionError {
+	if (error instanceof ConnectionError) return error;
+	const { code = "", message, errors } = error as { code?: string; message: string; errors?: { code?: string; message: string }[] };
+	const first = errors?.[0];
+	const reason = reasons[code] ?? reasons[first?.code ?? ""] ?? (isSecure ? "tls" : "other");
+	return new ConnectionError(reason, message || first?.message || code, { cause: error });
+}
+
+function tlsOptionsOf(
+	{ ca, certificate, key, keyPassword, verifies, checksName = true, serverName }: TlsOptions,
+	host: string,
+): ConnectionOptions {
+	const name = serverName ?? host;
+	return {
+		rejectUnauthorized: verifies,
+		...(isIP(name) === 0 && { servername: name }),
+		...(ca && { ca }),
+		...(certificate && { cert: certificate }),
+		...(key && { key }),
+		...(keyPassword && { passphrase: keyPassword }),
+		...(!checksName && { checkServerIdentity: (_name: string, _certificate: PeerCertificate) => undefined }),
+	};
+}
+
+class SocketConnection implements Connection {
+	readonly #socket: Socket;
+	readonly #host: string;
+	readonly #chunks: Uint8Array[] = [];
+	#waiting = 0;
+	#isEnded = false;
+	#error: ConnectionError | undefined;
+	#wake: (() => void) | undefined;
+	readonly #listeners: readonly (readonly [string, (...args: never[]) => void])[];
+
+	constructor(socket: Socket, host: string) {
+		this.#socket = socket;
+		this.#host = host;
+		const end = (): void => {
+			this.#isEnded = true;
+			this.#wake?.();
+		};
+		this.#listeners = [
+			[
+				"data",
+				(chunk: Buffer) => {
+					this.#chunks.push(chunk);
+					this.#waiting += chunk.length;
+					if (this.#waiting > mostWaiting) socket.pause();
+					this.#wake?.();
+				},
+			],
+			["end", end],
+			["close", end],
+			[
+				"error",
+				(error: Error) => {
+					this.#error = failureOf(error);
+					end();
+				},
+			],
+		];
+		for (const [event, listener] of this.#listeners) socket.on(event, listener as () => void);
+	}
+
+	write(bytes: Uint8Array): Promise<void> {
+		return new Promise((done, failed) => {
+			if (this.#isEnded) failed(this.#error ?? new ConnectionError("closed", "The connection is closed"));
+			else this.#socket.write(bytes, (error) => (error ? failed(failureOf(error)) : done()));
+		});
+	}
+
+	async read(): Promise<Uint8Array | undefined> {
+		for (;;) {
+			const chunk = this.#chunks.shift();
+			if (chunk) {
+				this.#waiting -= chunk.length;
+				if (this.#waiting === 0) this.#socket.resume();
+				return chunk;
+			}
+			if (this.#error) throw this.#error;
+			if (this.#isEnded) return undefined;
+			await new Promise<void>((resolve) => {
+				this.#wake = resolve;
+			});
+			this.#wake = undefined;
+		}
+	}
+
+	close(): void {
+		this.#socket.destroy();
+		this.#isEnded = true;
+		this.#wake?.();
+	}
+
+	startTls(options: TlsOptions, timeout: number): Promise<Connection> {
+		for (const [event, listener] of this.#listeners) this.#socket.off(event, listener as () => void);
+		return opened(connectSecure({ socket: this.#socket, ...tlsOptionsOf(options, this.#host) }), this.#host, timeout, true);
+	}
+}
+
+/** Waits until the other side has answered. */
+function opened(socket: Socket, host: string, timeout: number, isSecure: boolean): Promise<Connection> {
+	return new Promise((done, failed) => {
+		const fail = (error: unknown): void => {
+			clearTimeout(timer);
+			socket.destroy();
+			failed(failureOf(error, isSecure));
+		};
+		const timer = setTimeout(() => fail(new ConnectionError("timeout", "connect timed out")), timeout);
+		const closed = (): void => fail(new ConnectionError("closed", "Disconnected while connecting"));
+		socket.once("error", fail);
+		socket.once("close", closed);
+		socket.once(isSecure ? "secureConnect" : "connect", () => {
+			clearTimeout(timer);
+			socket.off("error", fail);
+			socket.off("close", closed);
+			done(new SocketConnection(socket, host));
+		});
+	});
+}
+
+/** Sends a request and gives the answer in the form that `fetch` has. */
+function requestWith(tls: TlsOptions): typeof fetch {
+	return async (input, init) => {
+		const given = new Request(input as string | URL | Request, { ...init, duplex: "half" } as RequestInit);
+		const url = new URL(given.url);
+		const isSecure = url.protocol === "https:";
+		return new Promise<Response>((done, failed) => {
+			const outgoing = (isSecure ? requestSecure : requestPlain)(
+				url,
+				{
+					method: given.method,
+					headers: Object.fromEntries(given.headers),
+					signal: given.signal,
+					...(isSecure && tlsOptionsOf(tls, url.hostname)),
+				},
+				(incoming) => {
+					const headers = new Headers();
+					for (const [name, value] of Object.entries(incoming.headers)) for (const one of [value ?? []].flat()) headers.append(name, one);
+					const status = incoming.statusCode ?? 0;
+					const isEmpty = status === 204 || status === 304 || given.method === "HEAD";
+					if (isEmpty) incoming.resume();
+					const body = isEmpty ? null : (Readable.toWeb(incoming) as ReadableStream<Uint8Array<ArrayBuffer>>);
+					done(new Response(body, { status, statusText: incoming.statusMessage ?? "", headers }));
+				},
+			);
+			outgoing.once("error", (cause) => failed(new TypeError("fetch failed", { cause })));
+			if (!given.body) outgoing.end();
+			else Readable.fromWeb(given.body as Parameters<typeof Readable.fromWeb>[0]).pipe(outgoing);
+		});
+	};
+}
+
+/** The machine as a {@link Host}. */
+export class NodeHost implements Host {
+	readonly files = new DiskFiles("/");
+	readonly environment = process.env;
+	readonly name = hostname();
+
+	connect({ host, port }: Address, { tls, timeout }: ConnectOptions): Promise<Connection> {
+		const options = { host, port, noDelay: true, keepAlive: true };
+		return opened(
+			tls ? connectSecure({ ...options, ...tlsOptionsOf(tls, host) }) : connectPlain(options),
+			host,
+			timeout,
+			tls !== undefined,
+		);
+	}
+
+	fetchWith(tls: TlsOptions): typeof fetch {
+		return requestWith(tls);
+	}
+}

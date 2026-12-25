@@ -2,9 +2,9 @@
 import { add, type HashInto, high, mul, rotr, viewOf, xorShift } from "./words.ts";
 
 /** MurmurHash2 with 32 bits. */
-export function murmurHash2With32(bytes: Uint8Array, start: number, end: number): number {
+export function murmurHash2With32(bytes: Uint8Array, start: number, end: number, seed = 0): number {
 	const view = viewOf(bytes);
-	let h = end - start;
+	let h = seed ^ (end - start);
 	let p = start;
 	for (; p + 4 <= end; p += 4) {
 		const k = Math.imul(view.getInt32(p, true), 0x5bd1e995);
