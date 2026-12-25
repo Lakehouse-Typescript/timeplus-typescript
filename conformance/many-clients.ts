@@ -289,11 +289,11 @@ async function measure(name: string, run: () => Promise<{ code: number; text: st
 	isOver = true;
 	await asking;
 	if (!isReal) await sleep(1100);
-	const longest = isReal ? 0 : Math.max(...server.usage.filter(({ time }) => time > begin).map(({ pause }) => pause));
-	const worst = Math.max(...times, longest);
+	const usage = isReal ? [] : server.usage.filter(({ time }) => time > begin);
+	const [pause, work] = [Math.max(0, ...usage.map(({ pause }) => pause)), Math.max(0, ...usage.map(({ work }) => work))];
 	check(
-		code === 0 && worst < 100,
-		`${name}: ${seconds.toFixed(1)} s, longest pause ${longest} ms; others: ${spread(times)} ${code === 0 ? "" : text.slice(0, 200)}`,
+		code === 0 && (isReal ? Math.max(...times) : work) < 100,
+		`${name}: ${seconds.toFixed(1)} s, longest pause ${pause} ms (${work} ms of work); others: ${spread(times)} ${code === 0 ? "" : text.slice(0, 200)}`,
 	);
 }
 

@@ -16,6 +16,8 @@ export interface Usage {
 	readonly resources: Readonly<Record<string, number>>;
 	/** The longest time in milliseconds in which nothing else had a turn. */
 	readonly pause: number;
+	/** The same, but only the time that the thread has worked. It is less if other programs take the processor or the disk is slow. */
+	readonly work: number;
 }
 
 const interval = 4;
@@ -23,11 +25,22 @@ const megabytes = (bytes: number): number => Math.round(bytes / 1e5) / 10;
 const collect = (globalThis as { gc?: () => void }).gc;
 let last = performance.now();
 let pause = 0;
+let lastWork = 0;
+let work = 0;
+
+/** Milliseconds that this thread has worked. */
+const worked = (): number => {
+	const { user, system } = process.threadCpuUsage();
+	return (user + system) / 1000;
+};
 
 setInterval(() => {
 	const now = performance.now();
 	pause = Math.max(pause, now - last - interval);
 	last = now;
+	const sum = worked();
+	work = Math.max(work, sum - lastWork);
+	lastWork = sum;
 }, interval).unref();
 
 let ticks = 0;
@@ -35,6 +48,7 @@ setInterval(() => {
 	if (collect && ++ticks % 15 === 0) {
 		collect();
 		last = performance.now();
+		lastWork = worked();
 	}
 	const { heapUsed, arrayBuffers, rss } = process.memoryUsage();
 	const resources: Record<string, number> = {};
@@ -46,7 +60,9 @@ setInterval(() => {
 		rss: megabytes(rss),
 		resources,
 		pause: Math.round(pause),
+		work: Math.round(work),
 	};
 	appendFileSync("usage.jsonl", `${JSON.stringify(usage)}\n`);
 	pause = 0;
+	work = 0;
 }, 1000).unref();
