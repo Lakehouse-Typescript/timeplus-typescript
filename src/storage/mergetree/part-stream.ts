@@ -134,6 +134,8 @@ export class PartStream implements SortedInput {
 	readonly #first: ColumnsReader | undefined;
 	readonly #rest: ColumnsReader | undefined;
 	readonly #skipsDeleted: boolean;
+	/** Nobody after the check for deleted rows wants to know about them. */
+	readonly #dropsFlags: boolean;
 	readonly #bytesPerRow: number;
 	#granules: number;
 
@@ -144,6 +146,8 @@ export class PartStream implements SortedInput {
 		this.#plan = plan;
 		this.#ranges = reversed ? [...ranges] : ranges.toReversed();
 		this.#skipsDeleted = !withDeleted && part.column(ROW_EXISTS) !== undefined;
+		const isUsed = names.includes(ROW_EXISTS) || filters.some(({ actions }) => actions.requiredNames.includes(ROW_EXISTS));
+		this.#dropsFlags = !isUsed;
 		const needed = new Set(filters.flatMap(({ actions }) => actions.requiredNames));
 		if (this.#skipsDeleted) needed.add(ROW_EXISTS);
 		const first = names.filter((name) => needed.has(name));
@@ -237,6 +241,11 @@ export class PartStream implements SortedInput {
 				rows = maskedRows(mask, count, undefined);
 				block = filterRows(block, mask, count);
 			}
+			if (this.#dropsFlags)
+				block = new Block(
+					block.columns.filter(({ name }) => name !== ROW_EXISTS),
+					block.rows,
+				);
 		}
 		for (const filter of filters) {
 			const left = applyFilter(block, filter, keep);

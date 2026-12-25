@@ -6,11 +6,8 @@ export { aliasOrColumnName, columnName, columnNameWithoutAlias } from "./column-
 export { type FormatOptions, formatNode, type PrintableNode } from "./format.ts";
 export { toOneLineQuery } from "./lexer.ts";
 export { normalizedQueryHash, normalizeQuery } from "./normalize-query.ts";
-export type { ParserOptions } from "./parser.ts";
-export { backQuote, backQuoteIfNeeded, formatLiteral, quoteString } from "./quoting.ts";
-export { checkTreeLimits } from "./tree-limits.ts";
-export { dumpTree, expressionTree, statementTree, type TreeNode, treeHash } from "./tree.ts";
 export {
+	parseCall,
 	parseColumns,
 	parseDataType,
 	parseExpression,
@@ -20,4 +17,8 @@ export {
 	parseStatements,
 	type StatementInText,
 } from "./parse.ts";
+export type { ParserOptions } from "./parser.ts";
 export { parseQueryPipe } from "./query-pipe.ts";
+export { backQuote, backQuoteIfNeeded, formatLiteral, quoteString } from "./quoting.ts";
+export { dumpTree, expressionTree, statementTree, type TreeNode, treeHash } from "./tree.ts";
+export { checkTreeLimits } from "./tree-limits.ts";

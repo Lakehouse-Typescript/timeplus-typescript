@@ -133,6 +133,8 @@ export interface MergeReadOptions extends ReadOptions {
 	readonly keyActions: ReadFilter["actions"];
 	/** What becomes of rows with the same key. */
 	readonly rules: MergingRules;
+	/** Which of the keys is the version of a row, or -1. */
+	readonly versionKey: number;
 	/** Gives the rows of the result the other way round. */
 	readonly turnsAround: boolean;
 }
@@ -167,7 +169,7 @@ export class MergePartsOperator extends GeneratorOperator {
 	}
 
 	async *#rows({ parts, merges }: MergeGroup): AsyncGenerator<Block, void> {
-		const { plan, merged, keys, rules } = this.#options;
+		const { plan, merged, keys, rules, versionKey } = this.#options;
 		const inputs = parts.map((part) => this.#blocks(part));
 		if (!merges) {
 			for (const input of inputs) yield* input;
@@ -180,6 +182,7 @@ export class MergePartsOperator extends GeneratorOperator {
 			keys,
 			directions: keys.map(() => (plan.reversed ? -1 : 1)),
 			rules,
+			versionKey,
 			maxRows: plan.maxRows,
 			maxBytes: 0,
 			onlyPositive: true,

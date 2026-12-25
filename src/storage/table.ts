@@ -314,8 +314,10 @@ export type PartitionCommand = CommandOf<
 >;
 
 /** The name that messages have for a command which changes the definition of a table. */
-export function alterTypeOf({ kind }: AlterCommand): string {
+export function alterTypeOf(command: AlterCommand): string {
+	const { kind } = command;
 	if (kind === "modify_comment") return "COMMENT_TABLE";
+	if (kind === "freeze" || kind === "unfreeze") return `${kind.toUpperCase()}_${command.partition ? "PARTITION" : "ALL"}`;
 	return kind.replace("clear", "drop").toUpperCase();
 }
 
@@ -479,7 +481,11 @@ export abstract class Table {
 
 	/** Names of columns that look like a name that is not there. */
 	columnHints(name: string): string[] {
-		return this.queryMetadata.columns.hints(name);
+		return findHints(
+			name,
+			this.queryMetadata.columns.physical.map((column) => column.name),
+			1,
+		);
 	}
 
 	/** Adds the step that reads the table. */

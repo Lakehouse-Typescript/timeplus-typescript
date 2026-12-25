@@ -227,6 +227,7 @@ export class ReadFromMergeTree extends FilterableSource {
 			keys: final ? keyNames : keyNames.slice(0, inputOrder!.prefix),
 			keyActions: sortingKey!.actions,
 			rules: final ? rules : { mode: "ordinary" },
+			versionKey: schema.versionKey(rules.version),
 			turnsAround: final && inputOrder?.direction === -1,
 		});
 	}

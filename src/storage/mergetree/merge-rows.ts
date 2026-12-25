@@ -24,6 +24,8 @@ export interface MergeOptions {
 	readonly averageSize?: boolean | undefined;
 	/** Leaves out rows that take others back but have none to take back, for `FINAL`. */
 	readonly onlyPositive?: boolean | undefined;
+	/** Which of the keys is the version, so that rows of different versions have the same key; -1 for none. */
+	readonly versionKey?: number;
 }
 
 /** The place of one input in the merge. */
@@ -284,11 +286,13 @@ class PlainMerger extends RowMerger {
 /** Keeps the last row of each key, or the one with the greatest version. */
 class ReplacingMerger extends RowMerger {
 	readonly #version: number;
+	readonly #versionKey: number;
 	#selected: RowRef | undefined;
 
 	constructor(options: MergeOptions, version: string | undefined) {
 		super(options);
 		this.#version = version ? this.position(version) : -1;
+		this.#versionKey = options.versionKey ?? -1;
 	}
 
 	step(): Step {
@@ -296,8 +300,7 @@ class ReplacingMerger extends RowMerger {
 		while (queue.size > 0) {
 			const { top } = queue;
 			const current = refOf(top);
-			// Proton takes the position of the version among all columns for one among the keys.
-			if (!this.#selected || !this.hasSameKey(current, this.#selected, this.#version)) {
+			if (!this.#selected || !this.hasSameKey(current, this.#selected, this.#versionKey)) {
 				if (picked.full) return { block: picked.take() };
 				if (this.#selected) this.pick(this.#selected);
 				this.#selected = undefined;
@@ -399,16 +402,16 @@ const MOST_WAITING = 8192;
 /** Removes pairs of rows next to each other of which one takes the other back. */
 class VersionedCollapsingMerger extends RowMerger {
 	readonly #sign: number;
-	readonly #version: number;
+	readonly #versionKey: number;
 	readonly #most: number;
 	#waiting: RowRef[] = [];
 	#start = 0;
 	#waitingSign = 0;
 
-	constructor(options: MergeOptions, sign: string, version: string) {
+	constructor(options: MergeOptions, sign: string) {
 		super(options);
 		this.#sign = this.position(sign);
-		this.#version = this.position(version);
+		this.#versionKey = options.versionKey ?? -1;
 		this.#most = Math.min(Math.max(3, options.maxRows), MOST_WAITING) - 1;
 	}
 
@@ -432,7 +435,7 @@ class VersionedCollapsingMerger extends RowMerger {
 			const current = refOf(top);
 			let release = 0;
 			if (this.#count > 0) {
-				if (!this.hasSameKey(current, this.#waiting.at(-1)!, this.#version)) release = this.#count;
+				if (!this.hasSameKey(current, this.#waiting.at(-1)!, this.#versionKey)) release = this.#count;
 				else if (this.#count >= this.#most) release = 1;
 			}
 			for (; release > 0; release--) {
@@ -497,7 +500,7 @@ function makeMerger(options: MergeOptions): RowMerger {
 		case "collapsing":
 			return new CollapsingMerger(options, rules.sign!);
 		case "versioned_collapsing":
-			return new VersionedCollapsingMerger(options, rules.sign!, rules.version!);
+			return new VersionedCollapsingMerger(options, rules.sign!);
 		case "aggregating":
 			return new AggregatingMerger(options);
 	}
@@ -543,9 +546,9 @@ export async function* mergeSorted(inputs: readonly SortedInput[], options: Merg
 }
 
 /** Applies the rules of a table to rows that are in order. */
-export function mergeBlock(block: Block, keys: readonly string[], rules: MergingRules): Block {
+export function mergeBlock(block: Block, keys: readonly string[], rules: MergingRules, versionKey: number): Block {
 	if (rules.mode === "ordinary" || block.rows === 0) return block;
-	const merger = makeMerger({ header: block.header, keys, rules, maxRows: block.rows + 1, maxBytes: 0 });
+	const merger = makeMerger({ header: block.header, keys, rules, versionKey, maxRows: block.rows + 1, maxBytes: 0 });
 	merger.start([block]);
 	for (;;) {
 		const { block: result, done } = merger.step();

@@ -172,7 +172,7 @@ export function writeNewPart({ block, partition }: PartitionedBlock, options: Ne
 		if (order) rows = gatherRows(rows, order);
 		order = undefined;
 		const keys = schema.sortingKey.map((key) => key.name);
-		rows = mergeBlock(rows, keys, rules);
+		rows = mergeBlock(rows, keys, rules, schema.versionKey(rules.version, schema.indexes));
 	}
 	const bytes = sizeOf(rows);
 	if (bytes === 0) return undefined;

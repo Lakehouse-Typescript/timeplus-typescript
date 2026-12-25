@@ -1,6 +1,6 @@
 import { DbError } from "../../common/errors.ts";
 import type { ColumnDeclaration, CreateQuery, Expression, FunctionCall, IndexDeclaration, LiteralValue } from "../../parser/ast.ts";
-import { parseExpression } from "../../parser/index.ts";
+import { parseCall } from "../../parser/index.ts";
 import { parseTypeNode } from "../../types/index.ts";
 import { call, identifier } from "../tree.ts";
 
@@ -46,11 +46,7 @@ export function addStreamEngine(query: CreateQuery): void {
 	const { storage } = query;
 	const shards = storageSetting(query, "shards") ?? { type: "uint64", value: 1n };
 	const text = textSetting(query, "sharding_expr");
-	const sharding = text
-		? parseExpression(text)
-		: storage.primaryKey
-			? call("weak_hash32", structuredClone(storage.primaryKey))
-			: call("rand");
+	const sharding = text ? parseCall(text) : storage.primaryKey ? call("weak_hash32", structuredClone(storage.primaryKey)) : call("rand");
 	storage.engine = engine("Stream", { kind: "literal", value: shards }, sharding);
 }
 
@@ -59,7 +55,7 @@ export function addExternalEngine(query: CreateQuery): void {
 	if (query.storage?.engine?.name === "ExternalTable") return;
 	query.storage ??= { kind: "storage" };
 	const text = textSetting(query, "sharding_expr");
-	query.storage.engine = engine("ExternalStream", ...(text ? [parseExpression(text)] : []));
+	query.storage.engine = engine("ExternalStream", ...(text ? [parseCall(text)] : []));
 }
 
 const reservedTypes: Readonly<Record<string, string>> = {
@@ -112,7 +108,7 @@ export function addReservedColumns(query: CreateQuery): void {
 			kind: "column",
 			name: EVENT_TIME,
 			type: parseTypeNode("datetime64(3, 'UTC')"),
-			...(text && { default: { type: "default", expression: parseExpression(text) } }),
+			...(text && { default: { type: "default", expression: parseCall(text) } }),
 			...codec("DoubleDelta", "ZSTD"),
 		});
 	}

@@ -1,12 +1,13 @@
 import { DbError } from "../common/errors.ts";
 import type { TypeNode } from "../types/type-text.ts";
-import type { ColumnDeclaration, Expression, SelectUnion, Statement } from "./ast.ts";
+import type { ColumnDeclaration, Expression, FunctionCall, SelectUnion, Statement } from "./ast.ts";
 import { columnListRule } from "./columns.ts";
 import { typeRule } from "./data-type.ts";
 import { aliasedExpression } from "./identifiers.ts";
 import { Token } from "./lexer.ts";
 import { describe, list, Parser, type ParserOptions, type Rule } from "./parser.ts";
 import { selectUnionRule } from "./select.ts";
+import { callRule } from "./simple-expressions.ts";
 import { queryRule } from "./statements.ts";
 import { lexicalErrorMessage, syntaxErrorMessage, unmatchedBracketsMessage } from "./syntax-error.ts";
 
@@ -83,6 +84,11 @@ export function parseExpression(sql: string, options: ParserOptions = {}): Expre
 /** Reads expressions with commas between them. */
 export function parseExpressions(sql: string, options: ParseOptions = {}): Expression[] {
 	return parseAt(sql, 0, list(aliasedExpression, undefined, false), { description: "expressions", ...options }, false).node;
+}
+
+/** Reads the call of a function. */
+export function parseCall(sql: string, options: ParseOptions = {}): FunctionCall {
+	return parseAt(sql, 0, callRule, options, false).node;
 }
 
 /** Reads the text of a type. */

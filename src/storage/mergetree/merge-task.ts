@@ -250,6 +250,7 @@ async function* mergedRows(request: MergeRequest, columns: Header, vertical: boo
 			maxRows: settings.number("merge_max_block_size"),
 			maxBytes: settings.number("merge_max_block_size_bytes"),
 			averageSize: vertical,
+			versionKey: schema.versionKey("version" in rules ? rules.version : undefined),
 		};
 		const finder = deduplicateBy && new KeyFinder(header, deduplicateBy);
 		for await (const block of mergeSorted(inputs, options)) yield finder ? distinctRows(block, finder) : block;

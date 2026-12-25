@@ -44,6 +44,17 @@ export class PartSchema {
 		return schema;
 	}
 
+	/**
+	 * Which of the keys is the version of a row, or -1. Proton takes the place of the version among all columns for one among the keys.
+	 * The columns that the keys, and `indexes`, are made of come first there, in the order of the table.
+	 */
+	versionKey(version: string | undefined, indexes: readonly SkipIndex[] = []): number {
+		const { sortingKey, columns } = this.metadata;
+		const graphs = [sortingKey?.actions, ...indexes.map(({ description }) => description.actions)];
+		const needed = new Set(graphs.flatMap((graph) => graph?.requiredNames ?? []));
+		return columns.physical.filter(({ name }) => needed.has(name)).findIndex(({ name }) => name === version);
+	}
+
 	/** Graphs for the columns that blocks need besides those of the table: keys and what indexes are about. */
 	keyActions(indexes: readonly SkipIndex[] = this.indexes): ActionsDag[] {
 		const { sortingKey, primaryKey } = this.metadata;
