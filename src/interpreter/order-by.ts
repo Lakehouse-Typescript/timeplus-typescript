@@ -105,8 +105,10 @@ function describeFill({ withFill, descending }: OrderByElement, context: QueryCo
 		to: end?.value,
 		toType: end?.type,
 		step: stepValue,
+		stepType: by?.type,
 		stepUnit: by && unitOf(by.type),
 		staleness: stale?.value,
+		stalenessType: stale?.type,
 		stalenessUnit: stale && unitOf(stale.type),
 	};
 }

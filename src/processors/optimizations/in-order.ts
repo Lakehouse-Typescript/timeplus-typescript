@@ -179,24 +179,25 @@ function readFor(step: PlanStep, { order, limit }: SortingStep): SortDescription
 	return found.order;
 }
 
-/** Lets a sort start from the order in which tables can be read. */
-export function readInOrder(step: PlanStep): void {
-	if (!(step instanceof SortingStep) || step.kind !== "full") return;
+/** Lets a sort start from the order in which tables can be read. Gives back whether it does. */
+export function readInOrder(step: PlanStep): boolean {
+	if (!(step instanceof SortingStep) || step.kind !== "full") return false;
 	const { input, order, limit, settings } = step;
 	if (!(input instanceof UnionStep)) {
 		const known = readFor(input, step);
 		if (known) step.convertToFinish(known);
-		return;
+		return known !== undefined;
 	}
 	const orders = input.inputs.map((part) => readFor(part, step));
 	const longest = orders.reduce<SortDescription>((best, known) => (known && known.length > best.length ? known : best), []);
-	if (longest.length === 0) return;
+	if (longest.length === 0) return false;
 	input.inputs = input.inputs.map((part, i) => {
 		const known = orders[i];
 		if (!known) return new SortingStep(part, limit > 0 ? order : longest, limit, settings);
 		return known.length < longest.length ? SortingStep.finish(part, known, longest, 0, settings) : part;
 	});
 	step.convertToFinish(longest);
+	return true;
 }
 
 /** The best node for each node of the sorting key: the same one, or else one that follows it as strictly as can be. */

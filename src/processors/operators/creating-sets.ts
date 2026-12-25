@@ -4,6 +4,7 @@ import type { SetTarget } from "../sets.ts";
 
 /** Puts all rows into a set. Gives no rows. */
 export class CreatingSetTransform extends Transform {
+	override readonly isNamedInErrors = true;
 	readonly name = "CreatingSetsTransform";
 	readonly #target: SetTarget;
 

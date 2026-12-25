@@ -147,6 +147,6 @@ export async function executeQuery(sql: string, context: QueryContext): Promise<
 
 registerStatement("union", async (query, context) => {
 	const interpreter = await interpretQuery(query, context);
-	const rows = await startPlan(await interpreter.plan(), context);
+	const rows = await startPlan(await interpreter.plan(), context, true);
 	return { header: rows.header, rows };
 });

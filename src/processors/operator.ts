@@ -65,6 +65,7 @@ export abstract class Operator {
 
 /** An operator that makes at most one chunk out of each chunk. */
 export abstract class Transform extends Operator {
+	override readonly isNamedInErrors: boolean = false;
 	readonly input: Operator;
 	#done = false;
 

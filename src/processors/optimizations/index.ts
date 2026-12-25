@@ -69,12 +69,14 @@ export function optimizePlan(plan: PlanStep, settings: Settings): PlanStep {
 		changes.push(liftUpFunctions, liftUpUnion);
 		root = makeChanges(root, changes, settings.number("query_plan_max_optimizations_to_apply"));
 	}
-	const sorting = isOn("optimize_read_in_order", "query_plan_read_in_order");
+	const sorting = isOn("optimize_read_in_order");
+	// Proton does it while it makes the plan if the setting is off, and gives the step no description then.
+	const describesSorting = isOn("query_plan_read_in_order");
 	const aggregation = isOn("optimize_aggregation_in_order", "query_plan_aggregation_in_order");
 	const distinct = isOn("optimize_distinct_in_order");
 	const above: PlanStep[] = [];
 	const visit = (step: PlanStep): void => {
-		if (sorting) readInOrder(step);
+		if (sorting && readInOrder(step) && !describesSorting) step.description = "";
 		if (aggregation) aggregateInOrder(step);
 		if (distinct) distinctInOrder(step);
 		above.push(step);

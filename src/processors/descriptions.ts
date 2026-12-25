@@ -16,8 +16,11 @@ export interface FillDescription {
 	readonly to?: Value | undefined;
 	readonly toType?: DataType | undefined;
 	readonly step: Value;
+	/** Without it the value tells: it is a float if it has a fraction. */
+	readonly stepType?: DataType | undefined;
 	readonly stepUnit?: IntervalUnit | undefined;
 	readonly staleness?: Value | undefined;
+	readonly stalenessType?: DataType | undefined;
 	readonly stalenessUnit?: IntervalUnit | undefined;
 }
 

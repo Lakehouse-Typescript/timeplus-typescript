@@ -5,7 +5,6 @@ import { registerFunctions } from "../functions/function.ts";
 import type { Expression, FunctionCall, Subquery } from "../parser/ast.ts";
 import { formatNode } from "../parser/index.ts";
 import type { Chunk } from "../processors/chunk.ts";
-import { runPlan } from "../processors/run.ts";
 import { type DataType, isLowCardinality, NullableType, TupleType } from "../types/index.ts";
 import type { QueryContext } from "./context.ts";
 import { valueToLiteral } from "./literal.ts";
@@ -13,6 +12,7 @@ import { interpretQuery, type SelectOptions } from "./query.ts";
 import type { Rewritable } from "./rewrite/context.ts";
 import { castTo } from "./rewrite/types.ts";
 import { isInOperator, rewrite } from "./rewrite/walk.ts";
+import { startPlan } from "./run-query.ts";
 import { call } from "./tree.ts";
 
 /** Types whose values can be large, so that they do not become constants in the text of the query. */
@@ -62,7 +62,7 @@ async function evaluate(
 		const interpreter = await interpretQuery(subquery.query, child, options);
 		if (onlyAnalyze) scalar = combine(interpreter.header, undefined);
 		else {
-			const run = runPlan(await interpreter.plan(), child);
+			const run = await startPlan(await interpreter.plan(), child);
 			let row: Chunk | undefined;
 			for await (const chunk of run) {
 				if (chunk.rows === 0) continue;

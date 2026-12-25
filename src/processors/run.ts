@@ -3,6 +3,7 @@ import { DbError, toDbError } from "../common/errors.ts";
 import type { QueryContext } from "../interpreter/context.ts";
 import { now } from "../interpreter/context.ts";
 import type { Chunk } from "./chunk.ts";
+import type { SizeLimits } from "./descriptions.ts";
 import { checkSize, SpeedLimits, sizeLimits } from "./limits.ts";
 import type { Next, Operator, Pace } from "./operator.ts";
 import { LimitTransform } from "./operators/limit.ts";
@@ -152,9 +153,16 @@ export class PlanRun implements AsyncIterable<Chunk> {
 	readonly #root: Operator;
 	readonly #operators: readonly Operator[];
 	readonly #pace: QueryPace;
+	/** Limits of the settings `max_result_rows` and so on. */
+	readonly #limits: SizeLimits | undefined;
+	#rows = 0;
+	#bytes = 0;
+	#isFull = false;
 	#open = true;
 
-	constructor(step: PlanStep, context: QueryContext) {
+	/** With `limitResult` the limits for the result of a whole query count. */
+	constructor(step: PlanStep, context: QueryContext, limitResult = false) {
+		if (limitResult) this.#limits = sizeLimits(context.settings, "max_result_rows", "max_result_bytes", "result_overflow_mode");
 		this.#root = buildPlan(step, context);
 		this.header = this.#root.header;
 		this.#operators = collect(this.#root, []);
@@ -169,17 +177,25 @@ export class PlanRun implements AsyncIterable<Chunk> {
 	/** The next chunk that has rows, or a context to tell of. */
 	async next(): Promise<Chunk | undefined> {
 		if (!this.#open) throw new DbError("LOGICAL_ERROR", "The query has ended");
+		if (this.#isFull) return undefined;
 		try {
 			for (;;) {
 				if (this.#pace.due()) await this.#pace.rest();
 				const next = this.#root.next();
 				const chunk = next instanceof Promise ? await next : next;
+				if (chunk && this.#limits) this.#count(chunk, this.#limits);
 				if (!chunk || chunk.rows > 0 || chunk.context) return chunk;
 			}
 		} catch (error) {
 			this.close();
 			throw error;
 		}
+	}
+
+	#count(chunk: Chunk, limits: SizeLimits): void {
+		this.#rows += chunk.rows;
+		if (limits.maxBytes > 0) this.#bytes += chunk.byteSize;
+		this.#isFull = !checkSize(limits, this.#rows, this.#bytes, "result", "TOO_MANY_ROWS_OR_BYTES");
 	}
 
 	/** The row of `WITH TOTALS`; there after the last chunk. */
@@ -230,8 +246,8 @@ export class PlanRun implements AsyncIterable<Chunk> {
 }
 
 /** Starts a query. Chunks come as they are asked for; it ends with the last one or with {@link PlanRun.close}. */
-export function runPlan(step: PlanStep, context: QueryContext): PlanRun {
-	return new PlanRun(step, context);
+export function runPlan(step: PlanStep, context: QueryContext, limitResult = false): PlanRun {
+	return new PlanRun(step, context, limitResult);
 }
 
 /** Runs a query to its end. */
