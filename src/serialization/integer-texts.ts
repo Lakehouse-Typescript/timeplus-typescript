@@ -12,17 +12,12 @@ const SPARE = 8;
 
 const narrow = new Int32Array(CHUNK);
 
-/** Copies the integers of some rows as 64 bits each. */
-function copyWide({ kind, data, cells }: ColumnVector, start: number, end: number, words: Int32Array): void {
-	if (data.BYTES_PER_ELEMENT === 8) {
-		words.set((cells as Int32Array).subarray(2 * start, 2 * end));
-		return;
-	}
-	narrow.set(data.subarray(start, end) as Int32Array);
-	const isUnsigned = kind.startsWith("u");
-	for (let i = 0; i < end - start; i++) {
+/** Copies integers of up to 32 bits as 64 bits each. There are no more than {@link CHUNK}. */
+export function widen(data: ArrayLike<number>, isSigned: boolean, words: Int32Array): void {
+	narrow.set(data);
+	for (let i = 0; i < data.length; i++) {
 		words[2 * i] = narrow[i]!;
-		words[2 * i + 1] = isUnsigned ? 0 : narrow[i]! >> 31;
+		words[2 * i + 1] = isSigned ? narrow[i]! >> 31 : 0;
 	}
 }
 
@@ -40,7 +35,8 @@ function writeInKernel({ run, bytes }: Kernels, column: ColumnVector): ColumnStr
 	let written = 0;
 	for (let start = 0; start < rows; start += CHUNK) {
 		const count = Math.min(CHUNK, rows - start);
-		copyWide(column, start, start + count, words);
+		if (column.data.BYTES_PER_ELEMENT === 8) words.set(column.words.subarray(2 * start, 2 * (start + count)));
+		else widen(column.data.subarray(start, start + count) as Int32Array, isSigned === 1, words);
 		const length = run.integers_write(0, count, isSigned, endsAt, textsAt);
 		for (let i = 0; i < count; i++) offsets[start + i + 1] = written + ends[i]!;
 		pieces.push(memory.slice(textsAt, textsAt + length));

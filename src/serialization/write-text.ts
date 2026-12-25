@@ -1,5 +1,5 @@
 import { stringToBytes } from "../common/bstr.ts";
-import type { ByteWriter } from "../common/bytes.ts";
+import { ByteWriter } from "../common/bytes.ts";
 
 /** For each byte the character to write behind a backslash, or 0 if the byte stands for itself. */
 function escapes(pairs: Record<string, string>): Uint8Array {
@@ -111,6 +111,50 @@ export function writeJsonString(output: ByteWriter, bytes: Uint8Array, start: nu
 	}
 	target[at++] = 34;
 	output.length = at;
+}
+
+/** What a kernel has to know to write texts with escapes. */
+export interface EscapeRules {
+	/** For each of all bytes the text that takes its place: its length, or 0 if the byte stays, and up to 7 bytes more. */
+	readonly table: Uint8Array;
+	/** All bytes below this one are looked at. */
+	readonly low: number;
+	/** Four others, as one number. */
+	readonly marks: number;
+	/** The longest text for one byte. */
+	readonly longest: number;
+}
+
+/** Makes the rules from what the functions above write for single bytes, with a quote on both sides. */
+function rulesOf(write: (output: ByteWriter, bytes: Uint8Array) => void, low: number, marks: string): EscapeRules {
+	const table = new Uint8Array(256 * 8);
+	const output = new ByteWriter();
+	let longest = 1;
+	for (let byte = 0; byte < 256; byte++) {
+		output.clear();
+		write(output, Uint8Array.of(byte));
+		const text = output.view().subarray(1, output.length - 1);
+		if (text.length === 1) continue;
+		table[8 * byte] = text.length;
+		table.set(text, 8 * byte + 1);
+		longest = Math.max(longest, text.length);
+	}
+	const places = Array.from(marks.padEnd(4, marks[0]!), (mark) => mark.charCodeAt(0));
+	return { table, low, marks: places.reduce((all, mark, i) => all | (mark << (8 * i)), 0), longest };
+}
+
+let known: { escaped: EscapeRules; csv: EscapeRules; json: EscapeRules; jsonWithSlashes: EscapeRules } | undefined;
+
+/** The rules for texts in one of these ways, without the quotes around them. */
+export function escapeRules(mode: "escaped" | "csv" | "json", escapesSlashes = false): EscapeRules {
+	known ??= {
+		escaped: rulesOf(writeQuoted, 14, "'\\"),
+		csv: rulesOf(writeCsvString, 0, '"'),
+		// The byte is the first one of U+2028 and U+2029.
+		json: rulesOf((output, bytes) => writeJsonString(output, bytes, 0, 1, false), 32, '"\\\xe2'),
+		jsonWithSlashes: rulesOf((output, bytes) => writeJsonString(output, bytes, 0, 1, true), 32, '"\\\xe2/'),
+	};
+	return known[mode === "json" && escapesSlashes ? "jsonWithSlashes" : mode];
 }
 
 /** Text between tags. */

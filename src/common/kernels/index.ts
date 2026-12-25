@@ -7,6 +7,9 @@ import { module } from "./module.ts";
 interface Exports {
 	readonly memory: { readonly buffer: ArrayBuffer; grow(pages: number): number };
 	city_mix(state: number, start: number, end: number): void;
+	days_write(start: number, count: number, at: number): void;
+	decimals_write(start: number, count: number, scale: number, zeros: number, ends: number, at: number): number;
+	floats_write(start: number, count: number, isSingle: number, powers: number, note: number, ends: number, at: number): number;
 	int_hash_32(start: number, count: number, saltLow: number, saltHigh: number, at: number): void;
 	int_hash_64(start: number, count: number, saltLow: number, saltHigh: number): void;
 	integers_write(start: number, count: number, isSigned: number, ends: number, at: number): number;
@@ -14,9 +17,12 @@ interface Exports {
 	lz4_decode(start: number, end: number, at: number, limit: number): number;
 	lz4_encode(start: number, end: number, table: number, at: number): number;
 	lz4_encode_high(start: number, end: number, table: number, at: number, attempts: number): number;
+	rows_join(cells: number, count: number, rows: number, tail: number, size: number, at: number): number;
+	texts_escape(offsets: number, count: number, chars: number, rules: number, low: number, marks: number, ends: number, at: number): number;
 	texts_gather(rows: number, count: number, offsets: number, chars: number, at: number): void;
 	texts_join(parts: number, count: number, rows: number, ends: number, at: number): void;
 	texts_write(offsets: number, rows: number, chars: number, at: number): number;
+	times_write(start: number, count: number, shifts: number, scale: number, at: number): void;
 	texts_read(start: number, end: number, rows: number, base: number, ends: number, at: number, result: number): number;
 }
 

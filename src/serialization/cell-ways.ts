@@ -1,0 +1,22 @@
+/** Ways to write a value. The values of most columns have a short one; `slow` asks the serialization of the type. */
+export const slow = 0;
+export const signed64 = 1;
+export const unsigned64 = 2;
+export const signed32 = 3;
+export const unsigned32 = 4;
+export const small = 5;
+export const float64 = 6;
+export const float32 = 7;
+export const string = 8;
+export const bool = 9;
+export const day = 10;
+export const day32 = 11;
+export const time = 12;
+export const time64 = 13;
+export const decimal32 = 14;
+export const decimal64 = 15;
+export const array = 16;
+export const bytes1 = 17;
+export const bytes2 = 18;
+export const bytes4 = 19;
+export const bytes8 = 20;

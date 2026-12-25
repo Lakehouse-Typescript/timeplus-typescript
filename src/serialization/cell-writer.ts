@@ -5,6 +5,29 @@ import { writeDateText, writeDateTime64Words, writeDateTimeText } from "../commo
 import { TimeZone } from "../common/time-zone.ts";
 import type { ArrayType, DataType, DateTime64Type, DateTimeType, DecimalType, LowCardinalityType, NullableType } from "../types/index.ts";
 import { quoteOf } from "./base.ts";
+import {
+	array,
+	bool,
+	bytes1,
+	bytes2,
+	bytes4,
+	bytes8,
+	day,
+	day32,
+	decimal32,
+	decimal64,
+	float32,
+	float64,
+	signed32,
+	signed64,
+	slow,
+	small,
+	string,
+	time,
+	time64,
+	unsigned32,
+	unsigned64,
+} from "./cell-ways.ts";
 import type { FormatSettings } from "./format-settings.ts";
 import { nullText } from "./nullable.ts";
 import type { Serialization, TextMode } from "./serialization.ts";
@@ -14,31 +37,26 @@ import { float32Text, writeDecimal64, writeFloat64, writeInteger, writeInteger64
 /** What formats that write one value after the other need of a serialization. */
 export type CellSerialization = Pick<Serialization, "type" | "writeText" | "writeBinary" | "writeJsonPretty">;
 
-/** Ways to write a value. The values of most columns have a short one; `slow` asks the serialization of the type. */
-const slow = 0;
-const signed64 = 1;
-const unsigned64 = 2;
-const signed32 = 3;
-const unsigned32 = 4;
-const small = 5;
-const float64 = 6;
-const float32 = 7;
-const string = 8;
-const bool = 9;
-const day = 10;
-const day32 = 11;
-const time = 12;
-const time64 = 13;
-const decimal32 = 14;
-const decimal64 = 15;
-const array = 16;
-const bytes1 = 17;
-const bytes2 = 18;
-const bytes4 = 19;
-const bytes8 = 20;
-
 type Integers = Int32Array | Uint32Array;
 type SmallIntegers = Int8Array | Uint8Array | Int16Array | Uint16Array;
+
+/** What a {@link CellWriter} finds out about a column. Which of the values are there depends on the way. */
+export interface CellSource {
+	readonly way: number;
+	readonly quote: number;
+	readonly nullText: Uint8Array;
+	readonly indexes: Uint32Array | undefined;
+	readonly nulls: Uint8Array | undefined;
+	readonly integers: Integers;
+	readonly small: SmallIntegers;
+	readonly floats: Float64Array | Float32Array;
+	readonly chars: Uint8Array;
+	readonly offsets: Uint32Array;
+	readonly zone: TimeZone;
+	readonly scale: number;
+	readonly trueText: Uint8Array;
+	readonly falseText: Uint8Array;
+}
 
 const noBytes = new Uint8Array(0);
 const noWords = new Int32Array(0);
@@ -219,6 +237,27 @@ export class CellWriter implements CellSerialization {
 			default:
 				return slow;
 		}
+	}
+
+	/** For whoever writes the texts of many rows at once. */
+	sourceOf(mode: TextMode, column: Column, settings: FormatSettings): CellSource {
+		this.#prepare(mode, column, settings);
+		return {
+			way: this.#way,
+			quote: this.#quote,
+			nullText: this.#nullText,
+			indexes: this.#indexes,
+			nulls: this.#nulls,
+			integers: this.#integers,
+			small: this.#small,
+			floats: this.#floats,
+			chars: this.#chars,
+			offsets: this.#offsets,
+			zone: this.#zone,
+			scale: this.#scale,
+			trueText: this.#trueText,
+			falseText: this.#falseText,
+		};
 	}
 
 	writeText(mode: TextMode, column: Column, row: number, output: ByteWriter, settings: FormatSettings): void {

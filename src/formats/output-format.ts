@@ -4,6 +4,7 @@ import { ByteWriter } from "../common/bytes.ts";
 import type { DbError } from "../common/errors.ts";
 import { type CellSerialization, type CellWriter, type FormatSettings, newCellWriter, type TextMode } from "../serialization/index.ts";
 import type { DataType } from "../types/index.ts";
+import { type RowFrame, writeQuickly } from "./quick-rows.ts";
 import { fixUtf8, holdsOnlyUtf8 } from "./utf8.ts";
 
 /** How far a query has come; all are numbers of rows and bytes. */
@@ -272,6 +273,10 @@ export abstract class RowOutputFormat extends OutputFormat {
 		let start = 0;
 		let row = 0;
 		try {
+			if (layout && layout.mode !== "binary" && layout.indent === undefined) {
+				const frame = layout as RowLayout & RowFrame;
+				row = writeQuickly(frame, serializations, columns, block.rows, this.hasRows, output, settings);
+			}
 			for (; row < block.rows; row++) {
 				start = output.length;
 				if (!layout) {
