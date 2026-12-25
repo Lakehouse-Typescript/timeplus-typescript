@@ -45,11 +45,11 @@ const supportsSorting = (join: TableJoin): boolean => {
 const supportsGrace = ({ kind, strictness, clauses }: TableJoin): boolean =>
 	strictness !== "asof" && kind !== "cross" && kind !== "comma" && clauses.length === 1;
 
-/** The first algorithm of `join_algorithm` that can do the join. */
-function chooseAlgorithm(join: TableJoin): JoinImplementation {
+/** The first algorithm of `join_algorithm` that can do the join. `direct` says whether the right side can be asked for keys. */
+function chooseAlgorithm(join: TableJoin, direct: () => "DirectKeyValueJoin" | undefined): JoinImplementation {
 	const byName: Record<JoinAlgorithm, () => JoinImplementation | undefined> = {
-		direct: () => undefined,
-		default: () => "HashJoin",
+		direct,
+		default: () => direct() ?? "HashJoin",
 		hash: () => "HashJoin",
 		parallel_hash: () => (join.allowsParallelHash ? "ConcurrentHashJoin" : "HashJoin"),
 		partial_merge: () => (supportsMerge(join) ? "PartialMergeJoin" : undefined),
@@ -186,14 +186,15 @@ export class JoinPlan {
 		if (join.strictness === "latest" && !right.streaming) {
 			throw new DbError("UNSUPPORTED", "LATEST JOINs are only supported in streaming joins");
 		}
-		if (join.keyValueTable && (join.isEnabled("direct") || join.isEnabled("default"))) this.#fill(join.keyValueTable, "DirectKeyValueJoin");
-		if (!this.#filled) this.#algorithm = this.#chooseAlgorithm();
+		this.#algorithm = this.#chooseAlgorithm();
 		return converting.left;
 	}
 
 	#chooseAlgorithm(): JoinImplementation {
 		const join = this.#join;
 		const { settings } = this.#context;
+		const askForKeys = () =>
+			join.keyValueTable && this.#fill(join.keyValueTable, "DirectKeyValueJoin") ? "DirectKeyValueJoin" : undefined;
 		if (this.joinsStreams) {
 			if (join.crossTable) return "DirectCrossJoin";
 			const usesHash = join.algorithms.some((name) => name === "default" || name === "hash" || name === "parallel_hash");
@@ -202,7 +203,7 @@ export class JoinPlan {
 			checkStreamJoin(join, left!.facts!, right!.facts!);
 			return "HashJoin";
 		}
-		const algorithm = chooseAlgorithm(join);
+		const algorithm = chooseAlgorithm(join, askForKeys);
 		if (algorithm === "PartialMergeJoin") checkMergeLimits(join, settings);
 		else if (algorithm === "HashJoin" || algorithm === "ConcurrentHashJoin") {
 			const isHybrid = this.#streaming && settings.string("default_hash_join") === "hybrid" && join.clauses.length === 1;
@@ -216,10 +217,12 @@ export class JoinPlan {
 		return algorithm;
 	}
 
-	#fill(table: NonNullable<TableJoin["joinTable"]>, algorithm: JoinImplementation): void {
+	/** Takes the rows that the table keeps by key. False if it cannot be used for this join. */
+	#fill(table: NonNullable<TableJoin["joinTable"]>, algorithm: JoinImplementation): boolean {
 		const answer = table.joinSide?.({ join: this.#join, columns: this.#columns, context: this.#context });
 		if (answer) this.#filled = { ...answer, algorithm };
 		else if (algorithm === "HashJoin") throw new DbError("LOGICAL_ERROR", `Storage ${table.engine} cannot be joined`);
+		return answer !== undefined;
 	}
 
 	/** Both sides never end, so that rows of both are kept to be joined with later ones. */

@@ -6,14 +6,26 @@ import { stringArgument } from "../interpreter/evaluate.ts";
 import type { AlterCommand } from "../parser/ast.ts";
 import { backQuote } from "../parser/index.ts";
 import { Chunk } from "../processors/chunk.ts";
+import type { JoinDescription } from "../processors/descriptions.ts";
+import { canAskForKeys, KeyValueSide } from "../processors/join/key-value-join.ts";
 import { GeneratorOperator } from "../processors/operator.ts";
 import type { PlanStep } from "../processors/plan.ts";
 import { ColumnsDescription } from "../storage/columns.ts";
 import { type EngineArguments, registerTableEngine } from "../storage/engines/registry.ts";
 import { metadataOf, pickColumns, readWithSources } from "../storage/rows-table.ts";
-import { type ControlAction, type ReadRequest, Table, type TableId, type TableMetadata } from "../storage/table.ts";
+import {
+	type ControlAction,
+	type JoinSideAnswer,
+	type JoinSideRequest,
+	type ReadRequest,
+	Table,
+	type TableFeatures,
+	type TableId,
+	type TableMetadata,
+} from "../storage/table.ts";
 import { registerTableFunctions } from "../storage/table-functions/registry.ts";
 import { functionId } from "../storage/table-functions/simple.ts";
+import { makeNullableSafe } from "../types/index.ts";
 import { type DictionaryConfig, readDefinition } from "./definition.ts";
 import type { Dictionary } from "./dictionary.ts";
 import type { DictionaryEntry } from "./loader.ts";
@@ -62,6 +74,40 @@ abstract class DictionaryView extends Table {
 		return readWithSources(this, request, header, (own) => new DictionaryReader(header, dictionary, maxBlockSize, own), { processor });
 	}
 
+	override get features(): TableFeatures {
+		return { keyValue: true };
+	}
+
+	/** Joins ask for each key, if all keys are used and there is nothing else to compare. */
+	override joinSide({ join, columns, context }: JoinSideRequest): JoinSideAnswer | undefined {
+		const dictionary = this.entry(context).get();
+		if (!dictionary.canBeJoined) return undefined;
+		const { tableHeader: header, keyNames } = dictionary.structure;
+		// The names of all columns as the query knows them.
+		const names = new Map(columns.flatMap((name) => [join.renamed(name), join.renamedOrAlias(name)].map((known) => [known, name])));
+		const ownName = (name: string) => names.get(name) ?? name;
+		const known = Array.from(names, ([name, own]) => {
+			const { type } = header.find((column) => column.name === own)!;
+			return { name, type: join.rightBecomesNullable ? makeNullableSafe(type) : type };
+		});
+		const description = join.describe(known);
+		const own: JoinDescription = {
+			...description,
+			clauses: description.clauses.map((clause) => ({ ...clause, rightKeys: clause.rightKeys.map(ownName) })),
+			addedColumns: description.addedColumns.map((column) => ({ ...column, source: ownName(column.name) })),
+			...(description.leftKeysFromRight && {
+				leftKeysFromRight: description.leftKeysFromRight.map(({ leftName, name }) => ({ leftName, name: ownName(name) })),
+			}),
+		};
+		if (!canAskForKeys(own, keyNames)) return undefined;
+		const side = new KeyValueSide({
+			header,
+			keys: keyNames,
+			find: (keys, types, wanted) => dictionary.matches(wanted, dictionary.convertKeys(keys, types, context), context),
+		});
+		return { side, description: own };
+	}
+
 	override checkAlter(commands: readonly AlterCommand[], _context: QueryContext): void {
 		this.allowOnly(commands, ({ kind }) => kind === "modify_comment");
 	}
@@ -80,6 +126,10 @@ export class DictionaryTable extends DictionaryView {
 
 	protected override entry(): DictionaryEntry {
 		return this.#entry;
+	}
+
+	override get features(): TableFeatures {
+		return { keyValue: !this.#entry.config.structure.range };
 	}
 
 	override control(action: ControlAction): Promise<void> {

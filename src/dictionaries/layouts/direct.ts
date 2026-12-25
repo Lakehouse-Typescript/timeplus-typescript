@@ -2,6 +2,7 @@ import type { Column } from "../../columns/index.ts";
 import type { Block } from "../../common/block.ts";
 import { DbError } from "../../common/errors.ts";
 import type { QueryContext } from "../../interpreter/context.ts";
+import type { KeyValueMatches } from "../../processors/join/key-value-join.ts";
 import type { DictionaryArguments, Found } from "../dictionary.ts";
 import { Fetches } from "../fetches.ts";
 import { refuseRange } from "./checks.ts";
@@ -25,10 +26,32 @@ class DirectDictionary extends FetchingDictionary {
 
 	load(): void {}
 
-	find(keys: readonly Column[], context: QueryContext): Found {
+	#fetchFor(keys: readonly Column[], context: QueryContext): FetchedRows {
 		const distinct = distinctKeys(keys, this.isSimple);
-		const fetched = this.#fetches.get(distinct, context, `Rows of dictionary ${this.fullName}`, () => this.fetch(distinct));
+		return this.#fetches.get(distinct, context, `Rows of dictionary ${this.fullName}`, () => this.fetch(distinct));
+	}
+
+	find(keys: readonly Column[], context: QueryContext): Found {
+		const fetched = this.#fetchFor(keys, context);
 		return { places: rowsOf(fetched, keys), column: (attribute) => fetched.columns[attribute]! };
+	}
+
+	/** All rows that the source has for each key, and not only the last one. */
+	override matches(names: readonly string[], keys: readonly Column[], context: QueryContext): KeyValueMatches {
+		const fetched = this.#fetchFor(keys, context);
+		const { index } = fetched;
+		const rowsByKey: number[][] = Array.from({ length: index.size }, () => []);
+		for (const [row, number] of index.find(fetched.keys, fetched.rows).entries()) rowsByKey[number]!.push(row);
+		const numbers = index.find(keys, keys[0]!.size);
+		const rows = Array.from(numbers, (number) => rowsByKey[number] ?? []);
+		const found = Uint8Array.from(rows, ({ length }) => (length > 0 ? 1 : 0));
+		this.count(found.length, names.length * found.filter((isFound) => isFound === 1).length);
+		const all = Int32Array.from(rows.flat());
+		return {
+			columns: names.map((name) => fetched.columns[this.structure.indexOf(name)]!.gather(all)),
+			found,
+			origins: Uint32Array.from(rows.flatMap((list, key) => list.map(() => key))),
+		};
 	}
 
 	/** Several attributes are looked up at once, but what is found counts for each. */

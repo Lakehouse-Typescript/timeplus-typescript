@@ -4,6 +4,7 @@ import { DbError } from "../common/errors.ts";
 import { selectRows } from "../functions/core/select.ts";
 import { castColumn } from "../interpreter/cast.ts";
 import type { Engine, QueryContext } from "../interpreter/context.ts";
+import type { KeyValueMatches } from "../processors/join/key-value-join.ts";
 import { nameWithUuid, type TableId } from "../storage/table.ts";
 import type { DataType } from "../types/index.ts";
 import type { DictionaryConfig } from "./definition.ts";
@@ -40,6 +41,13 @@ function countFound(places: Int32Array): number {
 export function missingMask(places: Int32Array): Uint8Array {
 	const mask = new Uint8Array(places.length);
 	for (let i = 0; i < mask.length; i++) mask[i] = places[i]! < 0 ? 1 : 0;
+	return mask;
+}
+
+/** 1 for keys that are there. */
+function foundMask(places: Int32Array): Uint8Array {
+	const mask = new Uint8Array(places.length);
+	for (let i = 0; i < mask.length; i++) mask[i] = places[i]! < 0 ? 0 : 1;
 	return mask;
 }
 
@@ -158,11 +166,8 @@ export abstract class Dictionary {
 	/** 1 for keys that are there. */
 	hasKeys(keys: readonly Column[], context: QueryContext): Uint8Array {
 		const found = this.find(keys, context);
-		const { places } = found;
 		this.countKeys(found);
-		const mask = new Uint8Array(places.length);
-		for (let i = 0; i < mask.length; i++) mask[i] = places[i]! < 0 ? 0 : 1;
-		return mask;
+		return foundMask(found.places);
 	}
 
 	/** The values of an attribute for what was found, with nothing in particular where there is no key. */
@@ -201,6 +206,15 @@ export abstract class Dictionary {
 		this.countLookups(names, found, true);
 		const values = names.map((name) => this.columnOf(name, found).gather(found.places));
 		return { values, missing: missingMask(found.places) };
+	}
+
+	/** Values of attributes for the right side of a join. */
+	matches(names: readonly string[], keys: readonly Column[], context: QueryContext): KeyValueMatches {
+		const found = this.find(keys, context);
+		this.countKeys(found);
+		this.countLookups(names, found, false);
+		const columns = names.map((name) => this.columnOf(name, found).gather(found.places));
+		return { columns, found: foundMask(found.places) };
 	}
 
 	/** Parents of keys, at least of the given ones. */
