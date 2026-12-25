@@ -53,8 +53,14 @@ export interface InputParams {
 	readonly source?: string;
 	/** The format can be cut into pieces that are read at the same time; errors say less then. */
 	readonly isInPieces?: boolean;
-	/** Hears of the rows that `input_format_allow_errors_num` lets pass. */
-	readonly onSkipped?: (row: SkippedRow) => void;
+	/** Opens what hears of the rows that `input_format_allow_errors_num` lets pass. */
+	readonly openErrorLog?: () => ErrorLog;
+}
+
+/** Keeps rows that could not be read. */
+export interface ErrorLog {
+	add(row: SkippedRow): void;
+	finish(): void;
 }
 
 /** Rows of an input, and which of their cells were not there. */
@@ -79,12 +85,14 @@ export abstract class InputFormat {
 	protected input!: ByteReader;
 	protected isLastPiece = true;
 	protected missing = new MissingValues();
+	protected readonly errorLog: ErrorLog | undefined;
 
 	constructor(header: Header, settings: FormatSettings, params: InputParams) {
 		this.header = header;
 		this.settings = settings;
 		this.params = params;
 		this.maxRows = Math.max(1, params.maxRows ?? settings.maxInsertBlockSize);
+		this.errorLog = params.openErrorLog?.();
 	}
 
 	/** Gives the next piece, once the last one is used up. */
@@ -113,6 +121,11 @@ export abstract class InputFormat {
 	reset(): void {
 		this.missing = new MissingValues();
 		this.isLastPiece = true;
+	}
+
+	/** Called when nothing is read any more. */
+	close(): void {
+		this.errorLog?.finish();
 	}
 }
 
@@ -317,11 +330,11 @@ export abstract class RowInput extends InputFormat {
 	#skipRow(error: unknown): void {
 		const { allowErrors, allowErrorsRatio } = this.settings;
 		if (!isParseError(error) || (allowErrors === 0 && allowErrorsRatio === 0)) throw error;
-		if (this.params.onSkipped) {
+		if (this.errorLog) {
 			const { position } = this.input;
 			const { reason, data } = this.explainRow();
 			this.input.position = position;
-			this.params.onSkipped({ row: this.totalRows, reason: reason.replace(/^\n+|\n+$/g, ""), data });
+			this.errorLog.add({ row: this.totalRows, reason: reason.replace(/^\n+|\n+$/g, ""), data });
 		}
 		this.#errors++;
 		const ratio = this.#errors / this.totalRows;

@@ -71,6 +71,23 @@ export async function* readBlocks(
 	const isInPieces = options.isInPieces ?? (findRowsEnd !== undefined && settings.parallelParsing);
 	const reader = readerName(name, isInPieces);
 	const format = createInput(name, header, settings, { ...options, isInPieces });
+	try {
+		yield* readWith(format, name, source, options, reader);
+	} finally {
+		format.close();
+	}
+}
+
+async function* readWith(
+	format: InputFormat,
+	name: string,
+	source: Uint8Array | Iterable<Uint8Array> | AsyncIterable<Uint8Array>,
+	options: ReadOptions,
+	reader: string,
+): AsyncGenerator<InputBlock, void, undefined> {
+	const { settings } = format;
+	const { isInPieces } = format.params;
+	const { findRowsEnd } = findFormat(name);
 	if (source instanceof Uint8Array) {
 		yield* readPiece(format, new ByteReader(source), true, reader);
 		return;
@@ -140,10 +157,14 @@ export function* readBlocksSync(
 	const isInPieces = findFormat(name).findRowsEnd !== undefined && settings.parallelParsing;
 	const format = createInput(name, header, settings, { isInPieces, ...params });
 	format.feed(new ByteReader(data));
-	for (;;) {
-		const block = format.read();
-		if (block instanceof Promise) throw new DbError("NOT_IMPLEMENTED", `Expressions in format ${name} cannot be computed here`);
-		if (!block) return;
-		yield block;
+	try {
+		for (;;) {
+			const block = format.read();
+			if (block instanceof Promise) throw new DbError("NOT_IMPLEMENTED", `Expressions in format ${name} cannot be computed here`);
+			if (!block) return;
+			yield block;
+		}
+	} finally {
+		format.close();
 	}
 }
