@@ -419,6 +419,11 @@ export abstract class Table {
 		return true;
 	}
 
+	/** What `EXPLAIN PIPELINE` calls the processor that writes, if it is not named after the engine. */
+	get sinkName(): string | undefined {
+		return undefined;
+	}
+
 	/** Columns that every table of this kind has without being asked, such as `_part`. */
 	get virtuals(): readonly NameAndType[] {
 		return [];

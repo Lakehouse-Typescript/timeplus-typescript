@@ -90,6 +90,10 @@ export abstract class ExternalStream extends Table {
 		context.engine.log(level, `ExternalStream-${this.id.name}`, message);
 	}
 
+	override get sinkName(): string {
+		return this.kind.replace("ExternalStream", "Sink");
+	}
+
 	override get features(): TableFeatures {
 		return {
 			streaming: true,

@@ -283,7 +283,7 @@ export async function explainInsert(query: InsertQuery, context: QueryContext): 
 	const { table, given } = await openTarget(query, context);
 	const { features, engine } = table;
 	const squashes = features.insertBlocks !== "as they come";
-	const sink = engine.endsWith("MergeTree") ? "MergeTreeSink" : (sinkNames[engine] ?? `${engine}Sink`);
+	const sink = engine.endsWith("MergeTree") ? "MergeTreeSink" : (table.sinkName ?? sinkNames[engine] ?? `${engine}Sink`);
 	const chain = [
 		"CountingTransform",
 		...(squashes ? ["SquashingTransform"] : []),

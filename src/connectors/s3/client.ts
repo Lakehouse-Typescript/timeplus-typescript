@@ -1,4 +1,5 @@
 import { bytesToString, stringToBytes } from "../../common/bstr.ts";
+import { DbError } from "../../common/errors.ts";
 import { digest, md5 } from "../../common/hash/digest.ts";
 import { Backoff } from "../timing.ts";
 import { elementsOf, readError, readPage, S3Error, type S3Object, type S3Page, textOf } from "./answers.ts";
@@ -18,6 +19,8 @@ export interface S3Options {
 	readonly region?: string | undefined;
 	/** Without them, requests are not signed. */
 	readonly credentials?: AwsCredentials | (() => Promise<AwsCredentials | undefined>) | undefined;
+	/** The value of the header `Authorization` for services that want no signature. */
+	readonly authorization?: (() => Promise<string>) | undefined;
 	/** Sent with all requests. */
 	readonly headers?: S3Headers | undefined;
 	/** Sent when an object is made, such as those for encryption. */
@@ -59,6 +62,9 @@ interface S3Request extends Stoppable {
 	readonly headers?: S3Headers;
 	readonly body?: Uint8Array;
 }
+
+/** An error that says itself what is wrong. Trying again does not help. */
+const isKnown = (error: unknown): error is S3Error | DbError => error instanceof S3Error || error instanceof DbError;
 
 const passing: ReadonlySet<string> = new Set(["RequestTimeout", "SlowDown", "Throttling", "ThrottlingException", "InternalError"]);
 const mostMoves = 3;
@@ -112,6 +118,16 @@ export class S3Client {
 			};
 		} catch (error) {
 			if (error instanceof S3Error && error.status === 404 && error.code !== "NoSuchBucket") return undefined;
+			throw error;
+		}
+	}
+
+	async hasBucket({ signal }: Stoppable = {}): Promise<boolean> {
+		try {
+			await this.#send({ method: "HEAD", signal });
+			return true;
+		} catch (error) {
+			if (error instanceof S3Error && error.status === 404) return false;
 			throw error;
 		}
 	}
@@ -184,7 +200,7 @@ export class S3Client {
 							return;
 						} catch (error) {
 							reader.cancel().catch(() => {});
-							if (signal?.aborted || error instanceof S3Error || failures++ >= this.#retries) throw this.#failure(error, signal);
+							if (signal?.aborted || isKnown(error) || failures++ >= this.#retries) throw this.#failure(error, signal);
 							await pause(backoff.next(), signal);
 							reader = await ask();
 						}
@@ -335,7 +351,7 @@ export class S3Client {
 				error = readError(200, "", body);
 				if (!passing.has((error as S3Error).code)) throw error;
 			} catch (cause) {
-				if (cause instanceof S3Error || request.signal?.aborted) throw cause;
+				if (isKnown(cause) || request.signal?.aborted) throw cause;
 				error = cause;
 			}
 			if (failures >= this.#retries) throw this.#failure(error, request.signal);
@@ -376,7 +392,7 @@ export class S3Client {
 				if (!isPassing || failures++ >= this.#retries) throw error;
 			} catch (cause) {
 				stop.abort();
-				if (cause instanceof S3Error || signal?.aborted || failures++ >= this.#retries) throw this.#failure(cause, signal);
+				if (isKnown(cause) || signal?.aborted || failures++ >= this.#retries) throw this.#failure(cause, signal);
 			}
 			await pause(backoff.next(), signal);
 		}
@@ -384,7 +400,7 @@ export class S3Client {
 
 	#failure(cause: unknown, signal: AbortSignal | undefined): Error {
 		if (signal?.aborted) return signal.reason as Error;
-		if (cause instanceof S3Error) return cause;
+		if (isKnown(cause)) return cause;
 		const { message, cause: inner } = cause as Error;
 		const reason = (inner as Error | undefined)?.message || message;
 		return new S3Error(0, "NetworkError", reason, { cause });
@@ -413,7 +429,7 @@ export class S3Client {
 	}
 
 	async #fetch({ method, key = "", query = [], headers = [], body }: S3Request, signal: AbortSignal): Promise<Response> {
-		const { fetch, location, credentials, headers: always = [] } = this.#options;
+		const { fetch, location, credentials, authorization, headers: always = [] } = this.#options;
 		const { bucket, isVirtualHosted } = location;
 		// Addresses cannot have such parts: `a/../b` would be `b`.
 		if (/(^|\/)\.{1,2}(\/|$)/.test(key)) throw new S3Error(0, "InvalidKey", `The key cannot be sent: ${key}`);
@@ -421,6 +437,7 @@ export class S3Client {
 		const host = isVirtualHosted ? `${bucket}.${place}` : place;
 		const path = isVirtualHosted ? `/${key}` : key === "" ? `/${bucket}` : `/${bucket}/${key}`;
 		const own: [string, string][] = [...always, ...headers].map(([name, value]) => [name.toLowerCase(), value]);
+		if (authorization) own.push(["authorization", await authorization()]);
 		const keys = typeof credentials === "function" ? await credentials() : credentials;
 		if (keys) {
 			const payload = protocol === "https:" ? unsignedPayload : await hashBody(body ?? new Uint8Array());

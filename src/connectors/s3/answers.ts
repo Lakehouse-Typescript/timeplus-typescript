@@ -78,6 +78,6 @@ const byStatus: Readonly<Record<number, string>> = { 403: "AccessDenied", 404: "
 export function readError(status: number, statusText: string, body: Uint8Array): S3Error {
 	const xml = bytesToString(body);
 	const code = textOf(xml, "Code") ?? byStatus[status] ?? "";
-	const message = textOf(xml, "Message") ?? (statusText || `HTTP status ${status}`);
+	const message = textOf(xml, "Message") ?? (body.length === 0 ? "No response body." : statusText || `HTTP status ${status}`);
 	return new S3Error(status, code, message, { region: textOf(xml, "Region") ?? /expecting ['"]([a-z0-9-]+)['"]/.exec(message)?.[1] });
 }

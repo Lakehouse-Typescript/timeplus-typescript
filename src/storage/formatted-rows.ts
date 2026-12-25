@@ -27,12 +27,16 @@ import type { ReadRequest, Sink, Table } from "./table.ts";
 export interface DataPlace {
 	/** Stands in messages and in `_path`. */
 	readonly path: string;
+	/** Stands in messages instead of the path. */
+	readonly name?: string | undefined;
 	readonly compression: CompressionMethod;
 	/** The size of the buffers in which a file is read. */
 	readonly bufferSize?: number;
 	/** The bytes, or nothing if the place is to be left out. Called when the ones before have been read. */
 	open(): ByteSource | undefined | Promise<ByteSource | undefined>;
 }
+
+type Places = Iterable<DataPlace> | AsyncIterable<DataPlace>;
 
 /** Formats whose rows can be told apart without knowing what is in them. */
 const textRows = /^(CSV|TabSeparated|TSV|TabSeparatedRaw|TSVRaw|CustomSeparated)$/;
@@ -114,12 +118,12 @@ export class FormatReading {
 		return !this.#table.metadata.columns.get(name) && this.#table.virtuals.some((virtual) => virtual.name === name);
 	}
 
-	/** The rows of all places. */
-	source(places: Iterable<DataPlace>, start?: StartReading): Operator {
-		return new PlacesSource(this.#table.engine, this.header, this.#started(places, start));
+	/** The rows of all places. `name` is that of the processor. */
+	source(places: Places, start?: StartReading, name: string = this.#table.engine): Operator {
+		return new PlacesSource(name, this.header, this.#started(places, start));
 	}
 
-	async *#started(places: Iterable<DataPlace>, start: StartReading | undefined): AsyncGenerator<Chunk, void> {
+	async *#started(places: Places, start: StartReading | undefined): AsyncGenerator<Chunk, void> {
 		const end = await start?.();
 		let isDone = false;
 		try {
@@ -130,16 +134,16 @@ export class FormatReading {
 		}
 	}
 
-	async *#rows(places: Iterable<DataPlace>): AsyncGenerator<Chunk, void> {
+	async *#rows(places: Places): AsyncGenerator<Chunk, void> {
 		const { context, maxBlockSize } = this.#request;
 		const windowLogMax = context.settings.number("zstd_window_log_max");
 		const fills = !this.#counts && this.#table.metadata.columns.physical.some(({ defaultExpression }) => defaultExpression);
 		const cells = fills ? new CellDefaults(this.#read, this.#table.metadata.columns, context) : undefined;
-		for (const { path, compression, bufferSize = 0, open } of places) {
+		for await (const { path, name = path, compression, bufferSize = 0, open } of places) {
 			const bytes = await open();
 			if (!bytes) continue;
 			const source = compression === "none" ? bytes : decompressStream(compression, bytes, { windowLogMax });
-			const params = { ...inputParams(context), maxRows: maxBlockSize, source: path, bufferSize: compression === "none" ? bufferSize : 0 };
+			const params = { ...inputParams(context), maxRows: maxBlockSize, source: name, bufferSize: compression === "none" ? bufferSize : 0 };
 			for await (const { block, missing } of readBlocks(this.#format, this.#read, source, this.#settings, params)) {
 				const filled = cells ? await whenReady(() => cells.fill(block, missing)) : block;
 				yield new Chunk(

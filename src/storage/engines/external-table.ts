@@ -5,6 +5,7 @@ import { tableSettings } from "../external/settings.ts";
 import "../external/clickhouse/table.ts";
 import "../external/mysql/table.ts";
 import "../external/postgresql/table.ts";
+import "../external/s3/table.ts";
 import { externalTableType } from "../external/table.ts";
 import { plainMetadata } from "./plain-metadata.ts";
 import { registerTableEngine } from "./registry.ts";
