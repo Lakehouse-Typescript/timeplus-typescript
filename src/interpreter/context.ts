@@ -1,6 +1,6 @@
 import type { Block } from "../common/block.ts";
 import { DbError } from "../common/errors.ts";
-import { Settings } from "../common/settings.ts";
+import type { Settings } from "../common/settings.ts";
 import type { FunctionContext, FunctionServices } from "../functions/function.ts";
 import type { Catalog } from "../storage/catalog.ts";
 import type { Files } from "../storage/files.ts";
