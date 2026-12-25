@@ -400,6 +400,7 @@ class SelectPlanner {
 		const { aggregates } = this.#analyzer;
 		return aggregationParams(settings, keys, isSubtotal ? aggregates.map((aggregate) => ({ ...aggregate, arguments: [] })) : aggregates, {
 			overflowRow: !isSubtotal && this.#hasOverflowRow,
+			counters: this.#context.counters,
 			emptyResultForEmptySet:
 				settings.bool("empty_result_for_aggregation_by_empty_set") ||
 				(settings.bool("empty_result_for_aggregation_by_constant_keys_on_empty_set") &&
@@ -557,9 +558,16 @@ class SelectPlanner {
 
 	#sort(): void {
 		const limit = limitForSorting(this.#query.select, this.#context);
-		this.#step = this.#query.streaming
-			? new StreamingSortingStep(this.#step, this.#order, limit, "Streaming Sorting for ORDER BY")
-			: new SortingStep(this.#step, this.#order, limit, sortingSettings(this.#settings), "Sorting for ORDER BY");
+		if (this.#query.streaming) {
+			this.#step = new StreamingSortingStep(this.#step, this.#order, limit, "Streaming Sorting for ORDER BY");
+			return;
+		}
+		const sorting = new SortingStep(this.#step, this.#order, limit, sortingSettings(this.#settings), "Sorting for ORDER BY");
+		const { table, subquery, rows, select } = this.#query;
+		const isFinal = select.from?.some((element) => element.kind === "table" && element.table?.final);
+		const isPlain = !subquery && !rows && !isFinal && !this.#analyzer.hasAggregation && !this.#analyzer.hasWindows;
+		sorting.readsTable = isPlain && table?.metadata.sortingKey !== undefined;
+		this.#step = sorting;
 	}
 
 	#mergeSorted(what: string): void {

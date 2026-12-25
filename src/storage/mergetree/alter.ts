@@ -163,7 +163,7 @@ export async function checkAlter(commands: readonly AlterCommand[], context: Que
 		}
 	}
 
-	checkFileNames(after.columns, settings);
+	checkFileNames(after.columns, after.settings.length > 0 ? settings.renew(after.settings) : settings);
 	checkProperties(after, before, rules, { attach: false, allowNullableKey: settings.bool("allow_nullable_key") });
 	checkTtl(after, before);
 	for (const name of converted) {

@@ -12,7 +12,7 @@ import {
 	pushDownLimit,
 	splitFilter,
 } from "./first-pass.ts";
-import { aggregateInOrder, distinctInOrder, readInOrder } from "./in-order.ts";
+import { aggregateInOrder, distinctInOrder, readInOrder, readInWindowOrder } from "./in-order.ts";
 import { pushDownFilter } from "./push-down-filter.ts";
 import { removeRedundantSorting } from "./redundant-sorting.ts";
 
@@ -70,15 +70,23 @@ export function optimizePlan(plan: PlanStep, settings: Settings): PlanStep {
 		root = makeChanges(root, changes, settings.number("query_plan_max_optimizations_to_apply"));
 	}
 	const sorting = isOn("optimize_read_in_order");
-	// Proton does it while it makes the plan if the setting is off, and gives the step no description then.
-	const describesSorting = isOn("query_plan_read_in_order");
+	// Proton does it while it makes the plan if the setting is off: only for ORDER BY of the same SELECT, and the step has no description then.
+	const usesPlan = isOn("query_plan_read_in_order");
+	const windows = isOn("optimize_read_in_window_order") && !(sorting && usesPlan);
 	const aggregation = isOn("optimize_aggregation_in_order", "query_plan_aggregation_in_order");
 	const distinct = isOn("optimize_distinct_in_order");
 	const above: PlanStep[] = [];
 	const visit = (step: PlanStep): void => {
-		if (sorting && readInOrder(step) && !describesSorting) step.description = "";
+		if (
+			sorting &&
+			(usesPlan || (step instanceof SortingStep && step.readsTable)) &&
+			readInOrder(step, { isLate: usesPlan, usesPlan }) &&
+			!usesPlan
+		)
+			step.description = "";
+		if (windows) readInWindowOrder(step);
 		if (aggregation) aggregateInOrder(step);
-		if (distinct) distinctInOrder(step);
+		if (distinct) distinctInOrder(step, above);
 		above.push(step);
 		step.inputs.forEach(visit);
 		above.pop();

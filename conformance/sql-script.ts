@@ -25,7 +25,8 @@ const token =
 const isComment = (text: string): boolean => text.startsWith("--") || text.startsWith("/*") || /^#[ !]/.test(text);
 
 function codeOf(text: string): number {
-	return /^\d+$/.test(text) ? Number(text) : ((ErrorCodes as Readonly<Record<string, number>>)[text] ?? -1);
+	const word = text.replace(/;$/, "");
+	return /^\d+$/.test(word) ? Number(word) : ((ErrorCodes as Readonly<Record<string, number>>)[word] ?? -1);
 }
 
 function readHints(text: string): Hints {

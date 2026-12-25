@@ -1,24 +1,44 @@
 import { Block } from "../../common/block.ts";
 import { DbError } from "../../common/errors.ts";
 import type { Expression } from "../../parser/ast.ts";
-import { cloneNode } from "../../parser/index.ts";
-import type { Table } from "../../storage/table.ts";
+import { backQuote, cloneNode } from "../../parser/index.ts";
+import { nameWithUuid, type Table } from "../../storage/table.ts";
 import { types } from "../../types/index.ts";
+import { resolveSubcolumn, subcolumnsOf } from "../../types/subcolumns.ts";
 import type { QueryContext } from "../context.ts";
 import { executeStatement, registerStatement } from "../execute.ts";
 import { getTable } from "../find-table.ts";
 import { collectRequiredColumns } from "../rewrite/index.ts";
-import { columnsOf } from "../table-reading.ts";
 import { columnNames } from "../table-writer.ts";
 import { nameOf, nothing, rowsOf, targetId } from "./common.ts";
 
 /** Statements that look after the data of a table: `OPTIMIZE`, `CHECK` and `DELETE`. */
 
+function checkStored(table: Table, names: readonly string[]): void {
+	const { columns } = table.queryMetadata;
+	const parts = columns.physical.flatMap((column) => subcolumnsOf(column.type).map((part) => `${column.name}.${part.name}`));
+	const all = [...columns.physical.map(({ name }) => name), ...parts].join(", ");
+	if (names.length === 0) {
+		throw new DbError("EMPTY_LIST_OF_COLUMNS_QUERIED", `Empty list of columns queried. There are columns: ${all}`);
+	}
+	for (const [i, name] of names.entries()) {
+		const stored = columns.get(name) ?? columns.get(resolveSubcolumn(columns, name)?.column.name ?? "");
+		const exists = stored ? columns.physical.includes(stored) : table.virtuals.some((column) => column.name === name);
+		if (!exists) {
+			throw new DbError(
+				"NO_SUCH_COLUMN_IN_STREAM",
+				`There is no column with name ${backQuote(name)} in stream ${nameWithUuid(table.id)}. There are columns: ${all}`,
+			);
+		}
+		if (names.indexOf(name) < i) throw new DbError("COLUMN_QUERIED_MORE_THAN_ONCE", `Column ${name} queried more than once`);
+	}
+}
+
 /** Names of the columns that decide which rows are duplicates. */
 function deduplicationColumns(table: Table, list: readonly Expression[] | undefined): string[] {
 	if (!list) return [];
 	const names = columnNames(table, list);
-	columnsOf(table, names);
+	checkStored(table, names);
 	const { sortingKey, partitionKey } = table.metadata;
 	for (const key of [sortingKey, partitionKey]) {
 		for (const expression of key?.expressions ?? []) {

@@ -117,6 +117,10 @@ export class ReadFromMergeTree extends FilterableSource {
 		return { header: this.#header, streaming: false, sorted: this.keyOrder(this.#header) };
 	}
 
+	override get ownFilter(): ReadFilter | undefined {
+		return this.#request.prewhere;
+	}
+
 	override async prepare(context: QueryContext): Promise<void> {
 		const { schema, parts, lastBlocks } = this.source;
 		const { query, final } = this.#request;
@@ -174,7 +178,10 @@ export class ReadFromMergeTree extends FilterableSource {
 		const { parts, sample, sampleFactor } = this.selection;
 		const { schema, columns, rules, shard = 0, renames } = this.source;
 		context.counters.add("SelectedParts", parts.length);
-		context.counters.add("SelectedRanges", sum(parts, ({ ranges }) => ranges.length));
+		context.counters.add(
+			"SelectedRanges",
+			sum(parts, ({ ranges }) => ranges.length),
+		);
 		context.counters.add("SelectedMarks", sum(parts, marksOf));
 		checkPartitions(this.selection, schema, context.settings);
 		if (parts.length === 0) return new ChunksSource("NullSource", this.#header, []);
@@ -206,7 +213,7 @@ export class ReadFromMergeTree extends FilterableSource {
 			shard,
 			maxRows: maxBlockSize,
 			maxBytes: context.settings.number("preferred_block_size_bytes"),
-			startsSmall: !final && inputOrder !== undefined,
+			startsSmall: !final && inputOrder !== undefined && (reversed || (inputOrder.limit > 0 && inputOrder.limit < maxBlockSize)),
 			reversed,
 			renames,
 		};
@@ -225,7 +232,8 @@ export class ReadFromMergeTree extends FilterableSource {
 		const keyNames = sortingKey?.names ?? [];
 		return new MergePartsOperator({
 			...options,
-			groups: final ? this.#finalGroups(parts, context) : [{ parts, merges: true }],
+			// Without FINAL Proton hands out the last parts first, so that rows with the same key come from them first.
+			groups: final ? this.#finalGroups(parts, context) : [{ parts: parts.toReversed(), merges: true }],
 			merged: [...this.#header, ...extra, ...schema.sortingKey.filter(({ name }) => !known.has(name))],
 			keys: final ? keyNames : keyNames.slice(0, inputOrder!.prefix),
 			keyActions: sortingKey!.actions,

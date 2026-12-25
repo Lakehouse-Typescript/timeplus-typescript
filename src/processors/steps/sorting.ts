@@ -45,6 +45,8 @@ export class SortingStep extends TransformStep {
 	/** `full`: sorts all rows. `finish`: input is sorted by {@link prefix}. `merge`: each stream of the input is sorted already. */
 	#kind: "full" | "finish" | "merge" = "full";
 	#limit: number;
+	/** The rows come from a table of the same SELECT that has a sorting key, and only some of them were left out. */
+	readsTable = false;
 
 	/** `limit` is the number of rows that are needed at most; 0 means all. */
 	constructor(input: PlanStep, order: SortDescription, limit: number, settings: SortingSettings, description = "") {

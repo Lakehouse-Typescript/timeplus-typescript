@@ -1,4 +1,5 @@
 import type { Block, Header } from "../../common/block.ts";
+import { DbError } from "../../common/errors.ts";
 import type { QueryContext } from "../../interpreter/context.ts";
 import { formatNode } from "../../parser/index.ts";
 import { KeyFinder } from "../../processors/operators/distinct.ts";
@@ -252,6 +253,11 @@ async function* mergedRows(request: MergeRequest, columns: Header, vertical: boo
 			averageSize: vertical,
 			versionKey: schema.versionKey("version" in rules ? rules.version : undefined),
 		};
+		const unknown = deduplicateBy?.find((name) => !header.some((column) => column.name === name));
+		if (unknown !== undefined) {
+			const all = header.map(({ name }) => name).join(", ");
+			throw new DbError("NOT_FOUND_COLUMN_IN_BLOCK", `Not found column ${unknown} in block. There are only columns: ${all}`);
+		}
 		const finder = deduplicateBy && new KeyFinder(header, deduplicateBy);
 		for await (const block of mergeSorted(inputs, options)) yield finder ? distinctRows(block, finder) : block;
 	} finally {

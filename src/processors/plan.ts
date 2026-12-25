@@ -32,7 +32,7 @@ export abstract class PlanStep {
 	/** Shown in brackets behind the name. */
 	description = "";
 	inputs: PlanStep[];
-	#known: { readonly inputs: readonly PlanOutput[]; readonly output: PlanOutput } | undefined;
+	#known: { readonly inputs: readonly PlanOutput[] | undefined; readonly output: PlanOutput } | undefined;
 
 	constructor(inputs: PlanStep[] = []) {
 		this.inputs = inputs;
@@ -40,9 +40,11 @@ export abstract class PlanStep {
 
 	/** Worked out from the inputs as they are now, since optimizations change the tree. */
 	get output(): PlanOutput {
-		const inputs = this.inputs.map((input) => input.output);
 		const known = this.#known;
-		if (known && known.inputs.length === inputs.length && known.inputs.every((input, i) => input === inputs[i])) return known.output;
+		if (known && !known.inputs) return known.output;
+		const inputs = this.inputs.map((input) => input.output);
+		if (known?.inputs && known.inputs.length === inputs.length && known.inputs.every((input, i) => input === inputs[i]))
+			return known.output;
 		const output = this.computeOutput(inputs);
 		this.#known = { inputs, output };
 		return output;
@@ -51,6 +53,11 @@ export abstract class PlanStep {
 	/** Gives {@link output}, which keeps the result for as long as the inputs give the same. */
 	protected computeOutput(_inputs: readonly PlanOutput[]): PlanOutput {
 		throw new DbError("LOGICAL_ERROR", `QueryPlanStep ${this.name} does not have output stream.`);
+	}
+
+	/** Leaves {@link output} as it is now, whatever becomes of the inputs. Proton does not look at them again after some optimizations. */
+	keepOutput(): void {
+		this.#known = { inputs: undefined, output: this.output };
 	}
 
 	/** Must be called after a change of anything that {@link computeOutput} looks at, except the inputs. */
@@ -116,6 +123,11 @@ export abstract class FilterableSource extends PlanStep {
 
 	/** Conditions that all rows of the result meet. The steps that they come from still check them. */
 	readonly filters: { readonly actions: ActionsDag; readonly column: string }[] = [];
+
+	/** The condition by which the table leaves out rows itself: the one of PREWHERE. */
+	get ownFilter(): { readonly actions: ActionsDag; readonly column: string } | undefined {
+		return undefined;
+	}
 
 	addFilter(actions: ActionsDag, column: string): void {
 		this.filters.push({ actions, column });

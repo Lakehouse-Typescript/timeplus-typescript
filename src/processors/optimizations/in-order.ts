@@ -10,6 +10,7 @@ import {
 	SortingStep,
 	TransformStep,
 	UnionStep,
+	WindowStep,
 } from "../steps/index.ts";
 import { type Match, matchNodes } from "./match.ts";
 import { conditionsOf } from "./push-down-actions.ts";
@@ -80,18 +81,23 @@ function readingBelow(step: PlanStep): Reading | undefined {
 		if (actions) actions.append(next);
 		else actions = next.clone();
 	};
+	const filter = (next: ActionsDag, column: string): void => {
+		keepsRows = false;
+		append(next);
+		const condition = actions!.find(column);
+		if (condition) addFixed(condition, fixed);
+	};
 	const visit = (current: PlanStep): void => {
-		if (current === source) return;
+		if (current === source) {
+			if (source.ownFilter) filter(source.ownFilter.actions, source.ownFilter.column);
+			return;
+		}
 		visit(current.inputs[0]!);
 		if (current instanceof ExpressionStep) {
 			if (current.actions.hasArrayJoin) keepsRows = false;
 			append(current.actions);
-		} else if (current instanceof FilterStep) {
-			keepsRows = false;
-			append(current.actions);
-			const condition = actions!.find(current.filterColumn);
-			if (condition) addFixed(condition, fixed);
-		} else if (current instanceof ArrayJoinStep) {
+		} else if (current instanceof FilterStep) filter(current.actions, current.filterColumn);
+		else if (current instanceof ArrayJoinStep) {
 			if (!current.left) keepsRows = false;
 			actions ??= new ActionsDag(source.sortingKey!.actions.context, source.header);
 			actions.outputs = actions.outputs.filter(({ name }) => !current.columns.includes(name));
@@ -126,7 +132,15 @@ function hasNullsInPlace({ nullsDirection }: SortColumn, { type }: ActionNode, d
 	return nullsDirection === direction || !/float|nullable/.test(type.name);
 }
 
-function orderFor(reading: Reading, wanted: SortDescription): ReadOrder | undefined {
+/** How Proton makes a sort read in order. */
+interface ReadInOrderWay {
+	/** The steps below the sort were there already, so that `EXPLAIN` does not show the new order for them. */
+	readonly isLate: boolean;
+	/** The setting `query_plan_read_in_order`: a last column with the wrong direction counts for the order of the table too. */
+	readonly usesPlan: boolean;
+}
+
+function orderFor(reading: Reading, wanted: SortDescription, usesPlan: boolean): ReadOrder | undefined {
 	const { actions, key, fixed } = reading;
 	const { matches, fixedKeys } = matchKey(reading);
 	const order: SortColumn[] = [];
@@ -162,7 +176,10 @@ function orderFor(reading: Reading, wanted: SortDescription): ReadOrder | undefi
 				position++;
 			}
 		}
-		if (current !== 0 && direction !== 0 && current !== direction) break;
+		if (current !== 0 && direction !== 0 && current !== direction) {
+			if (!usesPlan) prefix--;
+			break;
+		}
 		if (direction === 0) direction = current;
 		if (current !== 0) order.push(column);
 		if (current !== 0 && !strict) break;
@@ -170,25 +187,31 @@ function orderFor(reading: Reading, wanted: SortDescription): ReadOrder | undefi
 	return direction === 0 || order.length === 0 ? undefined : { order, prefix, direction };
 }
 
+/** `EXPLAIN` goes on to show the order that the rows would have without a change of `source`, as Proton does. */
+function keepOutputs(from: PlanStep, source: PlanStep): void {
+	for (let step = from; step !== source; step = step.inputs[0]!) step.keepOutput();
+}
+
 /** Makes a table give its rows in the order of a sort. */
-function readFor(step: PlanStep, { order, limit }: SortingStep): SortDescription | undefined {
+function readFor(step: PlanStep, { order, limit }: SortingStep, { isLate, usesPlan }: ReadInOrderWay): SortDescription | undefined {
 	const reading = readingBelow(step);
-	const found = reading && orderFor(reading, order);
+	const found = reading && orderFor(reading, order, usesPlan);
 	if (!found) return undefined;
+	if (isLate) keepOutputs(step, reading.source);
 	reading.source.readInOrder(found.prefix, found.direction, reading.keepsRows ? limit : 0);
 	return found.order;
 }
 
 /** Lets a sort start from the order in which tables can be read. Gives back whether it does. */
-export function readInOrder(step: PlanStep): boolean {
+export function readInOrder(step: PlanStep, way: ReadInOrderWay): boolean {
 	if (!(step instanceof SortingStep) || step.kind !== "full") return false;
 	const { input, order, limit, settings } = step;
 	if (!(input instanceof UnionStep)) {
-		const known = readFor(input, step);
+		const known = readFor(input, step, way);
 		if (known) step.convertToFinish(known);
 		return known !== undefined;
 	}
-	const orders = input.inputs.map((part) => readFor(part, step));
+	const orders = input.inputs.map((part) => readFor(part, step, way));
 	const longest = orders.reduce<SortDescription>((best, known) => (known && known.length > best.length ? known : best), []);
 	if (longest.length === 0) return false;
 	input.inputs = input.inputs.map((part, i) => {
@@ -198,6 +221,15 @@ export function readInOrder(step: PlanStep): boolean {
 	});
 	step.convertToFinish(longest);
 	return true;
+}
+
+/** Lets the sort of a window function that reads a table directly start from its order. */
+export function readInWindowOrder(step: PlanStep): void {
+	if (!(step instanceof WindowStep) || !(step.input instanceof SortingStep)) return;
+	const { input } = step.input;
+	const source = input instanceof ExpressionStep ? input.input : input;
+	if (!(source instanceof FilterableSource)) return;
+	readInOrder(step.input, { isLate: true, usesPlan: false });
 }
 
 /** The best node for each node of the sorting key: the same one, or else one that follows it as strictly as can be. */
@@ -252,12 +284,13 @@ export function aggregateInOrder(step: PlanStep): void {
 		}
 	}
 	if (order.length === 0) return;
+	keepOutputs(step.input, source);
 	source.readInOrder(prefix, 1, 0);
 	step.applyOrder(order, [...order, ...[...rest].map((name) => column(name, 1))]);
 }
 
-/** Lets the first `DISTINCT` make use of the order in which a table can be read. */
-export function distinctInOrder(step: PlanStep): void {
+/** Lets the first `DISTINCT` make use of the order in which a table can be read. `above` are the steps that follow. */
+export function distinctInOrder(step: PlanStep, above: readonly PlanStep[]): void {
 	if (!(step instanceof DistinctStep) || !step.preliminary) return;
 	let source: PlanStep = step;
 	while (source.inputs.length > 0) {
@@ -272,5 +305,6 @@ export function distinctInOrder(step: PlanStep): void {
 	if (count !== columns.size) return;
 	const { sorted } = source.output;
 	if (sorted?.scope !== "chunk" && count <= (sorted?.columns.length ?? 0)) return;
+	for (const next of above) next.keepOutput();
 	source.readInOrder(count, 0, step.limitHint);
 }

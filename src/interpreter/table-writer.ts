@@ -24,8 +24,8 @@ export function columnNames(table: Table, columns: readonly Expression[]): strin
 		table: { database: table.id.database, table: table.id.name, alias: "" },
 		columns: ordinary.map(plain),
 		hidden: [...materialized, ...aliases, ...table.virtuals].map(plain),
-		alias: aliases.map(plain),
-		materialized: materialized.map(plain),
+		alias: [],
+		materialized: [],
 	});
 	return list.map(columnName);
 }
