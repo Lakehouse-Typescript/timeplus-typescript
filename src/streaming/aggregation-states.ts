@@ -3,6 +3,7 @@ import { type Column, ColumnConst, ColumnVector, concatColumns } from "../column
 import type { Header } from "../common/block.ts";
 import type { ByteReader, ByteWriter } from "../common/bytes.ts";
 import { DbError } from "../common/errors.ts";
+import { repeating } from "../functions/not-ready.ts";
 import { positionsOf } from "../processors/aggregator.ts";
 import { Chunk, TIMEOUT_WATERMARK, type Watermark } from "../processors/chunk.ts";
 import { plainColumn } from "../processors/plain-column.ts";
@@ -222,6 +223,8 @@ export class GlobalState extends AggregationState {
 /** Groups that give results when the aggregate function of a user says so. */
 export class OwnEmitState extends AggregationState {
 	readonly #groups: Groups;
+	/** The last chunk, until its results are there. */
+	#added: Chunk | undefined;
 
 	constructor(layout: AggregationLayout) {
 		super(layout);
@@ -232,7 +235,10 @@ export class OwnEmitState extends AggregationState {
 		return this.#groups.size === 0;
 	}
 
+	/** The chunk may come again if {@link results} had to wait. */
 	add(chunk: Chunk): Watermark | undefined {
+		if (chunk === this.#added) return undefined;
+		this.#added = chunk;
 		this.#groups.add(this.layout.rowsOf(chunk));
 		this.layout.checkSize(this.#groups.size);
 		return undefined;
@@ -245,8 +251,10 @@ export class OwnEmitState extends AggregationState {
 	/** Results that functions have ready after the last rows; a group may have several, or none. */
 	results(): Chunk | undefined {
 		const [call] = this.layout.functions;
-		const { columns, rows } = this.#groups.columnsOfEach(this.#groups.changedInOrder(), (state) => call!.flush!(state));
+		const groups = this.#groups.changedInOrder();
+		const { columns, rows } = repeating(() => this.#groups.columnsOfEach(groups, (state) => call!.flush!(state)));
 		this.#groups.settle();
+		this.#added = undefined;
 		return rows > 0 ? new Chunk(this.versionedEach(columns, rows), rows) : undefined;
 	}
 

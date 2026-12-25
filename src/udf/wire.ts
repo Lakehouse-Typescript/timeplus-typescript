@@ -46,6 +46,33 @@ export type CodeRequest =
 	| { readonly do: "mergeSaved"; readonly states: Uint32Array; readonly data: Wire }
 	| { readonly do: "drop"; readonly states: Uint32Array };
 
+/** What code asks of the engine while it runs. The dictionaries are named as the code does. */
+export type CodeQuestion =
+	| { readonly ask: "open"; readonly dictionary: string }
+	/** Looks up keys. `names` are the columns that are wanted, of the key or attributes. */
+	| { readonly ask: "find"; readonly dictionary: string; readonly keys: readonly Wire[]; readonly names: readonly string[] }
+	/** Writes rows into the table behind the dictionary. The columns are those of {@link OpenDictionary.stored}. */
+	| { readonly ask: "insert"; readonly dictionary: string; readonly columns: readonly Wire[]; readonly count: number };
+
+export interface OpenDictionary {
+	/** The key is a number. */
+	readonly isSimple: boolean;
+	readonly keys: readonly { readonly name: string; readonly shape: Shape }[];
+	/** Names of all columns that a lookup gives. */
+	readonly columns: readonly string[];
+	/** The columns of the table behind it. */
+	readonly stored: readonly { readonly name: string; readonly shape: Shape }[];
+	readonly count: number;
+}
+
+export type QuestionAnswer =
+	| { readonly kind: "open"; readonly dictionary: OpenDictionary }
+	/** `found` has 0 for keys that are not there, if that matters. A name that is not known has no column. */
+	| { readonly kind: "found"; readonly found?: Uint8Array | undefined; readonly columns: readonly (Wire | undefined)[] }
+	| { readonly kind: "inserted"; readonly isDone: boolean }
+	/** What the code gets to see as an error. */
+	| { readonly kind: "problem"; readonly text: string };
+
 export interface CodeResponse {
 	readonly error?: { readonly code: string; readonly message: string };
 	/** Rows that a function has returned, or states as strings. */

@@ -4,6 +4,7 @@ import { type Column, type ColumnBuilder, ColumnString, ColumnVector, type Value
 import type { ByteReader, ByteWriter } from "../common/bytes.ts";
 import { DbError } from "../common/errors.ts";
 import type { FunctionContext } from "../functions/function.ts";
+import { canRepeat, NotReady } from "../functions/not-ready.ts";
 import { type DataType, parseType, types } from "../types/index.ts";
 import type { CodeRunner, UserCode } from "./code.ts";
 import type { Answer } from "./code-host.ts";
@@ -45,6 +46,11 @@ interface Sent {
 	readonly take?: (response: CodeResponse) => void;
 }
 
+interface Asked {
+	readonly request: Extract<CodeRequest, { do: "finalize" | "serialize" }>;
+	data: Wire | undefined;
+}
+
 /** The states of one aggregate function in a query. Changes are only sent off, and results are waited for. */
 class CodeStates {
 	readonly #open: () => CodeRunner;
@@ -59,6 +65,8 @@ class CodeStates {
 	#changes: { readonly kind: Change; readonly states: CodeState[]; readonly from: CodeState[]; readonly saved: string[] } | undefined;
 	/** What nobody has looked at yet. */
 	readonly #unread: Sent[] = [];
+	/** What was asked for since the last change, if those who asked may do so again. */
+	readonly #asked: Asked[] = [];
 
 	constructor(open: () => CodeRunner, settle: FunctionContext["settle"]) {
 		this.#open = open;
@@ -100,6 +108,7 @@ class CodeStates {
 
 	#send(request: CodeRequest, take?: (response: CodeResponse) => void): void {
 		this.#runner ??= this.#open();
+		if (request.do !== "finalize" && request.do !== "serialize") this.#asked.length = 0;
 		const answer = this.#runner.send(request);
 		this.#unread.push(take ? { answer, take } : { answer });
 		const { arrival } = answer;
@@ -113,10 +122,17 @@ class CodeStates {
 			const { answer, take } = this.#unread[0]!;
 			if (!waits && answer.arrival) return;
 			// An answer with an error stays where it is, so that nobody goes on after it.
-			const response = this.#runner!.read(answer);
+			const response = this.#runner!.read(answer, canRepeat());
 			this.#unread.shift();
 			take?.(response);
 		}
+	}
+
+	/** The same, but does not wait. Throws `NotReady` if there are answers that have not come yet. */
+	checkRead(): void {
+		this.read(false);
+		const last = this.#unread.at(-1)?.answer;
+		if (last?.arrival) throw new NotReady("What a function has collected", last.arrival);
 	}
 
 	#dropUnused(): void {
@@ -138,14 +154,23 @@ class CodeStates {
 		});
 	}
 
-	#ask(request: CodeRequest): Wire {
-		this.#sendChanges();
-		let found: Wire | undefined;
-		this.#send(request, ({ data }) => {
-			found = data;
-		});
+	/** Asks for something, and waits. The code is asked only once if whoever wants it has to come again. */
+	#ask(request: Asked["request"]): Wire {
+		const { states } = request;
+		const isSame = ({ request: other }: Asked): boolean =>
+			other.do === request.do && other.states.length === states.length && other.states.every((id, i) => id === states[i]);
+		let asked = canRepeat() ? this.#asked.find(isSame) : undefined;
+		if (!asked) {
+			const fresh: Asked = { request, data: undefined };
+			asked = fresh;
+			this.#sendChanges();
+			this.#send(request, ({ data }) => {
+				fresh.data = data;
+			});
+			if (canRepeat()) this.#asked.push(fresh);
+		}
 		this.read();
-		return found!;
+		return asked.data!;
 	}
 
 	finalize(states: readonly CodeState[]): Wire {
@@ -254,7 +279,7 @@ class CodeAggregate extends BoundAggregate<CodeState> {
 	}
 
 	flush(state: CodeState): number {
-		this.#states.read();
+		this.#states.checkRead();
 		return state.ready;
 	}
 

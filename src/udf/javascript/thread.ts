@@ -1,14 +1,19 @@
 import type * as Vm from "node:vm";
 import type * as Threads from "node:worker_threads";
-import type { CodeRequest, CodeResponse, Wire } from "../wire.ts";
+import type { CodeQuestion, CodeRequest, CodeResponse, QuestionAnswer, Wire } from "../wire.ts";
+import type { dictionaryFunctions } from "./dictionaries.ts";
 import type { javascriptKernel } from "./kernel.ts";
 import type { textCodec } from "./text-codec.ts";
 
 /** What the thread gets when it starts. */
 export interface ThreadData {
 	readonly port: Threads.MessagePort;
-	/** Counts the answers that were sent, for a thread that waits for one. */
+	/** Counts the answers and questions that were sent, for a thread that waits for them. */
 	readonly signal: Int32Array;
+	/** For what the code asks the engine. */
+	readonly questions: Threads.MessagePort;
+	/** Counts the answers to those questions. */
+	readonly answered: Int32Array;
 }
 
 /** `[number of the request, number of the program, request]`. Without a request, the program is forgotten. */
@@ -19,13 +24,14 @@ export type ThreadResponse = readonly [id: number, response: CodeResponse];
  * Runs in a thread of its own, and answers requests. Its text is sent there, so it uses nothing from outside of itself. The code of
  * each function gets a realm where there is only the language itself.
  */
-export function serveThread(kernelText: string, makeCodec: typeof textCodec): void {
+export function serveThread(kernelText: string, dictionaryText: string, makeCodec: typeof textCodec): void {
 	const { process } = globalThis;
 	const vm: typeof Vm = process.getBuiltinModule("node:vm");
 	const { getHeapStatistics } = process.getBuiltinModule("node:v8");
-	const { port, signal } = (process.getBuiltinModule("node:worker_threads") as typeof Threads).workerData as ThreadData;
+	const { workerData, receiveMessageOnPort } = process.getBuiltinModule("node:worker_threads") as typeof Threads;
+	const { port, signal, questions, answered } = workerData as ThreadData;
 	const codec = makeCodec();
-	const { add, notify } = Atomics;
+	const { add, load, notify, wait } = Atomics;
 	const programs = new Map<number, (request: CodeRequest) => CodeResponse>();
 	let maxMemory = 0;
 
@@ -78,10 +84,24 @@ export function serveThread(kernelText: string, makeCodec: typeof textCodec): vo
 		);
 	}
 
+	/** Asks the engine, and stands still until it has answered. */
+	function ask(question: CodeQuestion): QuestionAnswer {
+		questions.postMessage(question);
+		add(signal, 0, 1);
+		notify(signal, 0);
+		for (;;) {
+			const seen = load(answered, 0);
+			const received = receiveMessageOnPort(questions) as { message: QuestionAnswer } | undefined;
+			if (received) return received.message;
+			wait(answered, 0, seen);
+		}
+	}
+
 	function newProgram(): (request: CodeRequest) => CodeResponse {
 		const realm = newRealm() as Vm.Context & Record<string, unknown>;
-		const text = `"use strict"; { const __name = (value) => value; (${kernelText}) }`;
-		const makeKernel = vm.runInContext(text, realm, { filename: "kernel" }) as typeof javascriptKernel;
+		const run = (text: string): unknown =>
+			vm.runInContext(`"use strict"; { const __name = (value) => value; (${text}) }`, realm, { filename: "kernel" });
+		const makeKernel = run(kernelText) as typeof javascriptKernel;
 		return makeKernel({
 			...codec,
 			self: realm,
@@ -94,6 +114,8 @@ export function serveThread(kernelText: string, makeCodec: typeof textCodec): vo
 				};
 			},
 			checkMemory,
+			ask,
+			makeDictionaryFunctions: run(dictionaryText) as typeof dictionaryFunctions,
 		});
 	}
 

@@ -67,6 +67,7 @@ import { type LogRow, SystemLog } from "./storage/system/system-log.ts";
 import { defaultUserFiles, type UserFiles, userFileFacts } from "./storage/user-files.ts";
 import { CheckpointCoordinator } from "./streaming/checkpoints/index.ts";
 import type { CodeOptions } from "./udf/code.ts";
+import { dictionaryAnswers } from "./udf/dictionaries.ts";
 import { UserFunctionStore } from "./udf/store.ts";
 
 class TimerBackground implements Background {
@@ -170,6 +171,7 @@ export class LocalEngine implements Engine {
 		this.namedCollections = new NamedCollections(this.files);
 		this.userFunctions = new UserFunctionStore(this.files, {
 			...options.userFunctions,
+			answers: (tellsMissing) => dictionaryAnswers(this, tellsMissing),
 			log: (source, message) => this.log("information", source, message),
 		});
 		this.settings = new Settings();

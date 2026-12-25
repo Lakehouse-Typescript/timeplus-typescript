@@ -1,5 +1,6 @@
 import type { Column } from "../../columns/index.ts";
 import type { Header } from "../../common/block.ts";
+import { repeating, whenReady } from "../../functions/not-ready.ts";
 import type { AggregationParams } from "../aggregation-params.ts";
 import { Aggregator, groupingSetColumn } from "../aggregator.ts";
 import { Chunk } from "../chunk.ts";
@@ -66,7 +67,7 @@ export class AggregatingTransform extends GeneratorOperator {
 			if (rows === 0) continue;
 			if (!(onlyMerge ? aggregator.merge(columns, rows) : aggregator.add(columns, rows))) break;
 		}
-		yield* resultOf(aggregator, this.#final);
+		yield* await whenReady(() => repeating(() => [...resultOf(aggregator, this.#final)]));
 	}
 
 	#aggregator(): Aggregator {

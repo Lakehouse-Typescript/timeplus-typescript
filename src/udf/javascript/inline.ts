@@ -1,10 +1,11 @@
 import type { CodeHost, CodeHostFactory, CodeProgram } from "../code-host.ts";
+import { dictionaryFunctions } from "./dictionaries.ts";
 import { javascriptKernel, type KernelHost } from "./kernel.ts";
 import { textCodec } from "./text-codec.ts";
 
 /**
  * Runs JavaScript functions in the thread and the realm of the engine, for browsers: there the page guards everything else already, and
- * the code can do no more than any other script of the page. A page whose policy forbids `eval` cannot have such functions.
+ * the code can do no more than any other script of the page. It cannot wait for rows there, so it does not reach dictionaries. A page whose policy forbids `eval` cannot have such functions.
  */
 
 const kernelHost: KernelHost = {
@@ -16,6 +17,7 @@ const kernelHost: KernelHost = {
 		return () => run(...names.map((key) => globals[key]));
 	},
 	checkMemory() {},
+	makeDictionaryFunctions: dictionaryFunctions,
 };
 
 export const inlineHost: CodeHostFactory = (): CodeHost => ({

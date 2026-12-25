@@ -1,4 +1,5 @@
 import type { Header } from "../common/block.ts";
+import { whenReady } from "../functions/not-ready.ts";
 import type { Chunk } from "../processors/chunk.ts";
 import { type Next, Operator } from "../processors/operator.ts";
 
@@ -15,7 +16,10 @@ export abstract class QueueOperator extends Operator {
 		this.input = input;
 	}
 
-	/** Takes the next chunk of the input and calls {@link push} for each chunk that comes out of it. */
+	/**
+	 * Takes the next chunk of the input and calls {@link push} for each chunk that comes out of it. It gets the same chunk again if it
+	 * throws `NotReady`.
+	 */
 	protected abstract take(chunk: Chunk): void;
 
 	/** Called at the end of the input. */
@@ -39,11 +43,8 @@ export abstract class QueueOperator extends Operator {
 		return undefined;
 	}
 
-	#receive(chunk: Chunk | undefined): void {
-		if (chunk) {
-			this.take(chunk);
-			return;
-		}
+	#receive(chunk: Chunk | undefined): void | Promise<void> {
+		if (chunk) return whenReady(() => this.take(chunk));
 		this.#ended = true;
 		this.finish();
 	}
@@ -55,8 +56,14 @@ export abstract class QueueOperator extends Operator {
 			if (this.pace?.due()) return this.#later(this.#rested());
 			const chunk = this.input.next();
 			if (chunk instanceof Promise) return this.#later(chunk);
-			this.#receive(chunk);
+			const received = this.#receive(chunk);
+			if (received) return this.#received(received);
 		}
+	}
+
+	async #received(received: Promise<void>): Promise<Chunk | undefined> {
+		await received;
+		return this.next();
 	}
 
 	async #rested(): Promise<Chunk | undefined> {
@@ -67,7 +74,8 @@ export abstract class QueueOperator extends Operator {
 	async #later(first: Promise<Chunk | undefined>): Promise<Chunk | undefined> {
 		let chunk = await first;
 		for (;;) {
-			this.#receive(chunk);
+			const received = this.#receive(chunk);
+			if (received) await received;
 			const ready = this.#shift();
 			if (ready || this.#ended) return ready;
 			chunk = await (this.pace?.due() ? this.#rested() : this.input.next());

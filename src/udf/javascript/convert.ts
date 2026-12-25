@@ -26,7 +26,8 @@ import type { Shape, Wire } from "../wire.ts";
 /** Between columns and what the kernel of JavaScript functions takes and gives. */
 
 const integers: ReadonlySet<string> = new Set(["uint8", "uint16", "uint32", "uint64", "int8", "int16", "int32", "int64"]);
-const isNumber = ({ id }: DataType): boolean => integers.has(id) || id === "float32" || id === "float64";
+/** A number that JavaScript has too, if only with less precision. */
+export const isNumber = ({ id }: DataType): boolean => integers.has(id) || id === "float32" || id === "float64";
 
 /** Offsets that start with 0, and the part of the data that they are for. */
 function fromZero(offsets: Uint32Array): { offsets: Uint32Array; start: number; end: number } {

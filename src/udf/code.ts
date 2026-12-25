@@ -4,7 +4,7 @@ import type { ErrorCodeName } from "../common/error-codes.ts";
 import { DbError } from "../common/errors.ts";
 import type { FunctionContext } from "../functions/function.ts";
 import type { DataType } from "../types/index.ts";
-import type { Answer, CodeHost, CodeHostFactory, CodeProgram } from "./code-host.ts";
+import type { Answer, CodeHost, CodeHostFactory, CodeHostOptions, CodeProgram } from "./code-host.ts";
 import type { CodeFunction } from "./definition.ts";
 import { fromJavaScript, shapeOf, toJavaScript } from "./javascript/convert.ts";
 import { inlineHost } from "./javascript/inline.ts";
@@ -18,13 +18,15 @@ export interface CodeOptions {
 	readonly enabled?: Partial<Readonly<Record<Language, boolean>>>;
 	/** Writes down what a function says. */
 	readonly log?: (source: string, message: string) => void;
+	/** What answers questions of the code. `tellsMissing` if it wants to know which keys a dictionary does not have. */
+	readonly answers?: (tellsMissing: boolean) => CodeHostOptions["answer"];
 }
 
 /** A function in a query. */
 export interface CodeRunner {
 	send(request: CodeRequest): Answer;
 	/** Throws the error of the code. */
-	read(answer: Answer): CodeResponse;
+	read(answer: Answer, canRepeat?: boolean): CodeResponse;
 	/** Takes a column that is neither constant nor of low cardinality. */
 	toWire(column: Column, type: DataType): Wire;
 	/** Results as a column. */
@@ -87,7 +89,10 @@ export class UserCode {
 		const key = `code in ${language}`;
 		let host = storage.get(key) as CodeHost | undefined;
 		if (!host) {
-			const made = this.#factory(language)({ maxMemory: settings.number("javascript_max_memory_bytes") });
+			const made = this.#factory(language)({
+				maxMemory: settings.number("javascript_max_memory_bytes"),
+				answer: this.#options.answers?.(settings.bool("javascript_udf_getvalue_null_on_missing_key")),
+			});
 			host = made;
 			storage.set(key, host);
 			if (onEnd) onEnd((reason) => made.close(reason));
@@ -102,15 +107,15 @@ export class UserCode {
 		program.send({ do: "load", name, source: decodeUtf8(source), isAggregate, result: shapeOf(resultType) });
 		return {
 			send: (request) => program.send(request),
-			read: (answer) => this.#read(answer, language, name),
+			read: (answer, canRepeat) => this.#read(answer, language, name, canRepeat),
 			toWire: (column, type) => toJavaScript(column, type, context),
 			toColumn: (wire) => fromJavaScript(wire, resultType),
 		};
 	}
 
 	/** Passes on what the code has written, and throws its error. */
-	#read(answer: Answer, language: Language, name: string): CodeResponse {
-		const response = answer.get();
+	#read(answer: Answer, language: Language, name: string, canRepeat = false): CodeResponse {
+		const response = answer.get(canRepeat);
 		const { error, log = [] } = response;
 		for (const line of log) this.#options.log?.(`${languageNames[language]}UDF(${name})`, encodeUtf8(line));
 		if (error) throw new DbError(error.code as ErrorCodeName, encodeUtf8(error.message));

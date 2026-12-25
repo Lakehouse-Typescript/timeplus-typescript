@@ -1,11 +1,14 @@
-import type { CodeRequest, CodeResponse } from "./wire.ts";
+import type { CodeQuestion, CodeRequest, CodeResponse, QuestionAnswer } from "./wire.ts";
 
 /** What a request gives, sooner or later. */
 export interface Answer {
 	/** Settles, and never fails, once the answer is there. Absent if it is there already. */
 	readonly arrival?: Promise<void> | undefined;
-	/** The answer; blocks the thread until it is there. Throws if the place where the code runs has broken down. */
-	get(): CodeResponse;
+	/**
+	 * The answer; blocks the thread until it is there. If the code asks something meanwhile, that cannot be answered as long as the
+	 * thread is blocked: then this throws `NotReady` if the caller can come again, and otherwise the code gets an error.
+	 */
+	get(canRepeat?: boolean): CodeResponse;
 }
 
 /** The code of one function, loaded somewhere. Requests are carried out one after the other. */
@@ -25,6 +28,8 @@ export interface CodeHost {
 export interface CodeHostOptions {
 	/** Bytes that the code may use. */
 	readonly maxMemory: number;
+	/** Answers what the code asks while it runs. Never fails. */
+	readonly answer?: ((question: CodeQuestion) => Promise<QuestionAnswer>) | undefined;
 }
 
 export type CodeHostFactory = (options: CodeHostOptions) => CodeHost;

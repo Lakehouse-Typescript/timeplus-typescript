@@ -1,4 +1,5 @@
-import type { CodeRequest, CodeResponse, Shape, Wire } from "../wire.ts";
+import type { CodeQuestion, CodeRequest, CodeResponse, QuestionAnswer, Shape, Wire } from "../wire.ts";
+import type { dictionaryFunctions } from "./dictionaries.ts";
 
 /** What {@link javascriptKernel} needs from the place where it runs. The code of the user must never get hold of any of it. */
 export interface KernelHost {
@@ -11,6 +12,9 @@ export interface KernelHost {
 	encode(strings: readonly string[]): { offsets: Uint32Array; chars: Uint8Array };
 	/** Throws if the code takes more memory than it may. */
 	checkMemory(fail: (code: string, message: string) => unknown): void;
+	/** Asks the engine, and waits for the answer. Absent where nobody can wait. */
+	readonly ask?: ((question: CodeQuestion) => QuestionAnswer) | undefined;
+	readonly makeDictionaryFunctions: typeof dictionaryFunctions;
 }
 
 /**
@@ -143,7 +147,14 @@ export function javascriptKernel(host: KernelHost): (request: CodeRequest) => Co
 			case "nullable": {
 				const inner = toList(column.data, start, end);
 				for (let row = start; row < end; row++) list[row - start] = column.nulls[row] === 0 ? inner[row - start] : null;
+				break;
 			}
+			case "tuple":
+				for (let row = start; row < end; row++) list[row - start] = {};
+				for (let i = 0; i < column.elements.length; i++) {
+					const inner = toList(column.elements[i]!, start, end);
+					for (let row = 0; row < inner.length; row++) (list[row] as unknown[])[i] = inner[row];
+				}
 		}
 		return list;
 	}
@@ -402,6 +413,9 @@ export function javascriptKernel(host: KernelHost): (request: CodeRequest) => Co
 		for (let i = 0; i < values.length; i++) target.add(values[i]);
 	}
 
+	const problemOf = (error: unknown): string | undefined => (error instanceof Failure ? error.message : undefined);
+	const globals = { console, ...host.makeDictionaryFunctions({ ask: host.ask, toList, targetFor, problemOf }) };
+
 	// The function
 
 	let name = "";
@@ -412,7 +426,7 @@ export function javascriptKernel(host: KernelHost): (request: CodeRequest) => Co
 	function evaluate(source: string): unknown {
 		let run: () => unknown;
 		try {
-			run = host.compile(source, name, { console });
+			run = host.compile(source, name, globals);
 		} catch (error) {
 			return fail("UDF_COMPILE_ERROR", `the JavaScript UDF ${name} is invalid. Detail error: ${uncaught(error)}`);
 		}

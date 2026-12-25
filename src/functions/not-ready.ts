@@ -23,6 +23,21 @@ export class NotReady extends Error {
 	}
 }
 
+let repeatable = 0;
+
+/** Runs something that changes nothing if it is run again. Aggregate functions of users may throw `NotReady` in there, and only there. */
+export function repeating<T>(run: () => T): T {
+	repeatable++;
+	try {
+		return run();
+	} finally {
+		repeatable--;
+	}
+}
+
+/** Whether what runs now can be run again, see {@link repeating}. */
+export const canRepeat = (): boolean => repeatable > 0;
+
 async function runAgain<T>(run: () => T, first: NotReady): Promise<Awaited<T>> {
 	const signals = [first];
 	try {
