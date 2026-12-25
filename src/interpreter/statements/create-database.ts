@@ -82,6 +82,10 @@ export function createDatabase(query: CreateQuery, context: QueryContext): void 
 	const engine = engineFromSettings(query.storage);
 	if (engine) query.storage.engine = engine;
 	checkEngine(query);
+	if (query.storage.engine!.name === "Ordinary" && !query.attach && !settings.bool("allow_deprecated_database_ordinary")) {
+		const message = "Ordinary database engine is deprecated (see also allow_deprecated_database_ordinary setting)";
+		throw new DbError("UNKNOWN_DATABASE_ENGINE", message);
+	}
 	const isAtomic = query.storage.engine!.name === "Atomic";
 	if (query.uuid && !isAtomic) {
 		throw new DbError("INCORRECT_QUERY", `${query.storage.engine!.name} database engine does not support UUID`);

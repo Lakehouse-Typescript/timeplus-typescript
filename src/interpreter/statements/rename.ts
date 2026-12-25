@@ -19,6 +19,9 @@ function renameTable({ from, to, ifExists }: Element, isDictionary: boolean, con
 		throw new DbError("INCORRECT_QUERY", "Use RENAME/EXCHANGE STREAM (instead of RENAME/EXCHANGE DICTIONARY) for tables");
 	}
 	checkDependents(found, context, { verb: "rename" });
+	if (found.engine === "Stream" && catalog.getDatabase(id.database).engine === "Ordinary") {
+		throw new DbError("NOT_IMPLEMENTED", "Streams of an Ordinary database cannot be renamed, since their logs are found by their names");
+	}
 	const needs = catalog.dependencies.needs(found.id);
 	catalog.dependencies.remove(found.id);
 	databaseOf(catalog.getDatabase(id.database)).rename(found, to.table, context.session.user);

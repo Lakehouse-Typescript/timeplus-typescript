@@ -1,8 +1,9 @@
 import type { Header, NameAndType } from "../../common/block.ts";
+import { stringToBytes } from "../../common/bstr.ts";
 import { type CompressionCodec, codecByName } from "../../common/compression/index.ts";
 import { DbError } from "../../common/errors.ts";
+import { digest, md5 } from "../../common/hash/digest.ts";
 import type { Settings } from "../../common/settings.ts";
-import { randomUuid } from "../../common/uuid.ts";
 import type { QueryContext } from "../../interpreter/context.ts";
 import type { PreparedSets } from "../../interpreter/set.ts";
 import type { AlterCommand, SelectQuery } from "../../parser/index.ts";
@@ -40,6 +41,12 @@ import { StreamSink } from "./sink.ts";
 import { LogColumns } from "./source.ts";
 
 const reservedColumns = new Set(["_tp_time", "_tp_sn", "_tp_index_time"]);
+
+/** Names the log of a stream in a database that gives its tables no uuid. It has to be the same after a restart. */
+function uuidOf(path: string): string {
+	const text = Array.from(digest(md5, stringToBytes(path)), (byte) => byte.toString(16).padStart(2, "0")).join("");
+	return text.replace(/^(.{8})(.{4})(.{4})(.{4})/, "$1-$2-$3-$4-");
+}
 
 /** What `ALTER STREAM` can change. */
 const changeable: ReadonlySet<AlterCommand["kind"]> = new Set([
@@ -96,7 +103,7 @@ export class StreamTable extends Table {
 		this.#context = context;
 		const { logs, files } = context.engine;
 		const { kind } = this;
-		const uuid = id.uuid ?? randomUuid();
+		const uuid = id.uuid ?? uuidOf(path);
 		if (kind !== "memory") files.makeFolder(`${path}/detached`);
 		this.shards = Array.from(
 			{ length: sharding.count },

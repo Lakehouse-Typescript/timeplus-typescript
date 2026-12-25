@@ -4,7 +4,7 @@ import { backQuoteIfNeeded } from "../../parser/index.ts";
 import type { Table } from "../../storage/table.ts";
 import type { QueryContext } from "../context.ts";
 import { registerStatement } from "../execute.ts";
-import { databaseOf, dropTable, nameOf, nothing, targetId } from "./common.ts";
+import { checkRemoval, databaseOf, dropTable, nameOf, nothing, targetId } from "./common.ts";
 
 const isAnyView = ({ engine }: Table): boolean =>
 	engine === "View" || engine === "MaterializedView" || engine === "ScheduledMaterializedView";
@@ -49,6 +49,7 @@ async function truncate(table: Table, context: QueryContext): Promise<void> {
 	if (table.features.streaming && table.engine !== "Stream") fail("TRUNCATE STREAM is not supported");
 	if (isExternalTable(table)) fail("Cannot TRUNCATE external table");
 	if (isDictionary(table)) fail("Cannot TRUNCATE dictionary");
+	checkRemoval(table, context);
 	await table.truncate(context);
 }
 

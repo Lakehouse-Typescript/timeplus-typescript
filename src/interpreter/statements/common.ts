@@ -1,6 +1,7 @@
 import type { Block } from "../../common/block.ts";
 import { DbError } from "../../common/errors.ts";
 import type { Database, DatabaseChanges } from "../../storage/catalog.ts";
+import { checkDropSize } from "../../storage/drop-limit.ts";
 import { nameOf, nameWithUuid, type Table, type TableId } from "../../storage/table.ts";
 import type { QueryContext } from "../context.ts";
 import { type QueryResult, StaticRows } from "../execute.ts";
@@ -47,9 +48,18 @@ export function checkDependents(
 	throw new DbError("HAVE_DEPENDENT_OBJECTS", `Cannot drop or rename ${nameOf(id)}, because some tables depend on it: ${names}`);
 }
 
+/** Throws if the rows of a table are needed by others, or are so many that they are not removed by mistake. */
+export function checkRemoval(table: Table, context: QueryContext): void {
+	checkDependents(table, context);
+	if (table.features.partitions) checkDropSize(table.id, table.totalBytes(context.settings) ?? 0, context);
+}
+
 /** Takes a table out of its database and removes its data. */
 export async function dropTable(table: Table, context: QueryContext, wholeDatabase = false): Promise<void> {
-	checkDependents(table, context, { wholeDatabase });
+	if (!table.definition && table.id.database === "system")
+		throw new DbError("DATABASE_ACCESS_DENIED", `Cannot drop '${nameOf(table.id)}', which belongs to the server`);
+	if (wholeDatabase) checkDependents(table, context, { wholeDatabase });
+	else checkRemoval(table, context);
 	const { catalog } = context;
 	const changes = databaseOf(catalog.getDatabase(table.id.database));
 	await table.shutdown(true);
