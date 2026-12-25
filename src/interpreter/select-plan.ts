@@ -188,7 +188,7 @@ class SelectPlanner {
 		const hasCondition = select.prewhere || select.where;
 		const rows = hasCondition
 			? table.totalRowsByPartition(select, sets, this.#context)
-			: ((await table.countRows?.(this.#settings)) ?? table.totalRows(this.#settings));
+			: await table.countRows(this.#settings);
 		if (rows === undefined) return undefined;
 		const type = stateType(aggregate);
 		const state: CountState = { count: rows };
@@ -286,6 +286,12 @@ class SelectPlanner {
 		if (select.limitBy) this.#limitBy();
 		const rows = select.limit && rowsWithin(this.#limits);
 		if (rows) this.#limitEarly(rows, 0);
+		const { header } = this.#step;
+		const wanted = this.#analysis.beforeOrderBy?.outputs.map(({ name, type }) => ({ name, type })) ?? header;
+		if (header.length === wanted.length) return;
+		// The keys of `LIMIT BY` are not sent.
+		const { context } = this.#analyzer;
+		this.#compute(ActionsDag.converting(context, header, wanted, "name", castFunction(), types.string), "");
 	}
 
 	/** `LIMIT` ahead of other steps. Without the offset for steps that still need the rows that it skips. */

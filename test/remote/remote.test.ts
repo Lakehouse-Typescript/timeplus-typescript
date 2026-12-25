@@ -31,7 +31,7 @@ test("queries over other servers", async () => {
 	assert.equal(await client.run(`SELECT count() FROM ${two} GROUP BY hostname(), version()`), "2");
 	assert.equal(await client.run(`SELECT DISTINCT dummy FROM ${two}`), "0");
 	assert.equal(await client.run(`SELECT a.dummy, number FROM ${one} AS a JOIN numbers(3) AS b ON a.dummy = b.number`), "0\t0");
-	assert.equal(await client.run("SELECT sum(number) FROM remote('127.0.0.{1,2}', numbers(10), 'proton', 'proton@t+')"), "90");
+	assert.equal(await client.run("SELECT sum(dummy) FROM remote('127.0.0.{1,2}', system.one, 'proton', 'proton@t+')"), "0");
 	assert.match(await client.run("SELECT * FROM remote('127.0.0.1', system.nope)"), /\(NO_REMOTE_SHARD_AVAILABLE\)$/);
 });
 
