@@ -100,6 +100,25 @@ describe("disks of objects", () => {
 		assert.equal(bucket.size, 0);
 	});
 
+	test("keys that the environment or a file of the user has", async () => {
+		const home = new MemoryFiles();
+		home.write("home/.aws/credentials", stringToBytes("[default]\naws_access_key_id = filekey\naws_secret_access_key = s\n"));
+		const environment = { HOME: "home", AWS_ACCESS_KEY_ID: "envkey", AWS_SECRET_ACCESS_KEY: "s" };
+		const host = { environment, files: home, fullPath: (path: string) => path } as Partial<Host> as Host;
+		for (const [option, key] of [
+			["", "filekey"],
+			[", use_environment_credentials = 1", "envkey"],
+			[", access_key_id = 'own', secret_access_key = 's', use_environment_credentials = 1", "own"],
+			[", no_sign_request = 1", undefined],
+		] as const) {
+			const bucket = new Bucket();
+			const engine = await open(new MemoryFiles(), bucket, host);
+			await run(engine, `CREATE DISK far disk(type = s3, endpoint = 'http://s3.test/data/far/'${option})`);
+			assert.deepEqual([...bucket.users], [key]);
+			await engine.stop();
+		}
+	});
+
 	test("rows count only when all objects are there", async () => {
 		const [files, bucket] = [new MemoryFiles(), new Bucket()];
 		const engine = await open(files, bucket);
