@@ -1,16 +1,18 @@
 import assert from "node:assert/strict";
 import { after, test } from "node:test";
 import { assembleKernels } from "../../scripts/generate-kernels.ts";
-import { type Column, ColumnString } from "../../src/columns/index.ts";
+import { type Column, ColumnString, ColumnVector } from "../../src/columns/index.ts";
 import { ByteReader, ByteWriter } from "../../src/common/bytes.ts";
 import { lz4Bound, lz4CompressInto, lz4Decode, lz4DecompressInto } from "../../src/common/compression/lz4.ts";
 import { cityHash64, cityHash128Into } from "../../src/common/hash/city.ts";
+import { intHash32Column, intHash64Column } from "../../src/common/hash/int.ts";
 import { kernels, useKernels } from "../../src/common/kernels/index.ts";
 import { module } from "../../src/common/kernels/module.ts";
 import { getFunction } from "../../src/functions/core/define.ts";
 import type { Argument, FunctionContext } from "../../src/functions/function.ts";
 import "../../src/functions/text/concat.ts";
 import { getSerialization } from "../../src/serialization/index.ts";
+import { integerTexts } from "../../src/serialization/integer-texts.ts";
 import type { BulkReadOptions, BulkWriteOptions } from "../../src/serialization/serialization.ts";
 import { types } from "../../src/types/index.ts";
 
@@ -199,4 +201,39 @@ test("texts are joined as without kernels", () => {
 		assert.deepEqual(join(true), join(false), `round ${round}`);
 	}
 	useKernels(true);
+});
+
+test("integers have the same texts as without kernels", () => {
+	const edges = [0n, 1n, 2n ** 31n, 2n ** 32n, 2n ** 53n, 2n ** 63n - 1n, 2n ** 63n, 2n ** 64n - 1n];
+	for (let power = 0n; power < 20n; power++) edges.push(10n ** power, 10n ** power - 1n, 10n ** power * 5n, 10n ** power + 1n);
+	const kinds = ["u8", "u16", "u32", "u64", "i8", "i16", "i32", "i64"] as const;
+	for (const kind of kinds) {
+		const bits = Number(kind.slice(1));
+		const isSigned = kind.startsWith("i");
+		const wrap = (value: bigint) => (isSigned ? BigInt.asIntN(bits, value) : BigInt.asUintN(bits, value));
+		for (const rows of [32, 1000, 40_000]) {
+			const values = Array.from({ length: rows }, (_, row) => {
+				const large = edges[row] ?? (BigInt(random(1 << 24)) * BigInt(random(1 << 24)) * BigInt(random(1 << 16))) >> BigInt(random(64));
+				return wrap(row % 3 === 0 ? -large : large);
+			});
+			const column = ColumnVector.of(kind, bits === 64 ? values : values.map(Number));
+			const texts = integerTexts(column, isSigned ? types[`int${bits as 64}`] : types[`uint${bits as 64}`])!;
+			assert.equal(texts.size, rows);
+			for (let row = 0; row < rows; row++) if (texts.get(row) !== String(values[row])) assert.equal(texts.get(row), String(values[row]));
+		}
+	}
+	useKernels(false);
+	assert.equal(integerTexts(ColumnVector.of("u8", new Array(100).fill(1)), types.uint8), undefined);
+	useKernels(true);
+});
+
+test("hashes of integers are the same as without kernels", () => {
+	for (const rows of [0, 31, 32, 1000, 40_000]) {
+		const words = Int32Array.from({ length: 2 * rows }, () => (random(1 << 24) << 8) | random(256));
+		const [small, large] = [intHash32Column(words, 5, -6), intHash64Column(words, undefined, -5, 6)];
+		useKernels(false);
+		assert.deepEqual(intHash32Column(words, 5, -6), small);
+		assert.deepEqual(intHash64Column(words, undefined, -5, 6), large);
+		useKernels(true);
+	}
 });

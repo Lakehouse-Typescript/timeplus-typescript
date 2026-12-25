@@ -11,7 +11,7 @@ import {
 	Hashids,
 	INT_HASH32_SALT,
 	INT_HASH64_SALT,
-	intHash32Words,
+	intHash32Column,
 	intHash64Column,
 	md4,
 	md5,
@@ -106,11 +106,7 @@ const intHashes = [
 	intHashFunction("int_hash64", types.uint64, (words) => {
 		return new ColumnVector("u64", new BigUint64Array(intHash64Column(words, undefined, ...INT_HASH64_SALT).buffer));
 	}),
-	intHashFunction("int_hash32", types.uint32, (words) => {
-		const hashes = new Uint32Array(words.length / 2);
-		for (let i = 0; i < hashes.length; i++) hashes[i] = intHash32Words(words[2 * i]!, words[2 * i + 1]!, ...INT_HASH32_SALT);
-		return new ColumnVector("u32", hashes);
-	}),
+	intHashFunction("int_hash32", types.uint32, (words) => new ColumnVector("u32", intHash32Column(words, ...INT_HASH32_SALT))),
 ];
 
 /** Types that these functions take but only to fail on them, with what the message calls them. */

@@ -25,6 +25,7 @@ import { findHints } from "../../common/hints.ts";
 import { Settings } from "../../common/settings.ts";
 import { TimeZone } from "../../common/time-zone.ts";
 import { type FormatSettings, formatSettingsFrom, serializationOf, type TextMode } from "../../serialization/index.ts";
+import { integerTexts } from "../../serialization/integer-texts.ts";
 import { fitsInteger, readFloat, readFloatPrecisely, readInteger } from "../../serialization/read-number.ts";
 import {
 	type DataType,
@@ -55,7 +56,7 @@ export function defaultFormatSettings(): FormatSettings {
 export function valuesToText(column: Column, type: DataType, rows: number): ColumnString {
 	if (column instanceof ColumnString) return column;
 	if (type.id === "fixed_string") return trimZeros(column as ColumnFixedString, rows);
-	return writeTexts(column, type, rows, "plain", defaultFormatSettings());
+	return integerTexts(column, type) ?? writeTexts(column, type, rows, "plain", defaultFormatSettings());
 }
 
 /** Writes each value as a string, the way a format does. */

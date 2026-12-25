@@ -7,6 +7,9 @@ import { module } from "./module.ts";
 interface Exports {
 	readonly memory: { readonly buffer: ArrayBuffer; grow(pages: number): number };
 	city_mix(state: number, start: number, end: number): void;
+	int_hash_32(start: number, count: number, saltLow: number, saltHigh: number, at: number): void;
+	int_hash_64(start: number, count: number, saltLow: number, saltHigh: number): void;
+	integers_write(start: number, count: number, isSigned: number, ends: number, at: number): number;
 	lz4_decode(start: number, end: number, at: number, limit: number): number;
 	lz4_encode(start: number, end: number, table: number, at: number): number;
 	texts_gather(rows: number, count: number, offsets: number, chars: number, at: number): void;
