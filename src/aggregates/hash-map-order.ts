@@ -105,6 +105,11 @@ export class LibcxxMap<V> {
 		}
 	}
 
+	/** Makes room for some keys before they are added. */
+	reserve(count: number): void {
+		if (count > 0) this.#rehash(count);
+	}
+
 	/** A map with the same order in it now and later. */
 	clone(copyValue: (value: V) => V): LibcxxMap<V> {
 		const copy = new LibcxxMap<V>(this.#hash);

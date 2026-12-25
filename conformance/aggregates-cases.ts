@@ -17,6 +17,8 @@ export interface Case {
 	readonly once?: boolean;
 	/** Merging into an empty state gives something random in Proton. */
 	readonly noMerge?: boolean;
+	/** States cannot be written. */
+	readonly noBytes?: boolean;
 }
 
 const hash = (salt: number): string => `city_hash64(number, ${salt})`;
@@ -1042,6 +1044,110 @@ function* regressions(): Generator<Case> {
 	}
 }
 
+function* flamesAndPaths(): Generator<Case> {
+	const settings = { allow_introspection_functions: "1" };
+	const base = "188900977659392";
+	const stack = named(
+		`array_map(x -> if(x = 3 and number % 11 = 0, 0::uint64, ${base} + city_hash64(number, x) % 3), range(city_hash64(number) % 5))`,
+		"stack",
+	);
+	const flame = { name: "flameGraph", settings, noBytes: true };
+	const size = named("to_int64(number % 7) - 3", "size");
+	const address = named("to_uint64(city_hash64(number, 5) % 20)", "address");
+	for (const rows of [0, 1, 5, 200, 1000]) {
+		yield { ...flame, args: [stack], rows };
+		yield { ...flame, args: [stack, size], rows };
+		yield { ...flame, args: [stack, size, address], rows };
+		yield { ...flame, args: [stack, size, named("to_uint64(1)", "one")], rows };
+		yield { ...flame, args: [stack, named("if(number % 2 = 0, 5, -5)::int64", "5 or -5"), address], rows };
+		yield { ...flame, name: "flameGraph_if", args: [stack, size, address, condition], rows };
+		yield { ...flame, args: [stack, nullable("to_int64(number % 7) - 3", 4), address], rows };
+	}
+	yield { name: "flameGraph", args: [stack], noBytes: true };
+	yield { ...flame, parameters: "1", args: [stack] };
+	yield { ...flame, args: [stack, size, address, size] };
+	yield { ...flame, args: [v("int8")] };
+	yield { ...flame, args: [stack, v("int8")] };
+	yield { ...flame, args: [stack, size, v("int8")] };
+
+	const dynamics = [
+		named(
+			"multi_if(number % 5 = 0, null::dynamic, number % 5 = 1, number::int32::dynamic, number % 5 = 2, [number]::dynamic, 'a'::dynamic)",
+			"dynamic",
+		),
+		named("if(number % 5 = 0, number::float64::dynamic(max_types=1), 'a'::dynamic(max_types=1))", "dynamic with 1 type"),
+	];
+	const objects = [
+		["json", "json"],
+		["json(a uint8, z string)", "json with typed paths"],
+		["json(max_dynamic_paths=2)", "json with 2 paths"],
+	].map(([type, label]) =>
+		named(
+			`cast(multi_if(number % 4 = 0, '{}', number % 4 = 1, '{"a" : 1, "b" : {"c" : "' || to_string(number) || '", "d" : 1.5}}', number % 4 = 2, '{"e" : [1, 2], "b" : {"c" : ' || to_string(number) || '}, "z" : "x"}', '{"y' || to_string(number % 3) || '" : true, "b" : null}'), '${type}')`,
+			label!,
+		),
+	);
+	// names in states come in the order in which Proton finds them in its columns
+	const anyState = true;
+	for (const rows of [0, 1, 4, 200]) {
+		for (const arg of dynamics) {
+			yield { name: "distinct_dynamic_types", args: [arg], rows, anyState };
+			yield { name: "distinct_dynamic_types_if", args: [arg, condition], rows, anyState };
+		}
+		for (const arg of objects) {
+			for (const name of ["distinct_json_paths", "distinct_json_paths_and_types"]) {
+				yield { name, args: [arg], rows, anyState };
+				yield { name: `${name}_if`, args: [arg, condition], rows, anyState };
+			}
+		}
+	}
+	for (const name of ["distinct_dynamic_types", "distinct_json_paths", "distinct_json_paths_and_types"]) {
+		yield { name, args: [v("int8")] };
+		yield { name, args: [v("int8"), v("int8")] };
+		yield { name, parameters: "1", args: [v("int8")] };
+	}
+	for (const type of everything) yield { name: "nothing", args: [v(type)] };
+	yield { name: "nothing", args: [nullable("number", 3), v("int8")] };
+	yield { name: "nothing", args: [v("int8"), v("string")], rows: 0 };
+	yield { name: "nothing_if", args: [v("int8"), condition] };
+	yield { name: "nothing", parameters: "1", args: [v("int8")] };
+}
+
+function* bitmaps(): Generator<Case> {
+	const many = [
+		named("number", "number"),
+		named("to_uint32(city_hash64(number))", "uint32 hash"),
+		named("city_hash64(number, 3) % 100000", "0..99999"),
+		named("to_int32(number * 7) - 500", "int32"),
+		named("to_int64(city_hash64(number))", "int64 hash"),
+		named("to_uint8(number % 40)", "40 values"),
+		named("to_int16(number) - 20", "int16"),
+	];
+	for (const name of ["group_bitmap", "group_bitmap_and", "group_bitmap_or", "group_bitmap_xor"]) {
+		for (const type of everything) yield { name, args: [v(type)] };
+		for (const type of integers) yield { name, args: [nullable(values[type]!(1), 4)] };
+		yield { name, args: [v("uint8"), v("uint8")] };
+		yield { name, parameters: "1", args: [v("uint8")] };
+	}
+	for (const arg of many) {
+		for (const rows of [0, 1, 31, 32, 33, 34, 1000, 20000]) yield { name: "group_bitmap", args: [arg], rows };
+		yield { name: "group_bitmap_if", args: [arg, condition] };
+	}
+	const type = "aggregate_function(group_bitmap, uint32)";
+	for (const name of ["group_bitmap_and", "group_bitmap_or", "group_bitmap_xor"]) {
+		for (const size of [1, 3, 20, 60, 400]) {
+			const bitmap = named(
+				`cast(bitmap_build(array_map(x -> to_uint32(city_hash64(number, x) % ${size + 5}), range(number % 9 = 0 ? 0 : ${size}))), '${type}')`,
+				`bitmaps of ${size}`,
+			);
+			for (const rows of [0, 1, 3, 40, 200]) {
+				yield { name, args: [bitmap], rows };
+				yield { name: `${name}_if`, args: [bitmap, condition], rows };
+			}
+		}
+	}
+}
+
 /** The order of values in tables of uuids shows whether their two halves are hashed in the order of Proton. */
 function* uuids(): Generator<Case> {
 	const key = "reinterpret_as_uuid(sip_hash128(number % 300, 9))";
@@ -1104,6 +1210,8 @@ export function* cases(): Generator<Case> {
 	yield* mappedArrays();
 	yield* plots();
 	yield* regressions();
+	yield* flamesAndPaths();
+	yield* bitmaps();
 	yield* quantiles();
 	yield* uuids();
 	yield* unique();

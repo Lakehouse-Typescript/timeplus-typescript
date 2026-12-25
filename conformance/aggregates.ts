@@ -78,7 +78,7 @@ function valueBytes(type: DataType, column: Column, row: number): Uint8Array {
 	return output.copy();
 }
 
-function stateBytes(aggregate: AggregateFunction, state: unknown): Uint8Array {
+function bytesOfState(aggregate: AggregateFunction, state: unknown): Uint8Array {
 	const output = new ByteWriter();
 	aggregate.serialize(state, output);
 	return output.copy();
@@ -158,6 +158,7 @@ const stats = { cases: 0, checks: 0, failed: 0, errors: 0 };
 
 async function run(one: Case): Promise<void> {
 	const { name, parameters = "", args, rows = 200, settings = {} } = one;
+	const stateBytes = one.noBytes ? () => new Uint8Array() : bytesOfState;
 	const sorted = one.order ? ` ORDER BY ${one.order}` : "";
 	const columns = args.map((arg, i) => `${arg} AS a${i}`);
 	const list = args.map((_, i) => `a${i}`).join(", ");
@@ -176,7 +177,7 @@ async function run(one: Case): Promise<void> {
 	const numbers = values[args.length]!;
 
 	// the states of `_simple_state` are no states
-	const bytesOf = name.endsWith("_simple_state") ? "''" : `hex(${state})`;
+	const bytesOf = name.endsWith("_simple_state") || one.noBytes ? "''" : `hex(${state})`;
 	const whole = await reference(`SELECT ${call} AS r, ${bytesOf} AS s FROM ${source}`, "RowBinaryWithNamesAndTypes", options);
 	let aggregate: AggregateFunction | undefined;
 	let ours: unknown;
@@ -211,11 +212,12 @@ async function run(one: Case): Promise<void> {
 	const [expected] = readExpected(whole.bytes) as [Expected];
 	const type = aggregate.resultType;
 	const isSimple = name.endsWith("_simple_state");
+	const hasBytes = !isSimple && !one.noBytes;
 	const compare = (what: string, value: Uint8Array, bytes: Uint8Array | undefined, theirs: Expected) => {
 		stats.checks++;
 		if (hex(value) !== hex(theirs.value)) check(`${what}: result`, text(type, value), text(type, theirs.value));
 		if (hex(value) !== hex(theirs.value)) check(`${what}: bytes of the result`, hex(value), hex(theirs.value));
-		if (bytes && !one.anyState && !isSimple) check(`${what}: state`, hex(bytes), hex(theirs.state));
+		if (bytes && !one.anyState && hasBytes) check(`${what}: state`, hex(bytes), hex(theirs.state));
 	};
 	check("type", type.name, expected.type);
 	compare("one group", valueBytes(type, result, 0), ourBytes, expected);
@@ -223,7 +225,7 @@ async function run(one: Case): Promise<void> {
 	// a state gives the same result again, also in a copy, and can be read back
 	if (!one.once) compare("again", resultBytes(aggregate, ours), undefined, expected);
 
-	const input = new ByteReader(isSimple ? stateBytes(aggregate, ours) : expected.state);
+	const input = new ByteReader(!hasBytes ? stateBytes(aggregate, ours) : expected.state);
 	let read: unknown;
 	let refusal = "";
 	try {
@@ -232,11 +234,11 @@ async function run(one: Case): Promise<void> {
 		if (!(error instanceof DbError)) throw error;
 		refusal = `${error.code} ${error.message}`;
 	}
-	if (!refusal) {
+	if (!refusal && !one.noBytes) {
 		check("bytes left of the state", String(input.remaining), String(one.bytesLeft ?? 0));
 		check("copied state", hex(stateBytes(aggregate, aggregate.clone(read))), hex(stateBytes(aggregate, read)));
 	}
-	if (!isSimple && !one.noMerge && expected.state.length < 100000) {
+	if (hasBytes && !one.noMerge && expected.state.length < 100000) {
 		// a state that was read may be laid out in another way
 		const typeName = getAggregateFunction(`${name}_state`, argumentTypes, parsed, context).resultType.name;
 		const theirs = await reference(
@@ -289,7 +291,7 @@ async function run(one: Case): Promise<void> {
 
 	if (isSimple || one.noMerge) return;
 	const merged = await reference(
-		`SELECT ${name}_merge${params}(s) AS r, hex(${name}_merge_state${params}(s)) AS h FROM ` +
+		`SELECT ${name}_merge${params}(s) AS r, ${one.noBytes ? "''" : `hex(${name}_merge_state${params}(s))`} AS h FROM ` +
 			`(SELECT ${state} AS s FROM ${source} GROUP BY to_uint16(number % ${PARTS}) AS k ORDER BY k)`,
 		"RowBinaryWithNamesAndTypes",
 		options,
