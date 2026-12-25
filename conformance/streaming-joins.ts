@@ -6,11 +6,13 @@
  * the sums of the changes of each row are compared, and not joins whose rows depend on what came first.
  *
  * `join_buffered_data_block_size` is not tried: real Proton reads keys from behind the end of a block then, and loses rows.
- * Each round takes two streams with random modes and keys. `--only` chooses queries by their text. Give a server of your own.
+ * Each round takes two streams with random modes and keys. It asks for all kinds of joins, most of which are refused for most modes, and
+ * then for `--more=40` others that are not refused here. `--only` chooses queries by their text. Give a server of your own.
  */
 import type { LocalEngine } from "../src/engine.ts";
 import { Random } from "./random-queries.ts";
-import { compareAnswers, compareScript, flag, type Mode, modes, option, runRounds, sums } from "./streaming-rounds.ts";
+import { compareAnswers, compareScript, flag, type Mode, modes, option, runRounds, sleep, sums } from "./streaming-rounds.ts";
+import { OwnServer } from "./streaming-servers.ts";
 
 const keyTypes = ["int32", "string", "nullable(int32)", "low_cardinality(string)", "uint64", "datetime('UTC')"];
 
@@ -133,6 +135,55 @@ function queriesOf(random: Random): string[] {
 	return queries;
 }
 
+/** A join of random kind with other things around it, which decide as well whether it is refused. */
+function anyJoin(random: Random): string {
+	const side = (name: string): string =>
+		random.pick([
+			name,
+			name,
+			name,
+			`changelog(${name}, id) as ${name}`,
+			`(select * from ${name} where id % 3 != 1) as ${name}`,
+			`(select id, k, concat(t, '!') as t, at from ${name}) as ${name}`,
+			`(select id, k, max(t) as t, max(at) as at from ${name} group by id, k emit changelog on update) as ${name}`,
+		]);
+	const kind = random.pick(["inner", "inner", "left", "left", "right", "full"]);
+	const how = random.pick(["", "", "", "latest", "asof", "any"]);
+	const keys = random.pick(["l.k = r.k", "l.k = r.k", "l.id = r.id", "l.id = r.id and l.k = r.k", "l.id + 1 = r.id"]);
+	const more =
+		how === "asof"
+			? ` and l.at ${random.pick(["<=", "<", ">=", ">"])} r.at`
+			: random.pick(["", "", "", " and l.id < r.id", " and l.t != 'l3'", " and r.id % 2 = 0", " and date_diff_within(3s, l.at, r.at)"]);
+	const [columns, end] = random.pick([
+		["l.id, l.k, l.t, r.id, r.k, r.t", ""],
+		["l.id, l.k, l.t, r.id, r.k, r.t", ""],
+		["l.id, l.k, l.t, r.id, r.k, r.t, _tp_delta", " emit changelog"],
+		["l.id, r.id, if_null(l.k = r.k, false)", " limit 7"],
+		["l.k, count(), max(r.t), sum(r.id)", " group by l.k emit on update"],
+		["count(), min(l.t), sum(l.id - r.id)", " emit on update"],
+		["r.id, count(), sum(l.id), _tp_delta", " group by r.id emit changelog on update"],
+	] as const);
+	const filter = random.pick(["", "", "", " where l.id % 2 = 0", " where r.t != 'r2'", " where l.id <= r.id", " where l.k is not null"]);
+	const settings = random.pick(["", "", "default_hash_join = 'hybrid'", "default_hash_table = 'hybrid'", "max_block_size = 1"]);
+	const text = `select ${columns} from ${side("l")} ${kind} ${how} join ${side("r")} on ${keys}${more}${filter}${end}`.replace("  ", " ");
+	// Proton loses the groups that it takes back if they fill a block to its end and only new groups come after them.
+	const losesRows = settings.startsWith("max_block_size") && text.includes("emit changelog on update");
+	// The groups of a hybrid table come in any order, so that any of them can be the first ones.
+	const isChance = settings.startsWith("default_hash_table") && end.includes("limit") && text.includes("group by");
+	return settings && !losesRows && !isChance ? `${text} settings ${settings}` : text;
+}
+
+/** Those of some queries that this engine takes. Both sides refuse the same joins, which the others show. */
+async function takenBy(engine: LocalEngine, creates: readonly string[], queries: readonly string[]): Promise<string[]> {
+	const server = await OwnServer.create("joins_that_are_taken", engine);
+	for (const sql of creates) await server.run(sql);
+	const live = queries.map((sql) => server.start(sql));
+	await sleep(500);
+	await Promise.all(live.map((query) => query.stop()));
+	await new OwnServer(engine, "default").run("drop database joins_that_are_taken cascade");
+	return queries.filter((sql) => !server.failures.some((failure) => failure.endsWith(` <- ${sql}`)));
+}
+
 const isHistory = flag("history");
 /** The rows are the same whatever comes first, if those are left out that have been taken back. */
 const isOrdered = (sql: string): boolean => / (latest|asof|any|anti) /.test(sql) && !sql.includes(" full ");
@@ -153,8 +204,14 @@ async function round(seed: number, engine: LocalEngine): Promise<void> {
 			.map((sql) => `${sql}${sql.includes(" settings ") ? "," : " settings"} seek_to='earliest'`);
 	}
 	const steps = Array.from({ length: Number(option("steps", "25")) }, (_, i) => random.pick(feeds).next(i * 2)).flat();
+	const creates = feeds.map(({ create }) => create);
+	const most = isHistory ? 0 : Number(option("more", "40"));
+	if (most > 0) {
+		const others = new Set(Array.from({ length: most * 6 }, () => anyJoin(random)));
+		queries.push(...(await takenBy(engine, creates, [...others])).slice(0, most));
+	}
 	const script = {
-		creates: feeds.map(({ create }) => create),
+		creates,
 		queries: queries.filter((sql) => only.test(sql)),
 		steps,
 		isLate: isHistory,
