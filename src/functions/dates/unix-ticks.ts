@@ -17,11 +17,11 @@ function rescale(ticks: BigInt64Array, words: Int32Array, from: number, to: numb
 	const factor = ticksPerSecond[Math.abs(from - to) as 0]!;
 	const bigFactor = BigInt(factor);
 	const isFiner = to > from;
-	// Up to here the numbers and what comes of them are exact as floats.
-	const limit = isFiner ? Number.MAX_SAFE_INTEGER / factor : Number.MAX_SAFE_INTEGER;
+	const growth = isFiner ? factor : 1;
 	for (let row = 0; row < ticks.length; row++) {
 		const value = words[2 * row + 1]! * 0x1_0000_0000 + (words[2 * row]! >>> 0);
-		if (value <= limit && value >= -limit) {
+		// Then the number and what comes of it are exact as floats.
+		if (Math.abs(value * growth) <= Number.MAX_SAFE_INTEGER) {
 			const scaled = isFiner ? value * factor : Math.trunc(value / factor);
 			resultWords[2 * row] = scaled;
 			resultWords[2 * row + 1] = Math.floor(scaled / 0x1_0000_0000);
