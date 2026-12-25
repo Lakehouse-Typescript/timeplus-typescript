@@ -1,3 +1,4 @@
+export { adler32 } from "./adler.ts";
 export * from "./blake3.ts";
 export * from "./city.ts";
 export * from "./columns.ts";
