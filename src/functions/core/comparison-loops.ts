@@ -102,14 +102,7 @@ export function equalConstant(chars: Chars, offsets: Uint32Array, text: Chars, o
 	}
 }
 
-export function equalStrings(
-	a: Chars,
-	aOffsets: Uint32Array,
-	b: Chars,
-	bOffsets: Uint32Array,
-	out: Uint8Array,
-	yes: number,
-): void {
+export function equalStrings(a: Chars, aOffsets: Uint32Array, b: Chars, bOffsets: Uint32Array, out: Uint8Array, yes: number): void {
 	const no = 1 - yes;
 	for (let row = 0; row < out.length; row++) {
 		const aStart = aOffsets[row]!;

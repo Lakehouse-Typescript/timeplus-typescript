@@ -50,12 +50,40 @@ interface Comparison {
 }
 
 const comparisons: readonly Comparison[] = [
-	{ name: "equals", swapped: false, doubles: equalDoubles, bigs: equalBigs, answers: [0, 1, 0], test: (a, b) => !(a < b || a > b) && !isNan(a, b) },
-	{ name: "not_equals", swapped: false, doubles: unequalDoubles, bigs: unequalBigs, answers: [1, 0, 1], test: (a, b) => a < b || a > b || isNan(a, b) },
+	{
+		name: "equals",
+		swapped: false,
+		doubles: equalDoubles,
+		bigs: equalBigs,
+		answers: [0, 1, 0],
+		test: (a, b) => !(a < b || a > b) && !isNan(a, b),
+	},
+	{
+		name: "not_equals",
+		swapped: false,
+		doubles: unequalDoubles,
+		bigs: unequalBigs,
+		answers: [1, 0, 1],
+		test: (a, b) => a < b || a > b || isNan(a, b),
+	},
 	{ name: "less", swapped: false, doubles: lessDoubles, bigs: lessBigs, answers: [1, 0, 0], test: (a, b) => a < b },
 	{ name: "greater", swapped: true, doubles: lessDoubles, bigs: lessBigs, answers: [0, 0, 1], test: (a, b) => a > b },
-	{ name: "less_or_equals", swapped: false, doubles: lessOrEqualDoubles, bigs: lessOrEqualBigs, answers: [1, 1, 0], test: (a, b) => a <= b },
-	{ name: "greater_or_equals", swapped: true, doubles: lessOrEqualDoubles, bigs: lessOrEqualBigs, answers: [0, 1, 1], test: (a, b) => a >= b },
+	{
+		name: "less_or_equals",
+		swapped: false,
+		doubles: lessOrEqualDoubles,
+		bigs: lessOrEqualBigs,
+		answers: [1, 1, 0],
+		test: (a, b) => a <= b,
+	},
+	{
+		name: "greater_or_equals",
+		swapped: true,
+		doubles: lessOrEqualDoubles,
+		bigs: lessOrEqualBigs,
+		answers: [0, 1, 1],
+		test: (a, b) => a >= b,
+	},
 ];
 
 const isNan = (a: number | bigint, b: number | bigint) => Number.isNaN(a) || Number.isNaN(b);
@@ -134,7 +162,12 @@ function compareWide(comparison: Comparison, a: Column, b: Column, rows: number)
 	const y = dataOf(b);
 	const [, equal] = comparison.answers;
 	const [less] = comparison.answers;
-	if (x.kind === y.kind && x instanceof ColumnWide && y instanceof ColumnWide && (comparison.name === "equals" || comparison.name === "not_equals")) {
+	if (
+		x.kind === y.kind &&
+		x instanceof ColumnWide &&
+		y instanceof ColumnWide &&
+		(comparison.name === "equals" || comparison.name === "not_equals")
+	) {
 		return bytes(equalWords(x, a.isConst, y, b.isConst, rows, equal, less));
 	}
 	return testRows(rows, (row) => comparison.test(a.get(row) as bigint, b.get(row) as bigint));
@@ -351,7 +384,8 @@ function compareColumns(comparison: Comparison, args: readonly [Argument, Argume
 	}
 	const withText = compareWithText(comparison, args, rows, context);
 	if (withText) return withText;
-	const castTo = (type: DataType) => args.map((arg): Argument => ({ name: "", type, column: castColumn(arg.column, arg.type, type, context) }));
+	const castTo = (type: DataType) =>
+		args.map((arg): Argument => ({ name: "", type, column: castColumn(arg.column, arg.type, type, context) }));
 	const isBytes = (type: DataType, other: DataType) =>
 		type.id === "ipv6" && other.id === "fixed_string" && (other as unknown as { width: number }).width === 16;
 	if (isBytes(left.type, right.type) || isBytes(right.type, left.type)) {
@@ -364,16 +398,13 @@ function compareColumns(comparison: Comparison, args: readonly [Argument, Argume
 	}
 	if (scaleOf(left.type) !== undefined || scaleOf(right.type) !== undefined) {
 		// A moment can be compared with a plain number, but not with a decimal.
-		const fits = (one: DataType, other: DataType) => isDecimal(one) ? isDecimal(other) || other.isNumber || other.id === "bool" : false;
+		const fits = (one: DataType, other: DataType) => (isDecimal(one) ? isDecimal(other) || other.isNumber || other.id === "bool" : false);
 		const time = isDateTime64(left.type) || isDateTime64(right.type);
 		const allowed = time
 			? [left.type, right.type].every((type) => scaleOf(type) !== undefined || type.isNumber || type.id === "bool")
 			: fits(left.type, right.type) || fits(right.type, left.type);
 		if (!allowed) {
-			throw new DbError(
-				"ILLEGAL_TYPE_OF_ARGUMENT",
-				`No operation ${comparison.name} between ${left.type.name} and ${right.type.name}`,
-			);
+			throw new DbError("ILLEGAL_TYPE_OF_ARGUMENT", `No operation ${comparison.name} between ${left.type.name} and ${right.type.name}`);
 		}
 		if ([left, right].some(({ type }) => type.id === "float32" || type.id === "float64")) {
 			const [x, y] = castTo(types.float64);

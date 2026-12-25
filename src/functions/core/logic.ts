@@ -143,7 +143,9 @@ function connective(name: "and" | "or", decisive: number): FunctionDefinition {
 				if (count === 0) break;
 				const values = ternaryOf(computedWhere(arg, open, count));
 				if (count === rows || !isLazy(arg.column)) into(result, values);
-				else for (let row = 0; row < rows; row++) if (open[row] !== 0) result[row] = name === "and" ? result[row]! & values[row]! : result[row]! | values[row]!;
+				else
+					for (let row = 0; row < rows; row++)
+						if (open[row] !== 0) result[row] = name === "and" ? result[row]! & values[row]! : result[row]! | values[row]!;
 			}
 			return fromTernary(result, nullable);
 		},

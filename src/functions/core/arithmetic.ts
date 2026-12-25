@@ -128,7 +128,13 @@ function resolveBinary(operator: BinaryOperator, args: readonly ArgumentInfo[], 
 	return result ?? wrongTypes(operator.name, left, right);
 }
 
-function runBinary(operator: BinaryOperator, args: readonly Argument[], resultType: DataType, rows: number, context: FunctionContext): Column {
+function runBinary(
+	operator: BinaryOperator,
+	args: readonly Argument[],
+	resultType: DataType,
+	rows: number,
+	context: FunctionContext,
+): Column {
 	const [first, second] = args as [Argument, Argument];
 	const special = operator.special?.(first, second, context);
 	if (special) return special.execute(args, rows, context);
@@ -231,7 +237,13 @@ const additive = (left: NumberShape, right: NumberShape): DataType | undefined =
 const isAnyNumber = (type: DataType) => type.isNumber || isDecimal(type) || type.id === "ipv4";
 
 /** Hands a call to another function. */
-function delegate(name: string, args: readonly ArgumentInfo[], order: readonly number[], context: FunctionContext, result?: DataType): Special {
+function delegate(
+	name: string,
+	args: readonly ArgumentInfo[],
+	order: readonly number[],
+	context: FunctionContext,
+	result?: DataType,
+): Special {
 	const definition = findFunction(name);
 	if (!definition) throw new DbError("UNKNOWN_FUNCTION", `Unknown function ${name}`);
 	const infos = order.map((i) => args[i]!);
@@ -353,7 +365,8 @@ const multiply: BinaryOperator = {
 	name: "multiply",
 	numbers: additive,
 	// The product of two numbers of 32 bits may not fit into a double.
-	run: (operation) => runLoops(multiplyLoops, operation, operation.left.bytes + operation.right.bytes > 6 && !operation.result.float ? 0 : 4),
+	run: (operation) =>
+		runLoops(multiplyLoops, operation, operation.left.bytes + operation.right.bytes > 6 && !operation.result.float ? 0 : 4),
 	decimals: "multiply",
 	special: tupleByNumber("multiply"),
 };
@@ -397,10 +410,7 @@ function findBadRows({ a, b, left, right, rows }: Operation): Uint8Array | undef
 
 function failDivision(bad: Uint8Array): never {
 	const reason = bad.find((value) => value !== 0);
-	throw new DbError(
-		"ILLEGAL_DIVISION",
-		reason === obstacle.zero ? "Division by zero" : "Division of minimal signed number by minus one",
-	);
+	throw new DbError("ILLEGAL_DIVISION", reason === obstacle.zero ? "Division by zero" : "Division of minimal signed number by minus one");
 }
 
 /** Runs a division of integers for rows where it is possible. Rows where it is not fail, or give 0. */

@@ -99,6 +99,8 @@ export interface FunctionDefinition {
 	readonly dynamicResult?: DataType;
 	/** By default the function runs on the dictionary if there is just one low_cardinality argument, and else on plain columns. */
 	readonly ownLowCardinality?: boolean;
+	/** `false` if the function never runs on a dictionary, and so never gives low_cardinality. */
+	readonly onDictionary?: boolean;
 	/** By default the function runs on one row if all arguments are constant. */
 	readonly ownConstants?: boolean;
 	/** Positions of arguments that must be constant. They reach `execute` as {@link ColumnConst} even if the rest is made plain. */
@@ -268,7 +270,14 @@ export function resolveReturnType(definition: FunctionDefinition, args: readonly
 			args.map((arg) => plainInfo(arg)),
 			context,
 		);
-		if (constants && dictionaries > 0 && encoded <= 1 && definition.deterministic !== false && type.canBeLowCardinality)
+		if (
+			constants &&
+			dictionaries > 0 &&
+			encoded <= 1 &&
+			definition.deterministic !== false &&
+			definition.onDictionary !== false &&
+			type.canBeLowCardinality
+		)
 			return new LowCardinalityType(type);
 		return type;
 	}
@@ -445,9 +454,19 @@ function executeOnNulls(
 		}
 		const { nested } = arg.type;
 		if (arg.column instanceof ColumnConst) {
+			// Even for null the function runs, on the default value; if that fails, so does the query.
 			const inner = arg.column.data as ColumnNullable;
-			if (inner.isNullAt(0)) return resultType.defaults(rows);
-			values.push({ name: arg.name, type: nested, column: new ColumnConst(inner.nested, rows) });
+			const isNull = inner.isNullAt(0);
+			const fills = isNull && definition.nullFill !== undefined && position === args.length - 1;
+			values.push({
+				name: arg.name,
+				type: nested,
+				column: new ColumnConst(fills ? fillNulls(inner, nested, definition.nullFill!) : inner.nested, rows),
+			});
+			if (isNull) {
+				nulls = new Uint8Array(rows).fill(1);
+				owned = true;
+			}
 			continue;
 		}
 		const column = arg.column as ColumnNullable;

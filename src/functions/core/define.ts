@@ -1,4 +1,4 @@
-import type { Column } from "../../columns/index.ts";
+import { type Column, ColumnConst } from "../../columns/index.ts";
 import { DbError } from "../../common/errors.ts";
 import type { DataType } from "../../types/index.ts";
 import {
@@ -31,7 +31,21 @@ export function callFunction(
 	context: FunctionContext,
 ): Argument {
 	const resolved = typeof definition === "string" ? getFunction(definition) : definition;
-	const infos = args.map(({ name, type, column }) => ({ name, type, constant: column.isConst ? (column as Column).slice(0, 1) : undefined }));
+	const infos = args.map(({ name, type, column }) => ({
+		name,
+		type,
+		constant: column.isConst ? (column as Column).slice(0, 1) : undefined,
+	}));
 	const type: DataType = resolveReturnType(resolved, infos, context);
 	return { name: "", type, column: executeFunction(resolved, args, type, rows, context) };
+}
+
+/** The column with the values: for a constant, the one with its single row. */
+export function dataOf(column: Column): Column {
+	return column instanceof ColumnConst ? column.data : column;
+}
+
+/** The argument at a position as {@link callFunction} and other functions take it. */
+export function argument(type: DataType, column: Column, name = ""): Argument {
+	return { name, type, column };
 }

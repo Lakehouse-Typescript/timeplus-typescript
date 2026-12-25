@@ -40,6 +40,29 @@ const integerBits: Partial<Record<TypeId, readonly [signed: boolean, bits: numbe
 	int256: [true, 256],
 };
 
+/** Names of the kinds of types in messages about numbers, in the order of the numbers that Proton has for them. */
+const kinds =
+	"Nothing UInt8 UInt16 UInt32 UInt64 UInt128 UInt256 Int8 Int16 Int32 Int64 Int128 Int256 Float32 Float64 Date Date32 DateTime DateTime64 " +
+	"String FixedString Enum8 Enum16 Decimal32 Decimal64 Decimal128 Decimal256 UUID Array Tuple Set Interval Nullable Function " +
+	"AggregateFunction LowCardinality Map Object Bool IPv4 IPv6 JSONPaths Variant Dynamic";
+const kindNames = kinds.split(" ");
+
+/** The names of kinds in the order that a hash set of libc++ has them after they were put in one by one. */
+function setOrder(ids: readonly TypeId[]): string[] {
+	const numbers = ids.map((id) => {
+		const name = id === "json" ? "object" : id === "bool" ? "uint8" : id.replaceAll("_", "");
+		return kindNames.findIndex((kind) => kind.toLowerCase() === name);
+	});
+	let buckets = 2;
+	let order: number[] = [];
+	for (const number of new Set(numbers)) {
+		if (order.length + 1 > buckets) buckets = { 2: 5, 5: 11, 11: 23 }[buckets] ?? 47;
+		const first = order.findIndex((other) => other % buckets === number % buckets);
+		order = first <= 0 ? [number, ...order] : [...order.slice(0, first), number, ...order.slice(first)];
+	}
+	return order.map((number) => kindNames[number] ?? "");
+}
+
 /** Decimal digits that hold every value of an integer type. */
 const integerDigits: Partial<Record<TypeId, number>> = {
 	int8: 3,
@@ -74,10 +97,9 @@ export function getLeastSupertypeOrVariant(list: readonly DataType[]): DataType 
 }
 
 function leastSupertype(list: readonly DataType[], onError: OnError): DataType | undefined {
-	const none = (reason?: string): DataType | undefined => {
+	const none = (reason?: string, names = list.map((type) => type.name).join(", ")): DataType | undefined => {
 		if (onError === "string") return types.string;
 		if (onError === "null") return undefined;
-		const names = list.map((type) => type.name).join(", ");
 		throw new DbError(
 			"NO_COMMON_TYPE",
 			`There is no supertype for types ${names} are incompatible, and a function or an expression cannot return those incompatible data types.${reason ? ` ${reason}` : ""}`,
@@ -212,12 +234,13 @@ function leastSupertype(list: readonly DataType[], onError: OnError): DataType |
 		else if (id === "float64") mantissa = Math.max(mantissa, 53);
 		else others = true;
 	}
+	const noneOfKinds = (reason: string) => none(reason, setOrder([...ids]).join(", "));
 	if (signed || unsigned || mantissa) {
-		if (others) return none("because some of them are numbers and some of them are not");
+		if (others) return noneOfKinds("because some of them are numbers and some of them are not");
 		let bits = Math.max(signed, unsigned);
 		if (signed && unsigned >= signed) {
 			if (bits === 64) {
-				return none(
+				return noneOfKinds(
 					"because some of them are signed integers and some are unsigned integers, but there is no signed integer type, that can exactly represent all required unsigned integer values",
 				);
 			}
@@ -227,13 +250,13 @@ function leastSupertype(list: readonly DataType[], onError: OnError): DataType |
 			const needed = Math.max(bits, mantissa);
 			if (needed <= 24) return types.float32;
 			if (needed <= 53) return types.float64;
-			return none(
+			return noneOfKinds(
 				" because some of them are integers and some are floating point, but there is no floating point type, that can exactly represent all required integers",
 			);
 		}
 		if (!signed && bits <= 1) return types.bool;
 		for (const width of [8, 16, 32, 64, 128, 256] as const) if (bits <= width) return types[`${signed ? "int" : "uint"}${width}`];
-		return none(
+		return noneOfKinds(
 			" because some of them are signed integers and some are unsigned integers, but there is no signed integer type, that can exactly represent all required unsigned integer values",
 		);
 	}
