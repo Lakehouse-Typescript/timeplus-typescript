@@ -45,7 +45,13 @@ export interface MutationStatus {
 const prefix = "ALTER STREAM x ";
 
 export const formatCommands = (commands: readonly AlterCommand[]): string =>
-	formatNode({ kind: "alter", object: "stream", table: "x", commands: [...commands] }).slice(prefix.length);
+	commands
+		.map((command) =>
+			formatNode({ kind: "alter", object: "stream", table: "x", commands: [command] })
+				.slice(prefix.length)
+				.trimStart(),
+		)
+		.join(", ");
 
 export function parseCommands(text: string): readonly AlterCommand[] {
 	const statement = parseStatement(prefix + text);

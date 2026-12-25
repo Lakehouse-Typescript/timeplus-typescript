@@ -232,7 +232,9 @@ async function* mergedRows(request: MergeRequest, columns: Header, vertical: boo
 	const streams = parts.map((part, index) => new PartStream({ part, index, ranges: [{ begin: 0, end: part.granularity.granules }] }, plan));
 	const inputs = streams.map((stream) => ({
 		next: () => {
-			const block = stream.next();
+			let block = stream.next();
+			// Nothing is left of these rows: they were deleted.
+			while (block?.rows === 0) block = stream.next();
 			return block && sortingKey ? addComputed(sortingKey.actions, block) : block;
 		},
 	}));
