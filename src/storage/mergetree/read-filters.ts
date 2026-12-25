@@ -55,6 +55,24 @@ function conjuncts(expression: Expression, names = new Set<string>()): Set<strin
 	return names;
 }
 
+/** Finds the filters of the query itself. Those of queries around it can say the same once more, but they come later. */
+function ownFilters(filters: readonly ReadFilter[], where: Expression | undefined): Set<ReadFilter> {
+	const own = new Set<ReadFilter>();
+	const missing = where ? conjuncts(where) : new Set<string>();
+	for (const filter of filters) {
+		if (missing.size === 0) break;
+		const { actions, column } = filter;
+		const { function: call, children } = actions.get(column);
+		const names = call?.name === "and" ? children.map(({ name }) => name) : [column];
+		const isAll = column === columnName(where!);
+		if (!isAll && !names.every((name) => missing.has(name))) continue;
+		own.add(filter);
+		if (isAll) break;
+		for (const name of names) missing.delete(name);
+	}
+	return own;
+}
+
 export interface ReadConditions {
 	/** All that is known about the rows that are wanted. */
 	readonly all?: ActionsDag | undefined;
@@ -75,13 +93,8 @@ export function conditionsOf(
 ): ReadConditions {
 	const builder = new FilterBuilder(context);
 	const early = before.map((filter) => builder.add(filter));
-	const wanted = where ? conjuncts(where).add(columnName(where)) : new Set<string>();
-	const isOwn = ({ actions, column }: ReadFilter): boolean => {
-		if (usesAll || wanted.has(column)) return true;
-		const { function: call, children } = actions.get(column);
-		return call?.name === "and" && children.every(({ name }) => wanted.has(name));
-	};
 	const late = after.map((filter) => builder.add(filter));
-	const own = late.filter((_, i) => isOwn(after[i]!));
+	const isOwn = usesAll || ownFilters(after, where);
+	const own = late.filter((_, i) => isOwn === true || isOwn.has(after[i]!));
 	return { all: builder.build([...early, ...late]), own: builder.build([...own, ...early.toReversed()]) };
 }

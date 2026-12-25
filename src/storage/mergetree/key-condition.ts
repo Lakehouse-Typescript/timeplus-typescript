@@ -371,13 +371,11 @@ export class KeyCondition {
 
 	/** Says for `EXPLAIN` what the condition looks for, and in which columns of the key. */
 	describe(): { condition: string; keys: string[] } {
-		const used = new Set<number>();
 		const { canBeTrue } = describeCondition(this.condition, (atom, negated) => {
-			used.add(atom.key);
 			const text = printAtom(atom, this.keys[atom.key]!, this.#types[atom.key]!);
-			return negated ? `not(${text})` : text;
+			return { text: negated ? `not(${text})` : text, keys: [atom.key] };
 		});
-		return { condition: canBeTrue, keys: this.keys.filter((_, i) => used.has(i)) };
+		return { condition: canBeTrue.text, keys: this.keys.filter((_, i) => canBeTrue.keys.includes(i)) };
 	}
 }
 
@@ -412,21 +410,29 @@ function truth(condition: Condition<KeyAtom>): boolean | undefined {
 	}
 }
 
-type Describe = (atom: KeyAtom, negated: boolean) => string;
+/** What a condition says, and the columns of the key that are left in it. */
+interface Description {
+	readonly text: string;
+	readonly keys: readonly number[];
+}
+
+type Describe = (atom: KeyAtom, negated: boolean) => Description;
+
+const always = (value: boolean): Description => ({ text: String(value), keys: [] });
 
 /** The two conditions, simplified, under which a condition can be true and can be false. */
-function describeCondition(condition: Condition<KeyAtom>, print: Describe): { canBeTrue: string; canBeFalse: string } {
-	const join = (kind: "and" | "or", left: string, right: string): string => {
+function describeCondition(condition: Condition<KeyAtom>, print: Describe): { canBeTrue: Description; canBeFalse: Description } {
+	const join = (kind: "and" | "or", left: Description, right: Description): Description => {
 		const [neutral, decisive] = kind === "and" ? ["true", "false"] : ["false", "true"];
-		if (left === decisive || right === decisive) return decisive!;
-		if (left === neutral) return right;
-		return right === neutral ? left : `${kind}(${left}, ${right})`;
+		if (left.text === decisive || right.text === decisive) return always(kind === "or");
+		if (left.text === neutral) return right;
+		return right.text === neutral ? left : { text: `${kind}(${left.text}, ${right.text})`, keys: [...left.keys, ...right.keys] };
 	};
 	switch (condition.kind) {
 		case "unknown":
-			return { canBeTrue: "true", canBeFalse: "true" };
+			return { canBeTrue: always(true), canBeFalse: always(true) };
 		case "always":
-			return { canBeTrue: String(condition.value), canBeFalse: String(!condition.value) };
+			return { canBeTrue: always(condition.value), canBeFalse: always(!condition.value) };
 		case "atom":
 			return { canBeTrue: print(condition.atom, false), canBeFalse: print(condition.atom, true) };
 		case "not": {

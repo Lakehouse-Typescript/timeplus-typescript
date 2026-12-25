@@ -299,7 +299,9 @@ function checkOne(part: DataPart): CheckResult {
 function columnSizesOf(parts: readonly DataPart[]): Map<string, ColumnSize> {
 	const sizes = new Map<string, { compressed: number; uncompressed: number }>();
 	for (const part of parts) {
-		for (const [name, { compressed, uncompressed }] of part.columnSizes) {
+		for (const { name } of part.columns) {
+			// Of compact parts it is not known.
+			const { compressed, uncompressed } = part.columnSizes.get(name) ?? { compressed: 0, uncompressed: 0 };
 			const sum = sizes.get(name);
 			if (!sum) sizes.set(name, { compressed, uncompressed });
 			else {
