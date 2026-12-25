@@ -45,9 +45,10 @@ export function noDefinition({ engine, name: database }: Database, name: string)
 		: new DbError("CANNOT_GET_CREATE_STREAM_QUERY", `Stream ${backQuote(name)} doesn't exist`);
 }
 
-/** Whether a query of the table never ends. For a view that depends on its own query. */
+/** Whether a table counts as a stream. A view does if its query never ends, and a materialized one always. */
 export async function isStreaming(table: Table, context: QueryContext): Promise<boolean> {
-	return table.engine === "View" ? (await table.facts(context)).streaming : (table.features.streaming ?? false);
+	if (table.engine === "View") return (await table.facts(context)).streaming;
+	return table.engine === "MaterializedView" || (table.features.streaming ?? false);
 }
 
 /** Throws if a table is on disks whose files stay as they were written. */

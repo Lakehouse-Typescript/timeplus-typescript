@@ -2,7 +2,7 @@ import { DbError } from "../../common/errors.ts";
 import { findFunction } from "../../functions/function.ts";
 import type { ActionNode, ActionsDag } from "../../interpreter/actions.ts";
 import type { QueryContext } from "../../interpreter/context.ts";
-import type { DataType } from "../../types/index.ts";
+import { type DataType, parseType } from "../../types/index.ts";
 import { Range } from "./fields.ts";
 import type { KeyCondition } from "./key-condition.ts";
 import type { PartSchema } from "./schema.ts";
@@ -46,7 +46,14 @@ function shareOf(wanted: Ratio, rows: number): Ratio {
 }
 
 /** How many values a sampling key can have. */
-const universes: Partial<Record<DataType["id"], bigint>> = { uint8: 1n << 8n, uint16: 1n << 16n, uint32: 1n << 32n, uint64: 1n << 64n };
+/** How many values a type has. A bool counts as the byte that it is. */
+const universes: Partial<Record<DataType["id"], bigint>> = {
+	bool: 1n << 8n,
+	uint8: 1n << 8n,
+	uint16: 1n << 16n,
+	uint32: 1n << 32n,
+	uint64: 1n << 64n,
+};
 
 /** Turns `SAMPLE` into a range of the sampling key. Undefined if no row can be in it. `estimate` gives the rows without it. */
 export function sampleKey(
@@ -97,16 +104,17 @@ export function sampleKey(
 	const actions = samplingKey!.actions.clone();
 	const column = actions.get(names[0]!);
 	const conditions: ActionNode[] = [];
+	const ofBounds = type.id === "bool" ? parseType("uint8") : type;
 	const limit = (name: string, bound: bigint, rangeTo: (value: bigint | number) => Range): void => {
 		const value = type.id === "uint64" ? bound : Number(bound);
-		const constant = actions.addConstant(String(bound), type, type.columnOf([value]));
+		const constant = actions.addConstant(String(bound), ofBounds, ofBounds.columnOf([value]));
 		conditions.push(actions.addFunction(findFunction(name)!, [column, constant]));
 		const restricted = key.restrict(names[0]!, rangeTo(value));
 		if (!restricted) throw new DbError("ILLEGAL_COLUMN", "Sampling column not in primary key");
 		key = restricted;
 	};
-	if (lower > 0n) limit("greater_or_equals", lower, (value) => Range.from(value, true, false, type));
-	if (hasUpper) limit("less", upper, (value) => Range.upTo(value, false, false, type));
+	if (lower > 0n) limit("greater_or_equals", lower, (value) => Range.from(value, true, false, ofBounds));
+	if (hasUpper) limit("less", upper, (value) => Range.upTo(value, false, false, ofBounds));
 	const condition = conditions.length > 1 ? actions.addFunction(findFunction("and")!, conditions) : conditions[0]!;
 	actions.outputs = [condition];
 	return { key, filter: { actions, column: condition.name }, factor };

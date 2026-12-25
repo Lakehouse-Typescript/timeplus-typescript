@@ -42,6 +42,8 @@ of streams and tables are SQL in text files, which you can read: in
 - Live results over HTTP arrive as soon as there is a row, in every format and
   with compression.
 - A materialized view with `LIMIT` stores exactly that many rows.
+- A materialized view that writes into a `MergeTree` or `Memory` table does so
+  within a second. In Proton the rows wait until there are a million of them.
 - Row policies hold for new rows of a stream as they do for stored ones.
 - After a crash the rows of a stream are there once, also if `UPDATE`, `DELETE` or
   `RENAME COLUMN` came just before it.

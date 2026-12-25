@@ -25,3 +25,16 @@ test("a scheduled view fills its stream like any other, also after a restart", a
 	assert.equal(await client.run("drop view v", "drop stream s"), "");
 	await client.engine.stop();
 });
+
+test("a view that fills a table without a stream can be read with table() and counts as a stream", async () => {
+	const client = await StreamClient.start();
+	await client.run("create stream s (id int32)", "create stream m (id int32) engine = MergeTree order by id");
+	await client.run("create materialized view v into m as select id from s", "insert into m values (1), (2)");
+	assert.equal(await client.run("select * from table(v) order by id"), "1\n2");
+	assert.equal(await client.run("describe table(v)"), "id\tint32");
+	assert.match(await client.run("detach stream v"), /DETACH STREAM is not supported/);
+	assert.match(await client.run("alter stream v delete where 1"), /ALTER STREAM command 'DELETE' is not allowed/);
+	assert.match(await client.run("truncate stream v"), /TRUNCATE STREAM is not supported/);
+	assert.match(await client.run("select * from table(m)"), /table function can't be applied to MergeTree 'default\.m'/);
+	await client.engine.stop();
+});

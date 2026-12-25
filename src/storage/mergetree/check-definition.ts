@@ -122,7 +122,7 @@ export function checkProperties(
 	checkKey(sortingKey, "Sorting", options.allowNullableKey);
 }
 
-const sampleTypes = new Set(["uint8", "uint16", "uint32", "uint64"]);
+const sampleTypes = new Set(["bool", "uint8", "uint16", "uint32", "uint64"]);
 
 export function checkSampling(metadata: TableMetadata, settings: StorageSettings, attach: boolean): void {
 	const { samplingKey, primaryKey } = metadata;

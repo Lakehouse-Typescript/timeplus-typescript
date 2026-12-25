@@ -24,6 +24,7 @@ import { isDateTime, isDateTime64, types } from "../../types/index.ts";
 import { type ColumnDescription, ColumnsDescription } from "../columns.ts";
 import { type ProxyArguments, type ProxyFunction, type ProxyOptions, ProxyTable } from "../proxy-table.ts";
 import { nameOf, nameWithUuid, type StreamFacts, Table, type TableId } from "../table.ts";
+import { isMaterializedView } from "../view-kinds.ts";
 import { registerTableFunctions, type TableFunction } from "./registry.ts";
 
 /** `table`, `tumble`, `hop`, `session`, `dedup`, `changelog` and `rowify`, which stand around a stream, a view, a query or each other. */
@@ -222,7 +223,8 @@ const plainTable: TableFunction = {
 			return proxy(isView ? source.metadata.columns : ColumnsDescription.of(header), facts);
 		}
 		const table = source as Table;
-		if (!table.features.streaming) {
+		// A view can write into a table that is no stream.
+		if (!table.features.streaming && !isMaterializedView(table.definition?.object)) {
 			throw new DbError("BAD_ARGUMENTS", `table function can't be applied to ${table.engine} '${name}'`);
 		}
 		return proxy(table.queryMetadata.columns, await table.facts(context));
