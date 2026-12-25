@@ -105,6 +105,13 @@ export function filesBeside(path: string): string[] {
 		.sort();
 }
 
+/** The file from which values come that a configuration takes with `incl`. */
+export function includedFile(config: ConfigNode, environment: Readonly<Record<string, string | undefined>> = process.env): string {
+	const from = nodeAt(config, "include_from");
+	const place = from?.attributes.has("from_env") ? environment[from.attributes.get("from_env")!] : from?.text.trim();
+	return place || (existsSync("/etc/metrika.xml") ? "/etc/metrika.xml" : "");
+}
+
 /** Reads a configuration. `embedded` is used if there is no file at `path`. */
 export function loadConfig(
 	path: string,
@@ -125,9 +132,7 @@ export function loadConfig(
 		}
 		mergeConfig(config, added);
 	}
-	const from = nodeAt(config, "include_from");
-	const place = from?.attributes.has("from_env") ? environment[from.attributes.get("from_env")!] : from?.text.trim();
-	const includePath = place || (existsSync("/etc/metrika.xml") ? "/etc/metrika.xml" : "");
+	const includePath = includedFile(config, environment);
 	substitute(config, includePath ? readOne(includePath) : undefined, environment);
 	return config;
 }

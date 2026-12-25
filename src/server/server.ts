@@ -7,12 +7,15 @@ import { DbError, toDbError } from "../common/errors.ts";
 import type { EngineOptions, LocalEngine } from "../engine.ts";
 import type { ClientInfo, Session } from "../interpreter/context.ts";
 import { Collector } from "../storage/system/collector.ts";
+import { Admission } from "./admission.ts";
 import { embeddedConfig } from "./config/embedded.ts";
+import { LiveConfig } from "./config/live.ts";
 import { loadConfig } from "./config/load.ts";
 import { Configuration } from "./config/node.ts";
+import { FileWatch, filesOf } from "./config/watch.ts";
 import { parseXml } from "./config/xml.ts";
 import type { PortMode, ServerCore } from "./core.ts";
-import { openDatabase } from "./database.ts";
+import { openDatabase, readUsers, usersFile } from "./database.ts";
 import { serveHttp } from "./http/connection.ts";
 import type { HttpRoute } from "./http/exchange.ts";
 import { addConfiguredHeaders, makeRoutes, metricsRoutes } from "./http/routes.ts";
@@ -100,6 +103,9 @@ export class Server implements ServerCore {
 	readonly displayName: string;
 	readonly config: Configuration;
 	isStopping = false;
+	readonly #configPath: string | undefined;
+	readonly #live = new LiveConfig();
+	readonly #watches: FileWatch[] = [];
 	readonly #ownsEngine: boolean;
 	readonly #collector: Collector;
 	/** Whether a port that cannot be opened is an error. Otherwise the server does with those that it gets, as long as there is one. */
@@ -111,6 +117,7 @@ export class Server implements ServerCore {
 	readonly #sessions = new NamedSessions();
 	readonly #listeners: NetServer[] = [];
 	readonly #sockets = new Set<Socket>();
+	readonly #admission: Admission;
 	/** Encrypts connections. Made when the first port needs it. */
 	#gate: TlsGate | undefined;
 
@@ -122,23 +129,76 @@ export class Server implements ServerCore {
 		const given = hosts ?? this.config.list("", "listen_host");
 		this.#hosts = given.length > 0 ? given : ["::1", "0.0.0.0"];
 		this.#ownsEngine = engine === undefined;
-		const levels = levelsIn(this.config);
+		this.#configPath = configPath;
+		this.#admission = new Admission(this.config.number("max_connections", 1024));
+		this.#live.read(this.config, configPath ?? "config.xml");
 		this.engine =
 			engine ??
 			openDatabase({
 				config: this.config,
+				live: this.#live,
 				configPath,
 				displayName: this.displayName,
 				ports: this.#namedPorts(),
 				log,
-				logLevel: levels.all,
+				logLevel: levelsIn(this.config).all,
 			});
 		this.#collector = new Collector(this.engine);
-		for (const source of engine ? [] : messageSources) this.engine.loggers.isOn("trace", source);
-		for (const [name, level] of engine ? [] : levels.sources) {
-			this.engine.loggers.isOn("trace", name);
-			this.engine.loggers.set(name, level);
+		if (engine) return;
+		for (const source of messageSources) this.engine.loggers.isOn("trace", source);
+		this.#setLogLevels();
+	}
+
+	#setLogLevels(): void {
+		const { loggers } = this.engine;
+		const { all, sources } = levelsIn(this.config);
+		loggers.setAll(all);
+		for (const [name, level] of sources) {
+			loggers.isOn("trace", name);
+			loggers.set(name, level);
 		}
+	}
+
+	/** Reads the configuration again. What can change while the server runs takes effect; the rest does when it is started again. */
+	reload(): void {
+		const path = this.#configPath;
+		if (path === undefined) return;
+		const before = this.config.root;
+		this.config.root = loadConfig(path);
+		try {
+			this.#live.read(this.config, path);
+			this.#setLogLevels();
+		} catch (error) {
+			this.config.root = before;
+			this.#live.read(this.config, path);
+			throw error;
+		}
+	}
+
+	/** Reads the users of the configuration again. */
+	reloadUsers(): void {
+		const path = usersFile(this.config, this.#configPath);
+		this.engine.access?.reload(readUsers(this.config, path), path);
+	}
+
+	/** Reads files again when they change. A mistake in them is logged, and all stays as it is. */
+	#watch(): void {
+		const path = this.#configPath;
+		if (path === undefined) return;
+		const watch = (file: string, reload: () => void): void => {
+			const changed = (): void => {
+				this.engine.log("debug", "ConfigReloader", `Loading config '${file}'`);
+				try {
+					reload();
+					this.engine.log("debug", "ConfigReloader", `Loaded config '${file}', performed update on configuration`);
+				} catch (error) {
+					this.engine.log("error", "ConfigReloader", `Error loading config from '${file}': ${toDbError(error).display()}`);
+				}
+			};
+			this.#watches.push(new FileWatch(() => filesOf(file, this.config.root), changed));
+		};
+		watch(path, () => this.reload());
+		watch(usersFile(this.config, path), () => this.reloadUsers());
 	}
 
 	/** The ports by the names of their settings. */
@@ -177,6 +237,7 @@ export class Server implements ServerCore {
 	async start(): Promise<void> {
 		if (this.#ownsEngine) {
 			await this.engine.start();
+			this.#watch();
 			this.#collector.start({ states: this.#pauseOf("introspection_state_log"), traffic: this.#pauseOf("stream_metric_log") });
 		}
 		const tcp = (mode: PortMode) => (socket: Socket) => void new TcpConnection(this, socket, mode).run();
@@ -247,8 +308,10 @@ export class Server implements ServerCore {
 					this.#sockets.delete(socket);
 					this.#countConnection(connectionMetrics[name], -1);
 				});
-				if (gate) gate.take(socket, accept);
-				else accept(socket);
+				this.#admission.admit(name, socket, () => {
+					if (gate) gate.take(socket, accept);
+					else accept(socket);
+				});
 			});
 			try {
 				await new Promise<void>((done, failed) => {
@@ -284,6 +347,7 @@ export class Server implements ServerCore {
 	/** Ends the queries of clients and closes the ports; then also the database, if it is not somebody else's. */
 	async stop(): Promise<void> {
 		this.isStopping = true;
+		for (const watch of this.#watches) watch.stop();
 		for (const listener of this.#listeners) listener.close();
 		for (const { abort, session } of this.engine.queries.values()) {
 			if (this.#ownsEngine || this.#clients.has(session)) abort.abort(new DbError("ABORTED", "Server shutdown is called"));

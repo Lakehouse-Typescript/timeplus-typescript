@@ -29,7 +29,8 @@ export function nodeAt(root: ConfigNode, path: string): ConfigNode | undefined {
 
 /** Reads values from a configuration. */
 export class Configuration {
-	readonly root: ConfigNode;
+	/** Another one takes its place when the file was read again. */
+	root: ConfigNode;
 	/** Values from the command line, which come first. */
 	readonly #overrides: ReadonlyMap<string, string>;
 

@@ -20,7 +20,7 @@ import { grantedOf, SessionAccess } from "./session-access.ts";
 import { ProfileRules, type SettingOptions, sumOf } from "./setting-limits.ts";
 import { elementOf, type Need, needsOf, tableFunctionRights } from "./statement-rights.ts";
 import { AccessStorages } from "./storage.ts";
-import { localUser, onlyUser, usersFromConfig } from "./users-config.ts";
+import { localUser, onlyUser, type UsersConfigOptions, usersFromConfig } from "./users-config.ts";
 
 /** Decides who may do what. */
 
@@ -85,6 +85,7 @@ export class AccessControl {
 	readonly #othersReadRows: boolean;
 	readonly #defaultProfile: string;
 	readonly #network: Network;
+	readonly #configOptions: UsersConfigOptions;
 	readonly #sessions = new WeakMap<Session, SessionAccess>();
 
 	constructor({ files = new MemoryFiles(), config, users, usersPath, network = noNetwork, timeZone = "UTC" }: AccessOptions = {}) {
@@ -99,17 +100,24 @@ export class AccessControl {
 		};
 		this.allowsNoPassword = config?.bool("allow_no_password", true) ?? true;
 		this.allowsPlainPassword = config?.bool("allow_plaintext_password", true) ?? true;
+		const { allowsNoPassword, allowsPlainPassword } = this;
+		this.#configOptions = { ...this.settingOptions, allowsNoPassword, allowsPlainPassword, othersReadRows: this.#othersReadRows };
 		if (config) {
-			const { allowsNoPassword, allowsPlainPassword } = this;
-			const options = { ...this.settingOptions, allowsNoPassword, allowsPlainPassword, othersReadRows: this.#othersReadRows };
 			const local = localUser(config);
-			this.storages = new AccessStorages(files, [usersFromConfig(users ?? config, options, usersPath), ...(local ? [local] : [])]);
+			const fromConfig = usersFromConfig(users ?? config, this.#configOptions, usersPath);
+			this.storages = new AccessStorages(files, [fromConfig, ...(local ? [local] : [])]);
 		} else this.storages = new AccessStorages(files, [onlyUser()]);
 		this.quotas = new QuotaUsages(this.storages, (milliseconds) => {
 			const output = new ByteWriter(19);
 			writeDateTimeText(output, Math.floor(milliseconds / 1000), TimeZone.get(timeZone));
 			return output.toString();
 		});
+	}
+
+	/** Takes the users of a configuration that has changed in place of the ones before. All others stay. */
+	reload(users: Configuration, usersPath?: string): void {
+		const [, , ...others] = this.storages.storages;
+		this.storages.setOthers([usersFromConfig(users, this.#configOptions, usersPath), ...others]);
 	}
 
 	// Who somebody is

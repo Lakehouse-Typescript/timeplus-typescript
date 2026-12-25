@@ -14,20 +14,47 @@ function isUnlimited(statement: Statement): boolean {
 const alreadyRunning = (id: string, more = "") =>
 	new DbError("QUERY_WITH_SAME_ID_IS_ALREADY_RUNNING", `Query with id = ${id} is already running${more}`);
 
-/** Waits until no query has this id any more. Returns false if that takes too long. */
-export async function waitForEnd(id: string, { engine, abort }: QueryContext, milliseconds = Number.POSITIVE_INFINITY): Promise<boolean> {
+/** Returns false if that takes too long. */
+async function waitUntil(isDone: () => boolean, { signal }: AbortController, milliseconds: number): Promise<boolean> {
 	const end = Date.now() + milliseconds;
-	while (engine.queries.has(id)) {
-		if (Date.now() >= end || abort.signal.aborted) return false;
+	while (!isDone()) {
+		if (Date.now() >= end || signal.aborted) return false;
 		await new Promise((resolve) => setTimeout(resolve, 5));
 	}
 	return true;
+}
+
+/** Waits until no query has this id any more. Returns false if that takes too long. */
+export function waitForEnd(id: string, { engine, abort }: QueryContext, milliseconds = Number.POSITIVE_INFINITY): Promise<boolean> {
+	return waitUntil(() => !engine.queries.has(id), abort, milliseconds);
+}
+
+/** Those of the queries in the list that read. */
+const reading = new WeakSet<QueryContext>();
+
+/** Checks what the configuration of the server allows, which holds for all queries together. */
+async function checkServerLimits(statement: Statement, { engine, settings, abort }: QueryContext): Promise<void> {
+	const { queries, serverSettings } = engine;
+	const most = Number(serverSettings?.get("max_concurrent_queries") ?? 0);
+	if (most > 0 && queries.size >= most) {
+		const wait = settings.number("queue_max_wait_ms");
+		if (wait > 0) engine.log("warning", "ProcessList", `Too many simultaneous queries, will wait ${wait} ms.`);
+		const isFree = await waitUntil(() => queries.size < most, abort, wait);
+		if (!isFree) throw new DbError("TOO_MANY_SIMULTANEOUS_QUERIES", `Too many simultaneous queries. Maximum: ${most}`);
+	}
+	const mostSelects = Number(serverSettings?.get("max_concurrent_select_queries") ?? 0);
+	if (mostSelects === 0 || statement.kind !== "union" || queries.size < mostSelects) return;
+	const selects = [...queries.values()].filter((query) => reading.has(query)).length;
+	if (selects < mostSelects) return;
+	const message = `Too many simultaneous select queries. Maximum: ${mostSelects}, current: ${selects}`;
+	throw new DbError("TOO_MANY_SIMULTANEOUS_QUERIES", message);
 }
 
 async function checkPlace(statement: Statement, context: QueryContext): Promise<void> {
 	const { engine, settings, queryId, currentUser } = context;
 	const { queries } = engine;
 	if (!isUnlimited(statement)) {
+		await checkServerLimits(statement, context);
 		const most = settings.number("max_concurrent_queries_for_all_users");
 		if (most > 0 && queries.size >= most) {
 			const message = `Too many simultaneous queries for all users. Current: ${queries.size}, maximum: ${most}`;
@@ -82,6 +109,7 @@ export class QueryLife {
 		if (statement.kind === "insert" || (statement.kind === "show" && statement.what === "processlist")) return;
 		await checkPlace(statement, this.#context);
 		this.#context.engine.queries.set(this.#context.queryId, this.#context);
+		if (statement.kind === "union") reading.add(this.#context);
 	}
 
 	/** Only the first call counts. */

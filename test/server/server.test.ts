@@ -1,4 +1,6 @@
 import assert from "node:assert/strict";
+import { once } from "node:events";
+import { connect, type Socket } from "node:net";
 import { it } from "node:test";
 import { AccessControl } from "../../src/access/access-control.ts";
 import { LocalEngine } from "../../src/engine.ts";
@@ -42,4 +44,26 @@ it("opens ports for a database that is open already, and leaves it open", async 
 	const { rows } = await executeQuery("SELECT count() FROM numbers_of_mine", context);
 	for await (const chunk of rows!) assert.equal(chunk.columns[0]!.get(0), 2n);
 	await engine.stop();
+});
+
+it("serves no more clients at once than the configuration allows", async () => {
+	const server = await startServer({ max_connections: "2" });
+	const open = async (port: number): Promise<{ socket: Socket; answers: () => Promise<string> }> => {
+		const socket = connect(port, "127.0.0.1");
+		const ended = new Promise<string>((done) => socket.once("close", () => done("closed")));
+		await once(socket, "connect");
+		const answers = (): Promise<string> => {
+			const data = new Promise<string>((done) => socket.once("data", (bytes) => done(String(bytes).split("\r\n", 1)[0]!)));
+			socket.write("GET /proton/ping HTTP/1.1\r\nHost: x\r\n\r\n");
+			return Promise.race([data, ended]);
+		};
+		return { socket, answers };
+	};
+	const [first, second, third] = [await open(server.http), await open(server.http), await open(server.http)];
+	assert.equal(await second.answers(), "HTTP/1.1 200 OK");
+	const late = third.answers();
+	assert.equal(await (await open(server.tableHttp)).answers(), "closed");
+	first.socket.destroy();
+	assert.equal(await late, "HTTP/1.1 200 OK");
+	await server.stop();
 });
