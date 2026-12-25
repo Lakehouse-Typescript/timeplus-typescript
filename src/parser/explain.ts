@@ -2,7 +2,7 @@ import type { ExplainQuery } from "./ast.ts";
 import { createStreamRule, tableOverrideRule } from "./create.ts";
 import { subqueryRules } from "./expressions.ts";
 import { insertRule } from "./insert.ts";
-import { keyword, type Rule, rule } from "./parser.ts";
+import { keyword, type Parser, type Rule, rule } from "./parser.ts";
 import { selectUnionRule } from "./select.ts";
 import { settingsListRule } from "./settings.ts";
 import { tableFunctionRule } from "./simple-expressions.ts";
@@ -20,7 +20,7 @@ const kinds = [
 	[keyword("CURRENT TRANSACTION"), "current_transaction"],
 ] as const;
 
-export const explainRule: Rule<ExplainQuery> = rule("EXPLAIN", (parser) => {
+function parseExplain(parser: Parser, onlySelect: boolean): ExplainQuery | undefined {
 	if (!parser.keyword(EXPLAIN)) return undefined;
 	const type = kinds.find(([word]) => parser.keyword(word))?.[1] ?? "plan";
 	const node: ExplainQuery = { kind: "explain", type };
@@ -32,8 +32,11 @@ export const explainRule: Rule<ExplainQuery> = rule("EXPLAIN", (parser) => {
 		const override = tableFunction && tableOverrideRule(parser);
 		return override && { ...node, tableFunction: tableFunction!, override };
 	}
-	const query = type === "ast" ? queryRule(parser) : (selectUnionRule(parser) ?? createStreamRule(parser) ?? insertRule(parser));
+	let query = type === "ast" ? queryRule(parser) : selectUnionRule(parser);
+	if (!onlySelect && type !== "ast") query ??= createStreamRule(parser) ?? insertRule(parser);
 	return query && { ...node, query };
-});
+}
 
-subqueryRules.explain = explainRule;
+export const explainRule: Rule<ExplainQuery> = rule("EXPLAIN", (parser) => parseExplain(parser, false));
+/** `EXPLAIN` in brackets. */
+subqueryRules.explain = rule("EXPLAIN", (parser) => parseExplain(parser, true));

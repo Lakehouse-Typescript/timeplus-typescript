@@ -86,8 +86,15 @@ const layoutRule = rule<NonNullable<DictionaryDefinition["layout"]>>("layout def
 	return { type: node.name, parameters: node.pairs, brackets: !node.noBrackets };
 });
 
-const settingList = list<SettingChange>((parser) => parseSettingChange(parser), undefined, false);
-const settingsRule: Rule<SettingChange[]> = rule("settings definition", (parser) => settingList(parser));
+const settingsRule: Rule<SettingChange[]> = rule("settings definition", (parser) => {
+	const changes: SettingChange[] = [];
+	do {
+		const change = parseSettingChange(parser);
+		if (!change) return undefined;
+		changes.push(change);
+	} while (quietToken(parser, Token.Comma));
+	return changes;
+});
 
 const PRIMARY_KEY = keyword("PRIMARY KEY");
 const SOURCE = keyword("SOURCE");

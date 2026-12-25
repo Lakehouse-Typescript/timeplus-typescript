@@ -5,7 +5,7 @@ import { columnListRule } from "./columns.ts";
 import { typeRule } from "./data-type.ts";
 import { aliasedExpression } from "./identifiers.ts";
 import { Token } from "./lexer.ts";
-import { describe, Parser, type ParserOptions, type Rule } from "./parser.ts";
+import { describe, list, Parser, type ParserOptions, type Rule } from "./parser.ts";
 import { selectUnionRule } from "./select.ts";
 import { queryRule } from "./statements.ts";
 import { lexicalErrorMessage, syntaxErrorMessage, unmatchedBracketsMessage } from "./syntax-error.ts";
@@ -78,6 +78,11 @@ export function parseStatement(sql: string, options: ParseOptions = {}): Stateme
 /** Reads an expression, which can have an alias. */
 export function parseExpression(sql: string, options: ParserOptions = {}): Expression {
 	return parseAt(sql, 0, aliasedExpression, { description: "expression", ...options }, false).node;
+}
+
+/** Reads expressions with commas between them. */
+export function parseExpressions(sql: string, options: ParseOptions = {}): Expression[] {
+	return parseAt(sql, 0, list(aliasedExpression, undefined, false), { description: "expressions", ...options }, false).node;
 }
 
 /** Reads the text of a type. */

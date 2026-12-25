@@ -14,6 +14,7 @@ export {
 	parseColumns,
 	parseDataType,
 	parseExpression,
+	parseExpressions,
 	parseSelect,
 	parseStatement,
 	parseStatements,
