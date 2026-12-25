@@ -10,6 +10,7 @@ import { backQuoteIfNeeded, formatNode, walk } from "../../parser/index.ts";
 import { Chunk } from "../../processors/chunk.ts";
 import { PipelineGraph } from "../../processors/pipeline-graph.ts";
 import type { PlanStep } from "../../processors/plan.ts";
+import { checkArguments } from "../../processors/steps/expression.ts";
 import { formatSettingsFrom } from "../../serialization/index.ts";
 import { ColumnsDescription } from "../../storage/columns.ts";
 import { CellDefaults } from "../../storage/defaults.ts";
@@ -210,6 +211,7 @@ async function openSelect(
 	}
 	const interpreter = await interpretQuery(select, inner);
 	const plan = await interpreter.plan();
+	checkArguments(plan);
 	const from = interpreter.header;
 	if (from.length !== given.length) throw new DbError("NUMBER_OF_COLUMNS_DOESNT_MATCH", "Number of columns doesn't match");
 	const nullAsDefault = settings.bool("insert_null_as_default");

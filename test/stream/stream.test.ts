@@ -219,3 +219,12 @@ test("a column cannot get another name while a mutation of the stream fails", as
 	assert.equal(await client.run("select a, b from table(s)"), "1\tx");
 	await client.engine.stop();
 });
+
+test("DETACH PARTITION of a stream drops the rows", async () => {
+	const client = await StreamClient.start();
+	await client.fill("s", "create stream s (a int) primary key a settings mode = 'versioned_kv'", "insert into s (a) values (1)");
+	assert.equal(await client.run("alter stream s detach partition tuple_cast()"), "");
+	assert.equal(await client.run("select count() from table(s)"), "0");
+	assert.equal(await client.run("select count() from system.detached_parts"), "0");
+	await client.engine.stop();
+});

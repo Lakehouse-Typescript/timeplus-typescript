@@ -69,7 +69,8 @@ export async function runCommand(storage: MergeTreeTable, { operation, block }: 
 		case operations.truncate:
 			return storage.truncate();
 		case operations.alterPartition:
-			await storage.alterPartitions([alterOf(text) as PartitionCommand], context);
+			// Streams have no way to attach a partition again, so that `DETACH` keeps nothing of it.
+			await storage.alterPartitions([{ ...(alterOf(text) as PartitionCommand & { kind: "drop_partition" }), detach: false }], context);
 			return;
 		case operations.deleteRows:
 		case operations.rebuildIndex:

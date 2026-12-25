@@ -158,6 +158,28 @@ test("ALTER finds types that do not fit before the mutation starts", async () =>
 	]);
 });
 
+test("OPTIMIZE lists the subcolumns of each column from the last to the first", async () => {
+	await follow([
+		["CREATE STREAM m (a int, c tuple(x tuple(y int, z int), w int), d array(nullable(string))) ENGINE = MergeTree ORDER BY a"],
+		[
+			"OPTIMIZE STREAM m FINAL DEDUPLICATE BY b",
+			"Code: 16. DB::Exception: There is no column with name `b` in stream default.m (<uuid>). " +
+				"There are columns: a, c, d, c.w, c.x.z, c.x.y, c.x, d.null, d.size0. (NO_SUCH_COLUMN_IN_STREAM)",
+		],
+	]);
+});
+
+test("INSERT finds what is wrong with the query before it looks at the number of columns", async () => {
+	await follow([
+		["CREATE STREAM m (a int, c string) ENGINE = Memory"],
+		[
+			"INSERT INTO m (a, c) SELECT to_YYYYMM(number) FROM numbers(5)",
+			"Code: 43. DB::Exception: Illegal type uint64 of argument of function to_YYYYMM. " +
+				"Should be Date, Date32, DateTime or DateTime64. (ILLEGAL_TYPE_OF_ARGUMENT)",
+		],
+	]);
+});
+
 test("ALTER finds what is wrong with each command before it looks at the table", async () => {
 	await follow([
 		["CREATE STREAM m (a int, b string) ENGINE = MergeTree ORDER BY a"],

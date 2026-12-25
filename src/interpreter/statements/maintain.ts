@@ -16,7 +16,12 @@ import { checkWritable, nameOf, nothing, rowsOf, targetId } from "./common.ts";
 
 function checkStored(table: Table, names: readonly string[]): void {
 	const { columns } = table.queryMetadata;
-	const parts = columns.physical.flatMap((column) => subcolumnsOf(column.type).map((part) => `${column.name}.${part.name}`));
+	// Those of a column come from the last to the first.
+	const parts = columns.physical.flatMap(({ name, type }) =>
+		subcolumnsOf(type)
+			.map((part) => `${name}.${part.name}`)
+			.toReversed(),
+	);
 	const all = [...columns.physical.map(({ name }) => name), ...parts].join(", ");
 	if (names.length === 0) {
 		throw new DbError("EMPTY_LIST_OF_COLUMNS_QUERIED", `Empty list of columns queried. There are columns: ${all}`);
