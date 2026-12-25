@@ -84,8 +84,12 @@ async function describeSource(func: ProxyFunction, found: Source, context: Query
 	return described(table.queryMetadata.columns, await table.facts(context));
 }
 
-const add = (columns: ColumnsDescription, added: Header): ColumnsDescription =>
-	new ColumnsDescription([...columns, ...added.map(({ name, type }): ColumnDescription => ({ name, type, comment: "" }))]);
+function add(columns: ColumnsDescription, added: Header): ColumnsDescription {
+	for (const { name } of added) {
+		if (columns.has(name)) throw new DbError("ILLEGAL_COLUMN", `Cannot add column ${name}: column with this name already exists`);
+	}
+	return new ColumnsDescription([...columns, ...added.map(({ name, type }): ColumnDescription => ({ name, type, comment: "" }))]);
+}
 
 /** Prepares the arguments behind the table. `added` gives the columns that the function makes out of them. */
 async function analyzeArguments(
