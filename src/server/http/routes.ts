@@ -63,7 +63,17 @@ export function addConfiguredHeaders(set: (name: string, value: string) => void,
 	return true;
 }
 
-function defaultRoutes(config: Configuration, mode: PortMode, more: readonly HttpRoute[]): HttpRoute[] {
+/** Makes the handler for metrics that are chosen at a place of the configuration. */
+type MetricsRoute = (path: string) => HttpHandler;
+
+/** Where Prometheus finds the metrics. */
+export function metricsRoutes(config: Configuration, metrics: MetricsRoute): HttpRoute[] {
+	const handle = metrics("prometheus");
+	const uris = ["/timeplusd/metrics", config.string("prometheus.endpoint", "/metrics")];
+	return [{ matches: (request) => isGetOrHead(request) && uris.includes(request.uri), handle }];
+}
+
+function defaultRoutes({ config, mode, more, metrics }: RouteOptions): HttpRoute[] {
 	const root = (): Uint8Array => stringToBytes(encodeUtf8(config.get("http_server_default_response") ?? "Ok.\n"));
 	const query = queryHandler(new DynamicQuery(), mode);
 	return [
@@ -77,6 +87,7 @@ function defaultRoutes(config: Configuration, mode: PortMode, more: readonly Htt
 			matches: asksQuery,
 			handle: (exchange) => (exchange.request.method === "OPTIONS" ? answerOptions(exchange, config) : query(exchange)),
 		},
+		...(config.has("prometheus") && config.number("prometheus.port", 0) === 0 ? metricsRoutes(config, metrics) : []),
 	];
 }
 
@@ -172,7 +183,7 @@ function contentOf(expression: string, config: Configuration, userFiles: string)
 	};
 }
 
-function ruleHandler(config: Configuration, path: string, mode: PortMode, userFiles: string, metrics: HttpHandler): HttpHandler {
+function ruleHandler(config: Configuration, path: string, mode: PortMode, userFiles: string, metrics: MetricsRoute): HttpHandler {
 	const type = config.string(`${path}.handler.type`);
 	switch (type) {
 		case "":
@@ -187,7 +198,7 @@ function ruleHandler(config: Configuration, path: string, mode: PortMode, userFi
 		case "predefined_query_handler":
 			return queryHandler(new PredefinedQuery(config, path), mode);
 		case "prometheus":
-			return metrics;
+			return metrics(`${path}.handler`);
 		default:
 			throw new DbError("INVALID_CONFIG_PARAMETER", `Unknown handler type '${type}' in config here: ${path}.handler.type`);
 	}
@@ -228,14 +239,15 @@ export interface RouteOptions {
 	readonly userFiles: string;
 	/** Routes in front of the one for queries, which takes everything else. */
 	readonly more: readonly HttpRoute[];
-	readonly metrics: HttpHandler;
+	readonly metrics: MetricsRoute;
 }
 
-export function makeRoutes({ config, mode, userFiles, more, metrics }: RouteOptions): HttpRoute[] {
+export function makeRoutes(options: RouteOptions): HttpRoute[] {
+	const { config, mode, userFiles, metrics } = options;
 	const path = "http_handlers";
-	if (!config.has(path)) return defaultRoutes(config, mode, more);
+	if (!config.has(path)) return defaultRoutes(options);
 	return config.keys(path).flatMap((key) => {
-		if (key === "defaults") return defaultRoutes(config, mode, more);
+		if (key === "defaults") return defaultRoutes(options);
 		if (!key.startsWith("rule")) {
 			throw new DbError("UNKNOWN_ELEMENT_IN_CONFIG", `Unknown element in config: ${path}.${key}, must be 'rule' or 'defaults'`);
 		}

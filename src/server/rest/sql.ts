@@ -1,8 +1,8 @@
 import { decodeUtf8, encodeUtf8 } from "../../common/bstr.ts";
 import { DbError } from "../../common/errors.ts";
+import { prepareStatement } from "../../interpreter/execute.ts";
 import { interpretQuery, type QueryInterpreter } from "../../interpreter/query.ts";
 import { analyzedKey, type PreparedSelect } from "../../interpreter/select.ts";
-import { prepareStatement } from "../../interpreter/execute.ts";
 import type {
 	DropObjectQuery,
 	SelectUnion,

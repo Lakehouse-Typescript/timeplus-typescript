@@ -1,5 +1,5 @@
-import { chooseHttpCompressionMethod } from "../../common/compression/index.ts";
 import { decodeUtf8, encodeUtf8 } from "../../common/bstr.ts";
+import { chooseHttpCompressionMethod } from "../../common/compression/index.ts";
 import { DbError, toDbError } from "../../common/errors.ts";
 import { QueryContext } from "../../interpreter/context.ts";
 import { executeQuery } from "../../interpreter/execute.ts";

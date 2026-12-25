@@ -1,7 +1,7 @@
 import { decodeUtf8 } from "../../common/bstr.ts";
 import type { ColumnDeclaration } from "../../parser/ast.ts";
-import { formatNode } from "../../parser/index.ts";
 import { formatType } from "../../parser/data-type.ts";
+import { formatNode } from "../../parser/index.ts";
 import { checkSchema, type Json, type JsonObject, type Schema, textOf } from "./json.ts";
 
 /** Columns of streams as clients send and get them. */

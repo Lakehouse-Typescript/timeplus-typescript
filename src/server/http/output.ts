@@ -1,6 +1,6 @@
+import { constants, createBrotliCompress, createDeflate, createGzip, createZstdCompress, type Gzip } from "node:zlib";
 import type { ByteTransform } from "../../common/compression/index.ts";
 import { type CompressionMethod, contentEncodingOf, joinBytes, newCompressor } from "../../common/compression/index.ts";
-import { createBrotliCompress, createDeflate, createGzip, createZstdCompress, constants, type Gzip } from "node:zlib";
 import type { HttpResponse } from "./response.ts";
 
 /** What the bytes of a result go through on their way to the client. */

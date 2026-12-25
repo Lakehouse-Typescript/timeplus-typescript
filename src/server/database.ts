@@ -1,0 +1,102 @@
+import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
+import { hostname } from "node:os";
+import { dirname, isAbsolute, join, resolve } from "node:path";
+import { AccessControl } from "../access/access-control.ts";
+import { NativeRemotes } from "../client/remotes.ts";
+import { encodeUtf8 } from "../common/bstr.ts";
+import { DbError } from "../common/errors.ts";
+import { type LogLevel, logLevels } from "../common/loggers.ts";
+import { settingInfo } from "../common/settings.ts";
+import { randomUuid } from "../common/uuid.ts";
+import { NodeHost } from "../connectors/node-host.ts";
+import { type EngineOptions, LocalEngine } from "../engine.ts";
+import { DiskFiles } from "../storage/disk-files.ts";
+import { NodeScripts } from "../storage/node-scripts.ts";
+import { setServerTimeZone } from "../types/index.ts";
+import { loadConfig } from "./config/load.ts";
+import { Configuration } from "./config/node.ts";
+import { nodeNetwork } from "./network.ts";
+
+/** The database of a server that has one of its own, in the folder that the configuration names. */
+
+export interface DatabaseOptions {
+	readonly config: Configuration;
+	/** Where the configuration was read, to find the files that it names. */
+	readonly configPath: string | undefined;
+	readonly displayName: string;
+	/** Ports by the name of their setting. */
+	readonly ports: ReadonlyMap<string, number>;
+	readonly log: EngineOptions["log"] | undefined;
+}
+
+/** The uuid that a server gave itself when it first started. */
+function serverUuid(folder: string): string {
+	const file = join(folder, "uuid");
+	if (existsSync(file)) return readFileSync(file, "utf8").trim();
+	const uuid = randomUuid();
+	writeFileSync(file, uuid);
+	return uuid;
+}
+
+function logLevelOf(config: Configuration): LogLevel {
+	const level = config.string("logger.level", "information").toLowerCase();
+	const known = logLevels.find((name) => name === level);
+	if (known) return known;
+	throw new DbError("INVALID_CONFIG_PARAMETER", `Not a valid log level: ${level}`);
+}
+
+function globalSettings(config: Configuration): Record<string, string> {
+	const settings: Record<string, string> = {};
+	for (const name of config.keys("settings.global")) {
+		if (settingInfo(name)) settings[name] = encodeUtf8(config.string(`settings.global.${name}`));
+	}
+	return settings;
+}
+
+/** Reads who may do what from the file with the users. */
+function readUsers(config: Configuration, configPath: string | undefined, files: DiskFiles, timeZone: string): AccessControl {
+	const usersFile = config.get("user_directories.users_xml.path") ?? config.get("users_config");
+	const beside = (path: string): string => (isAbsolute(path) || !configPath ? path : join(dirname(configPath), path));
+	const usersPath = usersFile ? beside(usersFile) : (configPath ?? "");
+	return new AccessControl({
+		files,
+		config,
+		...(usersFile && existsSync(usersPath) && { users: new Configuration(loadConfig(usersPath)) }),
+		usersPath,
+		network: nodeNetwork,
+		timeZone,
+	});
+}
+
+export function openDatabase({ config, configPath, displayName, ports, log }: DatabaseOptions): LocalEngine {
+	const data = resolve(config.string("path", "./proton-data/"));
+	const userFiles = resolve(config.string("user_files_path", join(data, "user_files")));
+	mkdirSync(data, { recursive: true });
+	mkdirSync(userFiles, { recursive: true });
+	const timeZone = config.string("timezone") || "Etc/UTC";
+	setServerTimeZone(timeZone);
+	const files = new DiskFiles(data);
+	const macros = config.keys("macros").map((name) => [encodeUtf8(name), encodeUtf8(config.string(`macros.${name}`))] as const);
+	const tcpPort = ports.get("tcp.port");
+	return new LocalEngine({
+		files,
+		userFiles: { files: new DiskFiles("/"), root: "", folder: userFiles },
+		web: { fetch, streamsBodies: true },
+		remotes: new NativeRemotes(),
+		host: new NodeHost(),
+		scripts: new NodeScripts(resolve(config.string("user_scripts_path", join(data, "user_scripts")))),
+		settings: globalSettings(config),
+		timeZone,
+		facts: {
+			hostName: encodeUtf8(hostname()),
+			displayName,
+			uuid: serverUuid(data),
+			ports,
+			...(tcpPort !== undefined && { tcpPort }),
+			macros: new Map(macros),
+		},
+		access: readUsers(config, configPath, files, timeZone),
+		logLevel: logLevelOf(config),
+		...(log && { log }),
+	});
+}
