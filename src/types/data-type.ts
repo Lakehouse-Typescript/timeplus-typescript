@@ -408,9 +408,10 @@ export class DateTime64Type extends DataType {
 
 	constructor(scale: number, timeZone?: string) {
 		super();
+		if (scale > 18) throw new DbError("ARGUMENT_OUT_OF_BOUND", `Scale ${scale} is out of bounds`);
+		checkTimeZone(timeZone);
 		if (scale > 9)
 			throw new DbError("ARGUMENT_OUT_OF_BOUND", `Scale ${scale} is too large for datetime64. Maximum is up to nanoseconds (9).`);
-		checkTimeZone(timeZone);
 		this.scale = scale;
 		this.timeZone = timeZone || serverTimeZone;
 		this.explicitTimeZone = Boolean(timeZone);

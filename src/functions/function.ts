@@ -274,7 +274,6 @@ export function resolveReturnType(definition: FunctionDefinition, args: readonly
 			constants &&
 			dictionaries > 0 &&
 			encoded <= 1 &&
-			definition.deterministic !== false &&
 			definition.onDictionary !== false &&
 			type.canBeLowCardinality
 		)
