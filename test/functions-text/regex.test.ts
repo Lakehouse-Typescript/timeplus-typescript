@@ -81,6 +81,11 @@ test("errors have the texts of RE2", () => {
 	}
 });
 
+test("large patterns are refused at the size where RE2 gives up", () => {
+	assert.deepEqual(find("\\pL{100}", "й".repeat(120)), ["й".repeat(100)]);
+	assert.throws(() => new Regex("\\pL{447}"), /pattern too large - compile failed/);
+});
+
 test("patterns that would explode with backtracking are quick", () => {
 	const text = bytesOf(`${"a".repeat(20_000)}!`);
 	const slots = new Int32Array(4);

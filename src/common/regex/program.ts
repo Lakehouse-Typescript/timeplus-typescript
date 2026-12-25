@@ -33,8 +33,8 @@ export interface Program {
 	readonly classCount: number;
 }
 
-/** The size at which RE2 gives up too. */
-const MOST_INSTRUCTIONS = 87_000;
+/** The size at which RE2 gives up too, with the 64 MB of memory that Proton gives it. */
+const MOST_INSTRUCTIONS = 699_050;
 
 type ByteRange = readonly [low: number, high: number];
 
@@ -128,7 +128,7 @@ class Compiler {
 	}
 
 	#add(kind: number, out: number, low = 0, high = 0): number {
-		if (this.#ops.length > MOST_INSTRUCTIONS) throw new RegexError("pattern too large - compile failed");
+		if (this.#ops.length >= MOST_INSTRUCTIONS && !this.#backward) throw new RegexError("pattern too large - compile failed");
 		this.#low.push(low);
 		this.#high.push(high);
 		this.#out.push(out);
@@ -235,30 +235,71 @@ class Compiler {
 		}
 	}
 
+	/** Makes a tree of the sequences for a class, as RE2 does, so that programs have the same size. */
 	#compileClass(ranges: Ranges, next: number): number {
-		const all = sequencesOf(ranges);
-		if (all.length === 0) return 0;
-		if (all.length === 1 && all[0]!.length === 1) return this.#add(op.byte, next, all[0]![0]![0], all[0]![0]![1]);
 		this.#shared.clear();
-		if (this.#backward) {
-			const starts = all.map((sequence) => sequence.reduce((id, [low, high]) => this.#shareByte(low, high, id), next));
-			return this.#shareEither([...new Set(starts)]);
+		let root = 0;
+		for (const sequence of sequencesOf(ranges)) {
+			const id = this.#addSequence(sequence, next);
+			root = root === 0 ? id : this.#merge(root, id);
 		}
-		return this.#compileSequences(all, 0, next);
+		return root;
 	}
 
-	/** Sequences that begin alike share their first instructions, and those that end alike their last ones. */
-	#compileSequences(all: readonly (readonly ByteRange[])[], depth: number, next: number): number {
-		const ids: number[] = [];
-		for (let i = 0; i < all.length; ) {
-			const [low, high] = all[i]![depth]!;
-			let end = i + 1;
-			while (end < all.length && all[end]![depth]![0] === low && all[end]![depth]![1] === high) end++;
-			const isLast = all[i]!.length === depth + 1;
-			ids.push(this.#shareByte(low, high, isLast ? next : this.#compileSequences(all.slice(i, end), depth + 1, next)));
-			i = end;
+	/** Instructions that are likely to be of use for other sequences too are shared. */
+	#addSequence(sequence: readonly ByteRange[], next: number): number {
+		const last = sequence.length - 1;
+		let id = next;
+		if (this.#backward) {
+			for (const [i, [low, high]] of sequence.entries()) {
+				id = i === 0 || (low === high && i < last) ? this.#shareByte(low, high, id) : this.#add(op.byte, id, low, high);
+			}
+			return id;
 		}
-		return this.#shareEither(ids);
+		for (let i = last; i >= 0; i--) {
+			const [low, high] = sequence[i]!;
+			id = i === last || (low < high && i > 0) ? this.#shareByte(low, high, id) : this.#add(op.byte, id, low, high);
+		}
+		return id;
+	}
+
+	/** Adds the sequence that begins at `id` to the tree at `root`, and gives the new root. */
+	#merge(root: number, id: number): number {
+		const parent = this.#findByte(root, id);
+		if (parent < 0) return this.#either(root, id);
+		const isRoot = this.#ops[parent] === op.byte;
+		const isOther = !isRoot && this.#isSameByte(this.#other[parent]!, id);
+		let branch = isRoot ? parent : isOther ? this.#other[parent]! : this.#out[parent]!;
+		let top = root;
+		if (this.#isShared(branch)) {
+			branch = this.#add(op.byte, this.#out[branch]!, this.#low[branch], this.#high[branch]);
+			if (isRoot) top = branch;
+			else if (isOther) this.#other[parent] = branch;
+			else this.#out[parent] = branch;
+		}
+		const rest = this.#out[id]!;
+		if (!this.#isShared(id) && id === this.#ops.length - 1) this.#removeLast();
+		this.#out[branch] = this.#merge(this.#out[branch]!, rest);
+		return top;
+	}
+
+	/** The instruction that reads the same bytes as `id`, if it is `root`, or the `either` in front of it, or -1. */
+	#findByte(root: number, id: number): number {
+		if (this.#ops[root] === op.byte) return this.#isSameByte(root, id) ? root : -1;
+		let at = root;
+		while (this.#ops[at] === op.either) {
+			if (this.#isSameByte(this.#other[at]!, id)) return at;
+			// The ranges come in order, so in front of the last one there is none like this.
+			if (!this.#backward) return -1;
+			const better = this.#out[at]!;
+			if (this.#ops[better] !== op.either) return this.#isSameByte(better, id) ? at : -1;
+			at = better;
+		}
+		return -1;
+	}
+
+	#isSameByte(a: number, b: number): boolean {
+		return this.#ops[a] === op.byte && this.#low[a] === this.#low[b] && this.#high[a] === this.#high[b];
 	}
 
 	#shareByte(low: number, high: number, out: number): number {
@@ -271,16 +312,12 @@ class Compiler {
 		return id;
 	}
 
-	#shareEither(ids: readonly number[]): number {
-		if (ids.length === 1) return ids[0]!;
-		const key = ids.join();
-		let id = this.#shared.get(key);
-		if (id === undefined) {
-			const middle = ids.length >> 1;
-			id = this.#either(this.#shareEither(ids.slice(0, middle)), this.#shareEither(ids.slice(middle)));
-			this.#shared.set(key, id);
-		}
-		return id;
+	#isShared(id: number): boolean {
+		return this.#shared.has(`${this.#low[id]} ${this.#high[id]} ${this.#out[id]}`);
+	}
+
+	#removeLast(): void {
+		for (const list of [this.#ops, this.#low, this.#high, this.#out, this.#other]) list.pop();
 	}
 
 	#classes(): { classes: Uint8Array; classCount: number } {
