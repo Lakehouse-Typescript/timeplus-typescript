@@ -508,6 +508,101 @@ const cases: Record<string, readonly (readonly [call: string, type: string, resu
 		],
 		["polygon_convex_hull_cartesian(1)", "UNKNOWN_TYPE", "Unknown data type family: polygon"],
 	],
+	"points in polygons": [
+		["point_in_polygon((3., 3.), [(6, 0), (8, 4), (5, 8), (0, 2)])", "bool", "true"],
+		[
+			"point_in_polygon((6., 1.), [(6, 0), (8, 4), (5, 8), (0, 2)], [(5, 1), (7, 1), (6, 3)])",
+			"BAD_ARGUMENTS",
+			"Polygon is not valid: Geometry has invalid self-intersections. A self-intersection point was found at (6.75, 1.5); method: i; operations: u/i; segment IDs {source, multi, ring, segment}: {0, -1, -1, 0}/{0, -1, 0, 1}",
+		],
+		[
+			"array_map(x -> point_in_polygon((x, 1.), [(0., 0.), (4., 0.), (4., 4.), (0., 4.)]), [-1., 0., 0.1, 2., 4., 4.1, nan, inf])",
+			"array(bool)",
+			"[false,true,true,true,true,false,false,false]",
+		],
+		[
+			"array_map(x -> point_in_polygon((x, x), [[(0., 0.), (9., 0.), (9., 9.), (0., 9.)], [(3., 3.), (6., 3.), (6., 6.), (3., 6.)]]), [1., 3., 4., 6., 7.])",
+			"array(bool)",
+			"[true,true,false,true,true]",
+		],
+		[
+			"array_map(x -> point_in_polygon((x, x / 2), [(0., 0.), (7., 1.), (3., 9.)]), [0., 1., 2., 5., 6.5])",
+			"array(bool)",
+			"[true,true,true,true,false]",
+		],
+		["array_map(x -> point_in_polygon((1., 1.), [(0., 0.), (x, 0.), (x, x)]), [0.5, 1., 2.])", "array(bool)", "[false,false,true]"],
+		[
+			"array_map(x -> point_in_polygon((x, 1.), [(0., 0.), (x, 0.), (x + 1, 3.), (0., 2.)]), [0., 0.5, 1., 2.])",
+			"array(bool)",
+			"[true,true,true,true]",
+		],
+		["point_in_polygon((1, 1), [(0, 0), (4, 0), (4, 4), (0, 4), (0, 0)])", "bool", "true"],
+		[
+			"point_in_polygon((1., 1.), [(0., 0.), (2., 2.), (2., 0.), (0., 2.)])",
+			"BAD_ARGUMENTS",
+			"Polygon is not valid: Geometry has wrong orientation",
+		],
+		[
+			"point_in_polygon((1., 1.), [(0., 0.), (9., 0.), (9., 9.)], [(20., 20.), (21., 20.), (21., 21.)])",
+			"BAD_ARGUMENTS",
+			"Polygon is not valid: Geometry has interior rings defined outside the outer boundary",
+		],
+		[
+			"point_in_polygon((1., 1.), [(0., 0.), (5., 0.), (2., 0.), (2., 3.)])",
+			"BAD_ARGUMENTS",
+			"Polygon is not valid: Geometry has spikes. A spike point was found with apex at (5, 0)",
+		],
+		["point_in_polygon((1., 1.), [(0., 0.), (1., 1.)])", "BAD_ARGUMENTS", "Polygon is not valid: Geometry has too few points"],
+		["point_in_polygon((1., 1.), [(0., 0.), (0., 0.), (0., 0.)])", "BAD_ARGUMENTS", "Polygon is not valid: Geometry has too few points"],
+		["point_in_polygon((1., 1.), [])", "ILLEGAL_TYPE_OF_ARGUMENT", "Argument 2 for function point_in_polygon must contain a tuple"],
+		["point_in_polygon((1., 1.), [[]])", "ILLEGAL_TYPE_OF_ARGUMENT", "Argument 2 for function point_in_polygon must contain a tuple"],
+		[
+			"point_in_polygon((1., 1.), [(0., 0.), (4., 0.), (4., 4.)], [])",
+			"ILLEGAL_TYPE_OF_ARGUMENT",
+			"Argument 3 for function point_in_polygon must contain a tuple",
+		],
+		[
+			"point_in_polygon((1., 1.), (0., 0.))",
+			"ILLEGAL_TYPE_OF_ARGUMENT",
+			"Argument 2 for function point_in_polygon must contain an array of tuples or an array of arrays of tuples",
+		],
+		["point_in_polygon((1., 1.))", "TOO_FEW_ARGUMENTS_FOR_FUNCTION", "Too few arguments"],
+		[
+			"point_in_polygon((1., 1., 1.), [(0., 0.), (4., 0.), (4., 4.)])",
+			"BAD_ARGUMENTS",
+			"Argument 1 for function point_in_polygon must have exactly two elements",
+		],
+		[
+			"point_in_polygon(1., [(0., 0.), (4., 0.), (4., 4.)])",
+			"ILLEGAL_TYPE_OF_ARGUMENT",
+			"Argument 1 for function point_in_polygon must contain a tuple",
+		],
+		[
+			"point_in_polygon(('a', 1.), [(0., 0.), (4., 0.), (4., 4.)])",
+			"ILLEGAL_TYPE_OF_ARGUMENT",
+			"Argument 1 for function point_in_polygon must contain numeric tuple at position 1",
+		],
+		[
+			"point_in_polygon((1., 1.), [('a', 0.), ('b', 0.)])",
+			"ILLEGAL_TYPE_OF_ARGUMENT",
+			"Argument 2 for function point_in_polygon must contain numeric tuple at position 1",
+		],
+		[
+			"point_in_polygon((1., 1.), [(0., 0., 0.), (4., 0., 0.)])",
+			"BAD_ARGUMENTS",
+			"Argument 2 for function point_in_polygon must have exactly two elements",
+		],
+		[
+			"point_in_polygon((null, 1.), [(0., 0.), (4., 0.), (4., 4.)])",
+			"ILLEGAL_TYPE_OF_ARGUMENT",
+			"Argument 1 for function point_in_polygon must contain numeric tuple at position 1",
+		],
+		[
+			"point_in_polygon((1e300, 1e300), [(-1e300, -1e300), (1e300, 0.), (0., 1e300)])",
+			"BAD_ARGUMENTS",
+			"The coordinates of the point are such that subsequent calculations cannot be performed correctly. Most likely they are very large in modulus",
+		],
+	],
 };
 
 async function run(call: string): Promise<[string, string]> {

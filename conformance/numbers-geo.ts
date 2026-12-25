@@ -1,5 +1,7 @@
 /** Compares `morton_*` and the functions of places and shapes with a running Proton: `node conformance/numbers-geo.ts [group…]`. */
 import "../src/functions/core/index.ts";
+import { normalize } from "../src/functions/numbers/geo/polygon/plane.ts";
+import { problemOf } from "../src/functions/numbers/geo/polygon/validity.ts";
 import "../src/functions/numbers/index.ts";
 import { column, constant, FunctionComparer, type Input, randomColumn } from "./functions.ts";
 import { pick, random } from "./random-values.ts";
@@ -7,6 +9,8 @@ import { pick, random } from "./random-values.ts";
 const comparer = new FunctionComparer();
 const compare = comparer.compare.bind(comparer);
 const rows = 60;
+/** How much to compare: `SHARE=0.1` for a quick look. */
+const share = Number(process.env.SHARE ?? 1);
 const list = <T>(count: number, value: (i: number) => T): T[] => Array.from({ length: count }, (_, i) => value(i));
 
 const unsigned = ["uint8", "uint16", "uint32", "uint64"];
@@ -53,6 +57,43 @@ const places = (type: string, most: number, count = rows): Input =>
 		type,
 		list(count, () => fit(type, numberOf(coordinate(most)))),
 	);
+
+type Place = readonly [number, number];
+const written = (places: readonly Place[]) => `[${places.map(([x, y]) => `(${x}, ${y})`).join(", ")}]`;
+const turned = <T>(items: readonly T[]) => (random(2) === 0 ? items : [...items].reverse());
+
+/** A ring around a centre, with corners at random distances, on whole numbers if asked for. */
+function star(corners: number, [x, y]: Place, radius: number, isWhole: boolean): Place[] {
+	const angles = list(corners, () => Math.random() * 2 * Math.PI).sort((a, b) => a - b);
+	return angles.map((angle) => {
+		const distance = radius * (0.3 + 0.7 * Math.random());
+		const place: Place = [x + distance * Math.cos(angle), y + distance * Math.sin(angle)];
+		return isWhole ? [Math.round(place[0]), Math.round(place[1])] : place;
+	});
+}
+
+/** Points in and around a ring, many of them on its corners and edges and on the lines of the grid that Proton puts over it. */
+function pointsAround(ring: readonly Place[], count: number): Input {
+	const xs = ring.map(([x]) => x);
+	const ys = ring.map(([, y]) => y);
+	const [left, right, bottom, top] = [Math.min(...xs), Math.max(...xs), Math.min(...ys), Math.max(...ys)];
+	const point = (): Place => {
+		const [x1, y1] = pick(ring);
+		const [x2, y2] = pick(ring);
+		const step = random(9) / 8;
+		const kind = random(6);
+		if (kind === 0) return [x1, y1];
+		if (kind === 1) return [x1 + (x2 - x1) * step, y1 + (y2 - y1) * step];
+		if (kind === 2) return [left + ((right - left) * random(9)) / 8, bottom + ((top - bottom) * random(9)) / 8];
+		if (kind === 3)
+			return [Math.round(left) + random(2 * (right - left + 2)) / 2 - 1, Math.round(bottom) + random(2 * (top - bottom + 2)) / 2 - 1];
+		return [left + (right - left) * (1.1 * Math.random() - 0.05), bottom + (top - bottom) * (1.1 * Math.random() - 0.05)];
+	};
+	return column(
+		"tuple(float64, float64)",
+		list(count, () => `(${point().join(", ")})`),
+	);
+}
 
 const groups: Record<string, () => Promise<void>> = {
 	async morton() {
@@ -289,7 +330,56 @@ const groups: Record<string, () => Promise<void>> = {
 			await compare(name, [constant("1"), constant("'a'"), constant("'a'")]);
 		}
 	},
+	/** What is said about polygons that are not valid. */
+	async polygon_checks() {
+		const count = 500 * share;
+		for (let i = 0; i < count; i++) {
+			const size = pick([3, 4, 6, 9]);
+			const ring = (least: number, corners: number) => list(corners, (): Place => [least + random(size), least + random(size)]);
+			const holes = list(random(3), () =>
+				random(3) === 0 ? ring(0, 3 + random(2)) : star(3 + random(3), [size / 2, size / 2], size / 4, true),
+			);
+			const outer = random(2) === 0 ? ring(0, 3 + random(5)) : star(4 + random(30), [0, 0], pick([4, 10, 100]), random(4) > 0);
+			const isSquare = random(3) === 0;
+			const rings = [
+				isSquare
+					? ([
+							[0, 0],
+							[size, 0],
+							[size, size],
+							[0, size],
+						] as Place[])
+					: outer,
+				...holes,
+			].map(turned);
+			await compare("point_in_polygon", [constant("(1., 1.)"), constant(`[${rings.map(written).join(", ")}]`)]);
+		}
+	},
+	async polygons() {
+		const count = 300 * share;
+		for (let i = 0; i < count; i++) {
+			const isWhole = random(2) === 0;
+			const radius = pick(isWhole ? [4, 8, 16, 100] : [0.001, 1, 5, 180, 1e6]);
+			const centre: Place = random(2) === 0 ? [0, 0] : [random(50), random(50)];
+			const outer = star(3 + random(12), centre, radius, isWhole);
+			const holes = list(random(3), () =>
+				star(3 + random(3), [centre[0] + (random(3) - 1) * radius * 0.2, centre[1]], radius * 0.15, isWhole),
+			);
+			const rings = [outer, ...holes].map(turned);
+			const settings = { validate_polygons: random(4) === 0 ? "0" : "1" };
+			// Without the check Proton says something about polygons that are not valid too, but nothing that has a meaning.
+			if (settings.validate_polygons === "0" && !isValid(rings)) continue;
+			await compare("point_in_polygon", [pointsAround(outer, 200), constant(`[${rings.map(written).join(", ")}]`)], { settings });
+		}
+	},
 };
+
+function isValid(rings: readonly (readonly Place[])[]): boolean {
+	const [outer, ...holes] = rings.map((ring) => ring.map(([x, y]) => ({ x, y })));
+	const polygon = { outer: outer ?? [], holes };
+	normalize(polygon);
+	return problemOf(polygon) === undefined;
+}
 
 const chosen = process.argv.slice(2);
 for (const [name, run] of Object.entries(groups)) {
