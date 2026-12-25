@@ -235,6 +235,7 @@ export class ProxyTable extends Table {
 
 	#addSteps(source: PlanStep, wanted: readonly string[], request: ReadRequest): PlanStep {
 		const { func, inner, args, time, dedup, dropLateRows } = this.options;
+		const hybrid = request.context.settings.string("default_hash_table") === "hybrid";
 		const step = inner ? inner.#addSteps(source, this.#inputs(wanted), request) : source;
 		if (func === "table" || func === "python") return step;
 		if (func === "rowify") return new RowifyStep(step);
@@ -247,7 +248,7 @@ export class ProxyTable extends Table {
 		}
 		if (func === "dedup") {
 			const keys = args!.columns.map(({ name }) => name);
-			return new DedupStep(step, this.#outputHeader(step.header, wanted), { actions: args!.actions, keys, ...dedup! });
+			return new DedupStep(step, this.#outputHeader(step.header, wanted), { actions: args!.actions, keys, hybrid, ...dedup! });
 		}
 		const seekTo = request.streaming?.seekTo.map(({ text }) => text).join(",") ?? "";
 		const timed = time ? new TimestampStep(step, time, !["", "latest", "earliest"].includes(seekTo)) : step;

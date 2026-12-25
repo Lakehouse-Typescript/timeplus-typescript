@@ -240,10 +240,11 @@ const isSeconds = (node: Expression): node is FunctionCall => node.kind === "fun
 function dedupArguments(args: readonly Expression[]) {
 	if (args.length < 2) throw new DbError("TOO_FEW_ARGUMENTS_FOR_FUNCTION", dedupHelp);
 	const keys = args.slice(1);
-	let [timeout, limit] = [0, 0];
+	let timeout = 0;
+	let limit = 10_000;
 	const last = keys.at(-1)!;
 	if (args.length > 3 && last.kind === "literal" && (last.value.type === "uint64" || last.value.type === "int64")) {
-		limit = Number(last.value.value);
+		limit = Number(BigInt.asUintN(32, BigInt(last.value.value)));
 		keys.pop();
 	}
 	if (args.length > 2 && isSeconds(keys.at(-1)!)) timeout = Number(intervalOf(keys.pop()!).count);

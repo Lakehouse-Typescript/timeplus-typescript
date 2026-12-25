@@ -35,7 +35,7 @@ function bytesOf(array: ArrayBufferView): Uint8Array {
 }
 
 /** The values of a column with a {@link fixedWidth} as they lie in memory. */
-function rawBytes(column: Column): Uint8Array {
+export function rawBytes(column: Column): Uint8Array {
 	return column instanceof ColumnFixedString ? column.chars : bytesOf((column as ColumnVector | ColumnWide).data);
 }
 
