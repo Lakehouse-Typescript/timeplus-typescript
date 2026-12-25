@@ -26,6 +26,11 @@ export function allocateVector(kind: VectorKind, length: number): VectorArray {
 	return new constructors[kind](length);
 }
 
+/** An array for a kind of number over bytes that are there. */
+export function vectorOver(kind: VectorKind, bytes: ArrayBufferLike, start = 0, length?: number): VectorArray {
+	return new constructors[kind](bytes as ArrayBuffer, start, length);
+}
+
 export const vectorWidth: Record<VectorKind | WideKind, number> = {
 	u8: 1,
 	u16: 2,

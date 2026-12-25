@@ -1,4 +1,4 @@
-import { type Column, ColumnConst, type ColumnString, ColumnVector, concatColumns, type Value } from "../../columns/index.ts";
+import { type Column, ColumnConst, type ColumnString, ColumnVector, concatColumns, type Value, vectorOver } from "../../columns/index.ts";
 import { DbError } from "../../common/errors.ts";
 import { convertValue } from "../../interpreter/convert-value.ts";
 import {
@@ -189,11 +189,11 @@ interface Lookup {
 function resultNumbers(bits: readonly bigint[], type: DataType): Column {
 	const sample = type.createColumn();
 	if (!(sample instanceof ColumnVector)) return sample;
-	const { BYTES_PER_ELEMENT: width, constructor } = sample.data;
+	const { BYTES_PER_ELEMENT: width } = sample.data;
 	const words = new Uint8Array(BigInt64Array.from(bits).buffer);
 	const bytes = new Uint8Array(bits.length * width);
 	for (let i = 0; i < bytes.length; i++) bytes[i] = words[Math.floor(i / width) * 8 + (i % width)]!;
-	return new ColumnVector(sample.kind, new (constructor as new (buffer: ArrayBuffer) => ColumnVector["data"])(bytes.buffer));
+	return new ColumnVector(sample.kind, vectorOver(sample.kind, bytes.buffer));
 }
 
 /** A number as a double, with its scale. */

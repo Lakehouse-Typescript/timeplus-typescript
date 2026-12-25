@@ -8,6 +8,7 @@ import {
 	type NumberArray,
 	readWide,
 	type VectorKind,
+	vectorOver,
 	vectorWidth,
 	type WideKind,
 	writeWide,
@@ -335,9 +336,7 @@ export function convertIntegers(column: Column, kind: VectorKind | WideKind): Co
 	}
 	const { data } = vector;
 	if (vectorWidth[from as VectorKind] === vectorWidth[kind]) {
-		const sample = allocateVector(kind, 0);
-		const View = sample.constructor as new (buffer: ArrayBufferLike, offset: number, length: number) => typeof sample;
-		return new ColumnVector(kind, new View(data.buffer, data.byteOffset, data.length));
+		return new ColumnVector(kind, vectorOver(kind, data.buffer, data.byteOffset, data.length));
 	}
 	const result = allocateVector(kind, rows);
 	if (kind === "i64" || kind === "u64") {

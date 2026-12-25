@@ -10,8 +10,8 @@ import {
 	ColumnVector,
 	ColumnWide,
 	type NumberArray,
-	type VectorArray,
 	type VectorKind,
+	vectorOver,
 	vectorWidth,
 	type WideKind,
 } from "../../columns/index.ts";
@@ -66,11 +66,7 @@ class RandomColumns {
 	#numbers(kind: VectorKind | WideKind, rows: number): Column {
 		const bits = this.#bits(rows * vectorWidth[kind]);
 		if (kind === "u128" || kind === "i128" || kind === "u256" || kind === "i256") return new ColumnWide(kind, new BigUint64Array(bits));
-		const { constructor } = allocateVector(kind, 0);
-		return new ColumnVector(
-			kind,
-			new (constructor as new (memory: ArrayBuffer, start: number, length: number) => VectorArray)(bits, 0, rows),
-		);
+		return new ColumnVector(kind, vectorOver(kind, bits, 0, rows));
 	}
 
 	/** Texts of printable characters: 4 for each random number. */

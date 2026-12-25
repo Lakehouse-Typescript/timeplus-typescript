@@ -1,14 +1,13 @@
 import {
-	allocateVector,
 	type Column,
 	type ColumnBuilder,
 	type ColumnVector,
 	type ColumnWide,
 	isVectorKind,
 	ColumnVector as Vector,
-	type VectorArray,
 	type VectorBuilder,
 	type VectorKind,
+	vectorOver,
 	vectorWidth,
 	ColumnWide as Wide,
 	type WideBuilder,
@@ -63,8 +62,7 @@ export abstract class FixedWidthSerialization extends PlainSerialization {
 	protected readRows(rows: number, input: ByteReader): Column {
 		const buffer = readFixed(input, rows, this.width);
 		if (!isVectorKind(this.kind)) return new Wide(this.kind, new BigUint64Array(buffer));
-		const make = allocateVector(this.kind, 0).constructor as new (buffer: ArrayBuffer) => VectorArray;
-		return new Vector(this.kind, new make(buffer));
+		return new Vector(this.kind, vectorOver(this.kind, buffer));
 	}
 
 	writeBinary(column: Column, row: number, output: ByteWriter): void {
