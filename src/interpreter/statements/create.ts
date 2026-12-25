@@ -82,7 +82,7 @@ async function completeStream(query: CreateQuery, context: QueryContext): Promis
 	const { engine } = query.storage ?? {};
 	if (isAnyView(query) || query.object === "dictionary" || query.object === "random_stream" || query.object === "null_stream") return;
 	if (isExternal(query) || (engine && engine.name !== "Stream")) return;
-	if (!engine) addStreamEngine(query);
+	if (!engine) addStreamEngine(query, context.engine.streamSettings);
 	await listColumns(query, context);
 	addReservedColumns(query);
 	addStreamKeys(query);

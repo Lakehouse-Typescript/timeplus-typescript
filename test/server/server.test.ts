@@ -67,3 +67,17 @@ it("serves no more clients at once than the configuration allows", async () => {
 	assert.equal(await late, "HTTP/1.1 200 OK");
 	await server.stop();
 });
+
+it("gives streams the settings of the configuration", async () => {
+	const server = await startServer({ "settings.stream.default_shards": "2", "settings.stream.min_bytes_for_wide_part": "10M" });
+	const ask = async (query: string): Promise<string> => {
+		const answer = await fetch(`http://127.0.0.1:${server.http}/?user=proton&password=proton%40t%2B`, { method: "POST", body: query });
+		return answer.text();
+	};
+	const names = "'default_shards', 'min_bytes_for_wide_part', 'max_parts_in_total'";
+	const values = await ask(`SELECT value, changed FROM system.stream_settings WHERE name IN (${names}) ORDER BY name`);
+	assert.equal(values, "2\t1\n100000\t0\n10000000\t1\n");
+	await ask("CREATE STREAM shards_of_mine (a int32)");
+	assert.match(await ask("SHOW CREATE shards_of_mine"), /ENGINE = Stream\(2, rand\(\)\)/);
+	await server.stop();
+});

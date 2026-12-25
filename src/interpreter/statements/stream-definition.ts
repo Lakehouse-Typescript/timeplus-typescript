@@ -1,6 +1,15 @@
 import { DbError } from "../../common/errors.ts";
-import type { ColumnDeclaration, CreateQuery, Expression, FunctionCall, IndexDeclaration, LiteralValue } from "../../parser/ast.ts";
+import type {
+	ColumnDeclaration,
+	CreateQuery,
+	Expression,
+	FunctionCall,
+	IndexDeclaration,
+	LiteralValue,
+	SettingChange,
+} from "../../parser/ast.ts";
 import { parseCall, parseExpression } from "../../parser/index.ts";
+import { StorageSettings } from "../../storage/mergetree/settings.ts";
 import { parseTypeNode } from "../../types/index.ts";
 import { call, identifier } from "../tree.ts";
 
@@ -40,12 +49,13 @@ export function checkStreamSettings(query: CreateQuery): void {
 	}
 }
 
-/** `Stream(1, rand())` */
-export function addStreamEngine(query: CreateQuery): void {
+/** `Stream(1, rand())`, or what the configuration of the server says in `defaults`. */
+export function addStreamEngine(query: CreateQuery, defaults: readonly SettingChange[] = []): void {
 	query.storage ??= { kind: "storage" };
 	const { storage } = query;
-	const shards = storageSetting(query, "shards") ?? { type: "uint64", value: 1n };
-	const text = textSetting(query, "sharding_expr");
+	const usual = new StorageSettings(defaults);
+	const shards = storageSetting(query, "shards") ?? { type: "uint64", value: BigInt(usual.number("default_shards")) };
+	const text = textSetting(query, "sharding_expr") || usual.string("default_sharding_expr");
 	const sharding = text ? parseCall(text) : storage.primaryKey ? call("weak_hash32", structuredClone(storage.primaryKey)) : call("rand");
 	storage.engine = engine("Stream", { kind: "literal", value: shards }, sharding);
 }

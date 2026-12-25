@@ -112,8 +112,6 @@ export interface MergeTreeDefinitionInput {
 	readonly comment: string;
 	readonly attach: boolean;
 	readonly context: QueryContext;
-	/** Settings that all tables start with, from the configuration of the server. */
-	readonly defaults?: readonly SettingChange[] | undefined;
 }
 
 export interface MergeTreeDefinition {
@@ -224,7 +222,7 @@ export function defineMergeTree(input: MergeTreeDefinitionInput): MergeTreeDefin
 	if (extended) evaluateArguments(args, context);
 	const rest = [...args];
 	const rules = takeRules(engine, rest);
-	const settings = new StorageSettings(input.defaults);
+	const settings = new StorageSettings(context.engine.streamSettings);
 	const describer = new TableDescriber(columns, context);
 	const additional = rules.mode === "versioned_collapsing" ? rules.version : undefined;
 

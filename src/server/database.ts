@@ -9,7 +9,9 @@ import { settingInfo } from "../common/settings.ts";
 import { randomUuid } from "../common/uuid.ts";
 import { NodeHost } from "../connectors/node-host.ts";
 import { type EngineOptions, LocalEngine } from "../engine.ts";
+import type { SettingChange } from "../parser/ast.ts";
 import { DiskFiles } from "../storage/disk-files.ts";
+import { mergeTreeSettingInfo } from "../storage/mergetree/settings.ts";
 import { defaultLogOptions, type LogOptions } from "../storage/nativelog/log.ts";
 import { NodeScripts } from "../storage/node-scripts.ts";
 import { setServerTimeZone } from "../types/index.ts";
@@ -48,6 +50,14 @@ function globalSettings(config: Configuration): Record<string, string> {
 		if (settingInfo(name)) settings[name] = encodeUtf8(config.string(`settings.global.${name}`));
 	}
 	return settings;
+}
+
+/** What the configuration says for all streams. */
+function readStreamSettings(config: Configuration): SettingChange[] {
+	return config
+		.keys("settings.stream")
+		.filter((name) => mergeTreeSettingInfo(name))
+		.map((name) => ({ name, value: { type: "string", value: encodeUtf8(config.string(`settings.stream.${name}`)) } }));
 }
 
 /** Limits of the logs of streams. A 0 stands for what is usual. */
@@ -109,6 +119,7 @@ export function openDatabase({ config, live, configPath, displayName, ports, log
 				pythonFolder: resolve(data, "python"),
 			},
 			streamLogs: readStreamLogs(config),
+			streamSettings: readStreamSettings(config),
 			settings: globalSettings(config),
 			serverSettings: live.serverSettings,
 			timeZone,

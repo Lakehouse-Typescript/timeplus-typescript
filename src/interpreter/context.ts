@@ -11,6 +11,7 @@ import type { DictionaryLoader } from "../dictionaries/loader.ts";
 import type { RemoteDatabases } from "../dictionaries/sources/remote.ts";
 import type { FunctionContext, FunctionServices } from "../functions/function.ts";
 import type { QueryOrigin } from "../functions/misc/server.ts";
+import type { SettingChange } from "../parser/ast.ts";
 import type { Catalog } from "../storage/catalog.ts";
 import type { Disks } from "../storage/disks/disks.ts";
 import type { Files } from "../storage/files.ts";
@@ -97,6 +98,8 @@ export interface Engine {
 	readonly macros: ReadonlyMap<string, string>;
 	/** What the configuration says about the server, by the names in `system.server_settings`. Absent if there is no configuration. */
 	readonly serverSettings?: ReadonlyMap<string, string> | undefined;
+	/** Settings that all streams and tables with parts start with, from the configuration of the server. */
+	readonly streamSettings?: readonly SettingChange[] | undefined;
 	/** Hears of everything that happens to the parts of tables. */
 	partLog?: ((event: PartEvent) => void) | undefined;
 	/** Writes what the logs have collected into their tables. */

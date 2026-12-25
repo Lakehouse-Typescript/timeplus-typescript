@@ -99,7 +99,7 @@ export function defineStream(input: StreamDefinitionInput): StreamDefinition {
 	const describer = new TableDescriber(columns, context);
 	const keys = keysOf(storage, describer);
 	const sharding = shardingOf(input, describer);
-	const settings = new StorageSettings();
+	const settings = new StorageSettings(context.engine.streamSettings);
 	applySettings(settings, storage);
 
 	const mode = settings.string("mode");

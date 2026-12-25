@@ -55,6 +55,7 @@ import type { FunctionServices } from "./functions/function.ts";
 import type { ServerFacts } from "./functions/misc/server.ts";
 import { type Background, type Engine, QueryContext, Session, type SystemLogName } from "./interpreter/context.ts";
 import { loadTables } from "./interpreter/statements/load.ts";
+import type { SettingChange } from "./parser/ast.ts";
 import { databaseDefinition } from "./storage/catalog.ts";
 import { type DiskAccess, Disks } from "./storage/disks/disks.ts";
 import { tablesOfPolicy } from "./storage/disks/users.ts";
@@ -135,6 +136,8 @@ export interface EngineOptions {
 	readonly settings?: Readonly<Record<string, string | number | boolean>>;
 	/** Settings of the server, by the names in `system.server_settings`. */
 	readonly serverSettings?: ReadonlyMap<string, string>;
+	/** Settings that all streams and tables with parts start with. */
+	readonly streamSettings?: readonly SettingChange[];
 	readonly timeZone?: string;
 	/** Knows users and what they may do. Without it everybody may do everything. */
 	readonly access?: AccessControl;
@@ -175,6 +178,7 @@ export class LocalEngine implements Engine {
 	readonly startTime = Date.now();
 	readonly macros: ReadonlyMap<string, string>;
 	readonly serverSettings: ReadonlyMap<string, string> | undefined;
+	readonly streamSettings: readonly SettingChange[] | undefined;
 	readonly loggers: Loggers;
 	readonly log: Engine["log"];
 	readonly #partLog = new PartLog(this);
@@ -217,6 +221,7 @@ export class LocalEngine implements Engine {
 		}
 		this.macros = options.facts?.macros ?? new Map();
 		this.serverSettings = options.serverSettings;
+		this.streamSettings = options.streamSettings;
 		this.services = {
 			server: { startTime: this.startTime, macros: this.macros, ...userFileFacts(this.userFiles), ...options.facts },
 			userFunctions: this.userFunctions,

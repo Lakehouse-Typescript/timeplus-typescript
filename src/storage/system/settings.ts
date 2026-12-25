@@ -1,7 +1,8 @@
 import { encodeUtf8 } from "../../common/bstr.ts";
 import { allSettings, type SettingInfo, type Settings, threadCount } from "../../common/settings.ts";
 import { settingAliases } from "../../common/settings-list.ts";
-import type { QueryContext } from "../../interpreter/context.ts";
+import type { Engine, QueryContext } from "../../interpreter/context.ts";
+import { StorageSettings } from "../mergetree/settings.ts";
 import { configurableStreamSettings, mergeTreeSettings, type SettingRow, streamSettings } from "../mergetree/settings-list.ts";
 import { serverSettings } from "./lists.ts";
 import { defineTable } from "./system-table.ts";
@@ -65,7 +66,7 @@ const valueOf = (info: SettingInfo, values: Settings): string => shown(info.type
 const isChanged = ({ name }: SettingInfo, values: Settings): boolean =>
 	values.isChanged(name) || (name in profileSettings && !values.isReset(name));
 
-/** What the default configuration sets for all streams. */
+/** What the configuration of Proton sets for all streams. It stands for that of an engine without one. */
 const configured: Readonly<Record<string, string>> = {
 	default_shards: "1",
 	default_sharding_expr: "",
@@ -76,6 +77,11 @@ const configured: Readonly<Record<string, string>> = {
 	logstore_retention_bytes: "0",
 	logstore_retention_ms: "0",
 };
+
+function streamValue(name: string, { streamSettings: given }: Engine): string | undefined {
+	if (!given) return configured[name];
+	return given.some((change) => change.name === name) ? new StorageSettings(given).string(name) : undefined;
+}
 
 export const settingTables = [
 	defineTable<SettingItem>({
@@ -98,8 +104,8 @@ export const settingTables = [
 		name: "stream_settings",
 		columns: {
 			name: ["string", ([name]) => name],
-			value: ["string", ([name, type, value]) => configured[name] ?? shown(type, value)],
-			changed: ["uint8", ([name]) => name in configured],
+			value: ["string", ([name, type, value], { engine }) => streamValue(name, engine) ?? shown(type, value)],
+			changed: ["uint8", ([name], { engine }) => streamValue(name, engine) !== undefined],
 			description: ["string", ([, , , description]) => description],
 			min: ["nullable(string)", () => null],
 			max: ["nullable(string)", () => null],

@@ -80,6 +80,16 @@ export const embeddedConfig = `<proton>
       <default_hash_join>memory</default_hash_join>
       <asterisk_include_tp_sn_column>false</asterisk_include_tp_sn_column>
     </global>
+    <stream>
+      <default_shards>1</default_shards>
+      <default_sharding_expr></default_sharding_expr>
+      <ingest_mode>sync</ingest_mode>
+      <logstore>nativelog</logstore>
+      <storage_type>hybrid</storage_type>
+      <logstore_codec>none</logstore_codec>
+      <logstore_retention_bytes>0</logstore_retention_bytes>
+      <logstore_retention_ms>0</logstore_retention_ms>
+    </stream>
   </settings>
   <display_name>proton</display_name>
   <node>

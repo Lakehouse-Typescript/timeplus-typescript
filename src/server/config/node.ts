@@ -68,11 +68,16 @@ export class Configuration {
 	/** Names of the elements in an element. Those with the same name are told apart with a number: `rule`, `rule[1]`. */
 	keys(path: string): string[] {
 		const counts = new Map<string, number>();
-		return (nodeAt(this.root, path)?.children ?? []).map(({ name }) => {
+		const names = (nodeAt(this.root, path)?.children ?? []).map(({ name }) => {
 			const count = counts.get(name) ?? 0;
 			counts.set(name, count + 1);
 			return count === 0 ? name : `${name}[${count}]`;
 		});
+		const prefix = path === "" ? "" : `${path}.`;
+		const given = [...this.#overrides.keys()]
+			.filter((key) => key.startsWith(prefix))
+			.map((key) => key.slice(prefix.length).split(".", 1)[0]!);
+		return [...new Set([...names, ...given])];
 	}
 
 	/** Texts of all elements with a name in an element. */
