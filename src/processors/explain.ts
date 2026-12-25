@@ -95,15 +95,19 @@ function modelStep(step: PlanStep, context: QueryContext): ModeledStep {
 
 const times = encodeUtf8(" × ");
 
-const sameHeader = (a: Header, b: Header): boolean =>
+export const sameHeader = (a: Header, b: Header): boolean =>
 	a.length === b.length && a.every(({ name, type }, i) => name === b[i]!.name && type.equals(b[i]!.type));
+
+/** Name, type and kind of a column. */
+export function columnText({ name, type, constant }: Header[number]): string {
+	return `${name} ${type.name} ${dumpStructure(constant ? new ColumnConst(constant, 0) : type.createColumn(), type)}`;
+}
 
 function headerLines(header: Header, count: number): string[] {
 	const label = `Header${count > 1 ? `${times}${count} ` : ""}: `;
 	if (header.length === 0) return [`${label} empty`];
-	return header.map(({ name, type, constant }, i) => {
-		const column = constant ? new ColumnConst(constant, 0) : type.createColumn();
-		return `${i === 0 ? label : " ".repeat(label.length)}${name} ${type.name}: ${name} ${type.name} ${dumpStructure(column, type)}`;
+	return header.map((column, i) => {
+		return `${i === 0 ? label : " ".repeat(label.length)}${column.name} ${column.type.name}: ${columnText(column)}`;
 	});
 }
 

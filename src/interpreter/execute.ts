@@ -11,8 +11,8 @@ import { QueryLife } from "./query-life.ts";
 import { applyWithGlobal, normalizeUnions, replaceQueryParameters, separateIntersectExcept } from "./rewrite/index.ts";
 import { startPlan } from "./run-query.ts";
 import { applySettings } from "./setting-changes.ts";
-import { applyTimeRange } from "./time-range.ts";
 import type { RunningInsert } from "./statements/insert.ts";
+import { applyTimeRange } from "./time-range.ts";
 
 /** What a statement gives back. */
 export interface QueryResult {
@@ -90,7 +90,7 @@ const settingsOfUnion = ({ queries }: SelectUnion): SettingChange[] | undefined 
 };
 
 /** Settings that a statement brings along are in force before anything else is done with it. Inner ones win. */
-function applySettingsOf(statement: Statement, context: QueryContext): void {
+export function applySettingsOf(statement: Statement, context: QueryContext): void {
 	const { output } = statement as { output?: { settings?: SettingChange[] } };
 	applySettings(output?.settings, context);
 	switch (statement.kind) {

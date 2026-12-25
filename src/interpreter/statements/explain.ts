@@ -1,15 +1,21 @@
 import { Block } from "../../common/block.ts";
 import { DbError } from "../../common/errors.ts";
-import type { ExplainQuery, LiteralValue, SelectQuery, SettingChange, Statement } from "../../parser/ast.ts";
+import type { ExplainQuery, LiteralValue, SelectQuery, SelectUnion, SettingChange, Statement } from "../../parser/ast.ts";
 import { type AnyNode, dumpTree, formatLiteral, formatNode, statementTree, walk } from "../../parser/index.ts";
 import { explainPipeline, explainPlan, explainPlanJson } from "../../processors/explain.ts";
+import { PipelineGraph } from "../../processors/pipeline-graph.ts";
+import type { PlanStep } from "../../processors/plan.ts";
+import { ReadFromMergeTree } from "../../storage/mergetree/read-step.ts";
+import { RowsTable } from "../../storage/rows-table.ts";
+import { registerTableFunctions } from "../../storage/table-functions/registry.ts";
 import { types } from "../../types/index.ts";
 import type { QueryContext } from "../context.ts";
-import { registerStatement } from "../execute.ts";
+import { applySettingsOf, registerStatement } from "../execute.ts";
 import { interpretQuery } from "../query.ts";
 import { completePlan } from "../run-query.ts";
 import { type SelectInterpreter, showView } from "../select.ts";
 import { rowsOf } from "./common.ts";
+import { explainInsert } from "./insert.ts";
 
 /** Names of kinds of values as Proton has them in messages. */
 const kindNames: Partial<Record<LiteralValue["type"], string>> = {
@@ -80,7 +86,34 @@ async function explainSyntax(query: Statement, context: QueryContext): Promise<s
 	return formatNode(query, { multiline: true });
 }
 
-async function explain(explained: ExplainQuery, context: QueryContext): Promise<string[]> {
+const namesOfEstimate = ["database", "table", "parts", "rows", "marks"] as const;
+
+/** What a query would read of each table with parts. */
+async function explainEstimate(query: SelectUnion, context: QueryContext): Promise<Block> {
+	const plan = await completePlan(await (await interpretQuery(query, context)).plan(), context);
+	const estimates = new Map<string, { database: string; table: string; parts: number; rows: number; marks: number }>();
+	const visit = (step: PlanStep): void => {
+		if (step instanceof ReadFromMergeTree) {
+			const { name } = step.source;
+			const dot = name.indexOf(".");
+			const known = estimates.get(name) ?? { database: name.slice(0, dot), table: name.slice(dot + 1), parts: 0, rows: 0, marks: 0 };
+			const { parts, rows, marks } = step.estimate();
+			estimates.set(name, { ...known, parts: known.parts + parts, rows: known.rows + rows, marks: known.marks + marks });
+		}
+		for (const input of step.inputs) visit(input);
+	};
+	visit(plan);
+	const rows = [...estimates.values()];
+	return new Block(
+		namesOfEstimate.map((name) => {
+			const type = name === "database" || name === "table" ? types.string : types.uint64;
+			return { name, type, column: type.columnOf(rows.map((row) => (typeof row[name] === "number" ? BigInt(row[name]) : row[name]))) };
+		}),
+		rows.length,
+	);
+}
+
+async function explain(explained: ExplainQuery, context: QueryContext): Promise<string[] | Block> {
 	const { type, query, settings } = explained;
 	switch (type) {
 		case "ast":
@@ -97,17 +130,20 @@ async function explain(explained: ExplainQuery, context: QueryContext): Promise<
 			return json ? [explainPlanJson(plan, options)] : explainPlan(plan, options);
 		}
 		case "pipeline": {
+			if (query?.kind === "insert") return explainInsert(query, context);
 			if (query?.kind !== "union") {
 				throw new DbError("INCORRECT_QUERY", "Only SELECT and INSERT is supported for EXPLAIN PIPELINE query");
 			}
-			const { graph, header } = readSettings(settings, "PIPELINE", { header: false, graph: false, compact: true });
-			if (graph) throw new DbError("NOT_IMPLEMENTED", "EXPLAIN PIPELINE graph = 1 is not supported");
-			const plan = await (await interpretQuery(query, context, { isExplain: true })).plan();
-			return explainPipeline(await completePlan(plan, context), context, { header });
+			const { graph, header, compact } = readSettings(settings, "PIPELINE", { header: false, graph: false, compact: true });
+			const plan = await completePlan(await (await interpretQuery(query, context, { isExplain: true })).plan(), context);
+			if (!graph) return explainPipeline(plan, context, { header });
+			const pipeline = new PipelineGraph(plan, context);
+			return compact ? pipeline.compactLines(header) : pipeline.lines();
 		}
 		case "estimate":
 			if (query?.kind !== "union") throw new DbError("INCORRECT_QUERY", "Only SELECT is supported for EXPLAIN ESTIMATE query");
-			throw new DbError("NOT_IMPLEMENTED", "EXPLAIN ESTIMATE is not supported");
+			readSettings(settings, "PLAN", planSettings);
+			return explainEstimate(query, context);
 		case "table_override": {
 			const { name } = explained.tableFunction!;
 			throw new DbError("INCORRECT_QUERY", `EXPLAIN is not supported for the ${name}() function`);
@@ -118,7 +154,26 @@ async function explain(explained: ExplainQuery, context: QueryContext): Promise<
 	}
 }
 
-registerStatement("explain", async (query, context) => {
-	const lines = await explain(query, context);
-	return rowsOf(new Block([{ name: "explain", type: types.string, column: types.string.columnOf(lines) }], lines.length));
+async function explainToBlock(query: ExplainQuery, context: QueryContext): Promise<Block> {
+	const result = await explain(query, context);
+	if (result instanceof Block) return result;
+	return new Block([{ name: "explain", type: types.string, column: types.string.columnOf(result) }], result.length);
+}
+
+registerStatement("explain", async (query, context) => rowsOf(await explainToBlock(query, context)));
+
+registerTableFunctions({
+	name: "viewExplain",
+	async execute({ name, args }, context) {
+		const [query] = args;
+		if (args.length !== 1) {
+			throw new DbError("BAD_ARGUMENTS", `Table function '${name}' cannot be called directly, use \`SELECT * FROM (EXPLAIN ...)\` syntax`);
+		}
+		if (query!.kind !== "explain") {
+			throw new DbError("BAD_ARGUMENTS", `Table function '${name}' requires a explain query argument, got '${formatNode(query!)}'`);
+		}
+		const inner = context.child();
+		applySettingsOf(query, inner);
+		return RowsTable.of({ database: "_table_function", name }, await explainToBlock(query, inner), name);
+	},
 });
