@@ -63,3 +63,22 @@ test("files beside a configuration change it, and values come from the environme
 		rmSync(folder, { recursive: true });
 	}
 });
+
+test("values from the command line take the place of a list, and names that look like a mistake are found", () => {
+	const root = parseXml(
+		"<proton><listen_host>::</listen_host><listen_host>0.0.0.0</listen_host><a><prot>1</prot></a><mine>1</mine></proton>",
+	);
+	const config = new Configuration(root, new Map([["loger.level", "debug"]]));
+	assert.deepEqual(config.list("", "listen_host"), ["::", "0.0.0.0"]);
+	assert.equal(new Configuration(root, new Map([["listen_host", "127.0.0.1"]])).list("", "listen_host").join(), "127.0.0.1");
+	assert.equal(config.number("a.port", 5), 5);
+	assert.equal(config.section("a")?.has("nothing"), false);
+	assert.equal(config.string("logger.level"), "");
+	assert.deepEqual(config.misspelled(), [
+		["loger.level", ["logger.level"]],
+		["a.prot", ["a.port"]],
+	]);
+	assert.throws(() => config.section("a")!.number("prot[1]", 0) || config.bool("listen_host"), {
+		message: "The value of listen_host in the configuration is not a valid yes or no: ::",
+	});
+});

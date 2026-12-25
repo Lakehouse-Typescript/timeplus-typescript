@@ -7,27 +7,68 @@ import { VERSION } from "./common/version.ts";
 
 type Run = (args: readonly string[]) => Promise<number | undefined>;
 
-const commands: Readonly<Record<string, () => Promise<Run>>> = {
-	client: async () => (await import("./client/client.ts")).runClient,
-	server: async () => (await import("./server/main.ts")).runServer,
-	local: async () => (await import("./client/local.ts")).runLocal,
+interface Command {
+	readonly help: string;
+	load(): Promise<Run>;
+}
+
+const commands: Readonly<Record<string, Command>> = {
+	server: {
+		help: "runs a server with the ports of Proton",
+		load: async () => (await import("./server/main.ts")).runServer,
+	},
+	client: {
+		help: "sends queries to a server, or opens a prompt for them",
+		load: async () => (await import("./client/client.ts")).runClient,
+	},
+	local: {
+		help: "runs queries on files and on what comes in through a pipe, without a server",
+		load: async () => (await import("./client/local.ts")).runLocal,
+	},
 };
 
-const help = ["Use one of the following commands:", ...Object.keys(commands).map((name) => `timeplus-ts ${name} [args] `), ""].join("\n");
+const help = `Use one of the following commands:
+${Object.entries(commands)
+	.map(([name, command]) => `timeplus-ts ${name.padEnd(6)} [args]   ${command.help}`)
+	.join("\n")}
+
+timeplus-ts <command> --help shows the options of a command.
+`;
+
+/** The oldest Node.js that has all that we need. */
+const OLDEST_NODE = [22, 15] as const;
+
+function isOldNode(): boolean {
+	const [major = 0, minor = 0] = process.versions.node.split(".").map(Number);
+	return major < OLDEST_NODE[0] || (major === OLDEST_NODE[0] && minor < OLDEST_NODE[1]);
+}
+
+/** The version of the package; empty if the program was put into one file and is somewhere else. */
+function ownVersion(): string {
+	try {
+		const { name, version } = JSON.parse(readFileSync(new URL("../package.json", import.meta.url), "utf8")) as Record<string, string>;
+		return name === "timeplus-typescript" ? ` version ${version}` : "";
+	} catch {
+		return "";
+	}
+}
 
 async function main([command = "", ...args]: readonly string[]): Promise<number | undefined> {
-	const load = Object.hasOwn(commands, command) ? commands[command] : undefined;
-	if (load) return (await load())(args);
+	if (isOldNode()) {
+		process.stderr.write(`timeplus-ts needs Node.js ${OLDEST_NODE.join(".")} or later, and this is ${process.versions.node}.\n`);
+		return 1;
+	}
+	const known = Object.hasOwn(commands, command) ? commands[command] : undefined;
+	if (known) return (await known.load())(args);
 	if (command === "--help" || command === "-h" || command === "help") {
 		process.stdout.write(help);
 		return 0;
 	}
 	if (command === "--version" || command === "-V") {
-		const { version } = JSON.parse(readFileSync(new URL("../package.json", import.meta.url), "utf8")) as { version: string };
-		process.stdout.write(`timeplus-ts version ${version}, like Proton ${VERSION}.\n`);
+		process.stdout.write(`timeplus-ts${ownVersion()}, like Proton ${VERSION}.\n`);
 		return 0;
 	}
-	process.stderr.write(help);
+	process.stderr.write(command === "" ? help : `There is no command ${command}. ${help}`);
 	return 255;
 }
 

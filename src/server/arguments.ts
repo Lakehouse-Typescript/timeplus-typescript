@@ -1,3 +1,5 @@
+import { findHints, hintsSuffix } from "../common/hints.ts";
+
 /** The arguments of `timeplus-ts server`. */
 
 interface ServerOption {
@@ -63,7 +65,14 @@ export interface ServerArguments {
 function findOption(name: string, isShort: boolean): ServerOption {
 	const found = isShort ? options.filter(({ short }) => short === name) : options.filter((option) => option.name.startsWith(name));
 	const exact = isShort ? found[0] : (options.find((option) => option.name === name) ?? found[0]);
-	if (!exact) throw new ArgumentError(`Unknown option specified: ${name}`);
+	if (!exact) {
+		const known = options.map((option) => option.name);
+		const isValue = /[._]|^path$/.test(name);
+		const advice = isValue
+			? `. Values for the configuration come after --, as in: timeplus-ts server -- --${name}=<value>`
+			: hintsSuffix(isShort ? [] : findHints(name, known, 1, 3));
+		throw new ArgumentError(`Unknown option specified: ${name}${advice}`);
+	}
 	if (found.length > 1 && (isShort || exact.name !== name)) throw new ArgumentError(`Ambiguous option specified: ${name}`);
 	return exact;
 }
@@ -76,7 +85,11 @@ export function readServerArguments(args: readonly string[]): ServerArguments {
 	const own = end < 0 ? args : args.slice(0, end);
 	for (let i = 0; i < own.length; i++) {
 		const [, long, longValue, short, shortValue] = /^(?:--([^=:]+)(?:[=:](.*))?|-([^-])(.*))$/s.exec(own[i]!) ?? [];
-		if (long === undefined && short === undefined) continue;
+		if (long === undefined && short === undefined) {
+			const isFile = /\.(xml|ya?ml)$/.test(own[i]!);
+			const advice = isFile ? `. The file for the configuration is given as --config-file=${own[i]}` : "";
+			throw new ArgumentError(`Unexpected argument: ${own[i]}${advice}`);
+		}
 		const { name, value, key } = findOption(long ?? short!, long === undefined);
 		let text = long === undefined ? shortValue || undefined : longValue;
 		if (value === undefined && text !== undefined) throw new ArgumentError(`Unexpected option argument: ${long ?? short}=${text}`);
@@ -88,8 +101,10 @@ export function readServerArguments(args: readonly string[]): ServerArguments {
 		if (key) overrides.set(key, text!);
 	}
 	for (const rest = end < 0 ? [] : args.slice(end + 1); rest.length > 0; ) {
-		const [, key, value] = /^--([^=]+)(?:=(.*))?$/s.exec(rest.shift()!) ?? [];
-		if (key !== undefined) overrides.set(key, value ?? rest.shift() ?? "");
+		const argument = rest.shift()!;
+		const [, key, value] = /^--([^=]+)(?:=(.*))?$/s.exec(argument) ?? [];
+		if (key === undefined) throw new ArgumentError(`Unexpected argument: ${argument}. After -- come values as in --logger.level=warning`);
+		overrides.set(key, value ?? rest.shift() ?? "");
 	}
 	return { given, overrides };
 }

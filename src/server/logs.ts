@@ -1,15 +1,4 @@
-import {
-	closeSync,
-	createReadStream,
-	createWriteStream,
-	existsSync,
-	fstatSync,
-	mkdirSync,
-	openSync,
-	renameSync,
-	rmSync,
-	writeSync,
-} from "node:fs";
+import { closeSync, createReadStream, createWriteStream, existsSync, fstatSync, openSync, renameSync, rmSync, writeSync } from "node:fs";
 import { dirname, resolve } from "node:path";
 import { pipeline } from "node:stream/promises";
 import { isatty } from "node:tty";
@@ -18,6 +7,7 @@ import { decodeUtf8, encodeUtf8 } from "../common/bstr.ts";
 import { DbError } from "../common/errors.ts";
 import { isShown, type LogLevel, type LogOutputs, logLevels } from "../common/loggers.ts";
 import type { EngineOptions } from "../engine.ts";
+import { makeFolder } from "../storage/folder-lock.ts";
 import type { Configuration } from "./config/node.ts";
 
 /** Where the messages of the server go: the console, and files that make room for a new one when they are full. */
@@ -38,7 +28,7 @@ function placesIn(config: Configuration): Map<Place, LogLevel> {
 	if (config.string("logger.errorlog") !== "") {
 		places.set("errorlog", levelNamed(config.string("logger.errorlog_level") || "notice"));
 	}
-	if (config.bool("logger.console", isatty(0) || isatty(2))) {
+	if (config.bool("logger.console", isatty(0) || isatty(2) || places.size === 0)) {
 		places.set("console", levelNamed(config.string("logger.console_log_level") || level));
 	}
 	return places;
@@ -82,7 +72,7 @@ export class LogFile {
 		this.#most = bytesOf(size);
 		this.#kept = count;
 		this.#compresses = compress;
-		mkdirSync(dirname(this.#path), { recursive: true });
+		makeFolder(dirname(this.#path));
 		this.#descriptor = openSync(this.#path, "a", 0o640);
 		this.#size = fstatSync(this.#descriptor).size;
 	}
@@ -145,6 +135,11 @@ export class Logs implements LogOutputs {
 			...(paths.errors !== "" && { errorlog: open(paths.errors) }),
 			console: (line) => process.stderr.write(line),
 		};
+	}
+
+	/** Whether whoever has started the server sees the messages. */
+	get hasConsole(): boolean {
+		return (this.#places.get("console") ?? "none") !== "none";
 	}
 
 	/** Takes the levels from a configuration that was read again. The files stay the same. */

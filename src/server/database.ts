@@ -49,20 +49,21 @@ function serverUuid(folder: string): string {
 	return uuid;
 }
 
-function globalSettings(config: Configuration): Record<string, string> {
-	const settings: Record<string, string> = {};
-	for (const name of config.keys("settings.global")) {
-		if (settingInfo(name)) settings[name] = encodeUtf8(config.string(`settings.global.${name}`));
-	}
-	return settings;
+/** Settings in a section of the configuration, without those that do not exist. */
+function settingsIn(config: Configuration, section: string, exists: (name: string) => unknown, log: EngineOptions["log"]) {
+	return config.keys(section).flatMap((name): [string, string][] => {
+		if (exists(name)) return [[name, encodeUtf8(config.string(`${section}.${name}`))]];
+		log?.("warning", "Settings", encodeUtf8(`Unknown setting ${section}.${name}, skipping`));
+		return [];
+	});
 }
 
 /** What the configuration says for all streams. */
-function readStreamSettings(config: Configuration): SettingChange[] {
-	return config
-		.keys("settings.stream")
-		.filter((name) => mergeTreeSettingInfo(name))
-		.map((name) => ({ name, value: { type: "string", value: encodeUtf8(config.string(`settings.stream.${name}`)) } }));
+function readStreamSettings(config: Configuration, log: EngineOptions["log"]): SettingChange[] {
+	return settingsIn(config, "settings.stream", mergeTreeSettingInfo, log).map(([name, value]) => ({
+		name,
+		value: { type: "string", value },
+	}));
 }
 
 /** How often the states of queries are saved and how long they are kept. */
@@ -118,7 +119,7 @@ export function usersFile(config: Configuration, configPath = ""): string {
 
 export function readUsers(config: Configuration, file: string): Configuration {
 	const hasOwn = config.has("user_directories.users_xml.path") || config.has("users_config");
-	return hasOwn && existsSync(file) ? new Configuration(loadConfig(file)) : config;
+	return hasOwn ? new Configuration(loadConfig(file)) : config;
 }
 
 export function openDatabase({ config, live, configPath, displayName, ports, log, logLevel }: DatabaseOptions): LocalEngine {
@@ -174,8 +175,8 @@ export function openDatabase({ config, live, configPath, displayName, ports, log
 			checkpointLimits: readCheckpointLimits(config),
 			...(checkpointFiles && { checkpointFiles }),
 			...(schemaFiles && { schemaFiles }),
-			streamSettings: readStreamSettings(config),
-			settings: globalSettings(config),
+			streamSettings: readStreamSettings(config, log),
+			settings: Object.fromEntries(settingsIn(config, "settings.global", settingInfo, log)),
 			serverSettings: live.serverSettings,
 			memoryLimits: live.memoryLimits,
 			defaultDatabase: encodeUtf8(config.string("default_database", "default")),

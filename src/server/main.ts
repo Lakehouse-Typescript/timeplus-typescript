@@ -1,6 +1,8 @@
 import { spawn } from "node:child_process";
 import { existsSync, rmSync, writeFileSync } from "node:fs";
+import { decodeUtf8 } from "../common/bstr.ts";
 import { toDbError } from "../common/errors.ts";
+import { hintsSuffix } from "../common/hints.ts";
 import { VERSION } from "../common/version.ts";
 import type { EngineOptions } from "../engine.ts";
 import { ArgumentError, readServerArguments, type ServerArguments, serverHelp } from "./arguments.ts";
@@ -48,18 +50,19 @@ export async function runServer(args: readonly string[]): Promise<number | undef
 	}
 	if (given.has("daemon")) return startDaemon(args);
 
+	const configPath = given.get("config-file");
+	let logs: Logs | undefined;
 	/** Until it is known where the messages go. */
 	let log: NonNullable<EngineOptions["log"]> = (_level, _source, message) => {
 		process.stderr.write(`${message}\n`);
 	};
 	try {
-		const configPath = given.get("config-file");
 		process.stderr.write(`Processing configuration file '${configPath ?? "config.xml"}'.\n`);
 		if (configPath === undefined && !existsSync("config.xml")) {
 			process.stderr.write("There is no file 'config.xml', will use embedded config.\n");
 		}
 		const config = readServerConfig(configPath, overrides);
-		const logs = new Logs(config);
+		logs = new Logs(config);
 		log = logs.write;
 		const server = new Server({ config, ...(configPath !== undefined && { configPath }), logs });
 		const pidFile = given.get("pid-file") ?? given.get("pidfile");
@@ -67,12 +70,19 @@ export async function runServer(args: readonly string[]): Promise<number | undef
 			writeFileSync(pidFile, String(process.pid));
 			process.once("exit", () => rmSync(pidFile, { force: true }));
 		}
+		const tellMistakes = (): void => {
+			for (const [path, hints] of config.misspelled()) {
+				server.engine.log("warning", "Application", `Nothing uses the value ${path} of the configuration${hintsSuffix(hints)}`);
+			}
+		};
 		try {
 			await server.start();
 		} catch (error) {
+			tellMistakes();
 			await server.stop();
 			throw error;
 		}
+		tellMistakes();
 		server.engine.log("information", "Application", "Ready for connections.");
 		const stop = (signal: NodeJS.Signals): void => {
 			const names: Partial<Record<NodeJS.Signals, string>> = { SIGINT: "Interrupt", SIGTERM: "Terminated" };
@@ -84,7 +94,13 @@ export async function runServer(args: readonly string[]): Promise<number | undef
 		return undefined;
 	} catch (error) {
 		const known = toDbError(error);
-		log("error", "Application", `${known.display()} (version ${VERSION})`);
+		if (known.codeName === "CANNOT_CREATE_DIRECTORY" && configPath === undefined) {
+			known.message += ". Start in another folder, or name one for the data with -- --path=<folder>";
+		}
+		const text = `${known.display()} (version ${VERSION})`;
+		log("error", "Application", text);
+		// Whoever has started it is told, also if the configuration sends the messages only to files.
+		if (logs && !logs.hasConsole) process.stderr.write(`${decodeUtf8(text)}\n`);
 		return known.code & 255;
 	}
 }

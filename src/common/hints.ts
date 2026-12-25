@@ -13,8 +13,8 @@ function distance(a: string, b: string): number {
 }
 
 /** Names that somebody who wrote `name` may have meant, the most likely first. */
-export function findHints(name: string, known: Iterable<string>, most = 2): string[] {
-	const mistakes = Math.floor((name.length + 2) / 3);
+export function findHints(name: string, known: Iterable<string>, most = 2, mostMistakes = Number.POSITIVE_INFINITY): string[] {
+	const mistakes = Math.min(Math.floor((name.length + 2) / 3), mostMistakes);
 	const lower = name.toLowerCase();
 	const found: { name: string; distance: number }[] = [];
 	for (const other of known) {

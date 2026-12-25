@@ -1,6 +1,8 @@
 import { spawnSync } from "node:child_process";
 import {
+	accessSync,
 	closeSync,
+	constants,
 	fstatSync,
 	ftruncateSync,
 	linkSync,
@@ -13,7 +15,7 @@ import {
 	writeFileSync,
 	writeSync,
 } from "node:fs";
-import { join } from "node:path";
+import { dirname, join, resolve } from "node:path";
 import { encodeUtf8 } from "../common/bstr.ts";
 import { DbError } from "../common/errors.ts";
 import { REVISION } from "../common/version.ts";
@@ -21,6 +23,27 @@ import { REVISION } from "../common/version.ts";
 /** Keeps a data folder for one process, with the file `status` and the lock on it that Proton has too. */
 
 const codeOf = (error: unknown): string | undefined => (error as NodeJS.ErrnoException).code;
+
+/** Makes a folder to write to, and says in plain words why if that cannot be. */
+export function makeFolder(folder: string): void {
+	try {
+		mkdirSync(folder, { recursive: true });
+		accessSync(folder, constants.W_OK);
+	} catch (error) {
+		let nearest = resolve(folder);
+		while (!statSync(nearest, { throwIfNoEntry: false }) && dirname(nearest) !== nearest) nearest = dirname(nearest);
+		let reason = (error as Error).message;
+		if (!statSync(nearest).isDirectory()) reason = `${nearest} is a file`;
+		else {
+			try {
+				accessSync(nearest, constants.W_OK);
+			} catch (cause) {
+				reason = codeOf(cause) === "EROFS" ? `${nearest} can only be read` : `there is no permission to write to ${nearest}`;
+			}
+		}
+		throw new DbError("CANNOT_CREATE_DIRECTORY", encodeUtf8(`Cannot write to the folder ${resolve(folder)}: ${reason}`));
+	}
+}
 
 /** What Proton writes into the file. The time is that of the machine. */
 function aboutUs(): string {
@@ -104,7 +127,7 @@ function openStatus(path: string): number | undefined {
 
 /** Takes a folder until the function that comes back is called, or until the process ends. Throws if somebody else has it. */
 export function lockFolder(folder: string): () => void {
-	mkdirSync(folder, { recursive: true });
+	makeFolder(folder);
 	const path = join(folder, "status");
 	const descriptor = openStatus(path);
 	if (descriptor === undefined) {

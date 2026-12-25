@@ -31,6 +31,12 @@ describe("start of the program", () => {
 		assert.throws(() => readServerArguments(["--pid"]), { message: "Ambiguous option specified: pid" });
 		assert.throws(() => readServerArguments(["--version=1"]), { message: "Unexpected option argument: version=1" });
 		assert.throws(() => readServerArguments(["-C"]), { message: "Missing option argument: config-file requires <file>" });
+		const misplaced =
+			"Unknown option specified: http_port. Values for the configuration come after --, as in: timeplus-ts server -- --http_port=<value>";
+		assert.throws(() => readServerArguments(["--http_port=1"]), { message: misplaced });
+		assert.throws(() => readServerArguments(["--confg-file=x"]), { message: /confg-file\. Maybe you meant: \['config-file'\]$/ });
+		assert.throws(() => readServerArguments(["x.yaml"]), { message: /^Unexpected argument: x\.yaml\. .*--config-file=x\.yaml$/ });
+		assert.throws(() => readServerArguments(["--", "path=x"]), { message: /^Unexpected argument: path=x\. .*--logger\.level=warning$/ });
 		assert.match(serverHelp(), /^-C<file>, --config-file=<file> {4}load configuration from a given file$/m);
 	});
 
@@ -45,8 +51,35 @@ describe("start of the program", () => {
 		assert.ok(last.endsWith(`<Error> Application: Code: 76. DB::Exception: ${message} (CANNOT_OPEN_FILE) (version 3.0.33)`));
 		assert.deepEqual(run("server", "--nope"), { status: 78, stdout: "", stderr: "Unknown option specified: nope\n" });
 		assert.equal(run("server", "--version").stdout, "proton server version 3.0.33.\n");
+		assert.match(run("nope").stderr, /^There is no command nope\. Use one of the following commands:\ntimeplus-ts server /);
 		assert.equal(run("nope").status, 255);
 		assert.equal(run("--help").status, 0);
+	});
+
+	it("says what is wrong with a configuration, also if messages go only to files", () => {
+		const start = (config: string, ...values: string[]) => {
+			const file = join(folder, "start.yaml");
+			writeFileSync(file, `path: ${folder}/start\nlogger: { log: ${folder}/start.log, console: false }\n${config}`);
+			const { status, stderr } = run("server", "-C", file, "--", ...values);
+			return { status, last: stderr.trimEnd().split("\n").at(-1)! };
+		};
+		const portAsText = start("node: { tcp: { port: abc } }");
+		assert.equal(portAsText.status, 318 & 255);
+		assert.match(portAsText.last, /The value of node\.tcp\.port in the configuration is not a valid number: abc\./);
+		assert.match(start("", "--http_port=70000").last, /The port 70000 of http_port in the configuration is larger than 65535/);
+		assert.match(start("users_config: nobody.yaml").last, /Configuration file .*nobody\.yaml doesn't exist/);
+		assert.equal(start("node: { tcp: { prot: 1 } }\nsettings: { global: { max_blok_size: 1 } }").status, 139);
+		const log = readFileSync(join(folder, "start.log"), "utf8");
+		assert.match(
+			log,
+			/<Warning> Application: Nothing uses the value node\.tcp\.prot of the configuration\. Maybe you meant: \['node\.tcp\.port'\]/,
+		);
+		assert.match(log, /<Warning> Settings: Unknown setting settings\.global\.max_blok_size, skipping/);
+
+		writeFileSync(join(folder, "file"), "");
+		const refused = run("server", "--", `--path=${folder}/file/data`);
+		assert.equal(refused.status, 172);
+		assert.match(refused.stderr, /Cannot write to the folder .*\/file\/data.*: .*\/file is a file\. .*--path=<folder>/);
 	});
 
 	it("lets nobody have a folder twice, except for one that is left from a process that has died", () => {

@@ -79,14 +79,21 @@ export interface ServerOptions {
 
 /** Reads the configuration of a server: the file, if there is one, or what is built in. */
 export function readServerConfig(path: string | undefined, overrides: ReadonlyMap<string, string> = new Map()): Configuration {
-	return new Configuration(loadConfig(path ?? "config.xml", path === undefined ? embeddedConfig : undefined), overrides);
+	// Without a file the logs lie in the folder for the data, wherever that is.
+	const folder = `${overrides.get("path") ?? "./proton-data"}/`.replaceAll("&", "&amp;").replaceAll("<", "&lt;");
+	const embedded = embeddedConfig.replaceAll("./proton-data/", () => folder);
+	return new Configuration(loadConfig(path ?? "config.xml", path === undefined ? embedded : undefined), overrides);
 }
 
 function portsIn(config: Configuration): Ports {
 	const ports: Partial<Record<PortName, number>> = {};
 	for (const [name, keys] of Object.entries(portKeys) as [PortName, readonly string[]][]) {
-		const port = keys.map((key) => config.number(key)).find((number) => number > 0);
-		if (port !== undefined) ports[name] = port;
+		for (const key of keys) {
+			const port = config.number(key);
+			if (port > 65535)
+				throw new DbError("INVALID_CONFIG_PARAMETER", `The port ${port} of ${key} in the configuration is larger than 65535`);
+			if (port > 0) ports[name] ??= port;
+		}
 	}
 	return ports;
 }
@@ -329,7 +336,7 @@ export class Server implements ServerCore {
 		try {
 			if (isTls) gate = this.#openGate();
 		} catch (error) {
-			for (const host of this.#hosts) this.#refuse(host, port, toDbError(error));
+			for (const host of this.#hosts) this.#refuse(name, host, port, toDbError(error));
 			return;
 		}
 		const protocol = protocols[isTls ? 1 : 0];
@@ -353,7 +360,7 @@ export class Server implements ServerCore {
 					listener.listen({ port, host }, done);
 				});
 			} catch (error) {
-				this.#refuse(host, port, error as NodeJS.ErrnoException);
+				this.#refuse(name, host, port, error as NodeJS.ErrnoException);
 				continue;
 			}
 			this.#listeners.push(listener);
@@ -369,11 +376,21 @@ export class Server implements ServerCore {
 	}
 
 	/** Deals with a port that cannot be opened. */
-	#refuse(host: string, port: number, { code, message }: Pick<NodeJS.ErrnoException, "message"> & { code?: string | number }): void {
+	#refuse(
+		name: PortName,
+		host: string,
+		port: number,
+		{ code, message }: Pick<NodeJS.ErrnoException, "message"> & { code?: string | number },
+	): void {
 		// A machine without IPv6 is no reason to give up.
 		if (host === "::1" && (code === "EADDRNOTAVAIL" || code === "EAFNOSUPPORT")) return;
 		const reason = code === "EADDRINUSE" ? "Address already in use" : code === "EACCES" ? "Permission denied" : message;
-		const text = `Listen [${host}]:${port} failed: ${reason}`;
+		const [key] = portKeys[name];
+		const other = port > 55_535 ? port - 10_000 : port + 10_000;
+		const advice = this.#needsAllPorts
+			? "With 0 the system chooses a free port"
+			: `Choose another port with ${key} in the configuration, or on the command line with -- --${key}=${other}`;
+		const text = `Listen [${host}]:${port} failed: ${reason}${code === "EADDRINUSE" || code === "EACCES" ? `. ${advice}` : ""}`;
 		if (this.#needsAllPorts) throw new DbError("NETWORK_ERROR", text);
 		this.engine.log("warning", "Application", text);
 	}
