@@ -26,6 +26,19 @@ export function withStatus<T>(run: () => T, fail: (status: string) => DbError): 
 	}
 }
 
-/** An exception of a library that Proton does not know. */
-export const libraryError = (type: string, text: string): DbError =>
-	new DbError("STD_EXCEPTION", `std::exception. Code: 1001, type: ${type}, e.what() = ${text}`);
+/** An exception of a library that Proton does not know. Nothing is ever added to its text. */
+class LibraryError extends DbError {
+	constructor(type: string, text: string) {
+		super("STD_EXCEPTION", `std::exception. Code: 1001, type: ${type}, e.what() = ${text}`);
+	}
+
+	override addMessage(_text: string): this {
+		return this;
+	}
+
+	override display(): string {
+		return this.message;
+	}
+}
+
+export const libraryError = (type: string, text: string): DbError => new LibraryError(type, text);

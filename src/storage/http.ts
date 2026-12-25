@@ -65,7 +65,7 @@ export function checkUrl(web: WebAccess | undefined, url: string): WebAccess {
 }
 
 /** An answer that tells of a failure. */
-class HttpError extends DbError {
+export class HttpError extends DbError {
 	readonly status: number;
 
 	constructor(url: string, { status, statusText }: Response, body: Uint8Array) {
@@ -75,6 +75,10 @@ class HttpError extends DbError {
 			`Received error from remote server ${url}. HTTP status code: ${status} '${statusText}', body length: ${body.length} bytes, body: '${text}'`,
 		);
 		this.status = status;
+	}
+
+	override display(): string {
+		return super.display().replace("DB::Exception", "DB::HTTPException");
 	}
 }
 
@@ -94,7 +98,7 @@ const systemErrors: Readonly<Record<string, readonly [number: number, text: stri
 };
 
 /** Says in the words of the server why there was no answer. */
-function networkError(error: unknown, url: string): DbError {
+export function networkError(error: unknown, url: string): DbError {
 	if (error instanceof DbError) return error;
 	const cause = (error as { cause?: { code?: string; errors?: { code?: string }[] } }).cause;
 	const code = cause?.code ?? cause?.errors?.[0]?.code ?? "";

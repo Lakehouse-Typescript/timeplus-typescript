@@ -25,6 +25,7 @@ import {
 } from "../types/index.ts";
 import { readStringByRule } from "./escaping-rules.ts";
 import { type FieldReader, type HeaderOptions, isTypeName } from "./field-input.ts";
+import type { Awaitable } from "./input-format.ts";
 
 /** Finds the names and the types of the columns in some data. */
 export interface SchemaReader {
@@ -33,7 +34,7 @@ export interface SchemaReader {
 	readonly isDone?: boolean;
 	/** False for formats like JSON, in which the order of the columns says nothing. */
 	readonly hasFixedOrder: boolean;
-	read(input: ByteReader, maxRows: number): Header;
+	read(input: ByteReader, maxRows: number): Awaitable<Header>;
 }
 
 /** A type that was found, or nothing if there was no telling. */

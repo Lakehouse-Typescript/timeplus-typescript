@@ -233,8 +233,6 @@ const template = {
 const schema = {
 	formatSchema: text("format_schema"),
 	outputFormatSchema: text("output_format_schema"),
-	/** Reads a file of the directory for schemas. A place without files has none. */
-	readFile: fixed(undefined as ((path: string) => string) | undefined),
 };
 
 const rawstore = {
@@ -316,6 +314,12 @@ const registry = {
 	certificateFile: text("kafka_schema_registry_cert_file"),
 	authorityLocation: text("kafka_schema_registry_ca_location"),
 	skipsCertificateCheck: flag("kafka_schema_registry_skip_cert_check"),
+	/** Schemas are fetched again, even if they are known. */
+	refreshes: flag("force_refresh_schema"),
+	/** Whose newest schema is used for writing; external streams set it. */
+	subject: fixed<string>(""),
+	/** Messages with another schema than that of the subject are left out. */
+	hasOneSchema: fixed<boolean>(false),
 };
 
 const sections = {

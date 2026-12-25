@@ -61,7 +61,7 @@ for (const file of files) {
 	const { text, code } = await reference(`describe url('${address}', '${format}')${end}`, "TSVRaw");
 	const described = cleaned(code ? text : text.replace(/^([^\t\n]*\t[^\t\n]*)\t.*$/gm, "$1"));
 	report("describe", cleaned(await readLocally({ format, settings }, data, address)), described);
-	const structures = existsSync(`${file}.columns`) ? [readFileSync(`${file}.columns`, "latin1").trim()] : [];
+	const structures = existsSync(`${file}.columns`) ? [...readFileSync(`${file}.columns`, "latin1").trim().split("\n")] : [];
 	if (!code) {
 		structures.push(
 			described

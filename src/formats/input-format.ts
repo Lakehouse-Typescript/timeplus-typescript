@@ -208,7 +208,7 @@ export abstract class RowInput extends InputFormat {
 		if (this.settings.defaultsForOmittedFields) this.missing.add(column, this.rows);
 	}
 
-	read(): InputBlock | undefined {
+	read(): Awaitable<InputBlock | undefined> {
 		if (!this.#prefixRead) {
 			if (this.isPartial && !this.isLastPiece) {
 				if (!this.#attempt(() => this.#outsideRows(() => this.readPrefix()))) return undefined;

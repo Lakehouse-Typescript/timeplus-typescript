@@ -1,6 +1,7 @@
 import { DbError } from "../common/errors.ts";
 import type { EscapingRule, FormatSettings } from "../serialization/index.ts";
 import { findEscapingRule } from "./escaping-rules.ts";
+import { NoSchemaFile, schemaPlace, servicesOf } from "./format-schema.ts";
 
 /** Shows text with names for characters that cannot be seen. */
 export function verboseText(text: string): string {
@@ -158,11 +159,10 @@ function readName(template: string, start: number): { name: string; end: number 
 	throw new DbError("CANNOT_PARSE_QUOTED_STRING", `Cannot parse quoted string: expected closing quote '${quote}'`);
 }
 
-function readTemplateFile(path: string, settings: FormatSettings): string {
-	if (path === "") {
-		throw new DbError("BAD_ARGUMENTS", "The format Template requires a schema. The 'format_schema' setting should be set");
-	}
-	const { readFile } = settings.schema;
-	if (!readFile) throw new DbError("FILE_DOESNT_EXIST", `File ${path} doesn't exist`);
-	return readFile(path);
+function readTemplateFile(name: string, settings: FormatSettings): string {
+	const services = servicesOf(settings);
+	const { path } = schemaPlace(name, "Template", false, services);
+	const text = services.readSchema(path);
+	if (text === undefined) throw new NoSchemaFile(services, path);
+	return text;
 }

@@ -97,8 +97,9 @@ export async function inferSchema(
 	}
 	if (hasFixedColumns) {
 		try {
-			return { columns: createSchemaReader(settings).read(new ByteReader(new Uint8Array(0)), 0), hasFixedOrder: true };
+			return { columns: await createSchemaReader(settings).read(new ByteReader(new Uint8Array(0)), 0), hasFixedOrder: true };
 		} catch (error) {
+			if (error instanceof DbError && error.codeName === "STD_EXCEPTION") throw error;
 			throw cannotExtract(`Cannot extract stream structure from ${name} format file. Error: ${toDbError(error).message}`);
 		}
 	}
@@ -123,7 +124,7 @@ export async function inferSchema(
 				}
 				const reader = createSchemaReader(settings);
 				try {
-					const columns = reader.read(new ByteReader(bytes, 0, end), maxRows);
+					const columns = await reader.read(new ByteReader(bytes, 0, end), maxRows);
 					// All rows were read, but there may be more of them.
 					if (!source.isWhole && reader.rowsRead < maxRows && !reader.isDone) continue;
 					return { columns, hasFixedOrder: reader.hasFixedOrder };

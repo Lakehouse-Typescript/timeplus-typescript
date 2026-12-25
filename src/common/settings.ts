@@ -1,4 +1,5 @@
 import { DbError } from "./errors.ts";
+import type { FormatServices } from "./format-services.ts";
 import { type SettingConstant, valueFromConstant, valueFromText } from "./setting-values.ts";
 import { settingAliases, settingsList } from "./settings-list.ts";
 
@@ -48,6 +49,8 @@ export interface SettingRules {
 export class Settings {
 	/** Absent if everything may be set. Copies have the same. */
 	rules: SettingRules | undefined;
+	/** What formats need from outside. Copies have the same. */
+	services: FormatServices | undefined;
 	readonly #changed: Map<string, string>;
 	/** Names of settings that somebody has set back to the default. */
 	readonly #reset: Set<string>;
@@ -132,6 +135,7 @@ export class Settings {
 	clone(): Settings {
 		const copy = new Settings(this.#changed, this.#reset);
 		copy.rules = this.rules;
+		copy.services = this.services;
 		return copy;
 	}
 }

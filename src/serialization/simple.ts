@@ -269,6 +269,18 @@ export class FixedStringSerialization extends FixedBytesSerialization {
 	}
 }
 
+/** The number of a name in an enum, which has to be one of its names. */
+export function enumValue(type: EnumType, name: string): number {
+	const value = type.find(name);
+	if (value !== undefined) return value;
+	const [hint] = findHints(
+		name,
+		type.values.map(([known]) => known),
+		1,
+	);
+	throw new DbError("BAD_ARGUMENTS", `Unknown element '${name}' for enum ${hint === undefined ? "" : `, maybe you meant: ['${hint}']`}`);
+}
+
 export class EnumSerialization extends FixedWidthSerialization {
 	declare readonly type: EnumType;
 	readonly #names = new Map<number, Uint8Array>();
@@ -306,12 +318,7 @@ export class EnumSerialization extends FixedWidthSerialization {
 			}
 		}
 		if (!strict) return undefined;
-		const [hint] = findHints(
-			name,
-			this.type.values.map(([known]) => known),
-			1,
-		);
-		throw new DbError("BAD_ARGUMENTS", `Unknown element '${name}' for enum ${hint === undefined ? "" : `, maybe you meant: ['${hint}']`}`);
+		return enumValue(this.type, name);
 	}
 
 	parse(mode: TextMode, input: ByteReader, output: ColumnBuilder, settings: FormatSettings, strict: boolean): boolean {
