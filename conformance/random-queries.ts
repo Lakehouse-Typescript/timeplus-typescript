@@ -1,4 +1,5 @@
 /** Random queries that run here and on a real Proton, to compare the answers. */
+import { writeFileSync } from "node:fs";
 import { bytesToString, decodeUtf8, encodeUtf8 } from "../src/common/bstr.ts";
 import { toDbError } from "../src/common/errors.ts";
 import { runLocally } from "./local.ts";
@@ -89,7 +90,9 @@ export async function compareQuery(query: RandomQuery) {
 	}
 }
 
-async function compareOnce({ sql, settings }: RandomQuery) {
+async function compareOnce({ sql, settings: own }: RandomQuery) {
+	const settings = { max_execution_time: "20", ...own };
+	if (process.env.LAST) writeFileSync(process.env.LAST, `${sql}\n${JSON.stringify(settings)}\n`);
 	const theirs = await reference(sql, "TSV", settings);
 	// Errors that come late stand behind the rows.
 	const late = theirs.code === 0 && /Code: (\d+)\. DB::Exception: [\s\S]*$/.exec(theirs.text);
@@ -137,7 +140,7 @@ export async function compareRandom(make: (random: Random) => RandomQuery, prepa
 }
 
 /**
- * Compares queries. Prints the first ones that differ, and with `ERRORS=1` the errors that are the same. `SHRINK=1` makes what differs as short as it can be, `MOST` says how many of them to print. If a
+ * Compares queries. Prints the first ones that differ, and with `ERRORS=1` the errors that are the same. `SHRINK=1` makes what differs as short as it can be, `MOST` says how many of them to print, and `LAST` names a file for the query that runs now. If a
  * query ends the server, the others go on when it is there again; `prepare` runs before them.
  */
 export async function compareAll(queries: Iterable<RandomQuery>, prepare?: () => Promise<void>): Promise<void> {
