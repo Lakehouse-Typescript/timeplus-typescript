@@ -321,7 +321,7 @@ class SelectAnalysis {
 		const { header, facts } = this.#options.modifyInPlace
 			? await interpretQuery(subquery, context, { ...options, onlyAnalyze: true, modifyInPlace: true })
 			: await describeQuery(subquery, formatNode(subquery), context, options);
-		this.#subqueryHeader = header.map(({ name, type }) => ({ name, type }));
+		this.#subqueryHeader = header;
 		this.#facts = facts;
 	}
 
@@ -470,7 +470,7 @@ class SelectAnalysis {
 		const hideView = inline && showView(select, inline);
 		const resolved = await resolveSelect(
 			select,
-			{ columns: this.#subqueryHeader, table },
+			{ columns: this.#subqueryHeader.map(({ name, type }) => ({ name, type })), table },
 			this.#tables.tables,
 			this.#join,
 			{ ...options, required, streaming, changelogInput: input.changelog, changelogOutput: output.changelog },
@@ -498,6 +498,7 @@ class SelectAnalysis {
 			{
 				select,
 				sourceColumns: resolved.columns,
+				sourceHeader: this.#subqueryHeader,
 				arrayJoin: resolved.arrayJoin.resultToSource,
 				join: this.#join,
 				aggregates: resolved.aggregates,
@@ -506,6 +507,7 @@ class SelectAnalysis {
 				changelogInput: input.changelog,
 				requiredResult: new Set(required),
 				onlyAnalyze: options.onlyAnalyze,
+				parameterizedView: options.parameterizedView,
 			},
 			context,
 			this.#sets,

@@ -30,6 +30,8 @@ export interface AnalyzerInput {
 	readonly select: SelectQuery;
 	/** Columns that are read from the first table, or from the subquery in its place. */
 	readonly sourceColumns: Header;
+	/** The columns of the subquery, with those that are constant. */
+	readonly sourceHeader: Header;
 	/** The names of `ARRAY JOIN` with the arrays that they come from. */
 	readonly arrayJoin: ReadonlyMap<string, string>;
 	readonly join: TableJoin | undefined;
@@ -43,6 +45,8 @@ export interface AnalyzerInput {
 	readonly requiredResult: ReadonlySet<string>;
 	/** Nobody will run the query, and the subqueries behind `IN` have not been looked at. */
 	readonly onlyAnalyze?: boolean;
+	/** The query is that of a view, and its parameters have no values yet. */
+	readonly parameterizedView?: boolean;
 }
 
 /** Only for queries that never end. */
@@ -175,9 +179,9 @@ export class QueryAnalyzer {
 	}
 
 	get #options(): ExpressionOptions {
-		const { sourceColumns } = this.input;
+		const { sourceColumns, onlyAnalyze = false, parameterizedView = false } = this.input;
 		const grouping = { kind: this.groupByKind, keys: this.keys.map(({ name }) => name), sets: this.#setKeys };
-		return { sourceColumns, sets: this.sets, grouping, noSubqueries: this.input.onlyAnalyze ?? false };
+		return { sourceColumns, sets: this.sets, grouping, noSubqueries: onlyAnalyze, parameterizedView };
 	}
 
 	/** For finding out types: `IN` does not make sets. */
@@ -289,7 +293,7 @@ export class QueryAnalyzer {
 		this.#appendJoin(chain, result, options);
 		if (select.where) {
 			const step = chain.lastStep(this.#afterJoin);
-			result.where = this.#appendFilter(step, select.where, "WHERE");
+			result.where = this.#appendFilter(step, select.where, "WHERE", chain.steps.at(-2)?.result ?? this.input.sourceHeader);
 			filters.push({ filter: result.where, step });
 			chain.addStep();
 		}
@@ -339,16 +343,16 @@ export class QueryAnalyzer {
 		return step.actions;
 	}
 
-	/** The value of a condition that does not depend on the row. */
-	#constantCondition(actions: ActionsDag, column: string): boolean | undefined {
+	/** The value of a condition that does not depend on the row, given the columns that come to it. */
+	#constantCondition(actions: ActionsDag, column: string, input: Header): boolean | undefined {
 		if (!this.context.settings.bool("enable_early_constant_folding")) return undefined;
 		if (actions.nodes.some((node) => node.function?.foldable === false)) return undefined;
-		const { constant } = actions.get(column);
+		const constant = actions.constantOf(column, input);
 		if (!constant || constant instanceof ColumnSet) return undefined;
 		return Boolean(constant.get(0));
 	}
 
-	#appendFilter(step: ExpressionChainStep, node: Expression, clause: "PREWHERE" | "WHERE" | "HAVING"): FilterAnalysis {
+	#appendFilter(step: ExpressionChainStep, node: Expression, clause: "PREWHERE" | "WHERE" | "HAVING", input: Header = []): FilterAnalysis {
 		const { actions } = step;
 		this.#visitOne(node, actions);
 		const column = columnName(node);
@@ -357,14 +361,14 @@ export class QueryAnalyzer {
 		if (!isCondition(type)) {
 			throw new DbError("ILLEGAL_TYPE_OF_COLUMN_FOR_FILTER", `Invalid type for filter in ${clause}: ${type.name}`);
 		}
-		return { actions, column, remove: false, constant: this.#constantCondition(actions, column) };
+		return { actions, column, remove: false, constant: this.#constantCondition(actions, column, input) };
 	}
 
 	#appendPrewhere(chain: ActionsChain, node: Expression, neededLater: readonly string[]): FilterAnalysis {
 		const { sourceColumns } = this.input;
 		const firstNames = chain.steps[0]?.required.map(({ name }) => name) ?? [];
 		const step = chain.lastStep(sourceColumns);
-		const filter = this.#appendFilter(step, node, "PREWHERE");
+		const filter = this.#appendFilter(step, node, "PREWHERE", this.input.sourceHeader);
 		const { actions, column } = filter;
 
 		const alone = new ActionsDag(this.context, sourceColumns);

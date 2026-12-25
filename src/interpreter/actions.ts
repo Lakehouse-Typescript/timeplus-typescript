@@ -94,8 +94,8 @@ export class ActionsDag {
 		const infos = children.map((child) => ({ type: child.type, name: child.name, constant: child.constant }));
 		const type = resolveReturnType(definition, infos, this.context);
 		let constant: Column | undefined;
-		if (definition.foldable !== false && !definition.stateful && definition.deterministicInQuery !== false) {
-			if (children.every(isKnown)) {
+		if (!definition.stateful && definition.deterministicInQuery !== false) {
+			if (definition.foldable !== false && children.every(isKnown)) {
 				const args = children.map(
 					(child): Argument => ({ type: child.type, name: child.name, column: new ColumnConst(child.constant!, 1) }),
 				);
@@ -355,6 +355,31 @@ export class ActionsDag {
 	/** Names, types and constants of what comes out for a given input. */
 	resultHeader(input: Header): Header {
 		return new CompiledActions(this, input).header;
+	}
+
+	/** The value of an output if it is the same for all rows, also where that follows only from the constants of the input. */
+	constantOf(name: string, input: Header): Column | undefined {
+		const given = new Map(input.map((column) => [column.name, column.constant]));
+		const values = new Map<ActionNode, Column | undefined>();
+		const visit = (node: ActionNode): Column | undefined => {
+			if (node.constant) return isKnown(node) ? node.constant : undefined;
+			if (values.has(node)) return values.get(node);
+			let value = node.kind === "input" ? given.get(node.name) : undefined;
+			if (node.kind === "alias") value = visit(node.children[0]!);
+			const children = node.kind === "function" ? node.children.map(visit) : [];
+			if (children.length > 0 && children.every((child) => child !== undefined)) {
+				const args = children.map((child, i): Argument => {
+					const { type, name } = node.children[i]!;
+					return { type, name, column: new ColumnConst(child, 2) };
+				});
+				// For one row there would be no telling whether the result is a constant.
+				const result = executeFunction(node.function!, args, node.type, 2, this.context);
+				if (result instanceof ColumnConst) value = result.data;
+			}
+			values.set(node, value);
+			return value;
+		};
+		return visit(this.get(name));
 	}
 
 	/**
