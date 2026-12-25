@@ -382,7 +382,7 @@ function pickWindow(
 		const found = names.map((name) => inputs.flatMap((input) => input.bucket(name) ?? []));
 		const wanted = found.filter((parts) => parts.length > 0 && (!onlyChanged || parts.some(({ groups }) => groups.hasChanges)));
 		const apart = wanted.map((parts) => ({ window: parts[0]!.window, parts: parts.map(({ groups }) => groups) }));
-		return { ...allOf(joinPiecesApart(layout, apart)), values };
+		return { ...allOf(joinPiecesApart(layout, apart, !onlyChanged && inputs.length > 1)), values };
 	}
 	// A piece alone says nothing about the window, so that its times do not count.
 	const window = isWhole ? values : layout.windowTypes.map((type) => timeColumn(type, 0n));

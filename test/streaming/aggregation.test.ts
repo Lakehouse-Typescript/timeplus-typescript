@@ -60,6 +60,31 @@ test("windows give their results when they close", async () => {
 	);
 });
 
+test("values that are equally frequent change places when the pieces of a window are put together", async () => {
+	const rows: (readonly Row[])[] = [
+		[
+			[1, "b", 2],
+			[1, "a", 2],
+			[1, "c", 3],
+		],
+		[
+			[1, "a", 4],
+			[1, "c", 5],
+		],
+		[[1, "a", 12]],
+	];
+	const query = (columns: string): string =>
+		`select ${columns}, array_string_concat(top_k(k, 3)) from hop(s, t, 2s, 6s) group by ${columns}`;
+	assert.deepEqual((await answer(query("window_start, window_end"), ...rows)).slice(1), [
+		"00:00:00 00:00:06 cab",
+		"00:00:00 00:00:06 ca",
+		"00:00:02 00:00:08 cab",
+		"00:00:02 00:00:08 ca",
+		"00:00:04 00:00:10 ac",
+	]);
+	assert.deepEqual((await answer(query("window_start"), ...rows)).slice(1), ["00:00:00 cab", "00:00:02 cab", "00:00:04 ac"]);
+});
+
 test("rows of windows that are closed are left out", async () => {
 	const sql = "select window_start, count() from tumble(s, t, 5s) group by window_start";
 	assert.deepEqual(await answer(sql, [[1, "a", 12]], [[1, "a", 4]], [[1, "a", 11]], [[1, "a", 15]]), ["00:00:10 2"]);

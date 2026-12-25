@@ -80,12 +80,18 @@ export function joinUntilChanged(layout: GroupLayout, parts: readonly Groups[]):
 export const keepsPiecesApart = ({ keyTypes, windowTypes }: GroupLayout): boolean =>
 	keyTypes.length === 0 && windowTypes.length === 2 && windowTypes.every((type) => type.id === "datetime");
 
-/** The pieces of a window for {@link keepsPiecesApart}, with one group for each. `pieces` have the parts of all inputs. */
-export function joinPiecesApart(layout: GroupLayout, pieces: readonly { window: readonly Column[]; parts: readonly Groups[] }[]): Groups {
+/**
+ * The pieces of a window for {@link keepsPiecesApart}, with one group for each. `pieces` have the parts of all inputs. With `putsTogether`
+ * the parts of a piece become one before they are taken in, which makes a difference for functions like `top_k`.
+ */
+export function joinPiecesApart(
+	layout: GroupLayout,
+	pieces: readonly { window: readonly Column[]; parts: readonly Groups[] }[],
+	putsTogether: boolean,
+): Groups {
 	const result = new Groups({ ...layout, keyTypes: layout.windowTypes, windowTypes: [], hidesKeys: true });
 	for (const { window, parts } of pieces) {
-		const joined = joinAll(layout, window, parts);
-		result.merge(joined, joined.order());
+		for (const part of putsTogether ? [joinAll(layout, window, parts)] : parts) result.merge(part, part.order());
 	}
 	return result;
 }
