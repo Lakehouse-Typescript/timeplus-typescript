@@ -347,6 +347,7 @@ export class HttpQuery {
 		const { request, response, core } = this.#exchange;
 		core.engine.log("error", "HTTPHandler", errorText(error));
 		const message = stringToBytes(`${errorText(error)}\n`);
+		await this.#output?.settle();
 		if (!response.hasStarted) {
 			this.#announce();
 			response.set("x-timeplus-exception-code", String(error.code));

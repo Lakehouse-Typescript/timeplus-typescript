@@ -1,8 +1,10 @@
 import assert from "node:assert/strict";
 import { once } from "node:events";
+import { type IncomingMessage, request } from "node:http";
 import { connect } from "node:net";
 import { after, before, describe, it } from "node:test";
 import { gunzipSync, gzipSync } from "node:zlib";
+import { newDecompressor } from "../../src/common/compression/index.ts";
 import { startServer, type TestServer, talk } from "./support.ts";
 
 /** The answers are those of Proton 3.0.33, with the names of the fields in their order. */
@@ -149,6 +151,45 @@ describe("HTTP interface", () => {
 		const answer = await talk(server.http, head);
 		assert.match(answer, /\r\nContent-Encoding: gzip\r\n/);
 		assert.equal(gunzipSync(Buffer.from(answer.slice(answer.indexOf("\r\n\r\n") + 4), "latin1")).toString(), "7\n");
+	});
+
+	const encodings = ["gzip", "deflate", "br", "zstd", "lz4"] as const;
+	const askCompressed = (sql: string, encoding: string, query = ""): Promise<IncomingMessage> =>
+		new Promise((done, failed) => {
+			const headers = { Authorization: auth, "Accept-Encoding": encoding };
+			const url = `http://127.0.0.1:${server.http}/?enable_http_compression=1${query}`;
+			request(url, { method: "POST", headers }, done).on("error", failed).end(sql);
+		});
+
+	it("compresses results of many small blocks and errors behind them", async () => {
+		const sql = "select number, throw_if(number = 90000, 'enough') from numbers(100000) where number % 50 = 0";
+		const settings = "&max_block_size=1000&http_write_exception_in_output_format=0";
+		const plain = await text(sql, `?${settings}`);
+		assert.match(plain, /^0\t0\n50\t0\n.*Code: 395\. DB::Exception: enough/s);
+		for (const encoding of encodings) {
+			const unpack = newDecompressor(encoding);
+			let answer = "";
+			for await (const bytes of await askCompressed(sql, encoding, settings)) answer += Buffer.from(unpack.push(bytes)).toString();
+			assert.equal(answer, plain, encoding);
+		}
+	});
+
+	it("does not hold back compressed rows of streaming queries", async () => {
+		assert.equal(await text("create stream live (a int)"), "");
+		const answers = encodings.map((encoding) => askCompressed("select a from live", encoding));
+		const { queries } = server.server.engine;
+		for (let i = 0; i < 100 && queries.size < encodings.length; i++) await new Promise((done) => setTimeout(done, 20));
+		await new Promise((done) => setTimeout(done, 100));
+		await text("insert into live (a) values (5)");
+		for (const [i, answer] of (await Promise.all(answers)).entries()) {
+			const unpack = newDecompressor(encodings[i]!);
+			let row = "";
+			for await (const bytes of answer) {
+				row += Buffer.from(unpack.push(bytes)).toString();
+				if (row !== "") break;
+			}
+			assert.equal(row, "5", encodings[i]);
+		}
 	});
 
 	it("sends rows of streaming queries as they come", async () => {

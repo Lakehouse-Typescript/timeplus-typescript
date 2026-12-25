@@ -8,6 +8,8 @@ const WORTH_A_CALL = 1024;
 const DEFAULT_LEVEL = 3;
 const BROTLI_WINDOW_LOG = 24;
 const ZSTD_WINDOW_LOG_MAX = 27;
+/** A stream goes to another thread for each piece of its output, so the pieces should not be small. */
+const OUTPUT_SIZE = 1 << 16;
 
 export interface NodeOptions {
 	readonly level?: number;
@@ -62,7 +64,7 @@ function functionsOf(method: CompressionMethod) {
 
 type Zlib = typeof import("node:zlib");
 type ZlibOptions = NonNullable<Parameters<Zlib["createGzip"]>[0]>;
-type NodeStream = ReturnType<Zlib["createGzip"]>;
+export type NodeStream = ReturnType<Zlib["createGzip"]>;
 type OnceInNode = (bytes: Uint8Array, options: ZlibOptions) => Uint8Array;
 
 export function compressInNode(method: CompressionMethod, bytes: Uint8Array, options: NodeOptions): Uint8Array | undefined {
@@ -89,7 +91,7 @@ export function decompressInNode(method: CompressionMethod, bytes: Uint8Array, o
 }
 
 export function nodeCompressor(method: CompressionMethod, options: NodeOptions): NodeStream | undefined {
-	return functionsOf(method)?.compressor(parametersOf(method, options).write) as NodeStream | undefined;
+	return functionsOf(method)?.compressor({ ...parametersOf(method, options).write, chunkSize: OUTPUT_SIZE }) as NodeStream | undefined;
 }
 
 export function nodeDecompressor(method: CompressionMethod, options: NodeOptions): NodeStream | undefined {

@@ -170,14 +170,19 @@ export class Lz4FrameCompressor implements ByteTransform {
 	}
 
 	push(chunk: Uint8Array): Uint8Array {
-		return this.#write(chunk, false);
+		return this.#write(chunk);
 	}
 
-	finish(): Uint8Array {
+	/** Gives all that was put in, so that nobody has to wait until a block is full. */
+	flush(): Uint8Array {
 		return this.#write(NO_BYTES, true);
 	}
 
-	#write(chunk: Uint8Array, isLast: boolean): Uint8Array {
+	finish(): Uint8Array {
+		return this.#write(NO_BYTES, true, true);
+	}
+
+	#write(chunk: Uint8Array, endsBlock = false, isLast = false): Uint8Array {
 		const blocks = Math.floor((this.#size + chunk.length) / BLOCK) + 1;
 		const out = new Uint8Array(7 + blocks * (4 + BLOCK) + lz4Bound(BLOCK));
 		const view = new DataView(out.buffer);
@@ -197,8 +202,8 @@ export class Lz4FrameCompressor implements ByteTransform {
 			taken += size;
 			if (this.#size === BLOCK) at = this.#writeBlock(out, view, at);
 		}
+		if (endsBlock && this.#size > 0) at = this.#writeBlock(out, view, at);
 		if (isLast) {
-			if (this.#size > 0) at = this.#writeBlock(out, view, at);
 			view.setUint32(at, 0, true);
 			at += 4;
 		}

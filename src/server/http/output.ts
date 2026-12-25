@@ -1,25 +1,41 @@
-import { constants, createBrotliCompress, createDeflate, createGzip, createZstdCompress, type Gzip } from "node:zlib";
+import { constants } from "node:zlib";
 import type { ByteTransform } from "../../common/compression/index.ts";
-import { type CompressionMethod, contentEncodingOf, joinBytes, newCompressor } from "../../common/compression/index.ts";
+import {
+	type CompressionMethod,
+	contentEncodingOf,
+	joinBytes,
+	Lz4FrameCompressor,
+	type NodeStream,
+	newCompressor,
+	nodeCompressor,
+} from "../../common/compression/index.ts";
 import type { HttpResponse } from "./response.ts";
 
 /** What the bytes of a result go through on their way to the client. */
 
-/** Compresses the body as HTTP knows it. What was put in can be sent at once, so rows of a live query do not wait. */
+/** Compresses the body as HTTP knows it. */
 interface BodyEncoder {
+	/** What was put in can be read at once by the client, so rows of a live query do not wait. */
 	push(bytes: Uint8Array): Promise<Uint8Array> | Uint8Array;
 	finish(): Promise<Uint8Array> | Uint8Array;
 }
 
+const flushKinds: Partial<Record<CompressionMethod, number>> = {
+	gzip: constants.Z_SYNC_FLUSH,
+	deflate: constants.Z_SYNC_FLUSH,
+	br: constants.BROTLI_OPERATION_FLUSH,
+	zstd: constants.ZSTD_e_flush,
+};
+
 /** Compression by Node.js in another thread. */
 class NodeEncoder implements BodyEncoder {
-	readonly #stream: Gzip;
-	readonly #flushKind: number;
+	readonly #stream: NodeStream;
+	readonly #flushKind: number | undefined;
 	readonly #ready: Uint8Array[] = [];
 
-	constructor(stream: Gzip, flushKind: number) {
+	constructor(stream: NodeStream, method: CompressionMethod) {
 		this.#stream = stream;
-		this.#flushKind = flushKind;
+		this.#flushKind = flushKinds[method];
 		stream.on("data", (bytes: Uint8Array) => this.#ready.push(bytes));
 	}
 
@@ -36,23 +52,15 @@ class NodeEncoder implements BodyEncoder {
 }
 
 function newEncoder(method: CompressionMethod, level: number): BodyEncoder {
-	const { BROTLI_OPERATION_FLUSH, BROTLI_PARAM_QUALITY, BROTLI_PARAM_LGWIN, Z_SYNC_FLUSH, ZSTD_c_compressionLevel, ZSTD_e_flush } =
-		constants;
-	switch (method) {
-		case "gzip":
-			return new NodeEncoder(createGzip({ level }), Z_SYNC_FLUSH);
-		case "deflate":
-			return new NodeEncoder(createDeflate({ level }) as unknown as Gzip, Z_SYNC_FLUSH);
-		case "br": {
-			const params = { [BROTLI_PARAM_QUALITY]: level, [BROTLI_PARAM_LGWIN]: 24 };
-			return new NodeEncoder(createBrotliCompress({ params }) as unknown as Gzip, BROTLI_OPERATION_FLUSH);
-		}
-		case "zstd":
-			return new NodeEncoder(createZstdCompress({ params: { [ZSTD_c_compressionLevel]: level } }) as unknown as Gzip, ZSTD_e_flush);
-		default:
-			return newCompressor(method, { level });
-	}
+	const stream = nodeCompressor(method, { level });
+	if (stream) return new NodeEncoder(stream, method);
+	if (method !== "lz4") return newCompressor(method, { level });
+	const frame = new Lz4FrameCompressor(level);
+	return { push: (bytes) => joinBytes([frame.push(bytes), frame.flush()]), finish: () => frame.finish() };
 }
+
+/** So much is compressed at once. As much may wait meanwhile, then the query has to wait too. */
+const BATCH = 1 << 20;
 
 export interface ResultOutputOptions {
 	/** Compression in the way of HTTP. */
@@ -72,6 +80,11 @@ export class ResultOutput {
 	#held: Uint8Array[] = [];
 	#heldSize = 0;
 	#holds: boolean;
+	#waiting: Uint8Array[] = [];
+	#waitingSize = 0;
+	/** Set as long as something waits or is on its way. */
+	#sending: Promise<void> | undefined;
+	#onTaken: (() => void) | undefined;
 
 	constructor(response: HttpResponse, options: ResultOutputOptions) {
 		this.#response = response;
@@ -104,15 +117,46 @@ export class ResultOutput {
 		await this.#pass(joinBytes(held));
 	}
 
+	/**
+	 * Small parts are gathered, since each one that is compressed alone costs time and space, but only as long as the query goes on without a
+	 * rest. The query goes on while its last rows are compressed.
+	 */
 	async #pass(bytes: Uint8Array): Promise<void> {
-		const { blocks } = this.#options;
-		const packed = blocks ? joinBytes([blocks.push(bytes), blocks.finish()]) : bytes;
-		await this.#encode(packed);
+		if (!this.#encoder && !this.#options.blocks) return void (await this.#response.write(bytes));
+		this.#waiting.push(bytes);
+		this.#waitingSize += bytes.length;
+		if (!this.#sending) {
+			this.#sending = this.#sendWaiting();
+			// Whoever waits for it hears of the error.
+			this.#sending.catch(() => {});
+		}
+		if (this.#waitingSize < BATCH) return;
+		const taken = new Promise<void>((resolve) => {
+			this.#onTaken = resolve;
+		});
+		await Promise.race([taken, this.#sending]);
 	}
 
-	async #encode(bytes: Uint8Array): Promise<void> {
-		if (!this.#encoder) return void (await this.#response.write(bytes));
-		await this.#response.write(await this.#encoder.push(bytes));
+	async #sendWaiting(): Promise<void> {
+		await new Promise<void>((resolve) => setImmediate(resolve));
+		while (this.#waitingSize > 0) {
+			const bytes = joinBytes(this.#waiting.splice(0));
+			this.#waitingSize = 0;
+			this.#onTaken?.();
+			await this.#response.write(await this.#encode(bytes));
+		}
+		this.#sending = undefined;
+	}
+
+	#encode(bytes: Uint8Array): Promise<Uint8Array> | Uint8Array {
+		const { blocks } = this.#options;
+		const packed = blocks ? joinBytes([blocks.push(bytes), blocks.finish()]) : bytes;
+		return this.#encoder ? this.#encoder.push(packed) : packed;
+	}
+
+	/** Waits until all that was not held back is sent. */
+	async settle(): Promise<void> {
+		await this.#sending;
 	}
 
 	/** Throws away what was not sent yet, because there will be an error instead. */
@@ -124,6 +168,7 @@ export class ResultOutput {
 	/** Sends the rest and ends the answer. */
 	async end(): Promise<void> {
 		if (this.#holds) await this.#release();
+		await this.settle();
 		if (this.#encoder && this.#response.hasStarted) await this.#response.write(await this.#encoder.finish());
 		this.#response.end();
 	}
