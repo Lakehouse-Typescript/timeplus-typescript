@@ -26,10 +26,17 @@ export function chunkOf(header: Header, rows: readonly (readonly Value[])[], con
 export class ChunkSource extends Operator {
 	readonly name = "ChunkSource";
 	readonly #chunks: Chunk[];
+	readonly #streams: number;
 
-	constructor(header: Header, chunks: readonly Chunk[]) {
+	/** With several `streams` the contexts of the chunks say from which input they are. */
+	constructor(header: Header, chunks: readonly Chunk[], streams = 1) {
 		super(header);
 		this.#chunks = [...chunks];
+		this.#streams = streams;
+	}
+
+	override get streams(): number {
+		return this.#streams;
 	}
 
 	add(...chunks: readonly Chunk[]): void {

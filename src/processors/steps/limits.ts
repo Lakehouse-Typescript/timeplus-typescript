@@ -6,6 +6,7 @@ import { DistinctTransform } from "../operators/distinct.ts";
 import { ExtremesTransform } from "../operators/extremes.ts";
 import { LimitTransform, OffsetTransform } from "../operators/limit.ts";
 import { LimitByTransform } from "../operators/limit-by.ts";
+import { inOneStream } from "../operators/shrink-resize.ts";
 import type { PipelineModel } from "../pipeline-model.ts";
 import type { PlanOutput, PlanStep } from "../plan.ts";
 import { TransformStep } from "./step.ts";
@@ -108,7 +109,7 @@ export class LimitByStep extends TransformStep {
 	}
 
 	build([input]: readonly Operator[]): Operator {
-		return new LimitByTransform(input!, this.length, this.offset, this.columns, this.streaming);
+		return new LimitByTransform(inOneStream(input!), this.length, this.offset, this.columns, this.streaming);
 	}
 
 	override describeActions(): string[] {
@@ -193,7 +194,13 @@ export class DistinctStep extends TransformStep {
 
 	build([input]: readonly Operator[]): Operator {
 		if (this.#alreadyDistinct(this.input.output)) return input!;
-		return new DistinctTransform(input!, this.columns, this.limits, this.#limitHint, this.streaming);
+		return new DistinctTransform(
+			this.preliminary ? input! : inOneStream(input!),
+			this.columns,
+			this.limits,
+			this.#limitHint,
+			this.streaming,
+		);
 	}
 
 	override describeActions(): string[] {

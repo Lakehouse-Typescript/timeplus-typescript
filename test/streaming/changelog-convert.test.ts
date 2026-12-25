@@ -96,3 +96,19 @@ test("the sum of the changes is the last row of each key after many chunks of al
 	}
 	assert.deepEqual([...live].sort(), [...last].map(([k, s]) => [`${k}=${s}`, 1]).sort());
 });
+
+test("the shards of a stream do not know the rows of each other", async () => {
+	const states = new SavedStates();
+	const from = (input: number, ...list: readonly (readonly Value[])[]) => chunkOf(header, list, { input });
+	const chunks = [from(0, [1, 0, "a", 0n]), from(1, [1, 0, "b", 0n]), from(0, [1, 0, "c", 0n]), states.chunk(header)];
+	assert.deepEqual(await read(convert(new ChunkSource(header, chunks, 2))), [
+		"a 1 1 {input=0}",
+		"b 1 1 {input=1}",
+		"a 1 -1 {consecutive=true avoidWatermark=true input=0}",
+		"c 1 1 {input=0}",
+		"{checkpoint}",
+	]);
+	const next = convert(new ChunkSource(header, [from(1, [1, 0, "d", 0n])], 2));
+	next.restore(states);
+	assert.deepEqual(await read(next), ["b 1 -1 {consecutive=true avoidWatermark=true input=1}", "d 1 1 {input=1}"]);
+});

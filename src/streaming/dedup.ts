@@ -3,6 +3,7 @@ import { type ActionsDag, CompiledActions } from "../interpreter/actions.ts";
 import type { CheckpointStates } from "../processors/checkpoint.ts";
 import type { Chunk } from "../processors/chunk.ts";
 import { type Operator, Transform } from "../processors/operator.ts";
+import { inOneStream } from "../processors/operators/shrink-resize.ts";
 import type { PipelineModel } from "../processors/pipeline-model.ts";
 import type { PlanOutput, PlanStep } from "../processors/plan.ts";
 import { TransformStep } from "../processors/steps/step.ts";
@@ -43,7 +44,7 @@ export class DedupStep extends TransformStep {
 	}
 
 	build([input]: readonly Operator[]): Operator {
-		return new DedupTransform(input!, this.header, this.options);
+		return new DedupTransform(inOneStream(input!), this.header, this.options);
 	}
 
 	override modelPipeline([input]: readonly PipelineModel[]): PipelineModel {
