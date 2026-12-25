@@ -30,6 +30,7 @@ import "./storage/engines/view.ts";
 import "./storage/table-functions/executable.ts";
 import "./storage/table-functions/file.ts";
 import "./storage/table-functions/generate-random.ts";
+import "./storage/table-functions/input.ts";
 import "./storage/table-functions/simple.ts";
 import "./storage/table-functions/streaming.ts";
 import "./storage/table-functions/url.ts";
