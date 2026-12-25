@@ -320,8 +320,8 @@ const cases: readonly Case[] = [
 ];
 
 const servers: readonly (readonly [string, ServerProcess])[] = [
-	["here", new ServerProcess({ folder: join(folder, "own"), port: 38310, program: option("program") })],
-	["Proton", new ServerProcess({ folder: join(folder, "real"), port: 38330, program: option("proton") ?? "/usr/local/bin/proton" })],
+	["here", new ServerProcess({ folder: join(folder, "own"), port: 28310, program: option("program") })],
+	["Proton", new ServerProcess({ folder: join(folder, "real"), port: 28330, program: option("proton") ?? "/usr/local/bin/proton" })],
 ];
 
 const shown = (value: number): string => (value >= 100 ? value.toFixed(0) : value.toFixed(2));
