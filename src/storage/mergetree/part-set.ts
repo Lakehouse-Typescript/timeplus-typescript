@@ -29,6 +29,8 @@ function lowerBound(parts: readonly DataPart[], name: PartName): number {
 export class PartSet {
 	#active: readonly DataPart[] = [];
 	#outdated: readonly DataPart[] = [];
+	/** The same parts in the order of their names, once somebody has asked for it. */
+	#outdatedByName: DataPart[] | undefined;
 	#rows = 0;
 	#bytes = 0;
 
@@ -40,6 +42,17 @@ export class PartSet {
 	/** Parts that were replaced and are not removed yet. */
 	get outdated(): readonly DataPart[] {
 		return this.#outdated;
+	}
+
+	/** The highest level of the outdated parts whose names come between those of two others, or 0. */
+	outdatedLevelBetween(left: PartName, right: PartName): number {
+		this.#outdatedByName ??= [...this.#outdated].sort((a, b) => a.name.compare(b.name));
+		const parts = this.#outdatedByName;
+		let level = 0;
+		for (let i = lowerBound(parts, left); i < parts.length && parts[i]!.name.compare(right) < 0; i++) {
+			if (!parts[i]!.name.equals(left)) level = Math.max(level, parts[i]!.name.level);
+		}
+		return level;
 	}
 
 	get rows(): number {
@@ -117,20 +130,25 @@ export class PartSet {
 			this.#bytes -= part.bytes;
 		}
 		this.#active = active;
-		if (old.length > 0) this.#outdated = [...this.#outdated, ...old];
+		if (old.length > 0) this.#setOutdated([...this.#outdated, ...old]);
 	}
 
 	/** Adds a part that was replaced before the table was loaded. */
 	addOutdated(part: DataPart): void {
 		part.state = "outdated";
 		part.removed = part.modified;
-		this.#outdated = [...this.#outdated, part];
+		this.#setOutdated([...this.#outdated, part]);
 	}
 
 	/** Forgets parts whose files are gone. */
 	forget(parts: readonly DataPart[]): void {
 		const gone = new Set(parts);
-		this.#outdated = this.#outdated.filter((part) => !gone.has(part));
+		this.#setOutdated(this.#outdated.filter((part) => !gone.has(part)));
+	}
+
+	#setOutdated(parts: readonly DataPart[]): void {
+		this.#outdated = parts;
+		this.#outdatedByName = undefined;
 	}
 
 	/** Parts of a table by the name of their partition. */

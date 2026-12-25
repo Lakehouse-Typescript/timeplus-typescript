@@ -271,17 +271,9 @@ export class Maintenance {
 		if (this.#mutations.versionOf(left) !== this.#mutations.versionOf(right)) return "Some parts have differ mmutatuon version";
 		const projections = ({ content }: DataPart): string => [...content.projections.keys()].sort().join();
 		if (projections(left) !== projections(right)) return "Some parts contains differ projections";
-		const level = this.#levelBetween(left, right);
+		const level = this.#store.parts.outdatedLevelBetween(left.name, right.name);
 		if (level <= Math.max(left.name.level, right.name.level)) return undefined;
 		return `There is an outdated part in a gap between two active parts (${left.name}, ${right.name}) with merge level ${level} higher than these active parts have`;
-	}
-
-	#levelBetween(left: DataPart, right: DataPart): number {
-		let level = left.name.level;
-		for (const { name } of this.#store.parts.outdated) {
-			if (name.compare(left.name) > 0 && name.compare(right.name) < 0) level = Math.max(level, name.level);
-		}
-		return level;
 	}
 
 	/** Runs of parts that can be merged. The reason is one for which others cannot. */

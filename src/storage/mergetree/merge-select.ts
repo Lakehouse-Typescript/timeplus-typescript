@@ -61,8 +61,6 @@ export function selectParts(ranges: readonly PartRange[], { maxBytes, maxParts, 
 				largest = Math.max(largest, sizes[end - 1]!);
 				age = Math.min(age, ages[end - 1]!);
 				if (maxBytes > 0 && sum > maxBytes) break;
-				if (!isWorthIt(end - begin, sum, largest, age, range.length)) continue;
-
 				let score = (sum + fixedCost * (end - begin)) / (end - begin - 1.9);
 				// A result about as large as the part before it can be merged well with that one later.
 				if (before > sum * 0.9) {
@@ -70,6 +68,7 @@ export function selectParts(ranges: readonly PartRange[], { maxBytes, maxParts, 
 					if (difference < 0.5) score *= mix(0.75, 1, difference / 0.5);
 				}
 				if (bestScore !== 0 && score >= bestScore) continue;
+				if (!isWorthIt(end - begin, sum, largest, age, range.length)) continue;
 				bestScore = score;
 				let last = end;
 				while (last >= begin + 3 && sizes[last - 1]! < 0.01 * sum) last--;
