@@ -205,7 +205,7 @@ async function run(one: Case): Promise<void> {
 	compare("one group", valueBytes(type, result, 0), ourBytes, expected);
 
 	// a state gives the same result again, also in a copy, and can be read back
-	compare("again", resultBytes(aggregate, ours), undefined, expected);
+	if (!one.once) compare("again", resultBytes(aggregate, ours), undefined, expected);
 
 	const input = new ByteReader(isSimple ? stateBytes(aggregate, ours) : expected.state);
 	let read: unknown;
@@ -275,7 +275,8 @@ async function run(one: Case): Promise<void> {
 	const [together] = readExpected(merged.bytes) as [Expected];
 	const parts = Array.from({ length: PARTS }, () => aggregate.create());
 	for (let row = 0; row < count; row++) aggregate.add(parts[Number((numbers.get(row) as bigint) % BigInt(PARTS))]!, inputs, row);
-	const before = parts.map((part) => hex(stateBytes(aggregate, part)));
+	// writing a state can change how it lies in memory
+	const before = parts.map((part) => hex(stateBytes(aggregate, aggregate.clone(part))));
 	const sum = aggregate.create();
 	const target = createGroups(aggregate);
 	target.ensure(1);

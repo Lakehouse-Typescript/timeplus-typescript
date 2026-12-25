@@ -13,6 +13,8 @@ export interface Case {
 	readonly anyState?: boolean;
 	/** What Proton does not read of its own states. */
 	readonly bytesLeft?: number;
+	/** The function changes its state when it gives the result, so that a second one can differ, as in Proton. */
+	readonly once?: boolean;
 }
 
 const hash = (salt: number): string => `city_hash64(number, ${salt})`;
@@ -305,6 +307,125 @@ function* groupArrays(): Generator<Case> {
 	}
 }
 
+const quantileNames = [
+	"",
+	"_exact",
+	"_exact_low",
+	"_exact_high",
+	"_exact_exclusive",
+	"_exact_inclusive",
+	"_t_digest",
+	"_timing",
+	"_b_float16",
+];
+const weightedNames = ["_deterministic", "_exact_weighted", "_t_digest_weighted", "_timing_weighted", "_b_float16_weighted"];
+
+function* quantiles(): Generator<Case> {
+	const values = [
+		"bool",
+		"date",
+		"date32",
+		"datetime",
+		"datetime64",
+		"enum8",
+		"string",
+		"uuid",
+		"ipv4",
+		...numbers,
+		"real32",
+		"real64",
+		...decimals,
+	];
+	const several = "0.5, 0.9, 0.01, 1, 0.25, 0.5, 0.999, 0";
+	for (const name of quantileNames) {
+		const inner = name === "_exact_exclusive" ? "0.5, 0.9, 0.01, 0.99, 0.25, 0.5" : several;
+		const once = name === "_exact_exclusive";
+		yield* unary(`quantile${name}`, values, { once });
+		yield { name: `quantiles${name}`, args: [v("float64")] };
+		for (const type of values) {
+			for (const level of ["0.1", "0.5", "0.77", "1", "0"]) yield { name: `quantile${name}`, parameters: level, args: [v(type)], rows: 50 };
+			yield { name: `quantiles${name}`, parameters: inner, args: [v(type)], once };
+			yield { name: `quantiles${name}`, parameters: inner, args: [nullable(v(type))], rows: 3, once };
+			yield { name: `quantiles${name}`, parameters: inner, args: [v(type)], rows: 0, once };
+			yield { name: `quantiles${name}`, parameters: inner, args: [nullable(v(type))], rows: 0, once };
+			yield { name: `quantiles${name}`, parameters: inner, args: [v(type)], rows: 1, once };
+		}
+		for (const type of ["uint64", "int32", "float32", "float64", "real64", "datetime", "small", "uint16"]) {
+			for (const rows of [6000, 20000]) {
+				yield { name: `quantiles${name}`, parameters: inner, args: [v(type)], rows, once };
+				yield { name: `quantile${name}`, parameters: "0.3", args: [v(type)], rows, once };
+			}
+		}
+	}
+	for (const name of weightedNames) {
+		const weights = [
+			"uint8",
+			"small",
+			"int8",
+			"uint64",
+			"int64",
+			"real64",
+			"date",
+			"bool",
+			"enum8",
+			"uint128",
+			"int256",
+			"decimal32",
+			"string",
+			"tuple",
+			"ipv4",
+			"datetime64",
+		];
+		for (const type of values) {
+			yield { name: `quantile${name}`, args: [v(type), v("small", 3)] };
+			yield { name: `quantile${name}`, args: [nullable(v(type)), nullable(v("small", 3), 8)] };
+			yield { name: `quantiles${name}`, parameters: several, args: [v(type), v("small", 3)] };
+			yield { name: `quantiles${name}`, parameters: several, args: [v(type), v("small", 3)], rows: 0 };
+			yield { name: `quantiles${name}`, parameters: several, args: [nullable(v(type)), v("small", 3)], rows: 0 };
+			yield { name: `quantile${name}`, args: [v(type), v("small", 3)], rows: 0 };
+			yield { name: `quantile${name}`, parameters: "0.3", args: [v(type), v("small", 3)], rows: 4 };
+		}
+		for (const type of ["uint64", "real64", "uint16", "small"]) {
+			for (const weight of weights) yield { name: `quantiles${name}`, parameters: several, args: [v(type), v(weight, 3)] };
+			for (const rows of [6000, 20000, 60000])
+				yield { name: `quantiles${name}`, parameters: several, args: [v(type), v("uint8", 3)], rows };
+		}
+	}
+	for (const name of ["median", "p90", "p95", "p99", "median_exact", "median_timing", "median_tdigest", "median_bfloat16"]) {
+		yield* unary(name, ["float64", "uint64", "decimal64", "date"]);
+		for (const parameters of ["0.2", "2", "-1", "nan", "'a'", "null", "0.1, 0.2", "[1]"])
+			yield { name, parameters, args: [v("int32")], rows: 5 };
+		yield { name, args: [] };
+	}
+	for (const name of [...quantileNames, ...weightedNames]) {
+		yield { name: `quantile${name}`, args: [] };
+		yield { name: `quantile${name}`, parameters: "0.1, 0.2", args: [v("int32"), v("small")] };
+		yield { name: `quantile${name}`, parameters: "1.5", args: [v("int32"), v("small")] };
+	}
+}
+
+/** The order of values in tables of uuids shows whether their two halves are hashed in the order of Proton. */
+function* uuids(): Generator<Case> {
+	const key = "reinterpret_as_uuid(sip_hash128(number % 300, 9))";
+	for (const rows of [10, 200, 2000]) {
+		for (const name of [
+			"group_uniq_array",
+			"unique",
+			"unique_exact",
+			"unique_combined",
+			"unique_combined64",
+			"unique_hll12",
+			"unique_up_to",
+		]) {
+			yield { name, args: [key], rows };
+			if (name !== "group_uniq_array") yield { name, args: [key, v("uint8")], rows };
+		}
+		yield { name: "count_distinct", args: [key], rows };
+		yield { name: "group_array_distinct", args: [key], rows };
+		for (const name of ["count_map", "sum_map", "max_map"]) yield { name, args: [`map_cast(${key}, number)`], rows };
+	}
+}
+
 function* unique(): Generator<Case> {
 	const estimates = ["unique", "unique_hll12", "unique_combined", "unique_combined64"];
 	for (const name of [...estimates, "unique_exact", "unique_up_to"]) {
@@ -336,6 +457,8 @@ function* unique(): Generator<Case> {
 }
 
 export function* cases(): Generator<Case> {
+	yield* quantiles();
+	yield* uuids();
 	yield* unique();
 	yield* groupArrays();
 	yield* extremeRows();

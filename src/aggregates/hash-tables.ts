@@ -15,8 +15,8 @@ export function degreeFor(count: number, initial: number): number {
 	return count <= 1 ? initial : Math.max(initial, 31 - Math.clz32(count - 1) + 2);
 }
 
-/** `none` is for keys that are hashes themselves; such tables only double when they grow. */
-export type WordHash = "intHash64" | "crc32" | "none";
+/** `self` takes the key as its own hash. `none` is for keys that are hashes themselves; such tables only double when they grow. */
+export type WordHash = "intHash64" | "crc32" | "self" | "none";
 
 /** The table of numbers with up to 64 bits, given as words. Numbers with fewer bits are filled up with zeros. */
 export class WordTable {
@@ -42,7 +42,7 @@ export class WordTable {
 
 	#hash(low: number, top: number): number {
 		const kind = this.#hashKind;
-		return kind === "crc32" ? crc32cWords(-1, low, top) : kind === "none" ? low : intHash64Words(low, top);
+		return kind === "crc32" ? crc32cWords(-1, low, top) : kind === "intHash64" ? intHash64Words(low, top) : low;
 	}
 
 	/** The place of a key or the empty place where it belongs. */
