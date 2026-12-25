@@ -144,6 +144,7 @@ class SelectPlanner {
 			}
 			if (isFirst) this.#addFirstStage();
 			if (isAfter(this.#to, "with_mergeable_state") && this.#from !== "complete") await this.#addSecondStage(isFirst);
+			this.#keepWanted();
 		}
 		const subqueries = sets.subqueries;
 		return subqueries.length > 0 ? new DelayedCreatingSetsStep(this.#step, subqueries) : this.#step;
@@ -283,10 +284,15 @@ class SelectPlanner {
 		if (select.limitBy) this.#limitBy();
 		const rows = select.limit && rowsWithin(this.#limits);
 		if (rows) this.#limitEarly(rows, 0);
+	}
+
+	/** Leaves out columns that the server that does the rest does not need, such as the keys of `LIMIT BY`. */
+	#keepWanted(): void {
+		if (this.#to === "fetch_columns" || this.#to === "complete") return;
+		if (this.#to === "with_mergeable_state" && this.#analyzer.hasAggregation) return;
 		const { header } = this.#step;
-		const wanted = this.#analysis.beforeOrderBy?.outputs.map(({ name, type }) => ({ name, type })) ?? header;
-		if (header.length === wanted.length) return;
-		// The keys of `LIMIT BY` are not sent.
+		const wanted = (this.#analysis.beforeWindow ?? this.#analysis.beforeOrderBy)?.outputs.map(({ name, type }) => ({ name, type }));
+		if (!wanted || header.length === wanted.length) return;
 		const { context } = this.#analyzer;
 		this.#compute(ActionsDag.converting(context, header, wanted, "name", castFunction(), types.string), "");
 	}

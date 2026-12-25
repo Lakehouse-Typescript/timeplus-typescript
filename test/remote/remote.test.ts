@@ -1,5 +1,8 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
+import { QueryContext, Session } from "../../src/interpreter/context.ts";
+import { executeQuery } from "../../src/interpreter/execute.ts";
+import type { Stage } from "../../src/interpreter/query.ts";
 import { expandAddresses, parseAddress } from "../../src/storage/remote/addresses.ts";
 import { matchColumns } from "../../src/storage/remote/match-columns.ts";
 import { TestClient } from "../system/support.ts";
@@ -33,6 +36,24 @@ test("queries over other servers", async () => {
 	assert.equal(await client.run(`SELECT a.dummy, number FROM ${one} AS a JOIN numbers(3) AS b ON a.dummy = b.number`), "0\t0");
 	assert.equal(await client.run("SELECT sum(dummy) FROM remote('127.0.0.{1,2}', system.one, 'proton', 'proton@t+')"), "0");
 	assert.match(await client.run("SELECT * FROM remote('127.0.0.1', system.nope)"), /\(NO_REMOTE_SHARD_AVAILABLE\)$/);
+});
+
+test("columns of a query that stops at a stage", async () => {
+	const session = new Session(new TestClient().engine, "proton");
+	const names = async (sql: string, stage: Stage): Promise<string> => {
+		const { header, rows } = await executeQuery(sql, new QueryContext(session, { stage }));
+		await rows?.close();
+		return header.map(({ name }) => name).join(", ");
+	};
+	const constant = "SELECT 1 AS foo";
+	assert.equal(await names(constant, "fetch_columns"), "dummy");
+	assert.equal(await names(constant, "with_mergeable_state"), "1");
+	assert.equal(await names(constant, "after_aggregation"), "1");
+	assert.equal(await names(constant, "complete"), "foo");
+	const window = "SELECT number AS n, count() OVER () AS c FROM numbers(2) ORDER BY n";
+	assert.equal(await names(window, "after_aggregation_and_limit"), "number");
+	const grouped = "SELECT dummy + 1 AS x, count() FROM system.one GROUP BY x";
+	assert.equal(await names(grouped, "with_mergeable_state"), "plus(dummy, 1), count()");
 });
 
 test("rows for other servers", async () => {
