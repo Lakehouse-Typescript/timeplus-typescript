@@ -411,6 +411,7 @@ export class TableJoin {
 				rightCondition: rightCondition && columnName(rightCondition),
 			}),
 		);
+		const isCross = this.kind === "cross" || this.kind === "comma";
 		let added = right;
 		if (ownKeys || clauses.length !== 1) fromLeft.clear();
 		else {
@@ -428,7 +429,7 @@ export class TableJoin {
 			clauses,
 			asofInequality: this.asofInequality === "range" ? "greater_or_equals" : this.asofInequality,
 			useNulls: this.useNulls,
-			addedColumns: added.map(({ name, type }) => ({ name, type })),
+			addedColumns: added.map(({ name, type, constant }) => ({ name, type, ...(constant && isCross && { constant }) })),
 			rightKeysFromLeft: Array.from(fromLeft, ([name, leftName]) => ({ name, leftName, type: rightTypes.get(name)! })),
 			...(this.using && { leftKeysFromRight: Array.from(fromRight, ([leftName, name]) => ({ leftName, name })) }),
 			limits: this.limits,

@@ -1,5 +1,5 @@
 import type { AggregateFunction, AggregateFunctionFamily } from "../aggregates/aggregate-function.ts";
-import type { Value } from "../columns/index.ts";
+import type { Column, Value } from "../columns/index.ts";
 import type { DataType, IntervalUnit } from "../types/index.ts";
 
 /** Compares strings by the rules of a language, for `COLLATE`. */
@@ -121,6 +121,8 @@ export interface JoinDescription {
 		readonly type: DataType;
 		/** Name on the right side, if it is another. */
 		readonly source?: string;
+		/** The value of a constant, which only a cross join lets be one. */
+		readonly constant?: Column | undefined;
 	}[];
 	/** Keys of the right side that the result needs and that have the value of the left key, as `USING` has it. */
 	readonly rightKeysFromLeft: readonly {

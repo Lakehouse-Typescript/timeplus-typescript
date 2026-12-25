@@ -2,9 +2,9 @@ import { ColumnConst } from "../../columns/index.ts";
 import type { Header } from "../../common/block.ts";
 import { DbError } from "../../common/errors.ts";
 import { whenReady } from "../../functions/not-ready.ts";
+import type { TemporaryData } from "../../storage/temporary-data.ts";
 import { makeNullableSafe } from "../../types/index.ts";
 import { Chunk, emptyChunk } from "../chunk.ts";
-import { fits, noLimits } from "../limits.ts";
 import type { JoinDescription, SizeLimits } from "../descriptions.ts";
 import { type BucketSettings, GraceHashJoin } from "../join/grace-hash-join.ts";
 import { HashJoin } from "../join/hash-join.ts";
@@ -14,7 +14,7 @@ import { PartialMergeSide } from "../join/merge-join.ts";
 import { RightRows } from "../join/right-rows.ts";
 import type { SortedBlocksOptions } from "../join/sorted-blocks.ts";
 import { joinedLeftHeader, mergeSorted } from "../join/sorted-merge.ts";
-import type { TemporaryData } from "../../storage/temporary-data.ts";
+import { fits, noLimits } from "../limits.ts";
 import { GeneratorOperator, hasTotals, type Operator } from "../operator.ts";
 import type { JoinAlgorithm } from "../steps/join.ts";
 
@@ -176,7 +176,7 @@ export class JoinOperator extends JoiningOperator {
 	override async readTotals(): Promise<void> {
 		const [left, right] = this.inputs;
 		await left!.readTotals();
-		if (hasTotals(right!)) this.takeSide(await this.#read(right!));
+		if (hasTotals(this)) this.takeSide(await this.#read(right!));
 	}
 
 	async #filled(right: Operator): Promise<HashJoin | PartialMergeSide> {

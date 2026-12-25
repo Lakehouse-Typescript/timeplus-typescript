@@ -102,11 +102,9 @@ export abstract class Operator {
 /** Tells whether the rows of an operator are followed by totals. */
 export const hasTotals = ({ name, inputs }: Operator): boolean => name === "TotalsHavingTransform" || inputs.some(hasTotals);
 
-/** Tells whether there is a join below with totals on its right side, which it reads before it gives the first row. */
+/** Tells whether there is a join of totals below, which reads its right side before it gives anything. */
 function joinsTotals(operator: Operator | undefined): boolean {
-	if (!operator) return false;
-	const [left, right] = operator.inputs;
-	return (operator.name === "FillingRightJoinSide" && !!right && hasTotals(right)) || joinsTotals(left);
+	return !!operator && ((operator.name === "FillingRightJoinSide" && hasTotals(operator)) || joinsTotals(operator.inputs[0]));
 }
 
 /** An operator that makes at most one chunk out of each chunk. */
@@ -134,7 +132,7 @@ export abstract class Transform extends Operator {
 		this.#done = true;
 	}
 
-	/** The same before anything was read. Totals that a join takes from its right side are read all the same. */
+	/** The same before anything was read. Joins of totals read their right sides all the same. */
 	protected stopAtStart(): void {
 		this.#done = true;
 		this.#readsTotals = joinsTotals(this.input);

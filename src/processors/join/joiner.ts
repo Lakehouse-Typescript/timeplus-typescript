@@ -1,4 +1,4 @@
-import { type Column, concatColumns } from "../../columns/index.ts";
+import { type Column, ColumnConst, concatColumns } from "../../columns/index.ts";
 import type { Header } from "../../common/block.ts";
 import { makeNullableSafe } from "../../types/index.ts";
 import { Chunk } from "../chunk.ts";
@@ -62,7 +62,11 @@ export class Joiner {
 			return adaptColumn(left ? all.gather(left) : all, source.type, type);
 		});
 		for (const [i, { right: position, left: key }] of this.#added.entries()) {
-			const { type } = header[this.left.length + i]!;
+			const { type, constant } = header[this.left.length + i]!;
+			if (constant) {
+				columns.push(new ColumnConst(constant, count));
+				continue;
+			}
 			if (key < 0) {
 				columns.push(adaptColumn(stored[position]!.gather(right), rightHeader[position]!.type, type));
 				continue;

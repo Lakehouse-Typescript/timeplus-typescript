@@ -339,6 +339,20 @@ test("a query that needs no rows reads only the sides of joins that have totals"
 		"\n0\t3",
 	);
 	assert.match(await run(`SELECT l.b, r.a FROM ${right} AS l JOIN ${bad} AS r ON l.b = r.a LIMIT 1`), /^Code: 395/);
+	assert.match(await run(`SELECT l.b, r.a FROM ${right} AS l LEFT JOIN ${bad} AS r ON l.b = r.a WHERE has([2], 1)`), /^Code: 395/);
+	assert.equal(await run(`SELECT l.a FROM (SELECT 1 AS a) AS l LEFT JOIN ${bad} AS r ON l.a = r.a WHERE has([2], 1)`), "");
+});
+
+test("constants of both sides stay constants in all pairs of rows", async () => {
+	const joined = (columns: string, kind = "CROSS JOIN", rest = ""): Promise<string> =>
+		run(`SELECT ${columns} FROM (SELECT number AS a, 5 AS x FROM numbers(20)) AS l
+			${kind} (SELECT number AS b, 1 AS c FROM numbers(3)) AS r ${rest}`);
+	assert.equal(await joined("a, b", ",", "ORDER BY c, x LIMIT 4"), "0\t0\n0\t1\n0\t2\n1\t0");
+	const structure = "dump_column_structure(c), dump_column_structure(x)";
+	const constant = "const(size = 1, uint8(size = 1))";
+	assert.equal(await joined(structure, "LEFT JOIN", "ON 1 LIMIT 1"), `uint8, ${constant}\tuint8, ${constant}`);
+	assert.equal(await joined(structure, "INNER JOIN", "ON a = b LIMIT 1"), `uint8, uint8(size = 1)\tuint8, ${constant}`);
+	assert.equal(await joined("c, x, count()", "CROSS JOIN", "WHERE b < 0 GROUP BY c, x"), "1\t5\t0");
 });
 
 test("chunks of a merge of sorted sides end where a key goes on behind the end of a chunk", async () => {

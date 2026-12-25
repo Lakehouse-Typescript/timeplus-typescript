@@ -1,4 +1,4 @@
-import { ColumnLowCardinality, ColumnVector, ColumnWide } from "../../columns/index.ts";
+import { type Column, ColumnLowCardinality, ColumnVector, ColumnWide } from "../../columns/index.ts";
 import type { Header, NameAndType } from "../../common/block.ts";
 import { DbError } from "../../common/errors.ts";
 import { type DataType, isNullable, makeNullableSafe, removeLowCardinality, removeNullable } from "../../types/index.ts";
@@ -34,12 +34,12 @@ export function joinedHeader(left: Header, join: JoinDescription): Header {
 		return { name: column.name, type: useNulls ? makeNullableSafe(column.type) : column.type };
 	});
 	const names = new Set(header.map(({ name }) => name));
-	const add = (name: string, type: DataType): void => {
+	const add = (name: string, type: DataType, constant?: Column): void => {
 		if (names.has(name)) return;
 		names.add(name);
-		header.push({ name, type });
+		header.push(constant ? { name, type, constant } : { name, type });
 	};
-	for (const { name, type } of join.addedColumns) add(name, type);
+	for (const { name, type, constant } of join.addedColumns) add(name, type, constant);
 	for (const { name, leftName, type } of join.rightKeysFromLeft) {
 		const source = findColumn(left, leftName).type;
 		const nullable = type ? isNullable(removeLowCardinality(type)) : useNulls && fillsRight;
