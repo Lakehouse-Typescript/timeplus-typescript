@@ -12,11 +12,8 @@ import {
 	alterTypeOf,
 	type ColumnSize,
 	type ControlAction,
-	type MutationCommand,
 	nameOf,
 	type OptimizeRequest,
-	type PartitionCommand,
-	type PartitionResult,
 	type ReadRequest,
 	type Sink,
 	type StorageSemantic,
@@ -106,7 +103,7 @@ export class MaterializedViewTable extends Table implements PipelineOwner {
 	// Reading means reading the target.
 
 	override get features(): TableFeatures {
-		return this.#found?.features ?? { streaming: true };
+		return { ...(this.#found?.features ?? { streaming: true }), partitions: false, lightweightDelete: false, deletes: false };
 	}
 
 	override get virtuals(): readonly NameAndType[] {
@@ -179,11 +176,6 @@ export class MaterializedViewTable extends Table implements PipelineOwner {
 
 	// Changes of the rows.
 
-	#ownInner(what: string): StreamTable {
-		if (this.inner) return this.inner;
-		throw unsupported(`Invoke ${what} command on target stream / table of the Materialized View`);
-	}
-
 	override leavesOutColumns(settings: QueryContext["settings"]): boolean {
 		return this.inner?.leavesOutColumns(settings) ?? false;
 	}
@@ -196,15 +188,8 @@ export class MaterializedViewTable extends Table implements PipelineOwner {
 	}
 
 	override optimize(request: OptimizeRequest): Promise<boolean> {
-		return this.#ownInner("optimize").optimize(request);
-	}
-
-	override mutate(commands: readonly MutationCommand[], context: QueryContext): Promise<void> {
-		return this.#ownInner("alter").mutate(commands, context);
-	}
-
-	override alterPartitions(commands: readonly PartitionCommand[], context: QueryContext): Promise<readonly PartitionResult[]> {
-		return this.#ownInner("alter").alterPartitions(commands, context);
+		if (this.inner) return this.inner.optimize(request);
+		throw unsupported("Invoke optimize command on target stream / table of the Materialized View");
 	}
 
 	// Changes of the definition.

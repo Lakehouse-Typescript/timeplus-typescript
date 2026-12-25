@@ -56,7 +56,10 @@ test("pause and resume", async () => {
 	assert.match(await client.run("SYSTEM PAUSE MATERIALIZED VIEW v"), /Failed to PAUSE MATERIALIZED VIEW 'default.v'/);
 	assert.equal(await client.run("SYSTEM RECOVER MATERIALIZED VIEW v"), "");
 	await client.run("INSERT INTO s (a) VALUES (3)");
-	await until(client, "SELECT a FROM table(v) ORDER BY a", "1\n2\n3");
+	// The last checkpoint is the one of the pause, so what came after it is written again.
+	await until(client, "SELECT a FROM table(v) ORDER BY a", "1\n2\n2\n3");
+	assert.match(await client.run("DELETE FROM v WHERE a = 1"), /DELETE query is not supported for table default.v/);
+	assert.match(await client.run("ALTER STREAM v UPDATE a = 1 WHERE a = 2"), /MaterializedView doesn't support mutations/);
 	await client.engine.stop();
 });
 

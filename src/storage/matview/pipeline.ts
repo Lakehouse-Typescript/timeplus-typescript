@@ -503,16 +503,10 @@ export class ViewPipeline {
 		this.#attempt?.checkpoints?.setInterval(this.settings.number("checkpoint_interval"));
 	}
 
-	/** Ends the query until {@link recover}. That goes on where the query was, if there is time to write it down. */
+	/** Ends the query at once, for {@link recover} to go on from the last checkpoint. */
 	async abort(): Promise<void> {
-		if (this.#isActive) {
-			try {
-				await this.#interrupt("Paused");
-			} catch (error) {
-				this.#log("warning", `Stopped without a last checkpoint: ${toDbError(error).message}`);
-			}
-		}
 		await this.stop();
+		this.#status = "Error";
 	}
 
 	/** Ends the query at once. */
