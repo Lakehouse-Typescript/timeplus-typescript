@@ -10,6 +10,7 @@ import { dataOf, register } from "../core/define.ts";
 import { type Argument, type ArgumentInfo, type FunctionDefinition, wrapNulls } from "../function.ts";
 import { type Texts, textsOf } from "../text/texts.ts";
 import { extractSettingsOf, hasNoValue, typeWithNulls, valuesOf, valueType, wrongCount } from "./base.ts";
+import { Found, type FoundValue, JsonFinder, type Step } from "./find.ts";
 import { sharedDocuments } from "./shared-documents.ts";
 
 const nativeIntegers = new Set(["bool", "int8", "int16", "int32", "int64", "uint8", "uint16", "uint32", "uint64"]);
@@ -20,6 +21,23 @@ function positionsOf(column: Column): Int32Array {
 	if (data.BYTES_PER_ELEMENT < 8) return Int32Array.from(data as Int32Array);
 	const words = new Int32Array(data.buffer, data.byteOffset, data.length * 2);
 	return Int32Array.from({ length: data.length }, (_, row) => words[row * 2]!);
+}
+
+/** The names and positions that lead to a value if they are the same in all rows and positions count from the front. */
+function stepsOf(args: readonly Argument[]): Step[] | undefined {
+	const steps: Step[] = [];
+	for (const { type, column } of args) {
+		if (!column.isConst) return undefined;
+		if (type.id === "string") {
+			const { chars, offsets } = textsOf(column);
+			steps.push(chars.subarray(offsets[0], offsets[1]));
+		} else {
+			const position = positionsOf(column)[0]!;
+			if (position <= 0) return undefined;
+			steps.push(position - 1);
+		}
+	}
+	return steps;
 }
 
 /** Goes from the whole text to the value that keys and positions lead to. */
@@ -76,6 +94,12 @@ class Path {
 /** Appends one row for a value that was found, or gives false if it does not fit. */
 type Insert = (output: ColumnBuilder, document: JsonDocument, at: number, path: Path, settings: FormatSettings) => boolean;
 
+/** So many functions on the same texts cost less with a document for all of them than with a kernel for each. */
+const SHARED_FROM = 4;
+
+/** Appends one row for a value that a kernel has found, without the parser, or gives false if only that knows what to do. */
+type QuickInsert = (output: ColumnBuilder, value: FoundValue, chars: Uint8Array) => boolean;
+
 interface Extraction {
 	readonly name: string;
 	readonly aliases?: readonly string[];
@@ -83,6 +107,10 @@ interface Extraction {
 	readonly typeArgument?: string;
 	type(name: string, args: readonly ArgumentInfo[]): DataType;
 	insert(type: DataType, name: string): Insert;
+	/** Appends values that need no parser. A function without it never uses the kernel. */
+	quick?(type: DataType): QuickInsert;
+	/** Only the kind of the value matters. */
+	readonly isKind?: boolean;
 }
 
 function checkArguments(name: string, args: readonly ArgumentInfo[], steps: number): void {
@@ -104,8 +132,8 @@ function checkArguments(name: string, args: readonly ArgumentInfo[], steps: numb
 	}
 }
 
-function define({ name, typeArgument, type, insert }: Extraction): FunctionDefinition {
-	const stepsOf = (args: readonly unknown[]): number => (name === "is_valid_json" ? 0 : args.length - (typeArgument ? 2 : 1));
+function define({ name, typeArgument, type, insert, quick, isKind = false }: Extraction): FunctionDefinition {
+	const countSteps = (args: readonly unknown[]): number => (name === "is_valid_json" ? 0 : args.length - (typeArgument ? 2 : 1));
 	return {
 		name,
 		ownNulls: true,
@@ -116,7 +144,7 @@ function define({ name, typeArgument, type, insert }: Extraction): FunctionDefin
 			// Nulls inside of low_cardinality are refused by the check.
 			const direct = args.filter((arg) => arg.type.id !== "low_cardinality");
 			const result = typeWithNulls(direct, type(name, args));
-			if (!hasNoValue(result)) checkArguments(name, args, stepsOf(args));
+			if (!hasNoValue(result)) checkArguments(name, args, countSteps(args));
 			return result;
 		},
 		execute(args, resultType, rows, context) {
@@ -129,7 +157,8 @@ function define({ name, typeArgument, type, insert }: Extraction): FunctionDefin
 			);
 			const append = insert(jsonType, name);
 			const output = jsonType.createColumn().builder(rows);
-			const path = new Path(values.slice(1, 1 + stepsOf(values)));
+			const pathArguments = values.slice(1, 1 + countSteps(values));
+			const path = new Path(pathArguments);
 			const texts = textsOf(values[0]!.column);
 			const { chars, offsets, step } = texts;
 			const tolerant = !settings.json.strictParser;
@@ -137,8 +166,11 @@ function define({ name, typeArgument, type, insert }: Extraction): FunctionDefin
 				const at = root < 0 ? -1 : path.follow(document, root, row);
 				if (at < 0 || !append(output, document, at, path, settings)) output.appendDefault();
 			};
-			const shared = step === 1 ? sharedDocuments.open(texts, rows, tolerant) : undefined;
+			const steps = quick && step === 1 && !tolerant ? stepsOf(pathArguments) : undefined;
+			// Without steps the parser would have to read all of the text again, unless only its kind matters.
+			const finder = steps && (steps.length > 0 || isKind) ? JsonFinder.make(rows, steps) : undefined;
 			let row = 0;
+			const shared = step === 1 ? sharedDocuments.open(texts, rows, tolerant, finder ? SHARED_FROM : 2) : undefined;
 			if (shared) {
 				const { document, roots } = shared;
 				try {
@@ -148,6 +180,18 @@ function define({ name, typeArgument, type, insert }: Extraction): FunctionDefin
 				}
 			}
 			const document = new JsonDocument();
+			if (finder) {
+				const quickly = quick!(jsonType);
+				row = finder.forEach(texts, row, rows, (value, row) => {
+					const { kind, start, end } = value;
+					if (kind === Found.nothing) output.appendDefault();
+					else if (kind === Found.unclear) addRow(document, document.parse(chars, offsets[row]!, offsets[row + 1]!) ? 0 : -1, row);
+					else if (!quickly(output, value, chars)) {
+						const isAdded = document.parse(chars, start, end) && append(output, document, 0, path, settings);
+						if (!isAdded) output.appendDefault();
+					}
+				});
+			}
 			let isValid = false;
 			for (; row < rows; row++) {
 				if (step === 1 || row === 0) isValid = document.parse(chars, offsets[row]!, offsets[row + 1]!, tolerant);
@@ -194,6 +238,33 @@ const appendNumber = (output: ColumnBuilder, value: number): true => {
 	return true;
 };
 
+/** Values that are read by the parser, but without the rest of the text. */
+const parsed = (): QuickInsert => () => false;
+
+/** Whole numbers that are in the range of the type. */
+function quickNumber({ id }: DataType): QuickInsert {
+	return (output, { kind, low, high }) => {
+		if (kind !== JsonKind.int || (high < 0 && id === "uint64")) return false;
+		(output as VectorBuilder).appendWords(low, high);
+		return true;
+	};
+}
+
+const quickFloat: QuickInsert = (output, { kind, low, high }) =>
+	kind === JsonKind.int && appendNumber(output, high * 4294967296 + (low >>> 0));
+
+const quickText: QuickInsert = (output, { kind, start, end }, chars) => {
+	if (kind !== JsonKind.string) return false;
+	(output as StringBuilder).appendBytes(chars, start + 1, end - 1);
+	return true;
+};
+
+function quickOf(type: DataType): QuickInsert {
+	if (type.id === "int64" || type.id === "uint64") return quickNumber(type);
+	if (type.id === "float64") return quickFloat;
+	return type.id === "string" ? quickText : parsed();
+}
+
 const jsonTypes = new EnumType("enum8", [
 	["Array", 91],
 	["Object", 123],
@@ -214,9 +285,10 @@ function insertAs(inserter: JsonInserter, options: JsonInsertOptions): Insert {
 	return (output, document, at, _path, settings) => inserter(output, document, at, options, settings, { text: "" });
 }
 
-const numbers = (type: DataType): Pick<Extraction, "type" | "insert"> => ({
+const numbers = (type: DataType): Pick<Extraction, "type" | "insert" | "quick"> => ({
 	type: () => type,
 	insert: (_type, name) => insertAs(jsonInserter(type, name, serializationOf), { ...allOrDefault, boolsAsIntegers: false }),
+	quick: quickOf,
 });
 
 /** The type that the last argument names. */
@@ -232,7 +304,13 @@ function namedType(name: string, args: readonly ArgumentInfo[], what: string): D
 }
 
 const extractions: readonly Extraction[] = [
-	{ name: "json_has", type: () => types.bool, insert: () => (output) => appendNumber(output, 1) },
+	{
+		name: "json_has",
+		type: () => types.bool,
+		insert: () => (output) => appendNumber(output, 1),
+		quick: () => (output) => appendNumber(output, 1),
+		isKind: true,
+	},
 	{
 		name: "is_valid_json",
 		type(name, args) {
@@ -240,6 +318,8 @@ const extractions: readonly Extraction[] = [
 			return types.bool;
 		},
 		insert: () => (output) => appendNumber(output, 1),
+		quick: () => (output) => appendNumber(output, 1),
+		isKind: true,
 	},
 	{
 		name: "json_length",
@@ -249,6 +329,7 @@ const extractions: readonly Extraction[] = [
 			(output as VectorBuilder).appendInteger(document.size(at));
 			return true;
 		},
+		quick: parsed,
 	},
 	{
 		name: "json_key",
@@ -265,6 +346,12 @@ const extractions: readonly Extraction[] = [
 		name: "json_type",
 		type: () => jsonTypes,
 		insert: () => (output, document, at) => appendNumber(output, typeNumbers[document.kind(at)]),
+		// The kernel does not tell large whole numbers from others.
+		quick:
+			() =>
+			(output, { kind }) =>
+				kind !== JsonKind.double && appendNumber(output, typeNumbers[kind === Found.escaped ? JsonKind.string : (kind as JsonKind)]),
+		isKind: true,
 	},
 	{ name: "json_extract_int", ...numbers(types.int64) },
 	{ name: "json_extract_uint", ...numbers(types.uint64) },
@@ -277,6 +364,12 @@ const extractions: readonly Extraction[] = [
 			if (kind === JsonKind.true || kind === JsonKind.false) return appendNumber(output, kind === JsonKind.true ? 1 : 0);
 			return (kind === JsonKind.int || kind === JsonKind.uint) && appendNumber(output, document.number(at) === 0 ? 0 : 1);
 		},
+		quick:
+			() =>
+			(output, { kind, low, high }) => {
+				if (kind === JsonKind.int) return appendNumber(output, (low | high) === 0 ? 0 : 1);
+				return (kind === JsonKind.true || kind === JsonKind.false) && appendNumber(output, kind === JsonKind.true ? 1 : 0);
+			},
 	},
 	{
 		name: "json_extract_string",
@@ -286,6 +379,7 @@ const extractions: readonly Extraction[] = [
 			appendString(output, document, at, settings);
 			return true;
 		},
+		quick: () => quickText,
 	},
 	{
 		name: "json_extract_raw",
@@ -294,12 +388,14 @@ const extractions: readonly Extraction[] = [
 			appendRaw(output, document, at, settings);
 			return true;
 		},
+		quick: parsed,
 	},
 	{
 		name: "json_extract",
 		typeArgument: "return data type",
 		type: (name, args) => namedType(name, args, "return data type"),
 		insert: (type, name) => insertAs(jsonInserter(type, name, serializationOf), allOrDefault),
+		quick: quickOf,
 	},
 	{
 		name: "json_extract_keys_and_values",
@@ -322,6 +418,7 @@ const extractions: readonly Extraction[] = [
 				return true;
 			};
 		},
+		quick: parsed,
 	},
 	{
 		name: "json_extract_keys_and_values_raw",
@@ -338,6 +435,7 @@ const extractions: readonly Extraction[] = [
 			(output as ArrayBuilder).commit();
 			return true;
 		},
+		quick: parsed,
 	},
 	{
 		name: "json_extract_keys",
@@ -349,6 +447,7 @@ const extractions: readonly Extraction[] = [
 			(output as ArrayBuilder).commit();
 			return true;
 		},
+		quick: parsed,
 	},
 	{ name: "json_extract_array", ...lists(appendString) },
 	{ name: "json_extract_array_raw", ...lists(appendRaw) },
@@ -362,7 +461,7 @@ function lists(append: (output: ColumnBuilder, document: JsonDocument, at: numbe
 		(output as ArrayBuilder).commit();
 		return true;
 	};
-	return { type: () => strings, insert: () => insert };
+	return { type: () => strings, insert: () => insert, quick: parsed };
 }
 
 register(...extractions.map(define));

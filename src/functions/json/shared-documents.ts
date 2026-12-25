@@ -13,8 +13,8 @@ interface Source {
 }
 
 /**
- * Queries often take several values out of the same texts, with a function for each. Then the texts are parsed once for all of them. One value
- * costs less without this, so it is only done if the texts before were wanted more than once.
+ * Queries often take several values out of the same texts, with a function for each. Then the texts are parsed once for all of them. Few values
+ * cost less without this, so it is only done if these texts or those before were wanted often enough.
  */
 class SharedDocuments {
 	readonly #document = new JsonDocument();
@@ -24,21 +24,29 @@ class SharedDocuments {
 	#rows = 0;
 	#source: Source | undefined;
 	#uses = 0;
-	#isWanted = false;
+	/** How often the texts before were wanted. */
+	#usesBefore = 0;
 
-	/** Gives the values of the first rows of a column, as many as fit, or nothing if they are not shared. {@link close} has to follow. */
-	open({ chars, offsets }: Texts, rows: number, tolerant: boolean): { document: JsonDocument; roots: Int32Array } | undefined {
+	/**
+	 * Gives the values of the first rows of a column, as many as fit, or nothing if they are not shared. {@link close} has to follow. `least` is
+	 * the number of functions from which on this is worth it.
+	 */
+	open(
+		{ chars, offsets }: Texts,
+		rows: number,
+		tolerant: boolean,
+		least: number,
+	): { document: JsonDocument; roots: Int32Array } | undefined {
 		const source = this.#source;
 		if (source && source.offsets.deref() === offsets && source.chars.deref() === chars && source.tolerant === tolerant) {
 			this.#uses++;
-			this.#isWanted = true;
 		} else {
-			if (this.#uses === 1) this.#isWanted = false;
 			this.#source = { chars: new WeakRef(chars), offsets: new WeakRef(offsets), tolerant };
+			this.#usesBefore = this.#uses;
 			this.#uses = 1;
 			this.#rows = 0;
 		}
-		if (!this.#isWanted) return undefined;
+		if (this.#rows === 0 && this.#uses < least && this.#usesBefore < least) return undefined;
 		if (this.#rows === 0) this.#parse(chars, offsets, rows, tolerant);
 		else this.#document.bytesOfTexts = chars;
 		return { document: this.#document, roots: this.#roots.subarray(0, this.#rows) };

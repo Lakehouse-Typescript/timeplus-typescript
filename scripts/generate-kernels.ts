@@ -6,10 +6,13 @@ import { readdirSync, readFileSync, writeFileSync } from "node:fs";
 
 type Node = string | readonly Node[];
 
+/** All instructions for vectors begin with this byte. */
+const VECTORS = 0xfd;
+
 const types: Readonly<Record<string, number>> = { i32: 0x7f, i64: 0x7e, v128: 0x7b };
 
 /** Instructions whose code is all there is to them. */
-const plain: Readonly<Record<string, number>> = {
+const plain: Readonly<Record<string, number | readonly number[]>> = {
 	unreachable: 0x00,
 	return: 0x0f,
 	drop: 0x1a,
@@ -56,6 +59,11 @@ const plain: Readonly<Record<string, number>> = {
 	"i64.rotr": 0x8a,
 	"i32.wrap_i64": 0xa7,
 	"i64.extend_i32_u": 0xad,
+	"i8x16.splat": [VECTORS, 15],
+	"i8x16.eq": [VECTORS, 35],
+	"i8x16.lt_s": [VECTORS, 37],
+	"v128.or": [VECTORS, 80],
+	"i8x16.bitmask": [VECTORS, 100],
 };
 
 /** Instructions that read or write memory, with the binary logarithm of the alignment that they have if nothing is said. */
@@ -68,8 +76,8 @@ const memory: Readonly<Record<string, readonly [code: readonly number[], alignme
 	"i64.store": [[0x37], 3],
 	"i32.store8": [[0x3a], 0],
 	"i32.store16": [[0x3b], 1],
-	"v128.load": [[0xfd, 0], 4],
-	"v128.store": [[0xfd, 11], 4],
+	"v128.load": [[VECTORS, 0], 4],
+	"v128.store": [[VECTORS, 11], 4],
 };
 
 const variables: Readonly<Record<string, number>> = { "local.get": 0x20, "local.set": 0x21, "local.tee": 0x22 };
@@ -148,7 +156,7 @@ function readFunction(node: Node, functions: readonly string[]): Function {
 
 	function write(instruction: Node): number[] {
 		const [operation, ...rest] = instruction as readonly [string, ...Node[]];
-		if (operation in plain) return [...all(rest), plain[operation]!];
+		if (operation in plain) return [...all(rest), ...[plain[operation]!].flat()];
 		if (operation in variables) return [...all(rest.slice(1)), variables[operation]!, ...find(rest[0])];
 		if (operation in memory) {
 			const [code, alignment] = memory[operation]!;
