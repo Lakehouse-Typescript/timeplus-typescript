@@ -26,3 +26,17 @@ export function definitionText(definition: CreateQuery, showUuid: boolean, { hid
 	if (shown.input) delete shown.storage?.engine;
 	return formatNode(shown, { multiline });
 }
+
+/** Text of a definition file: everything that is needed to make the table again. Its name is that of the file. */
+export function savedText(definition: CreateQuery): string {
+	const { asTable, ifNotExists, orReplace, output, database, select, ...rest } = definition;
+	const saved: CreateQuery = { ...rest };
+	if (definition.object !== "dictionary") saved.attach = true;
+	// The query of a view belongs to it, that of a stream has only filled it.
+	if (select && (definition.object === "view" || definition.object === "materialized_view")) saved.select = select;
+	if (definition.uuid) {
+		if (definition.table !== undefined) saved.table = "_";
+		else saved.database = "_";
+	} else if (definition.table === undefined && database !== undefined) saved.database = database;
+	return `${formatNode(saved, { multiline: true })}\n`;
+}

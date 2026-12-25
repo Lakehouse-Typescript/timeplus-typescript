@@ -1,11 +1,14 @@
+import { stringToBytes } from "../common/bstr.ts";
 import { DbError } from "../common/errors.ts";
 import type { Background, Engine, QueryContext } from "../interpreter/context.ts";
+import type { CreateQuery } from "../parser/ast.ts";
+import { savedText } from "./definition-text.ts";
 import { escapeFileName } from "./file-name.ts";
 import type { Files } from "./files.ts";
 import { nameOf, nameWithUuid, type Table, type TableId } from "./table.ts";
 import type { FreeOptions } from "./table-users.ts";
 
-/** Folder with the definitions of dropped tables whose data are still there. */
+/** Folder with the definitions of dropped tables whose data are still there, and of tables that are being made. */
 export const DROPPED = "metadata_dropped";
 /** Milliseconds until data that could not be removed are tried again. */
 const RETRY_INTERVAL = 5000;
@@ -38,6 +41,14 @@ export class FormerTables {
 
 	constructor(options: FormerTablesOptions) {
 		this.#options = options;
+	}
+
+	/** Notes that a table is going to be made. If the program ends before `end` is called, the next start removes what is there of it. */
+	begin(id: TableId, definition: CreateQuery): { end(): void } {
+		const { files } = this.#options;
+		const path = droppedPath(id);
+		files.write(path, stringToBytes(savedText(definition)));
+		return { end: () => files.remove(path) };
 	}
 
 	/** Removes the data of a table that was dropped, now or as soon as no other query uses it. */

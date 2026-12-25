@@ -318,6 +318,7 @@ async function addTable(query: CreateQuery, columns: ColumnsDescription, context
 	const { attachFrom } = query;
 	const bringsData = attachFrom !== undefined && files.exists(attachFrom);
 	if (bringsData) files.rename(attachFrom, path);
+	const unfinished = !query.attach && path !== "" && uuid ? catalog.former.begin(id, query) : undefined;
 	let table: Table | undefined;
 	let isAdded = false;
 	try {
@@ -337,8 +338,10 @@ async function addTable(query: CreateQuery, columns: ColumnsDescription, context
 		else if (isAdded) await changes.remove(name);
 		if (bringsData) files.rename(path, attachFrom);
 		else if (!query.attach) await table?.drop();
+		unfinished?.end();
 		throw error;
 	}
+	unfinished?.end();
 	catalog.dependencies.set(id, dependenciesOf(table.definition!, context));
 	return true;
 }

@@ -91,6 +91,25 @@ test("a broken definition keeps neither the other tables nor its own log away", 
 	await client.engine.stop();
 });
 
+test("nothing is left of a table if the server ends while it is made", async () => {
+	const client = await StreamClient.start();
+	await client.run("create stream a (id int32)", "insert into a (id) values (1)");
+	const { uuid } = client.stream("a").id;
+	const definition = "default.b.1a2b3c4d-0000-4000-8000-000000000001.sql";
+	await client.restart((files) => {
+		files.write(`metadata_dropped/${definition}`, stringToBytes("ATTACH STREAM _ (`id` int32) ENGINE = Stream(1, rand())"));
+		files.makeFolder(`store/${definition.slice(10, -4)}/0`);
+		// The other one was there already.
+		files.write(`metadata_dropped/default.a.${uuid}.sql`, stringToBytes("ATTACH"));
+		files.write(`metadata/versions/${uuid}.json.tmp`, stringToBytes("{"));
+	});
+	assert.equal(await client.run("select id from table(a)"), "1");
+	assert.deepEqual(client.files.list("metadata_dropped"), []);
+	assert.ok(!client.files.exists(`store/${definition.slice(10, -4)}`));
+	assert.ok(client.files.list("metadata/versions").every((file) => file.endsWith(".json")));
+	await client.engine.stop();
+});
+
 test("a database whose definition is broken is not taken for one that is missing", async () => {
 	const client = await StreamClient.start();
 	await client.run("create database d");

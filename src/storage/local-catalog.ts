@@ -2,9 +2,10 @@ import { bytesToString, stringToBytes } from "../common/bstr.ts";
 import { DbError } from "../common/errors.ts";
 import { NO_UUID } from "../common/uuid.ts";
 import type { CreateQuery } from "../parser/ast.ts";
-import { backQuote, backQuoteIfNeeded, cloneNode, formatNode, parseStatement } from "../parser/index.ts";
+import { backQuote, backQuoteIfNeeded, cloneNode, parseStatement } from "../parser/index.ts";
 import { type Catalog, type Database, type DatabaseChanges, Dependencies } from "./catalog.ts";
 import { DefinitionHistories, sharedEngines } from "./definition-history.ts";
+import { savedText } from "./definition-text.ts";
 import { escapeFileName, unescapeFileName } from "./file-name.ts";
 import type { Files } from "./files.ts";
 import { DROPPED, FormerTables, type FormerTablesOptions } from "./former-tables.ts";
@@ -17,7 +18,12 @@ const leftoverName = /^([^.]+)\.([^.]+)\.([0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f
 /** Makes databases by the name of their engine. */
 type DatabaseMakers = Readonly<Record<string, (definition: CreateQuery) => Database>>;
 
-/** What is left of a dropped table. */
+/** Files get their names when they are complete. Others are left if the program ends before. */
+function removeUnfinished(files: Files, folder: string): void {
+	for (const file of files.list(folder)) if (file.endsWith(".tmp")) files.remove(`${folder}/${file}`);
+}
+
+/** What is left of a table that was dropped, or not made to the end. */
 interface Leftover {
 	/** File with the definition. */
 	readonly path: string;
@@ -28,20 +34,6 @@ interface Leftover {
 
 /** Gets the path of a definition that cannot be read. */
 type OnBroken = (path: string, error: unknown) => void;
-
-/** Text of a definition file: everything that is needed to make the table again. Its name is that of the file. */
-function definitionText(definition: CreateQuery): string {
-	const { asTable, ifNotExists, orReplace, output, database, select, ...rest } = definition;
-	const saved: CreateQuery = { ...rest };
-	if (definition.object !== "dictionary") saved.attach = true;
-	// The query of a view belongs to it, that of a stream has only filled it.
-	if (select && (definition.object === "view" || definition.object === "materialized_view")) saved.select = select;
-	if (definition.uuid) {
-		if (definition.table !== undefined) saved.table = "_";
-		else saved.database = "_";
-	} else if (definition.table === undefined && database !== undefined) saved.database = database;
-	return `${formatNode(saved, { multiline: true })}\n`;
-}
 
 function parseDefinition(files: Files, path: string): CreateQuery {
 	const text = bytesToString(files.read(path));
@@ -118,6 +110,10 @@ class LocalDatabase implements Database, DatabaseChanges {
 		return this.#folder === undefined ? "" : `${this.#folder}/${escapeFileName(name)}.sql`;
 	}
 
+	removeUnfinished(): void {
+		if (this.#folder !== undefined) removeUnfinished(this.#files, this.#folder);
+	}
+
 	savedDefinition(name: string): CreateQuery | undefined {
 		const table = this.table(name);
 		if (table) return table.definition;
@@ -181,12 +177,12 @@ class LocalDatabase implements Database, DatabaseChanges {
 	#write({ id, definition }: Table): void {
 		const path = this.definitionPath(id.name);
 		if (!path || !definition) return;
-		this.#files.write(path, stringToBytes(definitionText(definition)), { sync: true });
+		this.#files.write(path, stringToBytes(savedText(definition)), { sync: true });
 		this.#files.remove(path + DETACHED);
 	}
 
 	#addVersion({ id: { uuid }, definition, engine }: Table, user = "default", isRenamed = false): void {
-		if (uuid && definition && sharedEngines.has(engine)) this.#histories.add(uuid, definitionText(definition), user, isRenamed);
+		if (uuid && definition && sharedEngines.has(engine)) this.#histories.add(uuid, savedText(definition), user, isRenamed);
 	}
 
 	detach(name: string, permanently: boolean): void {
@@ -309,9 +305,12 @@ export class LocalCatalog implements Catalog {
 
 	/** Makes the databases that are in the files. Their tables follow with {@link savedTables}. */
 	load(): void {
+		for (const folder of ["metadata", "metadata/versions", DROPPED]) removeUnfinished(this.#files, folder);
 		for (const file of this.#files.list("metadata")) {
 			if (!file.endsWith(".sql")) continue;
-			this.add(this.make(this.savedDatabase(unescapeFileName(file.slice(0, -4)))!));
+			const database = this.make(this.savedDatabase(unescapeFileName(file.slice(0, -4)))!);
+			if (database instanceof LocalDatabase) database.removeUnfinished();
+			this.add(database);
 		}
 	}
 
@@ -332,7 +331,7 @@ export class LocalCatalog implements Catalog {
 		}
 	}
 
-	/** Tables that were dropped before the last start, but whose data may still be there. */
+	/** Tables that were dropped or not made to the end before the last start, but whose data may still be there. */
 	*leftovers(): Generator<Leftover, void> {
 		for (const file of this.#files.list(DROPPED)) {
 			const [database, name, uuid] = leftoverName.exec(file)?.slice(1) ?? [];
@@ -387,7 +386,7 @@ export class LocalCatalog implements Catalog {
 	}
 
 	#save({ name, definition }: Database): void {
-		this.#files.write(this.pathOf(name), stringToBytes(definitionText(definition)), { sync: true });
+		this.#files.write(this.pathOf(name), stringToBytes(savedText(definition)), { sync: true });
 	}
 
 	removeDatabase(name: string, isDetached = false, withLeftovers = false): void {
