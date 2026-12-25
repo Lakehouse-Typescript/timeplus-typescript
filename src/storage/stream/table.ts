@@ -334,10 +334,19 @@ export class StreamTable extends Table {
 
 	override async alter({ commands, metadata, save }: TableChange, context: QueryContext): Promise<void> {
 		if (commands.some(({ kind }) => kind !== "clear_index")) {
+			const failed = ({ code }: DbError): DbError => {
+				const { database, name, uuid } = this.id;
+				const what = `Failed to update stream: stream={ns=${database} name=${name} id=${uuid}}`;
+				return new DbError(code, `Failed to update ${name}, error=error_code=${code} error_message='${what}'`);
+			};
 			await this.#changeAll(async () => {
 				let saves = save;
 				for (const storage of this.#storages) {
-					await storage.alter({ commands, metadata: { ...metadata, version: 0 }, save: saves }, context);
+					try {
+						await storage.alter({ commands, metadata: { ...metadata, version: 0 }, save: saves }, context);
+					} catch (error) {
+						throw error instanceof DbError ? failed(error) : error;
+					}
 					saves = () => {};
 				}
 				if (this.#storages.length === 0) await save();

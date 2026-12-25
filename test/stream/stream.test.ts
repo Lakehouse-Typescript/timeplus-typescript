@@ -205,3 +205,17 @@ test("a query that waits for rows ends when it is closed", async () => {
 	assert.equal((await waits).done, true);
 	await client.engine.stop();
 });
+
+test("a column cannot get another name while a mutation of the stream fails", async () => {
+	const client = await StreamClient.start();
+	await client.fill("s", "create stream s (a int, b string)", "insert into s (a, b) values (1, 'x')");
+	await client.run("alter stream s update a = b where 1");
+	const { uuid } = client.stream("s").id;
+	assert.equal(
+		await client.run("alter stream s rename column a to c"),
+		"Code: 341. DB::Exception: Failed to update s, error=error_code=341 " +
+			`error_message='Failed to update stream: stream={ns=default name=s id=${uuid}}'. (UNFINISHED)`,
+	);
+	assert.equal(await client.run("select a, b from table(s)"), "1\tx");
+	await client.engine.stop();
+});
