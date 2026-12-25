@@ -2,6 +2,7 @@ import { type Column, ColumnArray } from "../columns/index.ts";
 import { Block, type Header, type NameAndType } from "../common/block.ts";
 import { DbError } from "../common/errors.ts";
 import type { MissingValues } from "../formats/missing-values.ts";
+import { clockColumn } from "../functions/dates/now.ts";
 import { type ActionsDag, CompiledActions } from "../interpreter/actions.ts";
 import type { QueryContext } from "../interpreter/context.ts";
 import { buildExpressions } from "../interpreter/expression.ts";
@@ -10,7 +11,7 @@ import { QueryRewriteContext } from "../interpreter/rewrite-context.ts";
 import { PreparedSets } from "../interpreter/set.ts";
 import { call } from "../interpreter/tree.ts";
 import { cloneNode, type Expression, type SelectQuery } from "../parser/index.ts";
-import { type DataType, isArray, isLowCardinality, isNullable } from "../types/index.ts";
+import { type DataType, type DateTime64Type, isArray, isDateTime64, isLowCardinality, isNullable } from "../types/index.ts";
 import type { ColumnsDescription } from "./columns.ts";
 import { nestedName } from "./mergetree/streams.ts";
 
@@ -35,13 +36,26 @@ function useStreamingNow(node: Expression): Expression {
 	return { ...node, name: forStreams[node.name] ?? node.name, args: node.args.map(useStreamingNow) };
 }
 
+/** Whether an expression is just `now64(3, 'UTC')` with the scale and time zone of the type, as the default of `_tp_time` is. */
+function isClock(expression: Expression, type: DataType): boolean {
+	if (!isDateTime64(type) || expression.kind !== "function" || expression.name !== "now64" || expression.args.length !== 2) return false;
+	const [scale, zone] = expression.args.map((arg) => (arg.kind === "literal" && "value" in arg.value ? arg.value.value : undefined));
+	return scale === BigInt(type.scale) && zone === type.timeZone;
+}
+
+interface PlainColumn extends NameAndType {
+	/** Another array of the same nested column. */
+	readonly neighbor?: string | undefined;
+	readonly isClock?: boolean;
+}
+
 /** Fills columns that are not there with the values of `DEFAULT` and `MATERIALIZED`, or with zeros, empty strings and so on. */
 export class DefaultsFiller {
 	/** Columns that a block has after {@link fill}. */
 	readonly header: Header;
 	readonly #available: Header;
-	/** Columns without an expression that expressions of others need. */
-	readonly #plain: (NameAndType & { neighbor?: string | undefined })[] = [];
+	/** Columns that are made without expressions, which those of others may need. */
+	readonly #plain: PlainColumn[] = [];
 	readonly #actions: CompiledActions | undefined;
 	readonly #fillers: boolean;
 	/** What computes the columns; absent if there is nothing to compute. */
@@ -75,6 +89,12 @@ export class DefaultsFiller {
 				}
 				return;
 			}
+			// Every INSERT into a stream comes here. Expressions would take longer than all the rest of a small one.
+			if (options.streaming && !given && !options.asStep && isClock(expression, description!.type)) {
+				this.#plain.push({ name, type: description!.type, isClock: true });
+				has.set(name, description!.type);
+				return;
+			}
 			const copy = options.streaming ? useStreamingNow(cloneNode(expression)) : cloneNode(expression);
 			const needed = collectRequiredColumns(copy).names;
 			const value = call("_cast", copy, text(description!.type.name));
@@ -106,7 +126,8 @@ export class DefaultsFiller {
 
 	fill(block: Block): Block {
 		const { rows } = block;
-		const plain = this.#plain.map(({ name, type, neighbor }) => {
+		const plain = this.#plain.map(({ name, type, neighbor, isClock }) => {
+			if (isClock) return { name, type, column: clockColumn(type as DateTime64Type, rows) };
 			const sizes = neighbor === undefined ? undefined : (block.find(neighbor)!.column.full() as ColumnArray).offsets;
 			const column =
 				sizes && isArray(type)

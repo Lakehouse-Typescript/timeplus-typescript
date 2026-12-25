@@ -73,7 +73,7 @@ function hostsOfPattern(pattern: string): AllowedHosts {
 /** Whether a client with this address is one of the hosts. Without an address it is this machine. */
 export async function isAllowed(hosts: AllowedHosts, from: string, network: Network): Promise<boolean> {
 	const client = from === "" ? loopback : wide(from);
-	const isLocal = () => network.ownAddresses().some((address) => isSameAddress(wide(address), client));
+	const isLocal = () => isLoopback(client) || network.ownAddresses().some((address) => isSameAddress(wide(address), client));
 	const isAddressOf = async (name: string) => {
 		const addresses = await network.resolve(name).catch(() => []);
 		return addresses.some((address) => isSameAddress(wide(address), client));

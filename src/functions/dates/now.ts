@@ -51,6 +51,9 @@ function constantTicks(nanoseconds: bigint, { scale }: DateTime64Type, rows: num
 	return new ColumnConst(new ColumnVector("i64", BigInt64Array.of(ticks)), rows);
 }
 
+/** The time of the clock in each of `rows` rows. */
+export const clockColumn = (type: DateTime64Type, rows: number): Column => constantTicks(currentNanoseconds(), type, rows).full();
+
 /** The day `later` days after the one in which the query started. */
 function constantDay(context: FunctionContext, later: number, rows: number): Column {
 	const day = typeZone(undefined).dayAt(wholeSeconds(context.queryStart)) - epochIndex + later;
@@ -109,7 +112,7 @@ const ofBlock: readonly FunctionDefinition[] = [
 		name: "__streaming_now64",
 		foldable: false,
 		returnType: (args) => time64InZone("__streaming_now64", args),
-		execute: (_args, type, rows) => constantTicks(currentNanoseconds(), type as DateTime64Type, rows).full(),
+		execute: (_args, type, rows) => clockColumn(type as DateTime64Type, rows),
 	},
 ];
 
