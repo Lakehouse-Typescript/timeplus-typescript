@@ -1,0 +1,181 @@
+import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
+import { createServer, type Server as NetServer, type Socket } from "node:net";
+import { hostname } from "node:os";
+import { dirname, isAbsolute, join, resolve } from "node:path";
+import { decodeUtf8, encodeUtf8 } from "../common/bstr.ts";
+import { DbError, toDbError } from "../common/errors.ts";
+import { settingInfo } from "../common/settings.ts";
+import { randomUuid } from "../common/uuid.ts";
+import { type EngineOptions, LocalEngine } from "../engine.ts";
+import type { ServerFacts } from "../functions/misc/server.ts";
+import { type ClientInfo, Session } from "../interpreter/context.ts";
+import { DiskFiles } from "../storage/disk-files.ts";
+import { NodeScripts } from "../storage/node-scripts.ts";
+import { setServerTimeZone } from "../types/index.ts";
+import { embeddedConfig } from "./config/embedded.ts";
+import { loadConfig } from "./config/load.ts";
+import { Configuration } from "./config/node.ts";
+import type { Credentials, PortMode, ServerCore } from "./core.ts";
+import { TcpConnection } from "./tcp/connection.ts";
+import { Users } from "./users.ts";
+
+const live: PortMode = { isSnapshot: false, isClickhouseCompatible: false };
+const snapshot: PortMode = { isSnapshot: true, isClickhouseCompatible: false };
+
+export interface ServerOptions {
+	readonly config: Configuration;
+	/** Where the configuration was read, to find the files that it names. */
+	readonly configPath?: string;
+	readonly log?: EngineOptions["log"];
+}
+
+/** Reads the configuration of a server: the file, if there is one, or what is built in. */
+export function readServerConfig(path: string | undefined, overrides: ReadonlyMap<string, string> = new Map()): Configuration {
+	return new Configuration(loadConfig(path ?? "config.xml", path === undefined ? embeddedConfig : undefined), overrides);
+}
+
+/** Ports have older and newer names in the configuration. */
+function portOf(config: Configuration, ...names: readonly string[]): number | undefined {
+	for (const name of names) {
+		const port = config.number(name);
+		if (port > 0) return port;
+	}
+	return undefined;
+}
+
+/** The uuid that a server gave itself when it first started. */
+function serverUuid(folder: string): string {
+	const file = join(folder, "uuid");
+	if (existsSync(file)) return readFileSync(file, "utf8").trim();
+	const uuid = randomUuid();
+	writeFileSync(file, uuid);
+	return uuid;
+}
+
+/** A server with all of its ports. */
+export class Server implements ServerCore {
+	readonly engine: LocalEngine;
+	readonly displayName: string;
+	readonly config: Configuration;
+	readonly users: Users;
+	isStopping = false;
+	readonly #listeners: NetServer[] = [];
+	readonly #sockets = new Set<Socket>();
+
+	constructor({ config, configPath, log }: ServerOptions) {
+		this.config = config;
+		const beside = (path: string): string => (isAbsolute(path) || !configPath ? path : join(dirname(configPath), path));
+		const data = resolve(config.string("path", "./proton-data/"));
+		mkdirSync(data, { recursive: true });
+		this.displayName = encodeUtf8(config.string("display_name") || hostname());
+		const usersFile = config.get("user_directories.users_xml.path") ?? config.get("users_config");
+		const usersConfig = usersFile && existsSync(beside(usersFile)) ? new Configuration(loadConfig(beside(usersFile))) : config;
+		this.users = new Users(usersConfig, config.string("default_profile", "default"));
+		const userFiles = resolve(config.string("user_files_path", join(data, "user_files")));
+		mkdirSync(userFiles, { recursive: true });
+		const timeZone = config.string("timezone") || "Etc/UTC";
+		setServerTimeZone(timeZone);
+		this.engine = new LocalEngine({
+			files: new DiskFiles(data),
+			userFiles: { files: new DiskFiles("/"), root: "", folder: userFiles },
+			web: { fetch, streamsBodies: true },
+			scripts: new NodeScripts(resolve(config.string("user_scripts_path", join(data, "user_scripts")))),
+			settings: this.#globalSettings(),
+			timeZone,
+			facts: this.#facts(data),
+			...(log && { log }),
+		});
+	}
+
+	#globalSettings(): Record<string, string> {
+		const settings: Record<string, string> = {};
+		for (const name of this.config.keys("settings.global")) {
+			if (settingInfo(name)) settings[name] = encodeUtf8(this.config.string(`settings.global.${name}`));
+		}
+		return settings;
+	}
+
+	#facts(data: string): ServerFacts {
+		const { config } = this;
+		const ports = new Map<string, number>();
+		for (const [name, port] of Object.entries(this.#ports())) if (port !== undefined) ports.set(`${name}.port`, port);
+		return {
+			hostName: encodeUtf8(hostname()),
+			displayName: this.displayName,
+			uuid: serverUuid(data),
+			ports,
+			...(ports.has("tcp.port") && { tcpPort: ports.get("tcp.port")! }),
+			macros: new Map(config.keys("macros").map((name) => [encodeUtf8(name), encodeUtf8(config.string(`macros.${name}`))])),
+		};
+	}
+
+	#ports() {
+		const { config } = this;
+		return {
+			tcp: portOf(config, "node.tcp.port", "tcp_port"),
+			table_tcp: portOf(config, "node.table_tcp.port", "table_tcp_port"),
+			http: portOf(config, "node.http.port", "http_port"),
+			table_http: portOf(config, "node.table_http.port", "table_http_port"),
+			postgresql: portOf(config, "node.postgresql.port", "postgresql_port"),
+			prometheus: portOf(config, "prometheus.port"),
+		};
+	}
+
+	option(key: string): string | undefined {
+		return this.config.get(key);
+	}
+
+	async logIn(name: string, credentials: Credentials, client: ClientInfo): Promise<Session> {
+		const user = await this.users.authenticate(name, credentials, client.address ?? "", (reason) =>
+			this.engine.log("error", "AccessControl", decodeUtf8(reason)),
+		);
+		const session = new Session(this.engine, user.name, client);
+		this.users.applyProfiles(user, session.settings);
+		if (user.defaultDatabase) session.currentDatabase = user.defaultDatabase;
+		return session;
+	}
+
+	/** Loads the data and opens the ports. */
+	async start(): Promise<void> {
+		await this.engine.start();
+		const ports = this.#ports();
+		const tcp = (mode: PortMode) => (socket: Socket) => void new TcpConnection(this, socket, mode).run();
+		await this.#listen(ports.tcp, "native protocol (tcp)", tcp(live));
+		await this.#listen(ports.table_tcp, "snapshot server (tcp)", tcp(snapshot));
+	}
+
+	async #listen(port: number | undefined, name: string, accept: (socket: Socket) => void): Promise<void> {
+		if (port === undefined) return;
+		const hosts = this.config.list("", "listen_host");
+		for (const host of hosts.length > 0 ? hosts : ["::1", "0.0.0.0"]) {
+			const listener = createServer({ noDelay: true, keepAlive: true }, (socket) => {
+				this.#sockets.add(socket);
+				socket.on("error", () => socket.destroy());
+				socket.on("close", () => this.#sockets.delete(socket));
+				accept(socket);
+			});
+			try {
+				await new Promise<void>((done, failed) => {
+					listener.once("error", failed);
+					listener.listen({ port, host }, done);
+				});
+				this.#listeners.push(listener);
+				this.engine.log("information", "Application", `Listening for ${name}: ${host.includes(":") ? `[${host}]` : host}:${port}`);
+			} catch (error) {
+				const { message } = toDbError(error);
+				// A machine without IPv6 is no reason to give up.
+				if (host === "::1") continue;
+				throw new DbError("NETWORK_ERROR", `Listen [${host}]:${port} failed: ${message}`);
+			}
+		}
+	}
+
+	/** Ends the queries, closes the ports and writes down what is only in memory. */
+	async stop(): Promise<void> {
+		this.isStopping = true;
+		for (const listener of this.#listeners) listener.close();
+		for (const { abort } of this.engine.queries.values()) abort.abort(new DbError("ABORTED", "Server shutdown is called"));
+		for (const socket of this.#sockets) socket.destroy();
+		await this.engine.stop();
+	}
+}

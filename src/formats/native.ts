@@ -20,7 +20,12 @@ const revisionWithNewObjects = 54472;
 export interface BlockInfo {
 	readonly isOverflows: boolean;
 	readonly bucket: number;
+	/** Marks of streaming queries, which only servers and clients of Proton understand. */
+	readonly marks?: readonly [flags: bigint, watermark: bigint, sequence: bigint];
 }
+
+/** Number of the field with the first of the marks. */
+const FIRST_MARK = 100;
 
 const usualInfo: BlockInfo = { isOverflows: false, bucket: -1 };
 
@@ -53,6 +58,10 @@ export class NativeWriter {
 			output.u8(info.isOverflows ? 1 : 0);
 			output.varUInt(2);
 			output.i32(info.bucket);
+			for (const [i, mark] of (info.marks ?? []).entries()) {
+				output.varUInt(FIRST_MARK + i);
+				output.u64(mark);
+			}
 			output.varUInt(0);
 		}
 		output.varUInt(block.columns.length);
@@ -111,6 +120,10 @@ export class NativeReader {
 	readonly #settings: FormatSettings;
 	readonly #options: NativeReaderOptions;
 	readonly #types = new Map<string, DataType>();
+	/** A block of which some columns have come. */
+	#open: { readonly info: BlockInfo; readonly count: number; readonly rows: number; readonly columns: NamedColumn[] } | undefined;
+	/** What the last block said about itself. */
+	info: BlockInfo = usualInfo;
 
 	constructor(options: NativeReaderOptions = {}) {
 		this.#options = options;
@@ -121,16 +134,40 @@ export class NativeReader {
 	/** Reads the next block; nothing if the input is at its end. If the input ends inside of the block, throws and leaves the position anywhere. */
 	read(input: ByteReader): Block | undefined {
 		if (input.atEnd) return undefined;
-		if (this.#revision > 0) this.readInfo(input);
-		const count = input.varUInt();
-		const rows = input.varUInt();
-		const columns: NamedColumn[] = [];
-		for (let i = 0; i < count; i++) {
-			const name = input.string();
-			const type = this.#settings.native.decodeTypes ? decodeDataType(input) : this.#type(input.string());
-			columns.push({ name, type, column: this.#readColumn(input, type, rows) });
+		this.#open = undefined;
+		return this.readOn(input);
+	}
+
+	/**
+	 * Reads the next block from an input that may not have all of it yet. If it ends inside of the block, this throws too, but the
+	 * position is behind the last whole column. The next call, with more bytes, goes on from there.
+	 */
+	readOn(input: ByteReader): Block {
+		const start = input.position;
+		let done = start;
+		try {
+			this.#open ??= {
+				info: this.#revision > 0 ? this.readInfo(input) : usualInfo,
+				count: input.varUInt(),
+				rows: input.varUInt(),
+				columns: [],
+			};
+			const { info, count, rows, columns } = this.#open;
+			done = input.position;
+			while (columns.length < count) {
+				const name = input.string();
+				const type = this.#settings.native.decodeTypes ? decodeDataType(input) : this.#type(input.string());
+				columns.push({ name, type, column: this.#readColumn(input, type, rows) });
+				done = input.position;
+			}
+			this.#open = undefined;
+			this.info = info;
+			const { header } = this.#options;
+			return new Block(header && (columns.length > 0 || rows > 0) ? this.#fit(columns, rows, header) : columns, rows);
+		} catch (error) {
+			input.position = done;
+			throw error;
 		}
-		return new Block(this.#options.header ? this.#fit(columns, rows, this.#options.header) : columns, rows);
 	}
 
 	readInfo(input: ByteReader): BlockInfo {
@@ -140,7 +177,7 @@ export class NativeReader {
 			if (field === 0) return { isOverflows, bucket };
 			if (field === 1) isOverflows = input.u8() !== 0;
 			else if (field === 2) bucket = input.i32();
-			else if (field >= 100 && field <= 102) input.u64();
+			else if (field >= FIRST_MARK && field < FIRST_MARK + 3) input.u64();
 			else throw new DbError("UNKNOWN_BLOCK_INFO_FIELD", `Unknown BlockInfo field number: ${field}`);
 		}
 	}

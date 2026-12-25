@@ -32,6 +32,7 @@ import { ErrorCounts, EventCounters } from "./common/counters.ts";
 import { Loggers } from "./common/loggers.ts";
 import { Settings } from "./common/settings.ts";
 import type { FunctionServices } from "./functions/function.ts";
+import type { ServerFacts } from "./functions/misc/server.ts";
 import { type AccessControl, type Background, type Engine, QueryContext, Session } from "./interpreter/context.ts";
 import { loadTables } from "./interpreter/statements/load.ts";
 import { databaseDefinition } from "./storage/catalog.ts";
@@ -94,6 +95,8 @@ export interface EngineOptions {
 	readonly settings?: Readonly<Record<string, string | number | boolean>>;
 	readonly timeZone?: string;
 	readonly access?: AccessControl;
+	/** What functions can tell about the server around the engine. */
+	readonly facts?: ServerFacts;
 	readonly log?: Engine["log"];
 }
 
@@ -115,7 +118,7 @@ export class LocalEngine implements Engine {
 	readonly counters = new EventCounters();
 	readonly errors = new ErrorCounts();
 	readonly startTime = Date.now();
-	readonly macros: ReadonlyMap<string, string> = new Map();
+	readonly macros: ReadonlyMap<string, string>;
 	readonly loggers = new Loggers();
 	readonly log: Engine["log"];
 	readonly #partLog = new PartLog(this);
@@ -130,7 +133,10 @@ export class LocalEngine implements Engine {
 		for (const [name, value] of Object.entries(options.settings ?? {})) {
 			this.settings.set(name, typeof value === "boolean" ? (value ? "1" : "0") : String(value));
 		}
-		this.services = { server: { startTime: this.startTime, macros: this.macros, ...userFileFacts(this.userFiles) } };
+		this.macros = options.facts?.macros ?? new Map();
+		this.services = {
+			server: { startTime: this.startTime, macros: this.macros, ...userFileFacts(this.userFiles), ...options.facts },
+		};
 		this.access = options.access;
 		this.timeZone = options.timeZone ?? "UTC";
 		const { log } = options;
