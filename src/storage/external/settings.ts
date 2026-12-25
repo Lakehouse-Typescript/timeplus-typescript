@@ -90,9 +90,9 @@ export class ExternalSettings {
 	}
 
 	/** Values from a named collection. Those of the query stay if the collection lets them. */
-	loadCollection(name: string, context: QueryContext): void {
+	loadCollection(name: string, context: QueryContext, asker = context): void {
 		const { engine, settings } = context;
-		if (!context.internal) engine.access?.checkNamedCollection?.(name, context);
+		if (!asker.internal) engine.access?.checkNamedCollection?.(name, asker);
 		const byDefault = settings.bool("allow_named_collection_override_by_default");
 		for (const [key, { value, overridable }] of engine.namedCollections.get(name).entries) {
 			if (!this.isChanged(key)) this.set(key, value);
@@ -100,12 +100,12 @@ export class ExternalSettings {
 		}
 	}
 
-	/** The file and the collection that the settings name. */
-	loadOthers(context: QueryContext): void {
+	/** The file and the collection that the settings name, if `asker` may use it. */
+	loadOthers(context: QueryContext, asker = context): void {
 		const file = this.string("config_file");
 		if (file) this.loadFile(file, context);
 		const collection = this.string("named_collection");
-		if (collection) this.loadCollection(collection, context);
+		if (collection) this.loadCollection(collection, context, asker);
 	}
 
 	/** Those for formats: what the query says goes before what stands here. */
@@ -143,15 +143,18 @@ export function streamSettings(changes: readonly SettingChange[], context: Query
 	return settings;
 }
 
-/** Settings of an external table. Settings of the query for S3 can stand between them, and are changed in `context`. */
-export function tableSettings(changes: readonly SettingChange[], context: QueryContext): ExternalSettings {
+/**
+ * Settings of an external table. Settings of a query for S3 can stand between them, and are changed in `context`, which is that of the
+ * table. `asker` is the query that makes the table.
+ */
+export function tableSettings(changes: readonly SettingChange[], context: QueryContext, asker: QueryContext): ExternalSettings {
 	const settings = new ExternalSettings("table");
 	for (const { name, value } of changes) {
 		if (name.startsWith("s3_") && context.settings.has(name)) changeSetting(context.settings, name, value);
 		else if (settings.has(name)) settings.setLiteral(name, value);
 		else throw new DbError("INVALID_SETTING_VALUE", `Unknow settings '${name}'`);
 	}
-	settings.loadOthers(context);
+	settings.loadOthers(context, asker);
 	return settings;
 }
 

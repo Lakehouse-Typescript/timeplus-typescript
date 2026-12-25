@@ -73,7 +73,7 @@ export class MaterializedViewTable extends Table implements PipelineOwner {
 	}
 
 	/** True once the view can be read. */
-	get isReady(): boolean {
+	override get isReady(): boolean {
 		return this.#isStarted && this.#found !== undefined;
 	}
 
@@ -96,10 +96,10 @@ export class MaterializedViewTable extends Table implements PipelineOwner {
 			const [name, database] = (node as TableExpression).table?.parts.toReversed() ?? [];
 			if (name === undefined || database === undefined) return undefined;
 			const table = catalog.find({ database, name });
-			if (!table || (table instanceof MaterializedViewTable && !table.isReady)) missing.add(`${database}.${name}`);
+			if (!table?.isReady) missing.add(`${database}.${name}`);
 			return undefined;
 		});
-		if (!this.#found) missing.add(`${this.#targetName!.database}.${this.#targetName!.name}`);
+		if (!this.#found?.isReady) missing.add(`${this.#targetName!.database}.${this.#targetName!.name}`);
 		if (missing.size === 0) return;
 		throw new DbError("RESOURCE_NOT_INITED", `The dependencies '${[...missing].join(", ")}' are not ready yet`);
 	}

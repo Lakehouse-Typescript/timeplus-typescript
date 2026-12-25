@@ -404,6 +404,11 @@ export abstract class Table {
 		return {};
 	}
 
+	/** False while the table still has to find its columns or its rows. Views wait for it. */
+	get isReady(): boolean {
+		return true;
+	}
+
 	/** Columns that every table of this kind has without being asked, such as `_part`. */
 	get virtuals(): readonly NameAndType[] {
 		return [];

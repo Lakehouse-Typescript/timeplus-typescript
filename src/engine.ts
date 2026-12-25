@@ -17,6 +17,7 @@ import "./storage/engines/buffer.ts";
 import "./storage/engines/distributed.ts";
 import "./storage/engines/executable.ts";
 import "./storage/engines/external-stream.ts";
+import "./storage/engines/external-table.ts";
 import "./storage/engines/file.ts";
 import "./storage/engines/generate-random.ts";
 import "./storage/engines/join.ts";
