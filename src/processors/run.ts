@@ -15,24 +15,9 @@ import { StreamingUnion } from "./operators/streaming-union.ts";
 import { countPipeline, type PipelineCounts, setPipelineCounts } from "./pipeline-counts.ts";
 import { buildPlan, type PlanStep } from "./plan.ts";
 import { StreamingSource, streamingSourcesOf } from "./streaming-source.ts";
+import { isTurnOver, nextTurn, turnsSoFar } from "./turns.ts";
 
-/** Milliseconds that a query may work before other work has its turn. */
-const TURN = 10;
-
-/** Lets other work have its turn. */
-export const nextTurn: () => Promise<void> =
-	typeof setImmediate === "function"
-		? () => new Promise((resolve) => setImmediate(resolve))
-		: () =>
-				new Promise((resolve) => {
-					const { port1, port2 } = new MessageChannel();
-					const receiver = port1 as { onmessage?: () => void; close(): void };
-					receiver.onmessage = () => {
-						receiver.close();
-						resolve();
-					};
-					port2.postMessage(undefined);
-				});
+export { nextTurn } from "./turns.ts";
 
 /** Waits for some milliseconds, or until the query is cancelled. */
 function waitFor(milliseconds: number, signal: AbortSignal): Promise<void> {
@@ -47,9 +32,6 @@ function waitFor(milliseconds: number, signal: AbortSignal): Promise<void> {
 	});
 }
 
-/** When something other than a query had the thread for the last time, as far as queries know. */
-let turnStart = 0;
-
 /** Gives the thread away in time and watches over the limits of one query. */
 class QueryPace implements Pace {
 	readonly #context: QueryContext;
@@ -59,6 +41,8 @@ class QueryPace implements Pace {
 	readonly #quota;
 	/** Seconds to wait before the query goes on, to keep to `max_execution_speed`. */
 	#wait = 0;
+	/** The last turn of the query. */
+	#turn = -1;
 	readonly limitsMemory: boolean;
 
 	constructor(context: QueryContext) {
@@ -78,7 +62,7 @@ class QueryPace implements Pace {
 	due(): boolean {
 		this.#context.checkCancelled();
 		const { restTime, unsettled } = this.#context.root;
-		return this.#wait > 0 || restTime > 0 || unsettled.length > 0 || performance.now() - turnStart > TURN;
+		return this.#wait > 0 || restTime > 0 || unsettled.length > 0 || isTurnOver();
 	}
 
 	async rest(): Promise<void> {
@@ -89,8 +73,8 @@ class QueryPace implements Pace {
 			root.restTime = 0;
 			await waitFor(wait, this.#context.abort.signal);
 		} else if (root.unsettled.length > 0) await Promise.all(root.unsettled.splice(0));
-		else await nextTurn();
-		turnStart = performance.now();
+		else await nextTurn(this.#turn !== turnsSoFar());
+		this.#turn = turnsSoFar();
 		this.#context.checkCancelled();
 	}
 
