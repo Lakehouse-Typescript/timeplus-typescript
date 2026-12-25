@@ -34,7 +34,7 @@ const hasOwnData = (table: Table): boolean => table.dataPath !== undefined && !i
 /** Engines that count how often a table was changed. */
 const versioned: ReadonlySet<string> = new Set(["Stream", "MaterializedView"]);
 const viewKinds: ReadonlySet<string | undefined> = new Set<CreateQuery["object"]>(["view", "materialized_view"]);
-const isView = ({ definition }: Table): boolean => viewKinds.has(definition?.object);
+const isView = ({ definition, engine }: Table): boolean => viewKinds.has(definition?.object) || engine === "StorageAlert";
 
 const keyText = (key: KeyDescription | undefined): string =>
 	(key?.expressions ?? []).map((expression) => formatNode(expression)).join(", ");

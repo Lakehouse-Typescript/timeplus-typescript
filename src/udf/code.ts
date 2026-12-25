@@ -60,6 +60,15 @@ export class UserCode {
 		throw new DbError("FUNCTION_NOT_ALLOWED", message);
 	}
 
+	/** Whether functions of a language can run here. */
+	isAvailable(language: Language): boolean {
+		try {
+			return this.#factory(language) !== undefined;
+		} catch {
+			return false;
+		}
+	}
+
 	#factory(language: Language): CodeHostFactory {
 		let factory = this.#factories.get(language);
 		if (!factory) {

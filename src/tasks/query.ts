@@ -1,6 +1,6 @@
+import { ColumnConst } from "../columns/index.ts";
 import type { Header, NameAndType } from "../common/block.ts";
 import { DbError, toDbError } from "../common/errors.ts";
-import { ColumnConst } from "../columns/index.ts";
 import { dumpStructure } from "../functions/core/structure.ts";
 import { castColumn } from "../interpreter/cast.ts";
 import type { QueryContext } from "../interpreter/context.ts";

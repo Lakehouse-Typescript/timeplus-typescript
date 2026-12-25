@@ -165,6 +165,17 @@ class MetricsWriter {
 		}
 	}
 
+	alerts(): void {
+		for (const alert of this.#context.engine.alerts.all) {
+			const { triggers, throttles, errors } = this.#context.engine.alerts.factsOf(alert) ?? {};
+			const labels = labelsOf({ id: "", database: alert.database, name: alert.name });
+			const add = (name: string, help: string, value = 0): void => this.#text.single(`ProtonAlert_${name}`, "counter", help, value, labels);
+			add("TriggerCount", "Number of times the alert has been triggered", triggers);
+			add("ThrottleCount", "Number of times the alert has been throttled", throttles);
+			add("ErrorCount", "Number of times error has happened", errors);
+		}
+	}
+
 	queries(): void {
 		const views = new Map(Array.from(this.#tables(MaterializedViewTable), ({ id }) => [viewQueryId(id), `${id.database}.${id.name}`]));
 		for (const { queryId, progress, queryStart } of this.#context.engine.queries.values()) {
@@ -192,6 +203,7 @@ export function metricsHandler(core: ServerCore, config: Configuration, path: st
 		external_stream: "externalStreams",
 		materialized_view: "materializedViews",
 		query_info: "queries",
+		alert: "alerts",
 	} as const;
 	const wanted = Object.entries(parts).flatMap(([key, part]) => (config.bool(`${path}.${key}`, true) ? [part] : []));
 	return async ({ response }) => {

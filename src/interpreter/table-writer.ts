@@ -78,7 +78,7 @@ function checkNestedSizes(header: Header, columns: readonly Column[]): void {
 const PATIENCE = 1000;
 
 /** Puts blocks together until they are large enough. Rows keep their order. */
-class Squasher {
+export class Squasher {
 	readonly #rows: number;
 	readonly #bytes: number;
 	#chunks: Chunk[] = [];

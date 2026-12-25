@@ -1,4 +1,5 @@
 import type { AccessControl, QueryQuota } from "../access/access-control.ts";
+import type { Alerts } from "../alerts/alerts.ts";
 import type { Value } from "../columns/index.ts";
 import type { Block } from "../common/block.ts";
 import { type ErrorCounts, EventCounters } from "../common/counters.ts";
@@ -95,6 +96,8 @@ export interface Engine {
 	flushLogs?(): Promise<void>;
 	/** What `CREATE TASK` has made. */
 	readonly tasks: Tasks;
+	/** What `CREATE ALERT` has made. */
+	readonly alerts: Alerts;
 	/** Takes a row for a log in the database `system`, by the names of its columns. */
 	addToLog?(name: SystemLogName, row: Readonly<Record<string, Value>>): void;
 	/** Which messages {@link log} passes on. */

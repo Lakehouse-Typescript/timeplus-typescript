@@ -18,6 +18,7 @@ function renameTable({ from, to, ifExists }: Element, isDictionary: boolean, con
 	if (isDictionary && found.engine !== "Dictionary") {
 		throw new DbError("INCORRECT_QUERY", "Use RENAME/EXCHANGE STREAM (instead of RENAME/EXCHANGE DICTIONARY) for tables");
 	}
+	if (found.engine === "StorageAlert") throw new DbError("NOT_IMPLEMENTED", "Alerts cannot be renamed");
 	checkDependents(found, context, { verb: "rename" });
 	if (found.engine === "Stream" && catalog.getDatabase(id.database).engine === "Ordinary") {
 		throw new DbError("NOT_IMPLEMENTED", "Streams of an Ordinary database cannot be renamed, since their logs are found by their names");
@@ -28,11 +29,14 @@ function renameTable({ from, to, ifExists }: Element, isDictionary: boolean, con
 	catalog.dependencies.set(found.id, needs);
 }
 
-function renameDatabase({ from, to, ifExists }: Element, { catalog }: QueryContext): void {
+function renameDatabase({ from, to, ifExists }: Element, { catalog, engine }: QueryContext): void {
 	const [name, newName] = [from.database!, to.database!];
 	if (ifExists && !catalog.database(name)) return;
 	catalog.getDatabase(name);
 	if (catalog.database(newName)) throw new DbError("DATABASE_ALREADY_EXISTS", `Database ${newName} already exists.`);
+	if (engine.alerts.all.some(({ database }) => database === name)) {
+		throw new DbError("NOT_IMPLEMENTED", `Database ${name} has alerts, which cannot be renamed`);
+	}
 	catalog.renameDatabase(name, newName);
 }
 

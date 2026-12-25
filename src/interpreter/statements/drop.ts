@@ -9,6 +9,7 @@ import { checkRemoval, databaseOf, dropTable, nameOf, nothing, targetId } from "
 const isAnyView = ({ engine }: Table): boolean =>
 	engine === "View" || engine === "MaterializedView" || engine === "ScheduledMaterializedView";
 const isDictionary = ({ engine }: Table): boolean => engine === "Dictionary";
+const isAlert = ({ engine }: Table): boolean => engine === "StorageAlert";
 const isExternalTable = ({ engine }: Table): boolean => engine === "ExternalTable";
 
 function checkKind(table: Table, object: DropQuery["object"]): void {
@@ -96,6 +97,7 @@ async function changeTable(query: DropQuery, context: QueryContext): Promise<voi
 	if (action === "detach") await detach(table, query.permanently ?? false, context);
 	else if (action === "truncate") await truncate(table, context);
 	else {
+		if (isAlert(table)) throw new DbError("INCORRECT_QUERY", `It ${nameOf(id)} is an Alert, use DROP ALERT instead`);
 		checkRight(table, context);
 		checkDrop(table, object, context);
 		await dropTable(table, context);

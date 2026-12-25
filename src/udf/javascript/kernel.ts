@@ -456,7 +456,8 @@ export function javascriptKernel(host: KernelHost): (request: CodeRequest) => Co
 		}
 		const target = targetFor(result, rows);
 		const returned = invoke(scalar!, host.self, values, "UDF_INTERNAL_ERROR", `call JavaScript UDF '${name}' failed`);
-		addEach(returned, target);
+		// Nobody asks for the result of a function that an alert calls.
+		if (result.kind !== "none") addEach(returned, target);
 		return { data: target.finish() };
 	}
 

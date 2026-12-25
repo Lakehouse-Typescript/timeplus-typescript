@@ -1,13 +1,11 @@
-import type { Value } from "../columns/index.ts";
 import { DbError, toDbError } from "../common/errors.ts";
-import { parseValue } from "../interpreter/convert-value.ts";
 import { type Engine, QueryContext, Session } from "../interpreter/context.ts";
 import { executeQuery } from "../interpreter/execute.ts";
 import { backQuote, quoteString } from "../parser/index.ts";
 import { DefinitionStore, latest } from "../storage/definition-store.ts";
+import { logIdentity, logStates, type ObjectState } from "../storage/system/introspection.ts";
 import { SystemLog } from "../storage/system/system-log.ts";
 import { nameOf, type TableId } from "../storage/table.ts";
-import { types } from "../types/index.ts";
 import { type Checkpoint, checkpointText, parseCheckpoint } from "./checkpoint.ts";
 import { nextRun, type Task, type TaskDefinition, timeoutOf } from "./definition.ts";
 import { runTask } from "./query.ts";
@@ -130,7 +128,7 @@ export class Tasks {
 		const stop = (): void => context.abort.abort(outer.abort.signal.reason);
 		outer.abort.signal.addEventListener("abort", stop, { once: true });
 		const start = Date.now();
-		this.#logStart(task, start);
+		this.#logStates(task, start, [{ name: "execution_start", value: start }]);
 		const timeout = timeoutOf(definition);
 		let isLate = false;
 		const timer = setTimeout(
@@ -187,21 +185,13 @@ export class Tasks {
 		return last.size > 0 ? last : parseCheckpoint(definition.checkpoint ?? "");
 	}
 
-	get #node(): bigint {
-		return BigInt(this.#engine.services.server?.nodeId ?? 1);
-	}
-
-	/** Values of the columns that all logs have. */
-	#idOf({ database, name, uuid }: Task, time: number): Record<string, Value> {
-		return { database, name, uuid: parseValue(uuid, types.uuid), node_id: this.#node, _tp_time: BigInt(time) };
-	}
-
 	async #save(task: Task, version: number, { start, end, checkpoint, result }: TaskRun): Promise<void> {
+		const identity = logIdentity(this.#engine, task, Date.now());
 		this.#states.add({
-			...this.#idOf(task, Date.now()),
+			...identity,
 			version,
 			checkpoint: checkpointText(checkpoint),
-			last_execution_node: this.#node,
+			last_execution_node: identity.node_id!,
 			last_execution_start: BigInt(start),
 			last_execution_end: BigInt(end),
 			last_execution_result: result,
@@ -213,25 +203,31 @@ export class Tasks {
 		}
 	}
 
-	#logState(id: Record<string, Value>, state: string, value: number, text = ""): void {
-		const row = { ...id, dimension: "task", state_name: state, state_value: BigInt(value), state_string_value: text };
-		this.#engine.addToLog?.("introspection_state_log", row);
-	}
-
-	#logStart(task: Task, start: number): void {
-		this.#logState(this.#idOf(task, start), "execution_start", start);
+	#logStates(task: Task, time: number, states: readonly Omit<ObjectState, "dimension">[]): void {
+		logStates(
+			this.#engine,
+			task,
+			states.map((state) => ({ ...state, dimension: "task" })),
+			time,
+		);
 	}
 
 	#logEnd(task: Task, { start, end, result }: TaskRun, code: number, { progress }: QueryContext): void {
-		const id = this.#idOf(task, Date.now());
+		const time = Date.now();
 		const { readRows, readBytes, writtenRows, writtenBytes } = progress;
-		this.#logState(id, "execution_time_ms", end - start);
-		this.#logState(id, "execution_result", code, result);
-		const metrics = { read_rows: readRows, read_bytes: readBytes, written_rows: writtenRows, written_bytes: writtenBytes };
-		// Nobody knows how much memory and time of the processor a query has taken here.
-		for (const [name, value] of Object.entries({ ...metrics, peak_memory_usage: 0, cpu_time_ms: 0 })) this.#logState(id, name, value);
+		this.#logStates(task, time, [
+			{ name: "execution_time_ms", value: end - start },
+			{ name: "execution_result", value: code, text: result },
+			{ name: "read_rows", value: readRows },
+			{ name: "read_bytes", value: readBytes },
+			{ name: "written_rows", value: writtenRows },
+			{ name: "written_bytes", value: writtenBytes },
+			// Nobody knows how much memory and time of the processor a query has taken here.
+			{ name: "peak_memory_usage" },
+			{ name: "cpu_time_ms" },
+		]);
 		this.#engine.addToLog?.("stream_metric_log", {
-			...id,
+			...logIdentity(this.#engine, task, time),
 			elapsed_ms: BigInt(end - start),
 			type: "Task",
 			read_rows: BigInt(readRows),

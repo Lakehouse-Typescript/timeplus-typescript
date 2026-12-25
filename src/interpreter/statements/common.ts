@@ -43,7 +43,8 @@ export function targetId({ database, table }: { database?: string; table?: strin
 }
 
 /** Throws if other tables could not do without this one. Those of a database that goes as a whole do not count for each other. */
-const isView = (table: Table | undefined): boolean => table?.inlineQuery !== undefined || table?.engine === "MaterializedView";
+const isView = (table: Table | undefined): boolean =>
+	table?.inlineQuery !== undefined || table?.engine === "MaterializedView" || table?.engine === "StorageAlert";
 
 export function checkDependents(
 	{ id }: Table,

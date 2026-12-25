@@ -1,6 +1,7 @@
 import { type Column, ColumnVector } from "../../columns/index.ts";
 import { Block, type Header, type NameAndType } from "../../common/block.ts";
 import type { ByteReader, ByteWriter } from "../../common/bytes.ts";
+import { sleep } from "../../connectors/timing.ts";
 import type { QueryContext } from "../../interpreter/context.ts";
 import { Chunk } from "../../processors/chunk.ts";
 import type { Next } from "../../processors/operator.ts";
@@ -142,9 +143,9 @@ export class RandomSource extends StreamingSource {
 			return this.#make(rows);
 		}
 		const pause = this.#pace.due - now;
-		return new Promise((resolve) => {
-			setTimeout(() => resolve(pause > LONGEST_SILENCE ? this.silence() : this.next()), Math.min(Math.max(pause, 1), LONGEST_SILENCE));
-		});
+		const time = Math.min(Math.max(pause, 1), LONGEST_SILENCE);
+		// The rows are counted by whoever waits for them, so this must not go through a `next` that counts them too.
+		return sleep(time).then(() => (pause > LONGEST_SILENCE ? this.silence() : super.next()));
 	}
 
 	#column(part: RandomPart, rows: number): Column {

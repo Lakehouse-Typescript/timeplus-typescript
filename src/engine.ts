@@ -1,4 +1,5 @@
 import "./aggregates/index.ts";
+import "./alerts/index.ts";
 import "./dictionaries/index.ts";
 import "./functions/arrays/index.ts";
 import "./functions/core/index.ts";
@@ -40,6 +41,7 @@ import "./storage/table-functions/url.ts";
 import "./storage/view.ts";
 import "./tasks/index.ts";
 import type { AccessControl } from "./access/access-control.ts";
+import { Alerts } from "./alerts/alerts.ts";
 import { ErrorCounts, EventCounters } from "./common/counters.ts";
 import { Loggers, type LogLevel } from "./common/loggers.ts";
 import { Settings } from "./common/settings.ts";
@@ -148,6 +150,7 @@ export class LocalEngine implements Engine {
 	readonly logs: LogStore;
 	readonly checkpoints: CheckpointCoordinator;
 	readonly tasks: Tasks;
+	readonly alerts: Alerts;
 	readonly settings: Settings;
 	readonly background: Background;
 	readonly services: FunctionServices;
@@ -211,6 +214,7 @@ export class LocalEngine implements Engine {
 		});
 		this.checkpoints = new CheckpointCoordinator(this);
 		this.tasks = new Tasks(this);
+		this.alerts = new Alerts(this);
 		this.catalog = new LocalCatalog(this.files, { Dictionary: (definition) => new DictionaryDatabase(definition, this.dictionaries) });
 		this.catalog.load();
 		this.catalog.addBuiltIn(databaseDefinition("system"), [...systemTables, ...storedTables(this)]);
@@ -225,6 +229,7 @@ export class LocalEngine implements Engine {
 		await loadTables(this.catalog, new QueryContext(new Session(this), { internal: true }));
 		this.logs.start(new Set(Array.from(this.catalog.savedTables(), ({ uuid }) => uuid ?? "")));
 		this.checkpoints.start();
+		this.alerts.start();
 		this.tasks.start();
 	}
 
@@ -245,6 +250,7 @@ export class LocalEngine implements Engine {
 	async stop(): Promise<void> {
 		try {
 			this.tasks.stop();
+			await this.alerts.stop();
 			await this.checkpoints.stop();
 			if (this.files.root !== undefined && this.#systemLogs.some(({ hasRows }) => hasRows)) await this.flushLogs();
 			await this.catalog.shutdown();
