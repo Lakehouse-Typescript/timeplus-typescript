@@ -213,7 +213,7 @@ export class JsonEachRowOutput extends RowOutputFormat {
 	override readonly contentType: string;
 	readonly #isPretty: boolean;
 	readonly #asArray: boolean;
-	/** What stands in front of each value: its name and a colon, and behind another value also what parts them. */
+	/** What stands in front of each value: its name and a colon. */
 	readonly #titles: readonly Uint8Array[];
 	protected readonly values: ValueWriter;
 
@@ -222,10 +222,9 @@ export class JsonEachRowOutput extends RowOutputFormat {
 		this.#isPretty = isPretty;
 		this.#asArray = settings.json.arrayOfRows;
 		this.contentType = this.#asArray ? "application/json; charset=UTF-8" : "application/x-ndjson; charset=UTF-8";
-		this.#titles = header.map(({ name }, i) => {
+		this.#titles = header.map(({ name }) => {
 			const title = jsonString(name, settings, settings.json.validateUtf8);
-			const comma = i === 0 ? "" : ",";
-			return stringToBytes(isPretty ? `${comma && ",\n"}${settings.json.prettyIndent}${title}: ` : `${comma}${title}:`);
+			return stringToBytes(isPretty ? `${settings.json.prettyIndent}${title}: ` : `${title}:`);
 		});
 		this.values = new ValueWriter(settings, asStrings);
 		this.checksUtf8 = settings.json.validateUtf8 && mayBreakUtf8(header);
@@ -243,6 +242,10 @@ export class JsonEachRowOutput extends RowOutputFormat {
 	protected writeField(serialization: Serialization, column: Column, row: number): void {
 		this.output.append(this.#titles[this.field]!);
 		this.values.write(this.output, serialization, column, row, this.#isPretty ? 1 : -1);
+	}
+
+	protected override fieldDelimiter(): void {
+		this.output.text(this.#isPretty ? ",\n" : ",");
 	}
 
 	protected override rowStart(): void {
