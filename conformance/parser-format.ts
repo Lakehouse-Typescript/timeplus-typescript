@@ -1,13 +1,16 @@
 /**
  * Compares the printing of queries, and the messages for broken ones, with `proton format`.
  *
- *     node conformance/parser-format.ts [--multiline] [--show=20] [--only=errors] [tests] [smoke] [docs]
+ *     node conformance/parser-format.ts [--multiline] [--show=20] [--only=errors] [--mutations=1000] [tests] [smoke] [docs]
+ *
+ * With mutations it takes that many randomly broken queries, of which some are still right.
  */
 
 import { spawnSync } from "node:child_process";
 import { DbError } from "../src/common/errors.ts";
 import { formatNode, parseStatement, type Statement } from "../src/parser/index.ts";
 import { type CorpusQuery, corpus } from "./parser-corpus.ts";
+import { Mutator } from "./parser-mutator.ts";
 
 const options = process.argv.slice(2).filter((argument) => argument.startsWith("--"));
 const parts = process.argv.slice(2).filter((argument) => !argument.startsWith("--"));
@@ -49,7 +52,12 @@ interface Difference {
 }
 
 if (import.meta.main ?? process.argv[1]?.endsWith("parser-format.ts")) {
-	const queries = corpus(parts.length > 0 ? parts : undefined);
+	let queries = corpus(parts.length > 0 ? parts : undefined);
+	const mutations = Number(options.find((option) => option.startsWith("--mutations="))?.slice(12) ?? 0);
+	if (mutations > 0) {
+		const mutator = new Mutator(1, queries);
+		queries = Array.from({ length: mutations }, () => mutator.next());
+	}
 	const differences: Difference[] = [];
 	const good: { query: CorpusQuery; actual: string }[] = [];
 	const bad: typeof good = [];

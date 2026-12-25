@@ -80,6 +80,12 @@ export function parseSelect(sql: string, options: ParserOptions = {}): SelectUni
 	return parseAt(sql, 0, selectUnionRule, options, false).node;
 }
 
+/** Reads the statement that starts at a place of a text. Other things can follow behind a semicolon. `end` is where the statement ends without it. */
+export function parseNextStatement(sql: string, start: number, options: ParserOptions = {}): { statement: Statement; end: number } {
+	const { node, end } = parseAt(sql, start, queryRule, options, true);
+	return { statement: node, end };
+}
+
 /** One of several statements in a text. */
 export interface StatementInText {
 	statement: Statement;

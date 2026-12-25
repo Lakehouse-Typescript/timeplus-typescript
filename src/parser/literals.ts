@@ -97,7 +97,7 @@ const MIN_INT64 = 1n << 63n;
 function parseInteger(text: string, negative: boolean): LiteralValue | undefined {
 	let value: bigint;
 	if (/^\d+$/.test(text)) value = text.length < 16 ? BigInt(Number(text)) : BigInt(text);
-	else if (/^0[xX][0-9a-fA-F]+$/.test(text) || /^0b[01]+$/.test(text)) value = BigInt(text.toLowerCase());
+	else if (/^0[xX][0-9a-fA-F]*$/.test(text) || /^0b[01]*$/.test(text)) value = text.length > 2 ? BigInt(text.toLowerCase()) : 0n;
 	else return undefined;
 	if (value > (negative ? MIN_INT64 : MAX_UINT64)) return undefined;
 	return negative ? { type: "int64", value: -value } : { type: "uint64", value };

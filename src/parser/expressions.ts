@@ -1167,8 +1167,8 @@ class Machine {
 			case "json_path": {
 				const start = parser.pos;
 				const path = jsonPathRule(parser);
-				if (!path) return 0;
 				layer.pushOperator({ ...op, path: parser.textSince(start) });
+				if (!path) return 0;
 				layer.operands.push(path);
 				return OPERATOR;
 			}
