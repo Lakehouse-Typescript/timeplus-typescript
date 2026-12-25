@@ -173,7 +173,6 @@ register(
 		arity: 1,
 		ownNulls: true,
 		ownLowCardinality: true,
-		injective: true,
 		returnType: ([arg]) => (isLowCardinality(arg!.type) ? arg!.type : new LowCardinalityType(arg!.type)),
 		execute: ([arg]) => (isLowCardinality(arg!.type) ? arg!.column : ColumnLowCardinality.encode(arg!.column.full())),
 	},
