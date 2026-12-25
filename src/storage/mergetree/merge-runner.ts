@@ -1,4 +1,5 @@
 import type { WriteRequest } from "../stream/records.ts";
+import type { Aggregation } from "../threads/aggregate-threads.ts";
 import { type MergeRequest, mergeParts } from "./merge-task.ts";
 import type { DataPart } from "./part.ts";
 
@@ -8,6 +9,8 @@ export interface MergeRunner {
 	merge(request: MergeRequest): Promise<DataPart>;
 	/** Writes parts with rows of the log. Gives nothing, and leaves nothing behind, if the caller has to do it. */
 	write(request: WriteRequest): Promise<DataPart[] | undefined>;
+	/** Groups rows with the help of other threads. Undefined if this thread should do it alone. */
+	aggregate?(aggregation: Aggregation): Promise<true> | undefined;
 	/** Bytes that it has in use outside of the memory of this thread. */
 	readonly memory: number;
 	/** How many threads it has besides this one. */

@@ -1,6 +1,7 @@
 import type { Column } from "../../columns/index.ts";
 import type { Header } from "../../common/block.ts";
 import { repeating, whenReady } from "../../functions/not-ready.ts";
+import type { QueryContext } from "../../interpreter/context.ts";
 import type { TemporaryData } from "../../storage/temporary-data.ts";
 import type { AggregationParams } from "../aggregation-params.ts";
 import { Aggregator, groupingSetColumn } from "../aggregator.ts";
@@ -49,6 +50,8 @@ abstract class SpillingOperator extends GeneratorOperator {
 /** `GROUP BY`. */
 export class AggregatingTransform extends SpillingOperator {
 	readonly name: string;
+	/** Set if other threads may help. */
+	context: QueryContext | undefined;
 	readonly #input: Operator;
 	readonly #params: AggregationParams;
 	readonly #final: boolean;
@@ -92,12 +95,24 @@ export class AggregatingTransform extends SpillingOperator {
 		const { aggregator } = external;
 		this.heldBytes = () => external.heldBytes;
 		const { onlyMerge } = this.#params;
-		for await (const { columns, rows } of this.chunks(this.#input)) {
-			if (rows === 0 && (onlyMerge || !aggregator.addsEmpty(columns))) continue;
-			const goesOn = onlyMerge ? aggregator.merge(columns, rows) : aggregator.add(columns, rows);
-			await external.settle(goesOn);
-			if (!goesOn) break;
-		}
+		const context = this.context;
+		const shared = context?.engine.merges.aggregate?.({
+			context,
+			input: this.#input,
+			params: this.#params,
+			aggregator,
+			breathe: () => this.breathe(),
+			hasTime: () => this.pace?.hasTime?.() ?? true,
+			adopt: (operator) => this.pace?.adopt?.(operator),
+		});
+		if (shared) await shared;
+		else
+			for await (const { columns, rows } of this.chunks(this.#input)) {
+				if (rows === 0 && (onlyMerge || !aggregator.addsEmpty(columns))) continue;
+				const goesOn = onlyMerge ? aggregator.merge(columns, rows) : aggregator.add(columns, rows);
+				await external.settle(goesOn);
+				if (!goesOn) break;
+			}
 		if (external.isSplit) yield* external.results(this.#final);
 		else yield* await whenReady(() => repeating(() => [...resultOf(aggregator, this.#final)]));
 	}

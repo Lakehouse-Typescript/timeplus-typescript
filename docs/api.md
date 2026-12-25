@@ -26,7 +26,7 @@ await db.close();
 | `settings` | [Settings](https://docs.timeplus.com/query-settings) that every connection starts with. |
 | `values` | [What some types become](#types). |
 | `timeZone` | The time zone of times that name none. It is `UTC` if you leave it out. |
-| `workers` | `false` if Node.js is not to start worker threads, which merge and write data on the disk while queries go on. |
+| `workers` | `false` if Node.js is not to start worker threads, which merge and write data on the disk while queries go on, and help with a `GROUP BY` over many rows. |
 | `log`, `logLevel` | Gets the messages of the engine, such as that a view starts again after an error. |
 
 Materialized views and tasks run from `open()` to `close()`. `close()` ends all

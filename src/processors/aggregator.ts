@@ -153,7 +153,8 @@ export class Aggregator {
 	add(columns: readonly Column[], rows: number, delta?: Int8Array): boolean {
 		const args = this.#argumentPositions.map((positions) => positions.map((position) => plainColumn(columns[position]!)));
 		if (this.#options.countsBytes) this.#countValues(args);
-		return this.#insert(columns, rows, (states, groups, i, picked) => {
+		const keys = this.#keyPositions.map((position) => columns[position]!);
+		return this.#insert(keys, rows, (states, groups, i, picked) => {
 			const list = picked ? args[i]!.map((column) => column.gather(picked)) : args[i]!;
 			const signs = delta && picked ? Int8Array.from(picked, (row) => delta[row]!) : delta;
 			const count = picked ? picked.length : rows;
@@ -171,8 +172,9 @@ export class Aggregator {
 
 	/** Takes states in, which are in the columns that have the names of the results. */
 	merge(columns: readonly Column[], rows: number): boolean {
+		const keys = this.#keyPositions.map((position) => columns[position]!);
 		const args = this.#argumentPositions.map(([position]) => columns[position!]!.full() as ColumnAggregateState);
-		return this.#insert(columns, rows, (states, groups, i, picked) => {
+		return this.#insert(keys, rows, (states, groups, i, picked) => {
 			const list = args[i]!.states;
 			const count = picked ? picked.length : rows;
 			for (let j = 0; j < count; j++) {
@@ -218,7 +220,7 @@ export class Aggregator {
 		return this.#overflow;
 	}
 
-	/** Finds the groups of all rows and calls `take` for each function, with one group for all rows or with the group of each row. */
+	/** Finds the groups of all rows by their keys and calls `take` for each function, with one group for all rows or with the group of each row. */
 	#insert(columns: readonly Column[], rows: number, take: TakeRows): boolean {
 		this.#started = true;
 		if (this.params.overflowRow) this.#overflowStates();
@@ -230,12 +232,9 @@ export class Aggregator {
 			}
 			return true;
 		}
-		const constant = this.#keyPositions.every((position) => columns[position]!.isConst);
+		const constant = columns.every(({ isConst }) => isConst);
 		if (rows === 0 && (!constant || this.#closed)) return true;
-		const keys = this.#keyPositions.map((position) => {
-			const column = columns[position]!;
-			return column instanceof ColumnConst && constant ? column.data : column.full();
-		});
+		const keys = columns.map((column) => (column instanceof ColumnConst && constant ? column.data : column.full()));
 		if (this.#groups.length < rows) this.#groups = new Uint32Array(rows);
 		const groups = this.#groups;
 		const count = constant ? 1 : rows;

@@ -3,6 +3,7 @@ import type { PartProgress } from "../mergetree/part-log.ts";
 import type { PlainSchema } from "../mergetree/plain-schema.ts";
 import type { PartTtl } from "../mergetree/ttl-info.ts";
 import type { UnreadBatch } from "../stream/records.ts";
+import type { AggregateTask, PieceResult } from "./aggregate-task.ts";
 
 /** What the thread of the engine and those that write parts tell each other. */
 
@@ -77,7 +78,10 @@ export type ToThread =
 	| { readonly kind: "merge"; readonly task: MergeTask }
 	| { readonly kind: "write"; readonly task: WriteTask }
 	/** Ends a merge. */
-	| { readonly kind: "stop"; readonly id: number };
+	| { readonly kind: "stop"; readonly id: number }
+	/** A query of which the thread does pieces, until it ends. The thread says when it is done with it. */
+	| { readonly kind: "query"; readonly task: AggregateTask }
+	| { readonly kind: "end"; readonly id: number };
 
 /** What a thread says about one task. */
 interface Report {
@@ -91,6 +95,11 @@ interface Report {
 export type FromThread =
 	/** The code was loaded. */
 	| { readonly kind: "ready" }
+	| { readonly kind: "piece"; readonly id: number; readonly number: number; readonly result: PieceResult; readonly memory: number }
+	/** Nothing of the query is needed any more, such as the files of its parts. */
+	| { readonly kind: "ended"; readonly id: number }
+	/** The piece has to be done by the engine: something is missing, or it has failed and the engine should say how. */
+	| { readonly kind: "returned"; readonly id: number; readonly number: number; readonly reason: string; readonly memory: number }
 	| ({ readonly kind: "progress" } & Report)
 	| ({ readonly kind: "done"; readonly parts: readonly NewPart[] } & Report)
 	| ({ readonly kind: "failed"; readonly code: number; readonly message: string } & Report)

@@ -20,6 +20,8 @@ import { type PlainSchema, plainSchemaOf } from "../mergetree/plain-schema.ts";
 import { poolThreads } from "../mergetree/pool.ts";
 import type { PartSchema } from "../mergetree/schema.ts";
 import type { WriteRequest } from "../stream/records.ts";
+import type { AggregateTask, PieceResult } from "./aggregate-task.ts";
+import { type Aggregation, aggregateInThreads } from "./aggregate-threads.ts";
 import {
 	type FromThread,
 	type MergeTask,
@@ -32,7 +34,7 @@ import {
 	type WriteTask,
 } from "./messages.ts";
 
-/** Merges parts and writes new ones in other threads of Node.js, so that queries and inserts go on meanwhile. */
+/** Merges parts, writes new ones and groups rows in other threads of Node.js, so that queries and inserts go on meanwhile. */
 
 export interface MergeThreadsOptions {
 	/** The file with the code of a thread, instead of the one next to this file. */
@@ -48,7 +50,33 @@ export interface MergeThreadsOptions {
 	readonly memory?: number;
 	/** Milliseconds that new rows wait for a thread to begin with them. */
 	readonly patience?: number;
+	readonly queries?: Partial<QueryShares>;
 }
+
+/** How the rows of a query are shared out. */
+export interface QueryShares {
+	/** The most threads that help with one query. */
+	readonly most: number;
+	/** Rows of a query from which on it asks for threads. */
+	readonly leastRows: number;
+	/** Rows of a piece, about. */
+	readonly pieceRows: number;
+	/** With more groups in a piece it does not pay to work in threads. */
+	readonly mostGroups: number;
+	/** For tests: only threads do pieces, unless they cannot. */
+	readonly onlyThreads: boolean;
+}
+
+/** With fewer processors a thread would only take time from the engine. */
+export const usualQueryThreads = availableParallelism() < 3 ? 0 : Infinity;
+
+const usualShares: QueryShares = {
+	most: usualQueryThreads,
+	leastRows: 500_000,
+	pieceRows: 2 ** 18,
+	mostGroups: 20_000,
+	onlyThreads: false,
+};
 
 /** After so many threads have ended by themselves, no more are started. */
 const MOST_DEATHS = 3;
@@ -83,20 +111,43 @@ interface Running {
 	stoppedAt?: number;
 }
 
-const contextOf = ({ settings }: FunctionContext | QueryContext, user: string, database: string): PlainContext => ({
+/** Takes the answers of a thread that works on pieces of a query. */
+export interface PieceClient {
+	take(number: number, result: PieceResult): void;
+	takeBack(number: number, reason: string): void;
+	/** The thread has ended by itself. */
+	lose(error: DbError): void;
+}
+
+/** A thread that works on pieces of a query. */
+export interface PieceThread {
+	begin(task: AggregateTask, client: PieceClient): void;
+	/** The query wants nothing more. Work that is not done yet is left. Resolves when the thread needs nothing of the query any more. */
+	leave(id: number): Promise<void>;
+	/** Merges have the thread too. */
+	readonly isShared: boolean;
+}
+
+export const contextOf = ({ settings }: FunctionContext | QueryContext, user: string, database: string): PlainContext => ({
 	settings: new Map(settings.changes()),
 	user,
 	database,
 });
 
 /** One thread and the tasks that it has. */
-class MergeThread {
+class MergeThread implements PieceThread {
+	readonly clients = new Map<number, PieceClient>();
 	readonly running = new Map<number, Running>();
+	/** It has written parts. */
+	hasMerged = false;
 	/** Bytes that it has said to use. */
 	memory = 0;
+	/** Queries that have ended, but that the thread still works on. */
+	readonly #leaving = new Map<number, () => void>();
 	readonly #worker: Worker;
 	readonly #onEnd: (thread: MergeThread, error: Error | undefined) => void;
 	#isReady = false;
+	#isEnding = false;
 	#hasEnded = false;
 	#watch: ReturnType<typeof setInterval> | undefined;
 
@@ -145,7 +196,7 @@ class MergeThread {
 	}
 
 	#run(
-		message: Exclude<ToThread, { readonly kind: "stop" }>,
+		message: Extract<ToThread, { readonly kind: "merge" | "write" }>,
 		watched?: Watched,
 		transferred: ArrayBuffer[] = [],
 	): Promise<readonly NewPart[]> {
@@ -157,10 +208,55 @@ class MergeThread {
 				return;
 			}
 			this.running.set(message.task.id, { watched, resolve, reject });
+			this.hasMerged = true;
 			if (watched) this.#watch ??= setInterval(() => this.#look(), WATCH);
 			// A program does not end while it merges, but it may while a thread waits.
 			this.#worker.ref();
 		});
+	}
+
+	begin(task: AggregateTask, client: PieceClient): void {
+		this.#send({ kind: "query", task });
+		this.clients.set(task.id, client);
+		this.#worker.ref();
+	}
+
+	leave(id: number): Promise<void> {
+		if (!this.clients.delete(id)) return Promise.resolve();
+		this.#send({ kind: "end", id });
+		return new Promise((resolve) => this.#leaving.set(id, resolve));
+	}
+
+	#leave(id: number): void {
+		this.#leaving.get(id)?.();
+		this.#leaving.delete(id);
+		this.#relax();
+		this.onLeft?.(this);
+	}
+
+	/** Lets the program end if there is nothing to do. But who has asked for the end of the thread is waiting for it. */
+	#relax(): void {
+		if (this.isIdle && !this.#isEnding) this.#worker.unref();
+	}
+
+	onLeft: ((thread: MergeThread) => void) | undefined;
+
+	/** Nobody waits for what it does. */
+	get isFree(): boolean {
+		return this.running.size === 0 && this.clients.size === 0;
+	}
+
+	/** It does nothing at all. */
+	get isIdle(): boolean {
+		return this.isFree && this.#leaving.size === 0;
+	}
+
+	get isShared(): boolean {
+		return this.running.size > 0;
+	}
+
+	#send(message: ToThread): void {
+		this.#worker.postMessage(message);
 	}
 
 	/** Passes on that merges have to stop. */
@@ -174,7 +270,7 @@ class MergeThread {
 			const stop = (error: unknown): void => {
 				one.stopReason = error;
 				one.stoppedAt = performance.now();
-				this.#worker.postMessage({ kind: "stop", id } satisfies ToThread);
+				this.#send({ kind: "stop", id });
 			};
 			try {
 				const wait = one.watched?.pause();
@@ -190,7 +286,19 @@ class MergeThread {
 			this.#isReady = true;
 			return;
 		}
+		if (message.kind === "ended") {
+			this.#leave(message.id);
+			return;
+		}
 		this.memory = message.memory;
+		if (message.kind === "piece") {
+			this.clients.get(message.id)?.take(message.number, message.result);
+			return;
+		}
+		if (message.kind === "returned") {
+			this.clients.get(message.id)?.takeBack(message.number, message.reason);
+			return;
+		}
 		const one = this.running.get(message.id);
 		if (!one) return;
 		if (one.watched) Object.assign(one.watched.progress, message.progress);
@@ -206,11 +314,21 @@ class MergeThread {
 		if (this.running.size > 0) return;
 		clearInterval(this.#watch);
 		this.#watch = undefined;
-		this.#worker.unref();
+		this.#relax();
+	}
+
+	/** Better for a merge or for new rows: with less to do, or one that has done this before. The others are for queries. */
+	isBetterThan(other: MergeThread): boolean {
+		return (
+			(this.running.size - other.running.size ||
+				this.clients.size - other.clients.size ||
+				Number(other.hasMerged) - Number(this.hasMerged)) < 0
+		);
 	}
 
 	/** Stops the thread, whatever it does. */
 	end(): Promise<unknown> {
+		this.#isEnding = true;
 		return this.#worker.terminate();
 	}
 
@@ -221,6 +339,15 @@ class MergeThread {
 		// Other code learns of it first: it decides what becomes of the merges.
 		this.#onEnd(this, error);
 		const isMemory = (error as { code?: string } | undefined)?.code === "ERR_WORKER_OUT_OF_MEMORY";
+		for (const client of [...this.clients.values()]) {
+			client.lose(
+				isMemory
+					? outOfMemory("a thread for queries has run out of memory")
+					: new DbError("ABORTED", "A thread that worked on the query has ended"),
+			);
+		}
+		this.clients.clear();
+		for (const id of [...this.#leaving.keys()]) this.#leave(id);
 		for (const [id, { stopReason, reject }] of [...this.running]) {
 			this.#forget(id);
 			const failure = isMemory
@@ -250,6 +377,7 @@ function load(files: Files, { path, ttl }: NewPart, name: PartName, schema: Part
 }
 
 export class MergeThreads implements MergeRunner {
+	readonly queries: QueryShares;
 	readonly #file: string | undefined;
 	readonly #startSize: number;
 	readonly #leastSize: number;
@@ -272,6 +400,7 @@ export class MergeThreads implements MergeRunner {
 	#isOff = false;
 
 	constructor(options: MergeThreadsOptions = {}) {
+		this.queries = { ...usualShares, ...options.queries };
 		this.#file = options.file ?? usualFile();
 		this.#startSize = options.startSize ?? 8 * 2 ** 20;
 		this.#leastSize = options.leastSize ?? 2 ** 18;
@@ -289,6 +418,15 @@ export class MergeThreads implements MergeRunner {
 
 	get threads(): number {
 		return this.#threads.size;
+	}
+
+	/** Threads that do nothing at all. */
+	get idle(): number {
+		return [...this.#threads].filter((thread) => thread.isReady && thread.isIdle).length;
+	}
+
+	aggregate(aggregation: Aggregation): Promise<true> | undefined {
+		return this.#isOff ? undefined : aggregateInThreads(this, aggregation);
 	}
 
 	async merge(request: MergeRequest): Promise<DataPart> {
@@ -389,6 +527,43 @@ export class MergeThreads implements MergeRunner {
 		};
 	}
 
+	/** Those that have never merged come first, since they have not given way to all others on this machine. */
+	#free(): MergeThread[] {
+		const free = [...this.#threads].filter((thread) => thread.isReady && thread.isFree);
+		return free.sort((a, b) => Number(a.hasMerged) - Number(b.hasMerged));
+	}
+
+	/** Threads that nobody uses now, up to `most`. If there are fewer than there may be, one is started for the next queries. */
+	borrow(context: QueryContext, most: number): PieceThread[] {
+		if (this.#isOff) return [];
+		const free = this.#free().slice(0, most);
+		const allowed = Math.min(this.#most, poolThreads(context.engine));
+		if (free.length < most && this.#threads.size < allowed) {
+			const thread = this.#start(context);
+			if (thread) this.#rest(thread);
+		}
+		for (const thread of free) {
+			this.#keep(thread);
+			thread.onLeft = () => this.#rest(thread);
+		}
+		return free;
+	}
+
+	/** Waits until there are as many threads as there may be. */
+	async warm(context: QueryContext): Promise<void> {
+		while (!this.#isOff && this.idle < this.#most) {
+			this.borrow(context, this.#most);
+			await new Promise((resolve) => setTimeout(resolve, 20));
+		}
+	}
+
+	/** What a thread has to know of a table. */
+	schemaFor(schema: PartSchema, onlyKeys: boolean, context: QueryContext): (KnownSchema & { readonly context: PlainContext }) | undefined {
+		const known = this.#schemaOf(schema, onlyKeys);
+		const { user, currentDatabase } = context.session;
+		return known && { ...known, context: contextOf(schema.metadata.sortingKey!.actions.context, user, currentDatabase) };
+	}
+
 	async close(): Promise<void> {
 		this.#isOff = true;
 		for (const timer of this.#idle.values()) clearTimeout(timer);
@@ -444,7 +619,7 @@ export class MergeThreads implements MergeRunner {
 	#leastBusy(isWanted: (thread: MergeThread) => boolean = () => true): MergeThread | undefined {
 		let best: MergeThread | undefined;
 		for (const thread of this.#threads) {
-			if (isWanted(thread) && (!best || thread.running.size < best.running.size)) best = thread;
+			if (isWanted(thread) && (!best || thread.isBetterThan(best))) best = thread;
 		}
 		return best;
 	}
@@ -491,7 +666,7 @@ export class MergeThreads implements MergeRunner {
 
 	/** Ends a thread that has nothing to do for some time. */
 	#rest(thread: MergeThread): void {
-		if (thread.running.size > 0 || thread.hasEnded || this.#idle.has(thread)) return;
+		if (!thread.isIdle || thread.hasEnded || this.#idle.has(thread)) return;
 		const timer = setTimeout(() => {
 			this.#threads.delete(thread);
 			void thread.end();

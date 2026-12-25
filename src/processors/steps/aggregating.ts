@@ -2,6 +2,7 @@ import type { Header, NameAndType } from "../../common/block.ts";
 import { DbError } from "../../common/errors.ts";
 import type { Settings } from "../../common/settings.ts";
 import type { ActionsDag } from "../../interpreter/actions.ts";
+import type { QueryContext } from "../../interpreter/context.ts";
 import { types } from "../../types/index.ts";
 import { type AggregationParams, aggregatedHeader, explainAggregation, explainAggregationJson } from "../aggregation-params.ts";
 import type { AggregateDescription, SortDescription } from "../descriptions.ts";
@@ -101,10 +102,12 @@ export class AggregatingStep extends TransformStep {
 		return { ...output, sorted: { columns: this.#groupOrder, scope: "global" }, singleStream: true };
 	}
 
-	build([input]: readonly Operator[]): Operator {
+	build([input]: readonly Operator[], context: QueryContext): Operator {
 		const { params, options, groupingSets } = this;
 		if (groupingSets.length > 0) return new GroupingSetsTransform(input!, this.header, params, options.final, groupingSets);
-		return new AggregatingTransform(input!, this.header, params, options.final, this.#inputOrder, this.#groupOrder);
+		const operator = new AggregatingTransform(input!, this.header, params, options.final, this.#inputOrder, this.#groupOrder);
+		operator.context = context;
+		return operator;
 	}
 
 	override describeActions(): string[] {
