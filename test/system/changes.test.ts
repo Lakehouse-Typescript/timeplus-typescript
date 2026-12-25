@@ -158,6 +158,65 @@ test("ALTER finds types that do not fit before the mutation starts", async () =>
 	]);
 });
 
+test("ALTER finds what is wrong with each command before it looks at the table", async () => {
+	await follow([
+		["CREATE STREAM m (a int, b string) ENGINE = MergeTree ORDER BY a"],
+		[
+			"ALTER STREAM m UPDATE b = 'x', b = 'y' WHERE 1",
+			"Code: 419. DB::Exception: Multiple assignments in the single statement to column `b`. (MULTIPLE_ASSIGNMENTS_TO_COLUMN)",
+		],
+		[
+			"ALTER STREAM m RESET SETTING index_granularity, index_granularity",
+			"Code: 36. DB::Exception: Duplicate setting name `index_granularity`. (BAD_ARGUMENTS)",
+		],
+		[
+			"ALTER STREAM m DROP COLUMN x, ADD COLUMN c string ALIAS 'x' CODEC(LZ4)",
+			"Code: 36. DB::Exception: Cannot specify codec for column type ALIAS. (BAD_ARGUMENTS)",
+		],
+		["ALTER STREAM m ADD COLUMN c nosuch, MATERIALIZE TTL", "Code: 50. DB::Exception: Unknown data type family: nosuch. (UNKNOWN_TYPE)"],
+	]);
+});
+
+test("defaults see a plain constant for a column that is neither there nor wanted", async () => {
+	await follow([
+		["CREATE STREAM m (a int) ENGINE = MergeTree ORDER BY a"],
+		["INSERT INTO m VALUES (1)"],
+		["ALTER STREAM m ADD COLUMN d date"],
+		["ALTER STREAM m ADD COLUMN s string DEFAULT to_string(d)"],
+		["ALTER STREAM m ADD COLUMN i decimal(5, 3)"],
+		["ALTER STREAM m ADD COLUMN t string DEFAULT to_type_name(i)"],
+		["SELECT s, t FROM m", "0\tdecimal(9, 3)"],
+		["SELECT d, s FROM m", "1970-01-01\t1970-01-01"],
+		["SELECT * FROM m", "1\t1970-01-01\t1970-01-01\t0\tdecimal(5, 3)"],
+		["CREATE STREAM s (a int, d date, m int DEFAULT to_YYYYMM(d))"],
+		["INSERT INTO s (a, d) VALUES (1, '2020-01-01')"],
+		[
+			"INSERT INTO s (a) VALUES (1)",
+			"Code: 43. DB::Exception: Illegal type uint8 of argument of function to_YYYYMM. " +
+				"Should be Date, Date32, DateTime or DateTime64. (ILLEGAL_TYPE_OF_ARGUMENT)",
+		],
+		["INSERT INTO s (a) SELECT 1 SETTINGS enable_light_ingest = 0"],
+		["DROP STREAM s"],
+	]);
+});
+
+test("errors while reading name the part", async () => {
+	const client = new TestClient();
+	await client.run(
+		"CREATE STREAM m (a int, s string, d int) ENGINE = MergeTree ORDER BY a",
+		"INSERT INTO m VALUES (1, 'x', 2)",
+		"ALTER STREAM m MODIFY COLUMN s int SETTINGS mutations_sync = 0",
+	);
+	assert.match(
+		await client.run("SELECT a, d, s FROM m"),
+		/: while executing 'FUNCTION _cast\(s :: \d, 'int32' :: 3\) -> _cast\(s, 'int32'\) int32 : \d': \(while reading from part \S*\/all_1_1_0\/\): While/,
+	);
+	assert.match(
+		await client.run("SELECT latest_fail_reason FROM system.mutations"),
+		/\(while reading from part \S*\/all_1_1_0\/\): While executing MergeTreeSequentialSource/,
+	);
+});
+
 test("INSERT finds types that do not fit without rows", async () => {
 	const illegal = "Code: 43. DB::Exception: Illegal type tuple(uint64, string) of argument of function to_int8";
 	await follow([

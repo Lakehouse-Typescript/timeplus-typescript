@@ -44,6 +44,8 @@ export interface PartSource {
 	readonly lastBlocks?: ReadonlyMap<string, number> | undefined;
 	/** New names of columns that a part has under older names. */
 	readonly renames?: ReadPlan["renames"];
+	/** What errors call the step, if it is not part of a query. */
+	readonly nameInErrors?: string;
 }
 
 /** What `EXPLAIN ESTIMATE` tells about a table. */
@@ -268,6 +270,7 @@ export class ReadFromMergeTree extends FilterableSource {
 	}
 
 	#sourceName(context: QueryContext): string {
+		if (this.source.nameInErrors) return this.source.nameInErrors;
 		const { inputOrder } = this;
 		const final = this.#isFinal(context);
 		const isPooled = !final && !inputOrder && this.#plainStreams(this.selection.parts, context) > 1;

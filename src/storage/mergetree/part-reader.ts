@@ -14,6 +14,7 @@ import { findSubcolumn, resolveSubcolumn, type Subcolumn } from "../../types/sub
 import type { ColumnsDescription } from "../columns.ts";
 import { DefaultsFiller } from "../defaults.ts";
 import type { OpenFile } from "../files.ts";
+import { fullPath } from "../full-path.ts";
 import type { Marks } from "./marks.ts";
 import type { DataPart } from "./part.ts";
 import type { BulkSerialization } from "./sparse.ts";
@@ -348,8 +349,8 @@ export class PartReader {
 				seen.add(needed);
 				if (!find(needed) && !resolveSubcolumn({ get: find }, needed)) continue;
 				const planned = plan(needed);
-				this.#additional.push(planned);
-				if (!planned.source) visit(needed);
+				if (planned.source) this.#additional.push(planned);
+				else visit(needed);
 			}
 		};
 		for (const planned of this.#planned) if (!planned.source) visit(planned.subcolumn?.column.name ?? planned.name);
@@ -382,7 +383,27 @@ export class PartReader {
 				rows,
 			);
 		}
-		return this.#fill([...found, ...read(this.#additional)], rows);
+		const all = [...found, ...read(this.#additional)];
+		return this.#explain(() => this.#fill(all, rows));
+	}
+
+	/** The conversion of a column that a query reads, as an action on all columns that are read. */
+	#describeCast(name: string, { name: type }: DataType): string {
+		const count = this.#planned.length;
+		const place = this.#planned.findIndex((one) => one.name === name);
+		// It goes where the last of the other columns was.
+		const result = count === 1 ? 2 : place === count - 1 ? count - 2 : count - 1;
+		return `FUNCTION _cast(${name} :: ${place}, '${type}' :: ${count}) -> _cast(${name}, '${type}') ${type} : ${result}`;
+	}
+
+	/** Computes something. Errors tell of which part the values are. */
+	#explain<T>(compute: () => T): T {
+		try {
+			return compute();
+		} catch (error) {
+			const { files, path } = this.part;
+			throw error instanceof DbError ? error.addMessage(`(while reading from part ${fullPath(files, path)}/)`) : error;
+		}
 	}
 
 	#read({ type, source, sizes, name, subcolumn }: PlannedColumn, begin: number, end: number, rows: number): Column | undefined {
@@ -394,7 +415,14 @@ export class PartReader {
 					`Cannot read all data of column ${name} in part ${this.part.path}: read ${column.size} of ${rows} rows`,
 				);
 			}
-			return source.type.equals(type) ? column : castColumn(column, source.type, type, this.#context);
+			if (source.type.equals(type)) return column;
+			return this.#explain(() => {
+				try {
+					return castColumn(column, source.type, type, this.#context);
+				} catch (error) {
+					throw error instanceof DbError ? error.addMessage(`while executing '${this.#describeCast(name, type)}'`) : error;
+				}
+			});
 		}
 		if (this.#description.get(subcolumn?.column.name ?? name)?.defaultExpression) return undefined;
 		const whole = subcolumn?.column.type ?? type;

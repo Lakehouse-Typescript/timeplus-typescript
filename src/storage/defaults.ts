@@ -6,12 +6,13 @@ import { clockColumn } from "../functions/dates/now.ts";
 import { type ActionsDag, CompiledActions } from "../interpreter/actions.ts";
 import type { QueryContext } from "../interpreter/context.ts";
 import { buildExpressions } from "../interpreter/expression.ts";
+import { valueToLiteral } from "../interpreter/literal.ts";
 import { collectRequiredColumns, normalizeQuery } from "../interpreter/rewrite/index.ts";
 import { QueryRewriteContext } from "../interpreter/rewrite-context.ts";
 import { PreparedSets } from "../interpreter/set.ts";
 import { call } from "../interpreter/tree.ts";
-import { cloneNode, type Expression, type SelectQuery } from "../parser/index.ts";
-import { type DataType, type DateTime64Type, isArray, isDateTime64, isLowCardinality, isNullable } from "../types/index.ts";
+import { cloneNode, type Expression, type LiteralValue, type SelectQuery } from "../parser/index.ts";
+import { type DataType, type DateTime64Type, isArray, isDateTime64, isLowCardinality, isNullable, isTuple } from "../types/index.ts";
 import type { ColumnsDescription } from "./columns.ts";
 import { nestedName } from "./mergetree/streams.ts";
 
@@ -43,6 +44,17 @@ function isClock(expression: Expression, type: DataType): boolean {
 	return scale === BigInt(type.scale) && zone === type.timeZone;
 }
 
+/** The default of a type as a constant that stands in a query. */
+function defaultLiteral(type: DataType): LiteralValue | undefined {
+	if (isNullable(type)) return { type: "null" };
+	if (isLowCardinality(type)) return defaultLiteral(type.nested);
+	if (type.id === "bool") return { type: "uint64", value: 0n };
+	if (type.id === "fixed_string") return { type: "string", value: "" };
+	if (!isTuple(type)) return valueToLiteral(type.defaults(1).get(0), type);
+	const value = type.elements.map(defaultLiteral);
+	return value.includes(undefined) ? undefined : { type: "tuple", value: value as LiteralValue[] };
+}
+
 interface PlainColumn extends NameAndType {
 	/** Another array of the same nested column. */
 	readonly neighbor?: string | undefined;
@@ -67,6 +79,13 @@ export class DefaultsFiller {
 		this.#fillers = options.fillers ?? false;
 		const has = new Map(available.map(({ name, type }) => [name, type]));
 		const made = new Map<string, Expression>();
+		// What the default of another column sees of one that nobody wants and that has no value: a plain constant, such as 0 for a date.
+		const addConstant = (name: string): void => {
+			const description = columns.get(name);
+			if (!description || description.defaultKind || has.has(name) || required.some((one) => one.name === name)) return;
+			const value = defaultLiteral(description.type);
+			if (value) made.set(name, { kind: "literal", value, alias: name });
+		};
 		const add = (name: string, type: DataType, nullAsDefault: boolean): void => {
 			const given = has.get(name);
 			const fillsNulls = nullAsDefault && given !== undefined && takesNull(given) && !takesNull(type);
@@ -100,7 +119,10 @@ export class DefaultsFiller {
 			const value = call("_cast", copy, text(description!.type.name));
 			made.set(name, { ...(given ? call("if_null", column(name), value) : value), alias: name });
 			// Nulls stay in columns that expressions look at, or `coalesce(a, 1)` would never see one.
-			for (const other of needed) add(other, columns.get(other)?.type ?? type, false);
+			for (const other of needed) {
+				addConstant(other);
+				add(other, columns.get(other)?.type ?? type, false);
+			}
 		};
 		for (const { name, type } of required) add(name, type, options.nullAsDefault ?? false);
 

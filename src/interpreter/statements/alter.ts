@@ -80,6 +80,31 @@ function checkStreaming({ engine }: Table, command: AlterCommand): void {
 	}
 }
 
+/** Finds what is wrong with a command whatever the table is. This comes up before anything about the commands in front of it. */
+function checkAlone(command: AlterCommand): void {
+	const again = (names: readonly string[]): string | undefined => names.find((name, i) => names.indexOf(name) !== i);
+	switch (command.kind) {
+		case "add_column":
+		case "modify_column": {
+			const { type, codec, default: made } = command.column;
+			if (type) makeType(type);
+			if (command.kind === "modify_column" || !codec || made?.type !== "alias") return;
+			throw new DbError("BAD_ARGUMENTS", "Cannot specify codec for column type ALIAS");
+		}
+		case "update": {
+			const name = again(command.assignments.map(({ column }) => column));
+			if (name === undefined) return;
+			const message = `Multiple assignments in the single statement to column ${backQuote(name)}`;
+			throw new DbError("MULTIPLE_ASSIGNMENTS_TO_COLUMN", message);
+		}
+		case "reset_setting":
+		case "reset_query_setting": {
+			const name = again(command.names);
+			if (name !== undefined) throw new DbError("BAD_ARGUMENTS", `Duplicate setting name ${backQuote(name)}`);
+		}
+	}
+}
+
 const nestedName = (name: string): string => name.split(".", 1)[0]!;
 
 /** Checks commands one after the other against the columns that there are when their turn comes. */
@@ -179,7 +204,6 @@ class CommandChecker {
 	#checkNew({ column, ifNotExists }: Extract<AlterCommand, { kind: "add_column" }>): void {
 		const { name, codec, default: made } = column;
 		const start = `Cannot add column ${backQuote(name)}`;
-		if (codec && made?.type === "alias") throw new DbError("BAD_ARGUMENTS", "Cannot specify codec for column type ALIAS");
 		if (this.#has(name)) {
 			if (ifNotExists) return;
 			throw new DbError("DUPLICATE_COLUMN", `${start}: column with this name already exists`);
@@ -425,6 +449,7 @@ registerStatement("alter", async (query, context) => {
 	const streaming = await isStreaming(table, context);
 	for (const command of commands) {
 		if (streaming) checkStreaming(table, command);
+		checkAlone(command);
 		if (command.kind !== "materialize_ttl" || table.metadata.ttl?.definition.length || table.metadata.columnTtl?.size) continue;
 		throw new DbError("INCORRECT_QUERY", `Cannot MATERIALIZE TTL as there is no TTL set for stream ${nameWithUuid(table.id)}`);
 	}

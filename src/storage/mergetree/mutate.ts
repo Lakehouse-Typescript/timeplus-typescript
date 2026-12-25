@@ -311,7 +311,14 @@ export async function mutatePart(request: MutationRequest): Promise<DataPart> {
 	const commands = commandsForPart(request);
 	const table = new PartTable(
 		id,
-		{ name: `${id.database}.${id.name}`, schema, columns: schema.metadata.columns, rules, renames: () => renames },
+		{
+			name: `${id.database}.${id.name}`,
+			schema,
+			columns: schema.metadata.columns,
+			rules,
+			renames: () => renames,
+			nameInErrors: "MergeTreeSequentialSource",
+		},
 		source,
 	);
 	source.readers++;
