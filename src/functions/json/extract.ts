@@ -10,6 +10,7 @@ import { dataOf, register } from "../core/define.ts";
 import { type Argument, type ArgumentInfo, type FunctionDefinition, wrapNulls } from "../function.ts";
 import { type Texts, textsOf } from "../text/texts.ts";
 import { extractSettingsOf, hasNoValue, typeWithNulls, valuesOf, valueType, wrongCount } from "./base.ts";
+import { sharedDocuments } from "./shared-documents.ts";
 
 const nativeIntegers = new Set(["bool", "int8", "int16", "int32", "int64", "uint8", "uint16", "uint32", "uint64"]);
 
@@ -35,9 +36,9 @@ class Path {
 		);
 	}
 
-	/** The number of the value, or -1 if there is none. */
-	follow(document: JsonDocument, row: number): number {
-		let at = 0;
+	/** The number of the value, or -1 if there is none. `root` is that of the whole text. */
+	follow(document: JsonDocument, root: number, row: number): number {
+		let at = root;
 		this.keyStart = this.keyEnd = 0;
 		for (const step of this.#steps) {
 			const kind = document.kind(at);
@@ -129,14 +130,28 @@ function define({ name, typeArgument, type, insert }: Extraction): FunctionDefin
 			const append = insert(jsonType, name);
 			const output = jsonType.createColumn().builder(rows);
 			const path = new Path(values.slice(1, 1 + stepsOf(values)));
-			const { chars, offsets, step } = textsOf(values[0]!.column);
-			const document = new JsonDocument();
+			const texts = textsOf(values[0]!.column);
+			const { chars, offsets, step } = texts;
 			const tolerant = !settings.json.strictParser;
-			let isValid = false;
-			for (let row = 0; row < rows; row++) {
-				if (step === 1 || row === 0) isValid = document.parse(chars, offsets[row]!, offsets[row + 1]!, tolerant);
-				const at = isValid ? path.follow(document, row) : -1;
+			const addRow = (document: JsonDocument, root: number, row: number): void => {
+				const at = root < 0 ? -1 : path.follow(document, root, row);
 				if (at < 0 || !append(output, document, at, path, settings)) output.appendDefault();
+			};
+			const shared = step === 1 ? sharedDocuments.open(texts, rows, tolerant) : undefined;
+			let row = 0;
+			if (shared) {
+				const { document, roots } = shared;
+				try {
+					for (; row < roots.length; row++) addRow(document, roots[row]!, row);
+				} finally {
+					sharedDocuments.close();
+				}
+			}
+			const document = new JsonDocument();
+			let isValid = false;
+			for (; row < rows; row++) {
+				if (step === 1 || row === 0) isValid = document.parse(chars, offsets[row]!, offsets[row + 1]!, tolerant);
+				addRow(document, isValid ? 0 : -1, row);
 			}
 			const result = output.finish();
 			return nulls ? wrapNulls(result, nulls, resultType) : result;

@@ -20,7 +20,7 @@ export const JsonKind = {
 export type JsonKind = (typeof JsonKind)[keyof typeof JsonKind];
 
 const maxDepth = 1024;
-/** The other parser has no limit; this one keeps the stack from running out. */
+/** The other parser has no limit; this one keeps the stack from running out where the values are used. */
 const maxDepthTolerant = 4000;
 
 /** A string whose bytes are kept without its escapes. */
@@ -71,16 +71,45 @@ export class JsonDocument {
 
 	/** Reads one JSON value that is all there is. False if it is not valid. */
 	parse(bytes: Uint8Array, start = 0, end: number = bytes.length, tolerant = false): boolean {
+		this.clear(bytes, tolerant);
+		return this.#read(start, end);
+	}
+
+	/** Forgets all values, for {@link add} with these bytes. */
+	clear(bytes: Uint8Array, tolerant = false): void {
 		this.#bytes = bytes;
 		this.#tolerant = tolerant;
-		this.#at = end - start >= 3 && bytes[start] === 0xef && bytes[start + 1] === 0xbb && bytes[start + 2] === 0xbf ? start + 3 : start;
-		this.#end = end;
 		this.#count = 0;
 		if (this.#bigs.size > 0) this.#bigs.clear();
 		this.#decoded.clear();
+	}
+
+	/** Reads one more text besides those that are there. Gives the number of its value, or -1 if it is not valid. */
+	add(start: number, end: number): number {
+		const root = this.#count;
+		if (this.#read(start, end)) return root;
+		this.#count = root;
+		for (const index of this.#bigs.keys()) if (index >= root) this.#bigs.delete(index);
+		return -1;
+	}
+
+	/** How many values there are. */
+	get count(): number {
+		return this.#count;
+	}
+
+	/** Where the texts are that were read. Who keeps the values for longer can take them away meanwhile. */
+	set bytesOfTexts(bytes: Uint8Array) {
+		this.#bytes = bytes;
+	}
+
+	#read(start: number, end: number): boolean {
+		const bytes = this.#bytes;
+		this.#at = end - start >= 3 && bytes[start] === 0xef && bytes[start + 1] === 0xbb && bytes[start + 2] === 0xbf ? start + 3 : start;
+		this.#end = end;
 		this.#skip();
 		if (this.#at === end) return this.#fail("The document is empty.");
-		if (!this.#value(0)) return false;
+		if (!this.#value()) return false;
 		this.#skip();
 		return this.#at === end || this.#fail("The document root must not be followed by other values.");
 	}
@@ -200,17 +229,60 @@ export class JsonDocument {
 		while (this.#at < this.#end && isSpace(this.#bytes[this.#at]!)) this.#at++;
 	}
 
-	#value(depth: number): boolean {
-		this.#skip();
-		if (this.#at >= this.#end) return this.#fail("Invalid value.");
-		const byte = this.#bytes[this.#at]!;
-		switch (byte) {
+	/** Reads a value and all that is in it, without calling itself, so that the depth of a text does not fill the stack. */
+	#value(): boolean {
+		const bytes = this.#bytes;
+		const most = this.#tolerant ? maxDepthTolerant : maxDepth;
+		/** The list that the next value belongs to. Until it is complete, `#starts` counts its values and `#ends` has the list around it. */
+		let list = 0;
+		let depth = 0;
+		for (;;) {
+			this.#skip();
+			if (this.#at >= this.#end) return this.#fail("Invalid value.");
+			const first = bytes[this.#at]!;
+			if (first === 91 || first === 123) {
+				if (depth >= most) return this.#fail("Terminate parsing due to Handler error.");
+				const index = this.#add(first === 91 ? JsonKind.array : JsonKind.object);
+				this.#starts[index] = 0;
+				this.#at++;
+				this.#skip();
+				// The closing brackets come two places behind the opening ones.
+				if (this.#at < this.#end && bytes[this.#at] === first + 2) {
+					this.#at++;
+					this.#ends[index] = this.#count;
+				} else {
+					this.#ends[index] = list;
+					list = index;
+					depth++;
+					if (first === 123 && !this.#name()) return false;
+					continue;
+				}
+			} else if (!this.#scalar(first)) return false;
+			for (;;) {
+				if (depth === 0) return true;
+				this.#starts[list]!++;
+				const isArray = this.#kinds[list] === JsonKind.array;
+				this.#skip();
+				const byte = this.#at < this.#end ? bytes[this.#at++] : undefined;
+				if (byte === 44) {
+					if (!isArray && !this.#name()) return false;
+					break;
+				}
+				if (byte !== (isArray ? 93 : 125)) {
+					return this.#fail(isArray ? "Missing a comma or ']' after an array element." : "Missing a comma or '}' after an object member.");
+				}
+				const around = this.#ends[list]!;
+				this.#ends[list] = this.#count;
+				list = around;
+				depth--;
+			}
+		}
+	}
+
+	#scalar(first: number): boolean {
+		switch (first) {
 			case 34:
 				return this.#string();
-			case 91:
-				return this.#list(JsonKind.array, 93, depth);
-			case 123:
-				return this.#list(JsonKind.object, 125, depth);
 			case 110:
 				return this.#word("null", JsonKind.null);
 			case 116:
@@ -222,6 +294,15 @@ export class JsonDocument {
 		}
 	}
 
+	/** The name of a member and the colon behind it. */
+	#name(): boolean {
+		this.#skip();
+		if (this.#at >= this.#end || this.#bytes[this.#at] !== 34) return this.#fail("Missing a name for object member.");
+		if (!this.#string()) return false;
+		this.#skip();
+		return (this.#at < this.#end && this.#bytes[this.#at++] === 58) || this.#fail("Missing a colon after a name of object member.");
+	}
+
 	#word(text: string, kind: JsonKind): boolean {
 		const start = this.#at;
 		const invalid = "Invalid value.";
@@ -229,40 +310,6 @@ export class JsonDocument {
 		for (let i = 1; i < text.length; i++) if (this.#bytes[start + i] !== text.charCodeAt(i)) return this.#fail(invalid);
 		this.#at = start + text.length;
 		this.#add(kind);
-		return true;
-	}
-
-	#list(kind: JsonKind, close: number, depth: number): boolean {
-		if (depth >= (this.#tolerant ? maxDepthTolerant : maxDepth)) return this.#fail("Terminate parsing due to Handler error.");
-		const index = this.#add(kind);
-		const bytes = this.#bytes;
-		this.#at++;
-		let count = 0;
-		this.#skip();
-		if (this.#at < this.#end && bytes[this.#at] === close) this.#at++;
-		else {
-			for (;;) {
-				if (kind === JsonKind.object) {
-					this.#skip();
-					if (this.#at >= this.#end || bytes[this.#at] !== 34) return this.#fail("Missing a name for object member.");
-					if (!this.#string()) return false;
-					this.#skip();
-					if (this.#at >= this.#end || bytes[this.#at++] !== 58) return this.#fail("Missing a colon after a name of object member.");
-				}
-				if (!this.#value(depth + 1)) return false;
-				count++;
-				this.#skip();
-				const byte = this.#at < this.#end ? bytes[this.#at++] : undefined;
-				if (byte === close) break;
-				if (byte !== 44) {
-					return this.#fail(
-						kind === JsonKind.array ? "Missing a comma or ']' after an array element." : "Missing a comma or '}' after an object member.",
-					);
-				}
-			}
-		}
-		this.#starts[index] = count;
-		this.#ends[index] = this.#count;
 		return true;
 	}
 
