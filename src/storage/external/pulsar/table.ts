@@ -113,12 +113,21 @@ class PulsarStream extends ExternalStream {
 		}
 	}
 
-	override async validate(): Promise<void> {
-		const { settings } = this;
-		const { columns } = this.metadata;
+	override async checkSettings(settings: ExternalSettings): Promise<void> {
 		checkSettings(settings);
-		const [topic, url] = [this.#topic, this.#url];
-		await this.#partitions(this.#client, topic, "INVALID_SETTING_VALUE", `Failed to get partitions of topic ${topic} on ${url}, error=`);
+		const client = this.#newClient(settings);
+		const topic = settings.string("topic");
+		const what = `Failed to get partitions of topic ${topic} on ${settings.string("service_url")}, error=`;
+		try {
+			await this.#partitions(client, topic, "INVALID_SETTING_VALUE", what);
+		} finally {
+			client.close();
+		}
+	}
+
+	override async validate(): Promise<void> {
+		const { columns } = this.metadata;
+		await this.checkSettings(this.settings);
 		if (columns.has(messageTime)) {
 			throw new DbError(
 				"ILLEGAL_COLUMN",

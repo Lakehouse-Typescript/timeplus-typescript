@@ -73,8 +73,6 @@ export class PulsarSource extends StreamingSource {
 	readonly #batchCount: number;
 	readonly #timeout: number;
 	readonly #ignoresErrors: boolean;
-	/** Stops right before a message that is wrong, since a view goes on there. Otherwise the rows of the others are given first. */
-	readonly #isCareful: boolean;
 	#reader: PulsarReader | undefined;
 	/** The last message that was read, or the one before the first; unknown if only a time is known. */
 	#last: MessageId | undefined;
@@ -105,7 +103,6 @@ export class PulsarSource extends StreamingSource {
 		this.#timeout = number("record_consume_timeout_ms");
 		this.#ignoresErrors =
 			context.settings.bool("input_format_ignore_parsing_errors") || settings.settings.bool("input_format_ignore_parsing_errors");
-		this.#isCareful = context.session.client.interface === "background";
 		const key = columns.facts.find(({ name }) => name === messageKey);
 		this.#parser = new MessageParser({
 			format,
@@ -189,7 +186,7 @@ export class PulsarSource extends StreamingSource {
 		if (this.#hasEnded && !this.#failure) return undefined;
 		if (!this.#failure) return this.#take();
 		// A view can go on behind the message.
-		if (this.#isCareful) this.#advance([this.#failure.message]);
+		this.#advance([this.#failure.message]);
 		throw this.#failure.error;
 	}
 
@@ -220,7 +217,7 @@ export class PulsarSource extends StreamingSource {
 		const payloads = this.#messages.map(({ payload }) => payload);
 		let rows = await this.#parser.parse(payloads);
 		for (const { length } of payloads) traffic.readBytes += length;
-		if (this.#isCareful && this.#failure) {
+		if (this.#failure) {
 			const { place } = this.#failure;
 			found = found.slice(0, numbers[place]! - first);
 			this.#messages = this.#messages.slice(0, place);

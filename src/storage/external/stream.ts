@@ -111,12 +111,12 @@ export abstract class ExternalStream extends Table {
 	}
 
 	/** Throws if the stream cannot have these settings. They count from the next start on. */
-	checkSettings(_settings: ExternalSettings, _context: QueryContext): void {}
+	checkSettings(_settings: ExternalSettings, _context: QueryContext): void | Promise<void> {}
 
 	/** Throws if the stream cannot work; not asked when it is loaded. */
 	validate(_context: QueryContext): void | Promise<void> {}
 
-	override checkAlter(commands: readonly AlterCommand[], context: QueryContext): void {
+	override async checkAlter(commands: readonly AlterCommand[], context: QueryContext): Promise<void> {
 		let changes = [...this.metadata.settings];
 		let isChanged = false;
 		for (const command of commands) {
@@ -134,6 +134,6 @@ export abstract class ExternalStream extends Table {
 		if (!isChanged) return;
 		const settings = streamSettings(changes, context);
 		if (settings.string("type") !== this.type) throw new DbError("UNSUPPORTED", "Alter external stream type is not supported");
-		this.checkSettings(settings, context);
+		await this.checkSettings(settings, context);
 	}
 }

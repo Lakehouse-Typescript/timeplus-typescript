@@ -1,5 +1,6 @@
 import { Block, type Header } from "../../../common/block.ts";
 import { DbError } from "../../../common/errors.ts";
+import { patience } from "../../../connectors/pulsar/client.ts";
 import type { PulsarProducer } from "../../../connectors/pulsar/producer.ts";
 import type { QueryContext } from "../../../interpreter/context.ts";
 import type { Chunk } from "../../../processors/chunk.ts";
@@ -59,14 +60,14 @@ export class PulsarSink implements Sink {
 		});
 	}
 
-	/** Throws if messages could not be sent. */
-	#checkFailures(): void {
+	/** What is wrong with messages that could not be sent. */
+	#takeFailure(): string | undefined {
 		const { producer, traffic } = this.#options;
 		const { lastError, failed } = producer;
-		if (!lastError) return;
+		if (!lastError) return undefined;
 		traffic.writtenFailed += failed;
 		producer.forgetFailures();
-		throw new DbError("INVALID_DATA", `Failed to send messages, error_count=${failed} last_error=${lastError.result}`);
+		return `Failed to send messages, error_count=${failed} last_error=${lastError.result}`;
 	}
 
 	/** Waits until the broker has everything. */
@@ -74,24 +75,24 @@ export class PulsarSink implements Sink {
 		const { producer } = this.#options;
 		producer.flush();
 		const isSettled = await producer.settled(this.#patience);
-		this.#checkFailures();
+		const failure = this.#takeFailure();
+		if (failure) throw new DbError("INVALID_DATA", failure);
 		if (!isSettled) throw new DbError("TIMEOUT_EXCEEDED", `Timed out waiting for acks, missing_acks=${producer.outstanding}`);
 	}
 
+	/** As in Proton, only the log hears of messages that are lost now. */
 	async finish(): Promise<void> {
 		if (this.#hasEnded) return;
 		this.#hasEnded = true;
-		try {
-			await this.flush();
-		} finally {
-			await this.#options.producer.close();
-		}
+		const { producer, log } = this.#options;
+		producer.flush();
+		await producer.settled(patience);
+		const failure = this.#takeFailure();
+		if (failure) log("error", failure);
+		await producer.close();
 	}
 
 	abort(): void {
-		if (this.#hasEnded) return;
-		this.#hasEnded = true;
-		this.#options.producer.flush();
-		void this.#options.producer.settled(this.#patience).then(() => this.#options.producer.close());
+		void this.finish();
 	}
 }

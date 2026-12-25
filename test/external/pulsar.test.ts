@@ -3,14 +3,15 @@ import { test } from "node:test";
 import { stringToBytes } from "../../src/common/bstr.ts";
 import { hashKey } from "../../src/connectors/pulsar/key-hash.ts";
 import { parseServiceUrl, topicName } from "../../src/connectors/pulsar/names.ts";
+import { MemoryFiles } from "../../src/storage/files.ts";
 import { TestClient } from "../system/support.ts";
 import { FakePulsar } from "./fake-pulsar.ts";
 
 const pulsar = "type = 'pulsar', service_url = 'pulsar://localhost:6650'";
 const whole = (topic: string): string => `persistent://public/default/${topic}`;
 
-async function start(server: FakePulsar): Promise<TestClient> {
-	const client = new TestClient({ host: server });
+async function start(server: FakePulsar, files = new MemoryFiles()): Promise<TestClient> {
+	const client = new TestClient({ host: server, files });
 	await client.engine.start();
 	return client;
 }
@@ -121,17 +122,24 @@ test("rows are written as messages", async () => {
 	await client.run("INSERT INTO r VALUES (1, 'x'), (2, 'y')");
 	assert.deepEqual(server.payloadsOf(whole("r")).length, 1);
 	assert.equal(await client.run("SELECT *, _tp_sn FROM table(r)"), "1\tx\t0\n2\ty\t0");
+	// Proton does not say that a message was refused.
 	server.refuses = 1;
+	assert.equal(await client.run("INSERT INTO r VALUES (3, 'z')"), "");
+	assert.equal(await client.run("SELECT count() FROM table(r)"), "2");
 	assert.equal(
-		await client.run("INSERT INTO r VALUES (3, 'z')"),
-		"Code: 2504. DB::Exception: Failed to send messages, error_count=1 last_error=ResultNotAllowedError. (INVALID_DATA)",
+		await client.run("ALTER STREAM r MODIFY SETTING topic = 'a/b'"),
+		"Code: 471. DB::Exception: Failed to get partitions of topic a/b on pulsar://localhost:6650, error=InvalidTopicName. (INVALID_SETTING_VALUE)",
 	);
+	server.put(whole("r"), { payload: "4,u" }, { payload: "five" }, { payload: "6,w" });
+	assert.match(await client.run("SELECT a FROM table(r)"), /^Code: 27.* message_id=\(7,1,-1,1\): While executing PulsarSource/s);
+	assert.equal(await client.run("SELECT a FROM table(r) SETTINGS input_format_ignore_parsing_errors = 1"), "1\n2\n4\n6");
 	await client.engine.stop();
 });
 
-test("a view goes on after breaks and leaves out what cannot be read", async () => {
+test("a view goes on after breaks and restarts, and leaves out what cannot be read", async () => {
 	const server = new FakePulsar();
-	const client = await start(server);
+	const files = new MemoryFiles();
+	let client = await start(server, files);
 	const topic = whole("v");
 	server.put(topic, { payload: '{"a":0}' });
 	await client.run(`CREATE EXTERNAL STREAM s (a int) SETTINGS ${pulsar}, topic = 'v', data_format = 'JSONEachRow'`);
@@ -142,5 +150,11 @@ test("a view goes on after breaks and leaves out what cannot be read", async () 
 	server.breakAll();
 	server.put(topic, { payload: '{"a":2}' }, { payload: '{"a":"x"}' }, { payload: '{"a":4}' });
 	await until(client, "SELECT a, sn FROM table(v) ORDER BY sn", "1\t1\n2\t2\n4\t4");
+	await client.engine.stop();
+	server.put(topic, { payload: '{"a":5}' });
+	client = await start(server, files);
+	server.put(topic, { payload: '{"a":6}' });
+	await until(client, "SELECT a, sn FROM table(v) WHERE a > 4 ORDER BY sn", "5\t5\n6\t6");
+	assert.equal(await client.run("SELECT count() FROM table(v)"), "5");
 	await client.engine.stop();
 });

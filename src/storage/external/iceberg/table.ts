@@ -82,7 +82,7 @@ export class IcebergStream extends ExternalStream {
 	}
 
 	/** The settings are those of the database. */
-	override checkAlter(commands: readonly AlterCommand[]): void {
+	override async checkAlter(commands: readonly AlterCommand[]): Promise<void> {
 		if (commands.every((command) => isCommentChange(command) || /_setting$/.test(command.kind))) return;
 		throw new DbError("NOT_IMPLEMENTED", "Alter command '{}' is not supported by external stream");
 	}
