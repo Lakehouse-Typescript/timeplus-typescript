@@ -1,4 +1,5 @@
 /** Distributions for statistical tests, with the formulas and the steps in doubles that Boost has. */
+import { fail } from "../common/errors.ts";
 import { logGamma, ONE, PI, Precise } from "./precise.ts";
 
 /** The logarithm of the beta function. */
@@ -157,8 +158,12 @@ function inverseComplementaryError(part: number): number {
 	return x.toNumber();
 }
 
-/** Above which value the given part of the normal distribution lies. */
+/** Above which value the given part of the normal distribution lies. Like Boost, it fails for 0 and 1, where that is infinite. */
 export function normalQuantileAbove(part: number): number {
+	if (part === 0 || part === 1) {
+		fail("STD_EXCEPTION", "Error in function boost::math::erfc_inv<double>(double, double): Overflow Error");
+	}
+	if (!(part > 0 && part < 1)) return Number.NaN;
 	const x = part > 0.5 ? -inverseComplementaryError(2 - 2 * part) : inverseComplementaryError(2 * part);
 	return x * Math.SQRT2;
 }

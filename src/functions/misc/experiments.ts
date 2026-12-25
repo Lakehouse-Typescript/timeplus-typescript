@@ -136,8 +136,6 @@ register(
 				if (!Number.isFinite(score)) return undefined;
 				if (level !== lastLevel) {
 					lastLevel = level!;
-					if (level === 1)
-						throw new DbError("STD_EXCEPTION", "Error in function boost::math::erfc_inv<double>(double, double): Overflow Error");
 					quantile = normalQuantileAbove((1 - level!) / 2);
 				}
 				const distance = quantile * error;
