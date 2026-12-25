@@ -340,7 +340,7 @@ class Bitmap {
 }
 
 export class RoaringBitmap {
-	/** Whether the numbers have 64 bits. */
+	/** Whether the numbers have 64 bits. They are given as two unsigned halves. */
 	readonly isWide: boolean;
 	/** The sets of the lower halves for each upper half. They stay when they get empty, as in Proton. */
 	readonly #parts = new Map<number, Bitmap>();
