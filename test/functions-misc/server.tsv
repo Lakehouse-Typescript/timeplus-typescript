@@ -1,0 +1,13 @@
+version()	string	3.0.33
+current_database()	string	default
+get_setting('max_block_size')	uint16	65409
+get_setting('compile_expressions')	bool	true
+get_setting('nonsense')	115	Unknown setting nonsense
+get_setting(null)	nullable(nothing)	\N
+get_macro('x')	62	No macro x in config
+get_server_port('x')	170	There is no port named x
+global_variable('MAX_allowed_packet')	int32	67108864
+global_variable(to_string(1))	int32	0
+has_column_in_table('system', 'numbers', 'number')	uint8	1
+has_column_in_table('a', 'b', 'c')	81	Database a doesn't exist
+filesystem_capacity('a')	479	Unknown disk name a while execute function filesystem_capacity

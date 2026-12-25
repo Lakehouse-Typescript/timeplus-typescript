@@ -1,0 +1,25 @@
+materialize(1)	uint8	1
+identity('a')	string	a
+ignore(number, 'a')	uint8	0
+index_hint(number = 1)	uint8	1
+is_constant(1)	bool	true
+is_constant(number)	bool	false
+to_type_name([1, null])	string	array(nullable(uint8))
+to_column_type_name(number)	string	uint64
+to_column_type_name(1)	string	const(uint8)
+dump_column_structure(number)	string	uint64, uint64(size = 4)
+dump_column_structure(null)	string	nullable(nothing), const(size = 4, nullable(size = 1, nothing(size = 1), uint8(size = 1)))
+dump_column_structure(materialize(to_low_cardinality('a')))	string	low_cardinality(string), ColumnLowCardinality(size = 4, uint8(size = 4), ColumnUnique(size = 2, string(size = 2)))
+default_value_of_argument_type(to_nullable(number))	nullable(uint64)	\N
+default_value_of_type_name('datetime(\'UTC\')')	datetime(\'UTC\')	1970-01-01 00:00:00
+default_value_of_type_name('nonsense')	50	Unknown data type family: nonsense
+get_size_of_enum_type(to_nullable('a'::enum8('a' = 1, 'b' = 2)))	43	The argument for function get_size_of_enum_type must be enum
+get_size_of_enum_type(1)	43	The argument for function get_size_of_enum_type must be enum
+to_low_cardinality(to_string(number % 2))	low_cardinality(string)	0	1	0	1
+low_cardinality_indices(to_low_cardinality(to_string(number % 2)))	uint64	1	2	1	2
+low_cardinality_keys(to_low_cardinality(to_string(number % 2)))	string		0	1
+low_cardinality_indices(1)	43	First first argument of function low_cardinality_indices must be ColumnLowCardinality, but got uint8
+is_decimal_overflow(1.5::decimal32(2), number::uint8)	43	Second argument for function is_decimal_overflow must be constant uint8: precision
+is_decimal_overflow(1.5::decimal32(2), 2)	bool	true
+count_digits(12.345::decimal64(5))	uint8	7
+count_digits('a')	43	Illegal type string of argument of function count_digits

@@ -1,8 +1,21 @@
+import { DbError } from "./errors.ts";
+
+/** A number with a fixed count of digits behind the point. */
+function fixedText(value: number, digits: number): string {
+	if (Number.isNaN(value)) return "nan";
+	const magnitude = Math.abs(value);
+	const sign = value < 0 || Object.is(value, -0) ? "-" : "";
+	if (magnitude === Number.POSITIVE_INFINITY) return `${sign}inf`;
+	if (magnitude < 1e21) return sign + magnitude.toFixed(digits);
+	if (magnitude < 1e60) return `${sign}${BigInt(magnitude)}.${"0".repeat(digits)}`;
+	throw new DbError("CANNOT_PRINT_FLOAT_OR_DOUBLE_NUMBER", "Cannot print float or double number");
+}
+
 function readable(value: number, units: readonly string[], step: number, digits: number): string {
 	let unit = 0;
 	let rest = value;
 	for (; unit + 1 < units.length && Math.abs(rest) >= step; unit++) rest /= step;
-	return rest.toFixed(digits) + units[unit];
+	return fixedText(rest, digits) + units[unit];
 }
 
 const binary = [" B", " KiB", " MiB", " GiB", " TiB", " PiB", " EiB", " ZiB", " YiB"];

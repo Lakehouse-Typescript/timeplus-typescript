@@ -1,0 +1,23 @@
+row_number_in_block()	uint64	0	1	2	3
+block_size()	uint64	4
+neighbor(number, 1)	uint64	1	2	3	0
+neighbor(number, -1, 7)	uint64	7	0	1	2
+neighbor(number, 2, number + 10)	uint64	2	3	12	13
+neighbor(to_string(number), number::int8 - 1, 'x')	string	x	1	3	x
+neighbor(to_nullable(number), -1)	nullable(uint64)	\N	0	1	2
+neighbor(5, 1, 300)	uint16	5	5	5	300
+neighbor(number, 1073741825)	69	Too large offset: 1073741825 in function neighbor
+neighbor(number, 'a')	43	Illegal type string of second argument of function neighbor - should be an integer
+running_difference(number * number)	int64	0	1	3	5
+running_difference(if(number % 2 = 0, null, number))	nullable(int64)	\N	0	\N	2
+running_difference(to_date('2020-01-01') - number)	int32	0	-1	-1	-1
+running_difference('a')	43	Argument for function running_difference must have numeric type
+running_difference_starting_with_first_value(number + 5)	int64	5	1	1	1
+running_concurrency(to_date('2020-01-01') + number, to_date('2020-01-03') + number)	uint32	1	2	2	2
+running_concurrency(to_date('2020-01-05') + number, to_date('2020-01-03') + number)	117	Incorrect order of events: '2020-01-05' > '2020-01-03'
+running_concurrency(1, 2)	43	Arguments for function running_concurrency must be date, datetime, or datetime64
+lag(number)	uint64	0	0	1	2
+lag(number, 2, number + 100)	uint64	100	101	0	1
+lag(number, 0)	69	Invalid offset: 0 in function lag, expected [1, 1073741824]
+lags(number, 0, 2, 9)	array(uint64)	[0,9,9]	[1,0,9]	[2,1,0]	[3,2,1]
+lag_behind(1)	42	Number of arguments for function lag_behind doesn't match: passed 1, should be 0

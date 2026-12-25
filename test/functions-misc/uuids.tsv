@@ -1,0 +1,11 @@
+substring(to_string(uuid()), 15, 1)	string	4
+substring(to_string(generate_uuidv7()), 15, 1)	string	7
+length(generate_ulid())	uint64	26
+uuid_num_to_string('0123456789abcdef'::fixed_string(16))	string	30313233-3435-3637-3839-616263646566
+uuid_num_to_string('0123456789abcdef'::fixed_string(16), 2)	string	33323130-3534-3736-3839-616263646566
+uuid_num_to_string('0123456789abcdef'::fixed_string(15))	131	String too long for type fixed_string(15)
+hex(uuid_string_to_num('00112233-4455-6677-8899-aabbccddeeff', 2))	string	33221100554477668899AABBCCDDEEFF
+hex(uuid_string_to_num('x0112233-4455-6677-8899-aabbccddeegg', 2))	string	332211F0554477668899AABBCCDDEEEF
+hex(uuid_string_to_num('x'))	string	00000000000000000000000000000000
+hex(uuid_to_num('00112233-4455-6677-8899-aabbccddeeff'::uuid, 2))	string	33221100554477668899AABBCCDDEEFF
+uuid_to_num('a')	43	Illegal type string of first argument of function uuid_to_num, expected UUID

@@ -1,0 +1,16 @@
+format_readable_size(0)	string	0.00 B
+format_readable_size(1024.0 * 1023.999)	string	1024.00 KiB
+format_readable_size(-5000)	string	-4.88 KiB
+format_readable_size(1e30)	string	827180.61 YiB
+format_readable_size(nan)	string	nan B
+format_readable_size(0.125)	string	0.13 B
+format_readable_size(1.005)	string	1.00 B
+format_readable_size('a')	43	Cannot format string because it's not a native numeric type
+format_readable_decimal_size(1e60)	string	999999999999999894846684784341549056.00 YB
+format_readable_decimal_size(999.999)	string	1000.00 B
+format_readable_quantity(1.23456789e60)	string	1234567889999999964160667452302023944549957632.00 quadrillion
+format_readable_quantity(1e75)	28	Cannot print float or double number
+bar(number, 0, 3, 5)	string		█▋	███▎	█████
+bar(number, 2, 1, 5)	string				█████
+bar(2.125, 0, 8, 8)	string	██
+bar(1, 2, 3, 1001)	69	Argument 'max_width' must be <= 1000

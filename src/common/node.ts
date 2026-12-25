@@ -3,6 +3,8 @@
 interface Builtins {
 	"node:zlib": typeof import("node:zlib");
 	"node:crypto": typeof import("node:crypto");
+	"node:fs": typeof import("node:fs");
+	"node:os": typeof import("node:os");
 }
 
 let enabled = true;

@@ -1,0 +1,24 @@
+transform(number, [1, 2], [10, 20], 0)	uint8	0	10	20	0
+transform(number, [1, 2], [10, 20])	uint64	0	10	20	3
+transform(number, [1, 2], [10, 20], number * 2)	uint64	0	10	20	6
+transform(number, [1, 2], ['a', 'b'], to_string(number))	string	0	a	b	3
+transform(to_string(number), ['1', '2'], [10, 20], -1)	int16	-1	10	20	-1
+transform(to_string(number), ['1', '2'], ['x', 'y'])	string	0	x	y	3
+transform(number::int64 - 2, [-1, -2], [-10, -20], -30)	int8	-20	-10	-30	-30
+transform((number - 2)::int16, [-1, -2], [-10, -20], -30)	int8	-30
+transform(number / 2, [0.5, 1], ['a', 'b'], 'c')	string	c	a	b	c
+transform(number, [1, 2], [1.5::decimal32(1), 2.5::decimal32(1)], 7)	decimal(9, 1)	0.7	1.5	2.5	0.7
+transform(number, [1, 2], [1, 2], 0.5)	float64	0.5	1	2	0.5
+transform(number, [1, 1], [5, 6], 0)	uint8	0	6	0	0
+transform(to_nullable(number), [1], [2], 3)	nullable(uint8)	3	2	3	3
+transform(1, [null], [2], 3)	43	First argument and elements of array of second argument of function transform must have compatible types: both numeric or both strings
+transform(number, [], [], 1)	43	First argument and elements of array of second argument of function transform must have compatible types: both numeric or both strings
+transform(number, [1], [1, 2], 1)	36	Second and third arguments of function transform must be arrays of same size
+transform(number, [1::uint128], [1::uint128], 1)	36	Unexpected type in function 'transform'
+transform(number, ['a'], [3], 4)	43	First argument and elements of array of second argument of function transform must have compatible types: both numeric or both strings
+transform(number, [1], ['a'])	43	Function transform has signature: transform(T, array(T), array(U), U) -> U; or transform(T, array(T), array(T)) -> T; where T and U are types
+transform(number, [number], [2], 3)	44	Argument at index 1 for function transform must be constant
+case number when 1 then 'a' when 2 then 'b' else 'c' end	string	c	a	b	c
+case number when 1 then 'a' end	nullable(nothing)	\N
+case_with_expression(1, 2, 3, 4, 5)	36	Second and third arguments of function transform must be arrays of same size
+case_with_expression()	35	Function case_with_expression expects at least 1 arguments

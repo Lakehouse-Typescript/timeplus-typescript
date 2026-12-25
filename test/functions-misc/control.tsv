@@ -1,0 +1,13 @@
+sleep(0)	uint8	0
+sleep(3.5)	160	The maximum sleep time is 3 seconds. Requested: 3.5
+sleep(-1)	43	Illegal type int8 of argument of function sleep, expected float64
+sleep(number)	44	The argument of function sleep must be constant
+sleep_each_row(0.001)	uint8	0
+throw_if(number > 5)	uint8	0
+throw_if(number = 2, 'my {} message')	395	my {} message
+throw_if(1)	395	Value passed to 'throw_if' function is non-zero
+throw_if('a')	43	First argument of function throw_if must be a number (passed: string)
+error_code_to_name(number + 60)	low_cardinality(string)	UNKNOWN_STREAM	ONLY_FILTER_COLUMN_IN_BLOCK	SYNTAX_ERROR	UNKNOWN_AGGREGATE_FUNCTION
+error_code_to_name(1::nullable(int8))	43	Nested type low_cardinality(string) cannot be inside Nullable type
+log_trace('a')	uint8	0
+log_trace(1)	43	Illegal type uint8 of argument of function log_trace

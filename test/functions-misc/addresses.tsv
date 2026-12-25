@@ -1,0 +1,26 @@
+ipv4_num_to_string((number * 16909060)::uint32)	string	0.0.0.0	1.2.3.4	2.4.6.8	3.6.9.12
+ipv4_num_to_string_class_c(16909060)	string	1.2.3.xxx
+ipv4_string_to_num('1.2.3.4')	uint32	16909060
+ipv4_string_to_num('1.2.3.400')	675	Invalid ipv4 value
+ipv4_string_to_num_or_null('1.2.3')	nullable(uint32)	\N
+ipv4_string_to_num_or_default('1.2.3')	uint32	0
+hex(ipv6_string_to_num('1.2.3.4'))	string	00000000000000000000FFFF01020304
+hex(ipv6_string_to_num('2001:db8::ff'))	string	20010DB80000000000000000000000FF
+ipv6_string_to_num('x')	676	Invalid ipv6 value
+ipv6_num_to_string(ipv6_string_to_num('1:0:0:4:0:0:0:8'))	string	1:0:0:4::8
+ipv6_num_to_string('a')	43	Illegal type string of argument of function ipv6_num_to_string, expected ipv6 or fixed_string(16)
+ipv4_to_ipv6('1.2.3.4'::ipv4)	ipv6	::ffff:1.2.3.4
+cut_ipv6('2001:db8:1:2:3:4:5:6'::ipv6, 5, 1)	string	2001:db8:1:2:3::
+cut_ipv6('::ffff:1.2.3.4'::ipv6, 0, 2)	string	::ffff:1.2.0.0
+cut_ipv6('::'::ipv6, 17, 1)	43	Illegal value for argument 2 uint8 of function cut_ipv6
+is_ipv4_string(concat('1.2.3.', to_string(number * 100)))	uint8	1	1	1	0
+is_ipv6_string('1.2.3.4')	uint8	0
+is_ipv6_string('::ffff:1.2.3.4')	uint8	1
+ipv4_cidr_to_range('1.2.3.4'::ipv4, (number * 10)::uint8)	tuple(ipv4, ipv4)	('0.0.0.0','255.255.255.255')	('1.0.0.0','1.63.255.255')	('1.2.0.0','1.2.15.255')	('1.2.3.4','1.2.3.7')
+ipv6_cidr_to_range('2001:db8:1:2:3:4:5:6'::ipv6, (number * 45)::uint8)	tuple(ipv6, ipv6)	('::','ffff:ffff:ffff:ffff:ffff:ffff:ffff:ffff')	('2001:db8::','2001:db8:7:ffff:ffff:ffff:ffff:ffff')	('2001:db8:1:2:3::','2001:db8:1:2:3:3f:ffff:ffff')	('2001:db8:1:2:3:4:5:6','2001:db8:1:2:3:4:5:6')
+is_ip_address_in_range(concat('1.2.3.', to_string(number + 2)), '1.2.3.4/30')	bool	false	false	true	true
+is_ip_address_in_range('::1', '1.2.3.0/24')	bool	false
+is_ip_address_in_range('1.2.3.4', '1.2.3.4/33')	6	The CIDR has a malformed prefix bits: 1.2.3.4/33
+mac_string_to_num('ab:CD:ef:01:23:45')	uint64	188900966474565
+mac_string_to_oui('ab:CD:ef:01:23:45')	uint64	11259375
+mac_num_to_string(18446744073709551615)	string	FF:FF:FF:FF:FF:FF
