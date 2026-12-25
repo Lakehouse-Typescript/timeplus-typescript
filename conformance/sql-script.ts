@@ -1,3 +1,4 @@
+import { clientFormatServices } from "../src/client/schema-files.ts";
 import { type Block, Block as BlockClass, type Header } from "../src/common/block.ts";
 import { stringToBytes } from "../src/common/bstr.ts";
 import { ErrorCodes } from "../src/common/error-codes.ts";
@@ -89,7 +90,10 @@ const blockOf = (header: Header, { columns, rows }: Chunk): Block =>
 
 async function writeRows({ rows, header, format }: QueryResult, context: QueryContext, write: (bytes: Uint8Array) => void): Promise<void> {
 	if (!rows || header.length === 0) return;
-	const output = createOutput(format ?? "TabSeparated", header, formatSettingsFrom(context.settings));
+	// It is the client that writes the format, and it may read all files.
+	const settings = context.settings.clone();
+	settings.services = clientFormatServices(".");
+	const output = createOutput(format ?? "TabSeparated", header, formatSettingsFrom(settings));
 	try {
 		for await (const chunk of rows) {
 			output.write(blockOf(header, chunk));

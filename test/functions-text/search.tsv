@@ -14,6 +14,7 @@ count_substrings_case_insensitive_utf8('ППпп', 'пП')	uint64	2
 has_token('hello big world', 'big')	bool	true
 has_token('hello big world', 'bi')	bool	false
 has_token('hello big world', 'big world')	36	Needle must not contain whitespace or separator characters
+(select count() from numbers(0) where has_token(to_string(number), 'a b'))	nullable(uint64)	0
 has_token_case_insensitive('hello BIG world', 'big')	bool	true
 multi_search_any('hello', ['x', 'l'])	bool	true
 multi_search_first_index('hello', ['x', 'l'])	uint64	2

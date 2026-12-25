@@ -5,8 +5,8 @@ import { DbError, toDbError } from "../common/errors.ts";
 import { Settings, settingInfo } from "../common/settings.ts";
 import { VERSION } from "../common/version.ts";
 import { loadConfig } from "../server/config/load.ts";
-import { parseXml } from "../server/config/xml.ts";
 import { Configuration } from "../server/config/node.ts";
+import { parseXml } from "../server/config/xml.ts";
 import { setServerTimeZone } from "../types/index.ts";
 import { SystemFailure } from "./errors.ts";
 import { type ExternalTable, externalTableOf } from "./external-tables.ts";
@@ -26,6 +26,7 @@ import {
 } from "./options.ts";
 import { print, printError } from "./result-output.ts";
 import { QueryRunner } from "./runner.ts";
+import { clientFormatServices } from "./schema-files.ts";
 import { StandardInput } from "./stdin.ts";
 import { EventsPrinter, ProgressLine, progressMode } from "./terminal.ts";
 
@@ -96,6 +97,7 @@ export function clientSettings(options: GivenOptions, config: Configuration): Se
 		if (value !== undefined) settings.set(name, encodeUtf8(value));
 		else if (config.has(name) && settingInfo(name)) settings.set(name, encodeUtf8(config.string(name)));
 	}
+	settings.services = clientFormatServices(config.string("format_schema_path") || ".");
 	return settings;
 }
 

@@ -1,7 +1,7 @@
 import { closeSync, openSync, writeSync } from "node:fs";
 import { isatty, WriteStream } from "node:tty";
-import { decodeUtf8 } from "../common/bstr.ts";
 import type { Block } from "../common/block.ts";
+import { decodeUtf8 } from "../common/bstr.ts";
 import { formatReadableDecimalSize, formatReadableQuantity } from "../common/readable.ts";
 import type { QueryProgress } from "./link.ts";
 

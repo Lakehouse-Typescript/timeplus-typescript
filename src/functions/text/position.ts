@@ -131,6 +131,8 @@ function tokenFunction(name: string, fold?: Uint8Array): FunctionDefinition {
 		dynamicResult: types.bool,
 		execute([haystack, needle], _resultType, rows) {
 			if (haystack!.type.id === "fixed_string") refuseFixedString(name);
+			// The token is not looked at if there is nothing to search in.
+			if (rows === 0) return new ColumnVector("u8", new Uint8Array());
 			const token = constantBytes(needle!);
 			if (token.some((byte) => !isLetter[byte])) {
 				throw new DbError("BAD_ARGUMENTS", "Needle must not contain whitespace or separator characters");

@@ -4,7 +4,7 @@ import { AccessControl } from "../src/access/access-control.ts";
 import { Block, type Header } from "../src/common/block.ts";
 import { encodeUtf8 } from "../src/common/bstr.ts";
 import { Settings } from "../src/common/settings.ts";
-import { LocalEngine, type EngineOptions } from "../src/engine.ts";
+import { type EngineOptions, LocalEngine } from "../src/engine.ts";
 import { createOutput, formatSettingsFrom } from "../src/formats/index.ts";
 import { QueryContext, Session } from "../src/interpreter/context.ts";
 import { executeQuery } from "../src/interpreter/execute.ts";
@@ -13,10 +13,13 @@ import { embeddedConfig } from "../src/server/config/embedded.ts";
 import { loadConfig } from "../src/server/config/load.ts";
 import { Configuration } from "../src/server/config/node.ts";
 
+/** The ports of Proton's own configuration, which nobody listens on here. */
+const facts = { ports: new Map(Object.entries({ "tcp.port": 8463, "http.port": 3218, "table_tcp.port": 7587, "table_http.port": 8123 })) };
+
 /** An engine with the users, rights and profiles of Proton's own configuration. */
 export function engineWithUsers(options: Omit<EngineOptions, "access"> = {}): LocalEngine {
 	const config = new Configuration(loadConfig("config.xml", embeddedConfig));
-	return new LocalEngine({ ...options, access: new AccessControl({ config }) });
+	return new LocalEngine({ facts, ...options, access: new AccessControl({ config }) });
 }
 
 let session: Session | undefined;

@@ -1,5 +1,6 @@
 import { aggregateCombinators, aggregateFunctionNames, findAggregateFamily } from "../../aggregates/index.ts";
 import { encodeUtf8 } from "../../common/bstr.ts";
+import { nodeModule } from "../../common/node.ts";
 import { timeZoneNames } from "../../common/time-zone.ts";
 import { EDITION, REVISION, VERSION } from "../../common/version.ts";
 import { allFormats, type Format } from "../../formats/registry.ts";
@@ -90,6 +91,14 @@ const tableFunctionDescriptions: Readonly<Record<string, string>> = {
 	zeros_mt: zerosDescription("zeros_mt", "single thread for data generation", "single thread").trimEnd(),
 };
 
+/** What Node.js tells about itself; nothing in a browser. */
+function factsOfNode(): Record<string, string> {
+	const os = nodeModule("node:os");
+	const { process } = globalThis as { process?: { versions?: Partial<Record<string, string>> } };
+	const { v8 = "", openssl = "" } = process?.versions ?? {};
+	return os ? { SYSTEM: os.type(), SYSTEM_PROCESSOR: os.machine(), CXX_COMPILER_VERSION: v8, USE_SSL: "1", OPENSSL_VERSION: openssl } : {};
+}
+
 const options: Readonly<Record<string, string>> = {
 	VERSION_FULL: `proton ${VERSION}`,
 	VERSION_DESCRIBE: `v${VERSION}`,
@@ -97,6 +106,10 @@ const options: Readonly<Record<string, string>> = {
 	VERSION_REVISION: String(REVISION),
 	EDITION,
 	TZDATA_VERSION: "2025a",
+	BUILD_TYPE: "release",
+	// What makes machine code out of this engine is the one that runs it.
+	CXX_COMPILER: "V8",
+	...factsOfNode(),
 };
 
 export const nameTables = [

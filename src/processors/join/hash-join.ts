@@ -93,7 +93,7 @@ export class HashJoin implements JoinSide {
 		const base = this.rows.rows;
 		const single = this.indexes.length === 1;
 		const { anyTakesLast } = this.join;
-		const { all, once } = featuresOf(this.join);
+		const { all } = featuresOf(this.join);
 		let used = this.indexes.length !== 1 || all || this.join.strictness === "asof";
 		const unkeyed: number[] = [];
 		for (const [i, index] of this.indexes.entries()) {
@@ -108,14 +108,16 @@ export class HashJoin implements JoinSide {
 			const condition = this.#conditions[i]! < 0 ? undefined : failedRows(columns[this.#conditions[i]!], rows);
 			const equal = this.join.strictness === "asof" ? plain.slice(0, -1) : plain;
 			const added = index.insert(equal, rows, anyOf(nulls, condition));
-			used ||= added > 0 || nulls !== undefined || anyTakesLast === true || once;
+			used ||= added > 0 || nulls !== undefined || anyTakesLast === true;
 			if (!single) continue;
 			if (nulls) for (let row = 0; row < rows; row++) if (nulls[row] !== 0) unkeyed.push(base + row);
 			if (condition) for (let row = 0; row < rows; row++) if (condition[row] !== 0 && !nulls?.[row]) unkeyed.push(base + row);
 		}
-		this.#asof = undefined;
-		this.rows.add(columns, rows);
-		if (used && unkeyed.length > 0) this.unkeyed.extend(unkeyed.length).set(unkeyed);
+		if (used) {
+			this.#asof = undefined;
+			this.rows.add(columns, rows);
+			if (unkeyed.length > 0) this.unkeyed.extend(unkeyed.length).set(unkeyed);
+		} else this.indexes[0]!.forget(rows); // No row can ever be asked for.
 		return checkSize(this.join.limits, this.size, this.byteSize, "JOIN", "SET_SIZE_LIMIT_EXCEEDED");
 	}
 

@@ -27,6 +27,7 @@ import { commonOptions, describeOptions, type GivenOptions, localOptions, readOp
 import { NativeRemotes } from "./remotes.ts";
 import { print, printError } from "./result-output.ts";
 import { QueryRunner } from "./runner.ts";
+import { clientFormatServices } from "./schema-files.ts";
 import { StandardInput } from "./stdin.ts";
 
 /** `timeplus-ts local`: queries without a server, with an engine of its own that is gone in the end unless it has a folder. */
@@ -92,6 +93,7 @@ export async function runLocal(args: readonly string[], input: StandardInput = n
 				log: (kind, source, message) => printError(`<${kind[0]!.toUpperCase()}${kind.slice(1)}> ${source}: ${message}\n`),
 			}),
 		});
+		engine.settings.services = clientFormatServices(config.string("format_schema_path") || join(folder, "format_schemas"));
 		await engine.start();
 		const displayName = config.string("display_name", hostname());
 		if (!engine.catalog.database(DATABASE)) engine.catalog.createDatabase(databaseDefinition(DATABASE, "Memory"));

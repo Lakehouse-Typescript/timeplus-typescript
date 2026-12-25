@@ -1,3 +1,5 @@
+import { bytesToString } from "../../common/bstr.ts";
+import { nodeModule } from "../../common/node.ts";
 import type { QueryContext } from "../../interpreter/context.ts";
 import { now } from "../../interpreter/context.ts";
 import type { PartWork } from "../mergetree/maintenance.ts";
@@ -48,10 +50,28 @@ interface ThreadItem {
 	readonly query: string;
 }
 
-/** There is one thread. It counts once for itself and once for each query that runs on it. */
+/** The threads of the process with their names, as Linux tells them; else only that of the engine. The first one runs all queries. */
+function systemThreads(): Omit<ThreadItem, "query">[] {
+	const fs = nodeModule("node:fs");
+	const folder = "/proc/self/task";
+	const ids = fs?.existsSync(folder) ? fs.readdirSync(folder) : [];
+	const found: Omit<ThreadItem, "query">[] = [];
+	for (const id of ids) {
+		try {
+			found.push({ id: Number(id), name: bytesToString(fs!.readFileSync(`${folder}/${id}/comm`)).trimEnd() });
+		} catch {
+			// It has ended in the meantime.
+		}
+	}
+	return found.length > 0 ? found.sort((a, b) => a.id - b.id) : [{ id: 1, name: "main" }];
+}
+
+/** A thread counts once for each query that runs on it, or once if it has none. */
 function* threads({ engine }: QueryContext): Generator<ThreadItem, void> {
-	yield { id: 1, name: "main", query: "" };
-	for (const query of engine.queries.keys()) yield { id: 1, name: "query", query };
+	const [main, ...others] = systemThreads();
+	const queries = [...engine.queries.keys()];
+	for (const query of queries.length > 0 ? queries : [""]) yield { ...main!, query };
+	for (const thread of others) yield { ...thread, query: "" };
 }
 
 export const runningTables = [

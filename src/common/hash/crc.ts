@@ -98,8 +98,9 @@ export function weakHashBytes(hash: number, bytes: Uint8Array, start: number, en
 	return crcWords(castagnoli, hash, low | rest, high);
 }
 
-/** The table of CRC-64/ECMA as low and high words. */
-const crc64Table = new Int32Array(512);
+/** Tables of CRC-64/ECMA with the low and with the high words. Like those above, table `k` moves a byte past `k` more bytes. */
+const crc64Low = new Int32Array(8 * 256);
+const crc64High = new Int32Array(8 * 256);
 for (let i = 0; i < 256; i++) {
 	let low = i;
 	let high = 0;
@@ -112,18 +113,45 @@ for (let i = 0; i < 256; i++) {
 			high ^= 0xc96c5795;
 		}
 	}
-	crc64Table[2 * i] = low;
-	crc64Table[2 * i + 1] = high;
+	crc64Low[i] = low;
+	crc64High[i] = high;
 }
+for (let i = 256; i < crc64Low.length; i++) {
+	const low = crc64Low[i - 256]!;
+	const high = crc64High[i - 256]!;
+	crc64Low[i] = crc64Low[low & 255]! ^ ((low >>> 8) | (high << 24));
+	crc64High[i] = crc64High[low & 255]! ^ (high >>> 8);
+}
+
+/** The words of one of the tables for the eight bytes of `a` and `b`. */
+const crc64Words = (table: Int32Array, a: number, b: number): number =>
+	table[0x700 + (a & 255)]! ^
+	table[0x600 + ((a >>> 8) & 255)]! ^
+	table[0x500 + ((a >>> 16) & 255)]! ^
+	table[0x400 + (a >>> 24)]! ^
+	table[0x300 + (b & 255)]! ^
+	table[0x200 + ((b >>> 8) & 255)]! ^
+	table[0x100 + ((b >>> 16) & 255)]! ^
+	table[b >>> 24]!;
 
 /** CRC-64/ECMA from the state in `out[at]` and `out[at + 1]`, without inversions. */
 export function crc64Update(bytes: Uint8Array, start: number, end: number, out: Int32Array, at: number): void {
 	let low = out[at]!;
 	let high = out[at + 1]!;
-	for (let p = start; p < end; p++) {
-		const entry = 2 * ((low ^ bytes[p]!) & 255);
-		low = crc64Table[entry]! ^ ((low >>> 8) | (high << 24));
-		high = crc64Table[entry + 1]! ^ (high >>> 8);
+	let p = start;
+	if (end - p >= 16) {
+		const view = viewOf(bytes);
+		for (; p + 8 <= end; p += 8) {
+			const a = low ^ view.getInt32(p, true);
+			const b = high ^ view.getInt32(p + 4, true);
+			low = crc64Words(crc64Low, a, b);
+			high = crc64Words(crc64High, a, b);
+		}
+	}
+	for (; p < end; p++) {
+		const entry = (low ^ bytes[p]!) & 255;
+		low = crc64Low[entry]! ^ ((low >>> 8) | (high << 24));
+		high = crc64High[entry]! ^ (high >>> 8);
 	}
 	out[at] = low;
 	out[at + 1] = high;

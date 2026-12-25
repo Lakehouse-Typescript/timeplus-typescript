@@ -6,9 +6,12 @@ import { type KeyTable, NO_GROUP } from "../hash-table/key-table.ts";
 import { plainColumn } from "../plain-column.ts";
 import { concatRows } from "../sort/merge-runs.ts";
 
+/** How many numbers a list has room for at first. */
+const LEAST_ROOM = 1024;
+
 /** Numbers that grow in number. */
 export class NumberList {
-	#items = new Uint32Array(1024);
+	#items = new Uint32Array(LEAST_ROOM);
 	length = 0;
 
 	get items(): Uint32Array {
@@ -24,9 +27,21 @@ export class NumberList {
 		return place;
 	}
 
+	/** Bytes with the room for numbers that are still to come. */
+	get byteSize(): number {
+		return this.#items.byteLength;
+	}
+
 	push(value: number): void {
 		if (this.length === this.#items.length) this.#grow(this.length + 1);
 		this.#items[this.length++] = value;
+	}
+
+	/** Takes the last numbers out, and gives back the room if they needed much. */
+	drop(count: number): void {
+		this.length -= count;
+		const least = Math.max(this.length, LEAST_ROOM);
+		if (this.#items.length > 2 * least) this.#items = this.#items.slice(0, least);
 	}
 
 	#grow(size: number): void {
@@ -127,7 +142,7 @@ export class KeyIndex {
 	}
 
 	get byteSize(): number {
-		return (this.#table?.byteSize ?? 0) + 4 * (this.#groups.length + this.#single.length);
+		return (this.#table?.byteSize ?? 0) + this.#groups.byteSize + this.#single.byteSize;
 	}
 
 	/** Rows with 1 in `skip` can not be found. Returns the number of new keys. */
@@ -146,6 +161,11 @@ export class KeyIndex {
 			for (let row = 0; row < rows; row++) if (groups[row] !== NO_GROUP) items[groups[row]!] = base + row;
 		}
 		return added;
+	}
+
+	/** Forgets the last rows, if none of them had a new key. */
+	forget(rows: number): void {
+		this.#groups.drop(rows);
 	}
 
 	/** Each row has a key that no other row has, so that the numbers of the groups are the numbers of the rows. */
