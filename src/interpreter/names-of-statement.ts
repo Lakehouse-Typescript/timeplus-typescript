@@ -60,7 +60,7 @@ export interface NamesOfQuery {
 	readonly used: UsedNames;
 }
 
-export const noNames = (): NamesOfQuery => ({
+const noNames = (): NamesOfQuery => ({
 	databases: new Set(),
 	tables: new Set(),
 	columns: new Set(),
@@ -199,6 +199,7 @@ export function addTargets(statement: Statement, context: QueryContext, names: N
 	}
 }
 
+/** What a statement names itself, before anything of it runs. */
 export function namesOf(statement: Statement): NamesOfQuery {
 	const names = noNames();
 	addUsed(statement, names.used);
