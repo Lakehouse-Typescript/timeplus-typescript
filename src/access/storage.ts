@@ -3,6 +3,7 @@ import { DbError } from "../common/errors.ts";
 import { randomUuid } from "../common/uuid.ts";
 import type { GrantQuery, RolesOrUsers, SettingsProfileElement, Statement } from "../parser/ast.ts";
 import { backQuote, formatNode, parseStatements } from "../parser/index.ts";
+import { completeFiles } from "../storage/complete-files.ts";
 import type { Files } from "../storage/files.ts";
 import {
 	changeProfile,
@@ -140,7 +141,7 @@ export class MetaStorage extends AccessStorage {
 	constructor(files: Files) {
 		super("metastore", "metastore");
 		this.#files = files;
-		for (const file of files.list(folder)) {
+		for (const file of completeFiles(files, folder)) {
 			const id = /^(.*)\.sql$/.exec(file)?.[1];
 			if (id !== undefined) super.set(id, readEntity(bytesToString(files.read(`${folder}/${file}`))));
 		}

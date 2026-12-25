@@ -102,7 +102,12 @@ export async function makeColumns(
 	);
 	const source: Header = declarations.map(({ name }) => ({ name, type: known.get(name) ?? types.uint8 }));
 	const found = new Map(known);
-	for (const [i, type] of (await checkDefaults(defaults, source, context)).entries()) found.set(defaults[i]!.name, type);
+	try {
+		for (const [i, type] of (await checkDefaults(defaults, source, context)).entries()) found.set(defaults[i]!.name, type);
+	} catch (error) {
+		// A default that nobody can compute, as that of a nested column, does not keep the rows of a table away.
+		if (!options.attach || !declarations.every(({ name }) => found.has(name))) throw error;
+	}
 	const names = new Set<string>();
 	let columns = declarations.map(({ name, default: made, comment = "", codec, ttl, settings: own }): ColumnDescription => {
 		const type = found.get(name);

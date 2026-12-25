@@ -8,6 +8,7 @@ import type { UserFunctions } from "../interpreter/expression.ts";
 import type { StoredObject } from "../interpreter/stored-objects.ts";
 import type { FunctionCall } from "../parser/ast.ts";
 import { parseStatement } from "../parser/index.ts";
+import { completeFiles } from "../storage/complete-files.ts";
 import type { Files } from "../storage/files.ts";
 import type { DataType } from "../types/index.ts";
 import { userAggregate } from "./aggregate.ts";
@@ -63,7 +64,7 @@ export class UserFunctionStore implements UserFunctions {
 		this.code = new UserCode(code);
 		this.#places = places;
 		if (!files.exists(folder)) return;
-		for (const file of files.list(folder)) {
+		for (const file of completeFiles(files, folder)) {
 			if (!file.endsWith(".json")) continue;
 			this.#entries.set(file.slice(0, -".json".length), JSON.parse(bytesToString(files.read(`${folder}/${file}`))) as Entry);
 		}

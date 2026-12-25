@@ -3,6 +3,7 @@ import { DbError } from "../common/errors.ts";
 import type { Settings } from "../common/settings.ts";
 import type { AlterNamedCollectionQuery, CreateNamedCollectionQuery, Expression, LiteralValue } from "../parser/ast.ts";
 import { formatLiteral, formatNode, parseStatement } from "../parser/index.ts";
+import { completeFiles } from "./complete-files.ts";
 import { escapeFileName, unescapeFileName } from "./file-name.ts";
 import type { Files } from "./files.ts";
 
@@ -94,7 +95,7 @@ export class NamedCollections implements Iterable<NamedCollection> {
 	constructor(files: Files) {
 		this.#files = files;
 		if (!files.exists(folder)) return;
-		for (const file of files.list(folder)) {
+		for (const file of completeFiles(files, folder)) {
 			if (!file.endsWith(".sql")) continue;
 			const name = unescapeFileName(file.slice(0, -".sql".length));
 			const query = parseStatement(bytesToString(files.read(`${folder}/${file}`)));

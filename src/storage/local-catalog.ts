@@ -4,6 +4,7 @@ import { NO_UUID } from "../common/uuid.ts";
 import type { CreateQuery } from "../parser/ast.ts";
 import { backQuote, backQuoteIfNeeded, cloneNode, parseStatement } from "../parser/index.ts";
 import { type Catalog, type Database, type DatabaseChanges, Dependencies } from "./catalog.ts";
+import { completeFiles } from "./complete-files.ts";
 import { DefinitionHistories, sharedEngines } from "./definition-history.ts";
 import { savedText } from "./definition-text.ts";
 import { escapeFileName, unescapeFileName } from "./file-name.ts";
@@ -17,11 +18,6 @@ const leftoverName = /^([^.]+)\.([^.]+)\.([0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f
 
 /** Makes databases by the name of their engine. */
 type DatabaseMakers = Readonly<Record<string, (definition: CreateQuery) => Database>>;
-
-/** Files get their names when they are complete. Others are left if the program ends before. */
-function removeUnfinished(files: Files, folder: string): void {
-	for (const file of files.list(folder)) if (file.endsWith(".tmp")) files.remove(`${folder}/${file}`);
-}
 
 /** What is left of a table that was dropped, or not made to the end. */
 interface Leftover {
@@ -111,7 +107,7 @@ class LocalDatabase implements Database, DatabaseChanges {
 	}
 
 	removeUnfinished(): void {
-		if (this.#folder !== undefined) removeUnfinished(this.#files, this.#folder);
+		if (this.#folder !== undefined) completeFiles(this.#files, this.#folder);
 	}
 
 	savedDefinition(name: string): CreateQuery | undefined {
@@ -305,8 +301,8 @@ export class LocalCatalog implements Catalog {
 
 	/** Makes the databases that are in the files. Their tables follow with {@link savedTables}. */
 	load(): void {
-		for (const folder of ["metadata", "metadata/versions", DROPPED]) removeUnfinished(this.#files, folder);
-		for (const file of this.#files.list("metadata")) {
+		for (const folder of ["metadata/versions", DROPPED]) completeFiles(this.#files, folder);
+		for (const file of completeFiles(this.#files, "metadata")) {
 			if (!file.endsWith(".sql")) continue;
 			const database = this.make(this.savedDatabase(unescapeFileName(file.slice(0, -4)))!);
 			if (database instanceof LocalDatabase) database.removeUnfinished();

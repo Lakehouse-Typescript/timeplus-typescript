@@ -1,5 +1,6 @@
 import { bytesToString, stringToBytes } from "../common/bstr.ts";
 import { randomUuid } from "../common/uuid.ts";
+import { completeFiles } from "./complete-files.ts";
 import type { DefinitionHistory } from "./definition-history.ts";
 import type { Files } from "./files.ts";
 import type { TableId } from "./table.ts";
@@ -52,7 +53,7 @@ export class DefinitionStore<Definition extends object> {
 		this.#files = files;
 		this.#folder = folder;
 		if (!files.exists(folder)) return;
-		for (const file of files.list(folder)) {
+		for (const file of completeFiles(files, folder)) {
 			if (!file.endsWith(".json")) continue;
 			const stored = JSON.parse(bytesToString(files.read(`${folder}/${file}`))) as Stored<Definition>;
 			this.#all.set(stored.uuid, stored);

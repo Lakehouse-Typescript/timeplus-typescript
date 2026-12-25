@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { mkdtempSync, readdirSync, rmSync } from "node:fs";
+import { mkdtempSync, readdirSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { test } from "node:test";
@@ -36,6 +36,8 @@ test("users and their rights are still there after a restart", async () => {
 		assert.match(before[0]!, /GRANT reader TO `somebody else` WITH ADMIN OPTION/);
 		assert.match(before[0]!, /USING a = \\'ü\\' TO ALL EXCEPT reader/);
 
+		// Left by a server that was killed while it made a user.
+		writeFileSync(join(folder, "access", "12d5467b-d901-4e37-941f-cbe1a7f17de1.sql.tmp"), "ATTACH USER");
 		const next = new Server(new DiskFiles(folder));
 		assert.deepEqual(await all(next), before);
 		assert.equal(await next.as("somebody else:geheim", "SELECT get_setting('max_threads'), current_database()"), "3\tsystem");
