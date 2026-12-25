@@ -60,5 +60,5 @@ test("Types of columns that no query reads are checked all the same", async () =
 	const client = new TestClient();
 	assert.match(await client.run("SELECT 1 FROM (SELECT number = 'a' AS x FROM numbers(3))"), /^Code: 53\. /);
 	assert.match(await client.run("SELECT 1 FROM (SELECT to_string(number) <= 1 FROM numbers(3))"), /^Code: 386\. /);
-	assert.equal(await client.run("SELECT count() FROM (SELECT to_string(number) <= 1 FROM numbers(3))"), "3");
+	assert.match(await client.run("SELECT count() FROM (SELECT to_string(number) <= 1 FROM numbers(3))"), /^Code: 386\. /);
 });
