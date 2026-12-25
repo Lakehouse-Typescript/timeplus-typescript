@@ -13,6 +13,7 @@ import "./reduce.ts";
 import "./fold.ts";
 import "./maps.ts";
 import "./map-arithmetic.ts";
+import "./map-populate.ts";
 import "./vectors.ts";
 import "./tuples.ts";
 import "./bits.ts";
