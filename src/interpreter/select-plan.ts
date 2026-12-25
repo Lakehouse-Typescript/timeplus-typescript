@@ -186,7 +186,7 @@ class SelectPlanner {
 		const aggregate = this.#count;
 		if (!aggregate || !table) return undefined;
 		const hasCondition = select.prewhere || select.where;
-		const rows = hasCondition ? table.totalRowsByPartition(select, sets, this.#context) : await table.countRows(this.#settings);
+		const rows = hasCondition ? await table.totalRowsByPartition(select, sets, this.#context) : await table.countRows(this.#settings);
 		if (rows === undefined) return undefined;
 		const type = stateType(aggregate);
 		const state: CountState = { count: rows };

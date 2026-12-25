@@ -2,6 +2,8 @@ import type { NameAndType } from "../../common/block.ts";
 import { DbError, toDbError } from "../../common/errors.ts";
 import { randomUuid } from "../../common/uuid.ts";
 import type { QueryContext } from "../../interpreter/context.ts";
+import type { PreparedSets } from "../../interpreter/set.ts";
+import type { SelectQuery } from "../../parser/ast.ts";
 import type { AlterCommand, Partition } from "../../parser/index.ts";
 import type { PlanStep } from "../../processors/plan.ts";
 import { mutationsOf } from "../alter-commands.ts";
@@ -23,6 +25,7 @@ import {
 import { checkAlter, isSettingChange } from "./alter.ts";
 import { checkPart } from "./check-part.ts";
 import { checksumsCompression } from "./codecs.ts";
+import { countRowsOfParts } from "./count-rows.ts";
 import type { MergeTreeDefinition } from "./definition.ts";
 import { ReadNoPartsStep } from "./empty-source.ts";
 import { InsertSink } from "./insert-sink.ts";
@@ -133,6 +136,10 @@ export class MergeTreeTable extends Table {
 
 	override totalRows(): number {
 		return this.store.parts.rows;
+	}
+
+	override totalRowsByPartition(query: SelectQuery, sets: PreparedSets, context: QueryContext): Promise<number | undefined> {
+		return countRowsOfParts(this.store.parts.active, this.store.schema, query, sets, context);
 	}
 
 	override totalBytes(): number {

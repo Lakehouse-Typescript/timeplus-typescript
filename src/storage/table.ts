@@ -538,8 +538,8 @@ export abstract class Table {
 		return this.totalRows(settings);
 	}
 
-	/** Like {@link totalRows} for a query with conditions that only depend on the partition. */
-	totalRowsByPartition(_query: SelectQuery, _sets: PreparedSets, _context: QueryContext): number | undefined {
+	/** Like {@link totalRows} for a query with conditions that are only about whole parts. */
+	async totalRowsByPartition(_query: SelectQuery, _sets: PreparedSets, _context: QueryContext): Promise<number | undefined> {
 		return undefined;
 	}
 

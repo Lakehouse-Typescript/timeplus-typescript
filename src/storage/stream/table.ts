@@ -224,11 +224,11 @@ export class StreamTable extends Table {
 		return this.#storages.reduce((sum, storage) => sum + storage.totalRows(), 0);
 	}
 
-	override totalRowsByPartition(query: SelectQuery, sets: PreparedSets, context: QueryContext): number | undefined {
+	override async totalRowsByPartition(query: SelectQuery, sets: PreparedSets, context: QueryContext): Promise<number | undefined> {
 		if (this.#hidesRows(context.settings)) return undefined;
 		let total = 0;
 		for (const storage of this.#storages) {
-			const rows = storage.totalRowsByPartition(query, sets, context);
+			const rows = await storage.totalRowsByPartition(query, sets, context);
 			if (rows === undefined) return undefined;
 			total += rows;
 		}

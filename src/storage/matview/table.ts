@@ -162,7 +162,7 @@ export class MaterializedViewTable extends Table implements PipelineOwner {
 		return this.#found?.totalRows(settings);
 	}
 
-	override totalRowsByPartition(query: SelectQuery, sets: PreparedSets, context: QueryContext): number | undefined {
+	override async totalRowsByPartition(query: SelectQuery, sets: PreparedSets, context: QueryContext): Promise<number | undefined> {
 		return this.target().totalRowsByPartition(query, sets, context);
 	}
 

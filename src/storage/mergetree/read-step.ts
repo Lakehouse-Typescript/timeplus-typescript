@@ -14,6 +14,7 @@ import type { DataPart } from "./part.ts";
 import { headerAfter, type ReadFilter, type ReadPlan } from "./part-stream.ts";
 import { conditionsOf } from "./read-filters.ts";
 import { type MergeGroup, MergePartsOperator, ReadPartsOperator } from "./read-operator.ts";
+import { shareParts } from "./read-pool.ts";
 import type { PartSchema } from "./schema.ts";
 import { checkPartitions, type IndexStep, type SelectedPart, type Selection, selectGranules } from "./select.ts";
 import { virtualColumns } from "./virtuals.ts";
@@ -160,6 +161,13 @@ export class ReadFromMergeTree extends FilterableSource {
 		return marks < streams * least && parts.length < streams ? Math.max(Math.ceil(marks / least), parts.length) : streams;
 	}
 
+	/** The parts in the order in which their rows come if no other is asked for. */
+	#plainOrder(parts: readonly SelectedPart[], context: QueryContext): readonly SelectedPart[] {
+		if (parts.length === 1 || this.inputOrder || this.#isFinal(context)) return parts;
+		const streams = this.#plainStreams(parts, context);
+		return streams === 1 ? parts : shareParts(parts, streams, marksForStream(parts, this.source.schema, context));
+	}
+
 	/** Parts that have to be merged with each other for `FINAL`. */
 	#finalGroups(parts: readonly SelectedPart[], { settings }: QueryContext): MergeGroup[] {
 		if (!settings.bool("do_not_merge_across_partitions_select_final")) return [{ parts, merges: true }];
@@ -223,7 +231,7 @@ export class ReadFromMergeTree extends FilterableSource {
 			progress.totalRowsToRead += isPooled && limit > 0 ? Math.min(limit, total) : total;
 		}
 		const options = { name: this.#sourceName(context), header: this.#header, plan, sample, count };
-		if (!isMerged) return new ReadPartsOperator(reversed ? parts.toReversed() : parts, options);
+		if (!isMerged) return new ReadPartsOperator(reversed ? parts.toReversed() : this.#plainOrder(parts, context), options);
 
 		const { sortingKey } = metadata;
 		const extra = this.#headerOf([...keep].filter((name) => !this.#header.some((column) => column.name === name)));
