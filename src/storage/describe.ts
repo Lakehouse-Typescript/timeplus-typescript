@@ -12,8 +12,10 @@ import {
 	collectRequiredColumns,
 	expandColumnList,
 	markLegacyTuples,
+	missingColumns,
 	normalizeFunctionNames,
 	normalizeQuery,
+	orderForErrors,
 	type RequiredColumns,
 	type Rewritable,
 } from "../interpreter/rewrite/index.ts";
@@ -22,12 +24,12 @@ import { PreparedSets } from "../interpreter/set.ts";
 import { call, identifier } from "../interpreter/tree.ts";
 import {
 	backQuote,
+	type ConstraintDeclaration,
 	cloneNode,
 	columnName,
-	type ConstraintDeclaration,
 	type Expression,
-	formatNode,
 	type FunctionCall,
+	formatNode,
 	type IndexDeclaration,
 	type LiteralValue,
 	type ProjectionDeclaration,
@@ -66,8 +68,6 @@ export function useLegacyModulo(node: Expression): Expression {
 	return { ...node, name: node.name === "modulo" ? "modulo_legacy" : node.name, args: node.args.map(useLegacyModulo) };
 }
 
-const quoted = (names: Iterable<string>): string => Array.from(names, (name) => ` '${name}'`).join("");
-
 /** An expression that was made ready, with what is known about it. */
 interface Analyzed {
 	readonly expression: Expression;
@@ -91,26 +91,26 @@ export class TableDescriber {
 		this.#names = new Set(this.#physical.map(({ name }) => name));
 	}
 
-	/** Makes an expression ready to be computed over the physical columns. */
-	#analyze(source: Expression, aggregation = false): Analyzed {
-		const { query } = normalizeQuery<Expression>(cloneNode(source), this.#names, this.#rewriting);
-		if (this.context.settings.bool("legacy_column_name_of_tuple_literal")) markLegacyTuples(query);
-		const aggregates = aggregation ? collectAggregates(query, this.#rewriting) : [];
-		if (!aggregation) assertNoAggregates(query, "in wrong place", this.#rewriting);
-		return { expression: query, required: this.#require(query), aggregates };
+	/** Makes expressions that belong together ready to be computed over the physical columns. */
+	#analyze(sources: readonly Expression[], aggregation = false): Analyzed[] {
+		const list = sources.map((source) => {
+			const { query } = normalizeQuery<Expression>(cloneNode(source), this.#names, this.#rewriting);
+			if (this.context.settings.bool("legacy_column_name_of_tuple_literal")) markLegacyTuples(query);
+			const aggregates = aggregation ? collectAggregates(query, this.#rewriting) : [];
+			if (!aggregation) assertNoAggregates(query, "in wrong place", this.#rewriting);
+			return { expression: query, required: collectRequiredColumns(query), aggregates };
+		});
+		this.#require(list);
+		return list;
 	}
 
 	/** Throws if a column that is needed is not there. */
-	#require(query: Rewritable): RequiredColumns {
-		const required = collectRequiredColumns(query);
-		const missing = [...required.names].filter((name) => !this.#names.has(name) && !this.#subcolumn(name));
-		if (missing.length === 0) return required;
-		const all = quoted(required.names);
-		const source = this.#physical.length > 0 ? all : ", no source columns";
-		throw new DbError(
-			"UNKNOWN_IDENTIFIER",
-			`Missing columns:${quoted(missing)} while processing query: '${formatNode(query)}', required columns:${all}${source}`,
-		);
+	#require(list: readonly { readonly expression: Rewritable; readonly required: RequiredColumns }[]): void {
+		const isMissing = (name: string): boolean => !this.#names.has(name) && !this.#subcolumn(name);
+		const names = list.flatMap(({ required }) => [...required.names]);
+		if (!names.some(isMissing)) return;
+		const text = list.map(({ expression }) => formatNode(expression)).join(", ");
+		throw missingColumns(orderForErrors(names, isMissing), text, undefined, this.#physical.length > 0);
 	}
 
 	#subcolumn(name: string): NameAndType | undefined {
@@ -141,7 +141,7 @@ export class TableDescriber {
 
 	/** Computes any expressions over the table's columns. Gives the graph and the names of the results. */
 	expressions(list: readonly Expression[], project = false): { actions: ActionsDag; names: string[] } {
-		const analyzed = list.map((expression) => this.#analyze(expression));
+		const analyzed = this.#analyze(list);
 		return { actions: this.#actions(analyzed, project), names: analyzed.map(({ expression }) => columnName(expression)) };
 	}
 
@@ -281,7 +281,7 @@ export class TableDescriber {
 
 		const aggregates: AggregateDescription[] = [];
 		const assignments = wanted.map(([column, value]): TtlAssignment => {
-			const analyzed = this.#analyze(value, true);
+			const [analyzed] = this.#analyze([value], true) as [Analyzed];
 			const { found, results } = this.#aggregates([analyzed]);
 			aggregates.push(...found);
 			const actions = buildExpressions([analyzed.expression], results, this.context, this.#options());
@@ -378,7 +378,8 @@ export class TableDescriber {
 		};
 		expandColumnList(select.select, table);
 		const { query } = normalizeQuery(select, this.#names, this.#rewriting, { ignoreAlias: true });
-		const required = this.#require(query);
+		const required = collectRequiredColumns(query);
+		this.#require([{ expression: query, required }]);
 		const calls = collectAggregates(query, this.#rewriting);
 		const inputs = this.#inputs([required]);
 		const names = inputs.map(({ name }) => name);
@@ -404,7 +405,7 @@ export class TableDescriber {
 }
 
 /** A column whose name has dots or anything else in it. */
-function identifierOf(name: string): Expression {
+export function identifierOf(name: string): Expression {
 	return { kind: "identifier", parts: [name] };
 }
 

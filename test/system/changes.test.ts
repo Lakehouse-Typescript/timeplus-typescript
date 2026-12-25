@@ -55,6 +55,40 @@ test("errors of ALTER", async () => {
 	]);
 });
 
+test("ALTER and DELETE name all columns that are missing, in the order of Proton", async () => {
+	const missing = (names: string, text: string, rest: string): string =>
+		`Code: 47. DB::Exception: Missing columns: ${names} while processing query: '${text}', required columns: ${rest}. (UNKNOWN_IDENTIFIER)`;
+	await follow([
+		["CREATE STREAM m (a int, b nullable(int), c string, d int ALIAS a + 1, e int MATERIALIZED a + b) ENGINE = MergeTree ORDER BY a"],
+		[
+			"ALTER STREAM m UPDATE b = d WHERE 1",
+			missing("'d'", "_cast(_cast(d, 'nullable(int32)'), 'nullable(int32)'), a, b", "'d' 'a' 'b', maybe you meant: ['a','a','b']"),
+		],
+		[
+			"ALTER STREAM m UPDATE b = 1, c = yy WHERE zz = 5",
+			missing(
+				"'yy' 'zz'",
+				"_cast(if(zz = 5, _cast(yy, 'string'), c), 'string'), _cast(if(zz = 5, _cast(1, 'nullable(int32)'), b), 'nullable(int32)'), b, a, c",
+				"'zz' 'yy' 'c' 'a' 'b', maybe you meant: ['c','a','b']",
+			),
+		],
+		[
+			"ALTER STREAM m DELETE WHERE d = 5 AND zz",
+			missing(
+				"'d' 'zz'",
+				"is_zero_or_null((d = 5) AND zz), _row_exists, c, _partition_value, _part_uuid, _part, _part_index, _tp_shard, _partition_id, e, _part_offset, _sample_factor, b, a",
+				"'_part_uuid' 'zz' '_row_exists' 'e' 'd' '_partition_value' 'c' '_tp_shard' '_partition_id' '_part' '_part_index' '_sample_factor' '_part_offset' 'b' 'a', maybe you meant: ['e','a','c','b','a']",
+			),
+		],
+		[
+			"DELETE FROM m WHERE zz = 5",
+			missing("'zz'", "_cast(if(zz = 5, _cast(0, 'uint8'), _row_exists), 'uint8'), _row_exists", "'zz' '_row_exists'"),
+		],
+		["ALTER STREAM m MODIFY ORDER BY (a, zz + 1, yy, a)", missing("'yy' 'zz'", "a, zz + 1, yy, a", "'a' 'zz' 'yy' 'a' 'zz' 'yy'")],
+		["CREATE STREAM n (a int, c int) ENGINE = MergeTree ORDER BY (a, ww)", missing("'ww'", "a, ww", "'a' 'ww' 'a' 'ww'")],
+	]);
+});
+
 test("INSERT finds types that do not fit without rows", async () => {
 	const illegal = "Code: 43. DB::Exception: Illegal type tuple(uint64, string) of argument of function to_int8";
 	await follow([

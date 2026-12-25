@@ -27,7 +27,7 @@ import {
 	TupleType,
 	types,
 } from "../types/index.ts";
-import type { EvaluatedCells, InputParams } from "./input-format.ts";
+import { addRow, type EvaluatedCells, type InputParams } from "./input-format.ts";
 
 /** Computes the expressions of `INSERT … VALUES`, as Proton does: those that differ only in their constants together. */
 
@@ -230,7 +230,17 @@ export function valuesEvaluator(context: QueryContext): NonNullable<InputParams[
 		return settings.nullAsDefault ? convertWithoutNulls(value, from, type) : convertValue(value, from, type);
 	};
 
-	return async (cells, type, settings): Promise<EvaluatedCells> => {
+	/** Computes something that belongs to one row. */
+	const inRow = async <T>(row: number, compute: () => Promise<T>): Promise<T> => {
+		try {
+			return await compute();
+		} catch (error) {
+			addRow(error, row);
+			throw error;
+		}
+	};
+
+	return async (cells, type, settings, rows): Promise<EvaluatedCells> => {
 		const { interpretExpressions, deduceTemplates } = settings.values;
 		const holdsNull = canBeNull(type);
 		const findNulls = settings.nullAsDefault && type.id !== "nullable";
@@ -256,14 +266,17 @@ export function valuesEvaluator(context: QueryContext): NonNullable<InputParams[
 				}
 				if (!interpretExpressions) throw new DbError("SYNTAX_ERROR", `Cannot deduce template of expression: ${formatNode(node)}`);
 			}
-			alone.push({ row, value: await evaluateAlone(node, type, settings) });
+			alone.push({ row, value: await inRow(rows[row]!, () => evaluateAlone(node, type, settings)) });
 		};
 		const compute = async (template: Template): Promise<Column[]> => {
 			try {
 				return await whenReady(() => template.compute());
 			} catch (error) {
-				if (template.hasCasts)
-					for (const row of template.rows) for (const part of constantParts(cells[row]!)) await evaluateConstant(part, context);
+				if (template.hasCasts) {
+					for (const row of template.rows) {
+						for (const part of constantParts(cells[row]!)) await inRow(rows[row]!, () => evaluateConstant(part, context));
+					}
+				}
 				throw error;
 			}
 		};

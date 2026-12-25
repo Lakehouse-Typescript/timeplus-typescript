@@ -1,12 +1,31 @@
+import type { Header } from "../../common/block.ts";
 import { DbError } from "../../common/errors.ts";
 import type { QueryContext } from "../../interpreter/context.ts";
 import { defaultOptions } from "../../interpreter/query.ts";
-import { collectRequiredColumns } from "../../interpreter/rewrite/index.ts";
+import {
+	collectRequiredColumns,
+	inHashOrder,
+	missingColumns,
+	normalizeQuery,
+	optimizeConditions,
+	orderForErrors,
+} from "../../interpreter/rewrite/index.ts";
+import { QueryRewriteContext } from "../../interpreter/rewrite-context.ts";
 import { SelectInterpreter } from "../../interpreter/select.ts";
 import { call, identifier, walk } from "../../interpreter/tree.ts";
-import { type AlterCommand, backQuote, cloneNode, type Expression, type Partition, type SelectQuery } from "../../parser/index.ts";
+import {
+	type AlterCommand,
+	backQuote,
+	cloneNode,
+	type Expression,
+	formatNode,
+	type Partition,
+	type SelectQuery,
+} from "../../parser/index.ts";
 import type { PlanStep } from "../../processors/plan.ts";
 import { isArray } from "../../types/index.ts";
+import { findSubcolumn } from "../../types/subcolumns.ts";
+import { identifierOf } from "../describe.ts";
 import type { Table, TableId, TableMetadata } from "../table.ts";
 import type { MergingRules } from "./merging-rules.ts";
 import type { DataPart } from "./part.ts";
@@ -32,6 +51,13 @@ export interface Dependencies {
 }
 
 const noDependencies = (): Dependencies => ({ indexes: new Set(), ttlExpressions: new Set(), ttlTargets: new Set() });
+
+/** True for names of parts of a column, such as `a.size0`. */
+function hasSubcolumn(columns: Header, name: string): boolean {
+	const dot = name.indexOf(".");
+	const column = dot > 0 && columns.find((candidate) => candidate.name === name.slice(0, dot));
+	return column ? findSubcolumn(column.type, name.slice(dot + 1)) !== undefined : false;
+}
 
 type HasIndex = (name: string) => boolean;
 
@@ -363,16 +389,42 @@ export class MutationPlan {
 		return SelectInterpreter.create(query, this.#options.context, options, { table });
 	}
 
+	/** Throws if a stage names something else than the columns that are stored: those of `ALIAS` are not there either. */
+	#checkNames({ filters, updates, output }: Stage, isFiltered: boolean, table: Table): void {
+		const { context, schema } = this.#options;
+		const { physical } = schema.metadata.columns;
+		const stored = [...physical.map(({ name }) => name), ...table.virtuals.map(({ name }) => name)];
+		const known = new Set(stored);
+		const rewriting = new QueryRewriteContext(context);
+		const prepare = (expression: Expression): Expression => {
+			const { query, aliases } = normalizeQuery(cloneNode(expression), known, rewriting);
+			return optimizeConditions(query, aliases, rewriting);
+		};
+		const isMissing = (name: string): boolean => !known.has(name) && !hasSubcolumn(physical, name);
+		const used = [...filters, ...updates.values()].map((expression) => collectRequiredColumns(prepare(expression)).names);
+		if (![output, ...used].some((names) => [...names].some(isMissing))) return;
+
+		const outputs = inHashOrder(isFiltered ? [...output, ...stored] : output);
+		const values = inHashOrder(updates.keys()).map((name) => updates.get(name)!);
+		const all = [...filters, ...values].map(prepare);
+		const names = [...all.flatMap((expression) => [...collectRequiredColumns(expression).names]), ...outputs];
+		const text = [...all, ...outputs.map(identifierOf)].map((expression) => formatNode(expression)).join(", ");
+		throw missingColumns(orderForErrors(names, isMissing), text, table, true);
+	}
+
 	/** Finds out what each stage has to give: what it changes, and what the stages after it need. */
 	async #findColumns(stages: readonly Stage[]): Promise<void> {
 		const { id, schema } = this.#options;
 		stages.forEach(({ filters, updates, output }, i) => {
 			if (filters.length > 0) addAll(output, this.#columns);
 			else if (i > 0) addAll(output, stages[i - 1]!.output);
-			addAll(output, updates.keys());
+			addAll(output, inHashOrder(updates.keys()));
 		});
 		const table = new DerivedTable(id, schema);
+		let isFiltered = false;
 		for (let i = stages.length - 1; i >= 0; i--) {
+			isFiltered ||= stages[i]!.filters.length > 0;
+			this.#checkNames(stages[i]!, isFiltered, table);
 			const { prepared } = await this.#select(stages[i]!, table, true);
 			if (i > 0) for (const { name } of prepared.reading.columns) stages[i - 1]!.output.add(name);
 		}

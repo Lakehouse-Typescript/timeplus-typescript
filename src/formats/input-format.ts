@@ -40,8 +40,13 @@ export interface InputParams {
 	readonly maxRows?: number;
 	/** Changes columns whose type is not that of the header, for formats that have types of their own. */
 	readonly cast?: CastColumn;
-	/** Computes expressions in `VALUES`, all for one column of the given type. */
-	readonly evaluate?: (cells: readonly Expression[], type: DataType, settings: FormatSettings) => Awaitable<EvaluatedCells>;
+	/** Computes expressions in `VALUES`, all for one column of the given type. Errors name the `rows` of the cells. */
+	readonly evaluate?: (
+		cells: readonly Expression[],
+		type: DataType,
+		settings: FormatSettings,
+		rows: readonly number[],
+	) => Awaitable<EvaluatedCells>;
 	/** What the fields of a row are for if there is no line with names, and the header has only some of them. */
 	readonly fieldNames?: readonly string[];
 	/** Where the data come from, for messages. */
@@ -131,6 +136,13 @@ const parseErrors: ReadonlySet<string> = new Set([
 /** True for errors that say something about the data, and not about the query. */
 export function isParseError(error: unknown): error is DbError {
 	return error instanceof DbError && parseErrors.has(error.codeName);
+}
+
+/** Adds the row of `VALUES` to an error in a text. */
+export function addRow(error: unknown, row: number): void {
+	if (!isParseError(error)) return;
+	error.addMessage(` at row ${row}`);
+	markTextError(error);
 }
 
 /** True for errors that more input could make go away. */

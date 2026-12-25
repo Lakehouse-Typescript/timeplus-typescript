@@ -1,6 +1,7 @@
 import { LibcxxMap } from "../../aggregates/hash-map-order.ts";
 import type { Header } from "../../common/block.ts";
 import { DbError } from "../../common/errors.ts";
+import { formatNames } from "../../common/hints.ts";
 import {
 	cloneNode,
 	columnName,
@@ -431,20 +432,42 @@ export function replaceAliasColumns(
 	return changed;
 }
 
+function hashSetOf(names: Iterable<string>): LibcxxMap<true> {
+	const set = new LibcxxMap<true>();
+	for (const name of names) if (!set.get(name)) set.add(name, true);
+	return set;
+}
+
+const namesOf = (set: LibcxxMap<true>): string[] => Array.from(set.entries(), ([name]) => name as string);
+
+/** Names in the order that a hash set has in Proton after they were put into it one by one. */
+export const inHashOrder = (names: Iterable<string>): string[] => namesOf(hashSetOf(names));
+
 /** Names of {@link RequiredColumns} in the order in which errors list them, and those of them that are missing, which have another order. */
 export function orderForErrors(
 	names: Iterable<string>,
 	isMissing: (name: string) => boolean,
 	added: Iterable<string> = [],
 ): { required: string[]; missing: string[] } {
-	const collect = (list: Iterable<string>): LibcxxMap<true> => {
-		const map = new LibcxxMap<true>();
-		for (const name of list) if (!map.get(name)) map.add(name, true);
-		return map;
-	};
-	const namesOf = (map: LibcxxMap<true>): string[] => Array.from(map.entries(), ([name]) => name as string);
-	const all = collect(namesOf(collect(names)));
+	const all = hashSetOf(inHashOrder(names));
 	const required = namesOf(all);
 	for (const name of added) if (!all.get(name)) all.add(name, true);
 	return { required, missing: namesOf(all.copy()).filter(isMissing) };
+}
+
+const quoted = (names: Iterable<string>): string => Array.from(names, (name) => ` '${name}'`).join("");
+
+/** The error for names in `text` that are no columns. The table, if there is one, knows names that look like them. */
+export function missingColumns(
+	{ missing, required }: ReturnType<typeof orderForErrors>,
+	text: string,
+	table: { columnHints(name: string): string[] } | undefined,
+	hasColumns: boolean,
+): DbError {
+	let message = `Missing columns:${quoted(missing)} while processing query: '${text}', required columns:${quoted(required)}`;
+	if (table) {
+		const hints = required.flatMap((name) => table.columnHints(name));
+		if (hints.length > 0) message += `, maybe you meant: ${formatNames(hints)}`;
+	} else message += hasColumns ? quoted(required) : ", no source columns";
+	return new DbError("UNKNOWN_IDENTIFIER", message);
 }

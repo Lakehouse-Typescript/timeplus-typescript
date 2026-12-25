@@ -1,6 +1,4 @@
 import type { Header, NameAndType } from "../common/block.ts";
-import { DbError } from "../common/errors.ts";
-import { formatNames } from "../common/hints.ts";
 import type { Expression, FunctionCall, SelectQuery, SelectUnion } from "../parser/ast.ts";
 import { cloneNode, formatNode } from "../parser/index.ts";
 import type { ColumnSize, Table } from "../storage/table.ts";
@@ -25,6 +23,7 @@ import {
 	joinOf,
 	markAfterWindow,
 	markLegacyTuples,
+	missingColumns,
 	normalizeQuery,
 	optimizeConditions,
 	optimizeCounts,
@@ -195,20 +194,11 @@ class ColumnCollector {
 		return part && { name, type: part.type };
 	}
 
-	#fail(
-		{ missing, required }: { readonly missing: readonly string[]; readonly required: readonly string[] },
-		text: string,
-		join: TableJoin | undefined,
-		arrays: ReadonlySet<string>,
-	): never {
-		let message = `Missing columns:${quoted(missing)} while processing query: '${text}', required columns:${quoted(required)}`;
-		if (this.#table) {
-			const hints = required.flatMap((name) => this.#table!.columnHints(name));
-			if (hints.length > 0) message += `, maybe you meant: ${formatNames(hints)}`;
-		} else message += this.#available.length > 0 ? quoted(required) : ", no source columns";
-		if (join) message += `, joined columns:${quoted(join.joinedColumns.map(({ name }) => name))}`;
-		if (arrays.size > 0) message += `, array_join columns:${quoted(arrays)}`;
-		throw new DbError("UNKNOWN_IDENTIFIER", message);
+	#fail(names: ReturnType<typeof orderForErrors>, text: string, join: TableJoin | undefined, arrays: ReadonlySet<string>): never {
+		const error = missingColumns(names, text, this.#table, this.#available.length > 0);
+		if (join) error.message += `, joined columns:${quoted(join.joinedColumns.map(({ name }) => name))}`;
+		if (arrays.size > 0) error.message += `, array_join columns:${quoted(arrays)}`;
+		throw error;
 	}
 }
 

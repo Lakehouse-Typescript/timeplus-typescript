@@ -3,14 +3,14 @@ import { concatColumns } from "../columns/index.ts";
 import type { Header } from "../common/block.ts";
 import { bytesToString } from "../common/bstr.ts";
 import { ByteReader } from "../common/bytes.ts";
-import { DbError, isTextError } from "../common/errors.ts";
+import { DbError } from "../common/errors.ts";
 import type { Expression } from "../parser/ast.ts";
 import { expressionRule } from "../parser/expressions.ts";
 import { Token } from "../parser/lexer.ts";
 import { Parser } from "../parser/parser.ts";
 import type { FormatSettings } from "../serialization/index.ts";
 import { expectByte, matchAnyCase, nextBytes, notExpected, skipByteOrderMark, skipSpaces, tryByte } from "../serialization/read-text.ts";
-import { CellReader, type InputBlock, InputFormat, type InputParams, isParseError } from "./input-format.ts";
+import { addRow, CellReader, type InputBlock, InputFormat, type InputParams, isParseError } from "./input-format.ts";
 
 const quote = 39;
 const open = 40;
@@ -104,10 +104,7 @@ export class ValuesInput extends InputFormat {
 		try {
 			while (this.#rows < this.maxRows && !this.#ended && this.#readRow());
 		} catch (error) {
-			if (isParseError(error)) {
-				error.addMessage(` at row ${this.#totalRows}`);
-				if (isTextError(error)) error.place = "";
-			}
+			addRow(error, this.#totalRows);
 			for (const { builder } of this.#cells) builder.finish();
 			if (isWaiting()) return this.#fail(error);
 			throw error;
@@ -236,7 +233,9 @@ export class ValuesInput extends InputFormat {
 			const { cells, rows: places } = waiting;
 			if (cells.length === 0) continue;
 			const { type } = this.header[i]!;
-			const { column, nulls } = await this.params.evaluate!(cells, type, this.settings);
+			const first = this.#totalRows - (rows || this.#rows);
+			const inAll = places.map((row) => first + row);
+			const { column, nulls } = await this.params.evaluate!(cells, type, this.settings, inAll);
 			if (nulls) this.#checkNulls(nulls, waiting, i);
 			if (rows > 0) {
 				if (cells.length === rows) columns[i] = column.full();
