@@ -51,6 +51,19 @@ const answer = await fetch(\`http://127.0.0.1:\${server.ports.tableHttp}/?query=
 check((await answer.text()).trim() === "3.5", "the answer of the server");
 await server.close();
 await db.close();
+
+for (const workers of [true, false]) {
+	const onDisk = await Timeplus.open({ path: \`data-\${workers}\`, workers });
+	await onDisk.exec("CREATE STREAM t (a string) ENGINE = MergeTree ORDER BY a SETTINGS max_bytes_to_merge_at_max_space_in_pool = 1");
+	for (let i = 0; i < 2; i++) await onDisk.exec("INSERT INTO t SELECT to_string(number) || repeat('x', 100) FROM numbers(60000)");
+	await onDisk.exec("OPTIMIZE STREAM t FINAL");
+	const { rows: metrics } = await onDisk.query<{ value: bigint }>("SELECT value FROM system.metrics WHERE metric = 'GlobalThread'");
+	check(metrics[0]?.value === (workers ? 2n : 1n), \`the number of threads with workers: \${workers}\`);
+	const { rows: merged } = await onDisk.query<{ rows: bigint }>("SELECT rows FROM system.parts WHERE active AND table = 't'");
+	check(merged.length === 1 && merged[0]?.rows === 120000n, "the merged part");
+	// The program ends although a thread waits for work.
+	if (!workers) await onDisk.close();
+}
 console.log("works");
 `;
 
@@ -69,6 +82,7 @@ try {
 		"dist/index.d.ts",
 		"dist/node.js",
 		"dist/cli.js",
+		"dist/storage/threads/merge-worker.js",
 	];
 	for (const name of wanted) assert.ok(names.includes(name), `${name} is not in the package`);
 	for (const name of names) assert.match(name, /^(dist|docs)\/|^[A-Z]+(\.md)?$|^package\.json$/, `${name} should not be in the package`);
