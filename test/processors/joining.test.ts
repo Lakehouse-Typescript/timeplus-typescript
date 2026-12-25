@@ -341,6 +341,11 @@ test("a query that needs no rows reads only the sides of joins that have totals"
 	assert.match(await run(`SELECT l.b, r.a FROM ${right} AS l JOIN ${bad} AS r ON l.b = r.a LIMIT 1`), /^Code: 395/);
 	assert.match(await run(`SELECT l.b, r.a FROM ${right} AS l LEFT JOIN ${bad} AS r ON l.b = r.a WHERE has([2], 1)`), /^Code: 395/);
 	assert.equal(await run(`SELECT l.a FROM (SELECT 1 AS a) AS l LEFT JOIN ${bad} AS r ON l.a = r.a WHERE has([2], 1)`), "");
+	const badTotals = "(SELECT throw_if(number = 0) AS a FROM numbers(1) GROUP BY a WITH TOTALS)";
+	const joined = `FROM (SELECT 1 AS a) AS l LEFT JOIN ${badTotals} AS r ON l.a = r.a`;
+	assert.match(await run(`SELECT l.a ${joined} LIMIT 0`), /^Code: 395/);
+	assert.match(await run(`SELECT a FROM (SELECT 1 AS a UNION ALL SELECT l.a ${joined}) LIMIT 0`), /^Code: 395/);
+	assert.equal(await run(`SELECT count() ${joined} LIMIT 0`), "");
 });
 
 test("constants of both sides stay constants in all pairs of rows", async () => {

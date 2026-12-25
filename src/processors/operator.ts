@@ -59,6 +59,9 @@ export abstract class Operator {
 	/** The next chunk. Must not be called again before the promise of the last call is settled, nor after the end. */
 	abstract next(): Next;
 
+	/** Totals of the input are not passed on, so that nobody needs them. */
+	readonly dropsTotals: boolean = false;
+
 	/** The row of `WITH TOTALS`; there after the end. */
 	totals(): Chunk | undefined {
 		return this.inputs[0]?.totals();
@@ -66,7 +69,7 @@ export abstract class Operator {
 
 	/** Reads only what {@link totals} needs of the right sides of joins, for a query that has its rows without reading any. */
 	async readTotals(): Promise<void> {
-		await this.inputs[0]?.readTotals();
+		if (!this.dropsTotals) for (const input of this.inputs) await input.readTotals();
 	}
 
 	/** The rows with the least and the greatest values, for the setting `extremes`; there after the end. */
@@ -100,11 +103,14 @@ export abstract class Operator {
 }
 
 /** Tells whether the rows of an operator are followed by totals. */
-export const hasTotals = ({ name, inputs }: Operator): boolean => name === "TotalsHavingTransform" || inputs.some(hasTotals);
+export const hasTotals = ({ name, dropsTotals, inputs }: Operator): boolean =>
+	name === "TotalsHavingTransform" || (!dropsTotals && inputs.some(hasTotals));
 
 /** Tells whether there is a join of totals below, which reads its right side before it gives anything. */
-function joinsTotals(operator: Operator | undefined): boolean {
-	return !!operator && ((operator.name === "FillingRightJoinSide" && hasTotals(operator)) || joinsTotals(operator.inputs[0]));
+function joinsTotals(operator: Operator): boolean {
+	const { name, dropsTotals, inputs } = operator;
+	if (dropsTotals) return false;
+	return name === "FillingRightJoinSide" ? hasTotals(operator) : inputs.some(joinsTotals);
 }
 
 /** An operator that makes at most one chunk out of each chunk. */

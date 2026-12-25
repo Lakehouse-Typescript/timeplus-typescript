@@ -73,6 +73,8 @@ export class AggregatingTransform extends SpillingOperator {
 		this.#groupOrder = groupOrder;
 	}
 
+	override readonly dropsTotals: boolean = true;
+
 	override totals(): undefined {
 		return undefined;
 	}
@@ -168,6 +170,8 @@ export class GroupingSetsTransform extends SpillingOperator {
 		this.#final = final;
 		this.#sets = sets;
 	}
+
+	override readonly dropsTotals: boolean = true;
 
 	override totals(): undefined {
 		return undefined;
