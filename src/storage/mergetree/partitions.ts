@@ -458,9 +458,10 @@ export class PartitionWork {
 	async #moveToTable(partition: Partition, id: TableId): Promise<void> {
 		const owner = this.#owner;
 		const store = this.#store;
-		const target = this.#other(
-			id,
-			(other) => `Cannot move partition from table ${nameOf(owner.id)} to table ${nameOf(other.id)} with storage ${other.engine}`,
+		const target = this.#other(id, (other) =>
+			other.engine === "Stream"
+				? `Stream ${nameOf(owner.id)} supports movePartitionToTable only for MergeTree family of table engines. Got ${other.engine}`
+				: `Cannot move partition from table ${nameOf(owner.id)} to table ${nameOf(other.id)} with storage ${other.engine}`,
 		);
 		const [policy, other] = [store.places.policy, target.store.places.policy];
 		if (policy !== other) {

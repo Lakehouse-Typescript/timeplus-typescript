@@ -128,6 +128,32 @@ test("rows that REPLACE PARTITION took away do not come back after a restart", a
 	await later.engine.stop();
 });
 
+test("a partition that has moved is in one table only, also after a restart", async () => {
+	const files = new MemoryFiles();
+	const client = new TestClient({ files });
+	await client.run(
+		"CREATE STREAM m (a int) ENGINE = MergeTree ORDER BY a PARTITION BY a % 2",
+		"CREATE STREAM n (a int) ENGINE = MergeTree ORDER BY a PARTITION BY a % 2",
+		"CREATE STREAM s (a int)",
+		"CREATE STREAM y (a int) ENGINE = Memory",
+		"INSERT INTO m SELECT number FROM numbers(6)",
+		"INSERT INTO m SELECT number + 6 FROM numbers(6)",
+	);
+	assert.equal(await client.run("ALTER STREAM m MOVE PARTITION 1 TO TABLE n"), "");
+	const stream =
+		/^Code: 48\. .*Stream default\.m \(.*\) supports movePartitionToTable only for MergeTree family of table engines\. Got Stream\./;
+	assert.match(await client.run("ALTER STREAM m MOVE PARTITION 0 TO TABLE s"), stream);
+	const memory = /^Code: 48\. .*Cannot move partition from table default\.m \(.*\) to table default\.y \(.*\) with storage Memory\./;
+	assert.match(await client.run("ALTER STREAM m MOVE PARTITION 0 TO TABLE y"), memory);
+	const sums = "SELECT (SELECT sum(a) FROM m), (SELECT sum(a) FROM n)";
+	assert.equal(await client.run(sums), "30\t36");
+	await client.engine.stop();
+	const later = new TestClient({ files });
+	await later.engine.start();
+	assert.equal(await later.run(sums), "30\t36");
+	await later.engine.stop();
+});
+
 test("defaults that cannot be computed", async () => {
 	const client = new TestClient();
 	const answer = async (sql: string) => (await client.run(sql)).replace(/_tmp_alter\d+/g, "_tmp_alter<number>");
