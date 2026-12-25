@@ -6,10 +6,13 @@ const powers: readonly bigint[] = Array.from({ length: 19 }, (_, i) => 10n ** Bi
 
 export class DecimalReader {
 	readonly #stream: Uint8Array;
+	/** For messages. */
+	readonly #name: string;
 	#position = 0;
 
-	constructor(stream: Uint8Array) {
+	constructor(stream: Uint8Array, name: string) {
 		this.#stream = stream;
+		this.#name = name;
 	}
 
 	/** Reads the next number to the words `out[at, at + words)`; bits that have no room are lost. */
@@ -21,7 +24,7 @@ export class DecimalReader {
 		let place = 0;
 		let byte = 128;
 		while (byte >= 128) {
-			if (p >= stream.length) throw parseError("Read past end of stream in Decimal64ColumnReader ArrowInputFile");
+			if (p >= stream.length) throw parseError(`Read past end of stream in Decimal64ColumnReader ${this.#name}`);
 			byte = stream[p++]!;
 			const bits = byte & 127;
 			word |= bits << shift;

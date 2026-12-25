@@ -1,7 +1,7 @@
 import { type Column, ColumnFixedString, ColumnString, ColumnVector, ColumnWide } from "../../columns/index.ts";
 import { TimeZone } from "../../common/time-zone.ts";
 import type { ArrowArray, ArrowBatch } from "../arrow/types.ts";
-import { parseError, unpackStream } from "./blocks.ts";
+import { nameOfPart, parseError, unpackStream } from "./blocks.ts";
 import { DecimalReader } from "./decimals.ts";
 import { type OrcColumn, type OrcFile, stripeFooter } from "./file.ts";
 import { type ColumnEncoding, type StreamKind, streamKinds } from "./messages.ts";
@@ -72,6 +72,11 @@ export class StripeReader {
 		const stream = this.#stream(column, kind);
 		if (stream) return stream;
 		throw parseError(`${streamNames[kind]} stream not found in ${owner}`);
+	}
+
+	#nameOf({ id }: OrcColumn, kind: StreamKind): string {
+		const { offset, length } = this.#streams.get(`${id} ${streamKinds[kind]}`)!;
+		return nameOfPart(this.#file.codec, offset, length);
 	}
 
 	#version({ id }: OrcColumn): 1 | 2 {
@@ -276,7 +281,7 @@ export class StripeReader {
 			return new ColumnVector("i64", new BigInt64Array(decoder.readPairs(length, nulls).buffer));
 		}
 		const owner = "Decimal64Column";
-		const reader = new DecimalReader(this.#needed(column, "data", owner));
+		const reader = new DecimalReader(this.#needed(column, "data", owner), this.#nameOf(column, "data"));
 		const scales = this.#integers(column, "secondary", owner, true).readWords(length, nulls);
 		if (isShort) {
 			const pairs = reader.read64(scales, scale, nulls);

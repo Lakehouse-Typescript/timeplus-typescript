@@ -1,7 +1,7 @@
 import { lz4Decode, snappyDecompress } from "../../common/compression/index.ts";
 import { Inflater } from "../../common/compression/streams/inflate.ts";
 import { zstdDecompress } from "../../common/compression/zstd.ts";
-import { type ArrowError, libraryError, parquetError } from "../arrow/errors.ts";
+import { ArrowError, parquetError } from "../arrow/errors.ts";
 import { lzoDecompress } from "./lzo.ts";
 
 /** The compressed blocks of which the streams of ORC files consist. */
@@ -11,6 +11,15 @@ export type OrcCodec = (typeof codecs)[number];
 
 /** What the ORC library complains about in files. */
 export const parseError: (text: string) => ArrowError = parquetError;
+
+/** What it does not foresee in them. */
+const logicError = (text: string): ArrowError => new ArrowError("Unknown error", text);
+
+/** How the library calls a part of a file. */
+export const nameOfPart = (codec: OrcCodec, start: number, length: number): string => {
+	const name = `ArrowInputFile from ${start} for ${length}`;
+	return codec === "none" ? name : `${codec}(${name})`;
+};
 
 /** Before each block are its size and, in the lowest bit, whether it is there as it was. */
 export const BLOCK_HEADER = 3;
@@ -28,7 +37,7 @@ function inflate(source: Uint8Array): Uint8Array {
 		inflater.finish();
 		return bytes;
 	} catch {
-		throw libraryError("std::logic_error", "Data error in ZlibDecompressionStream::NextDecompress");
+		throw logicError("Data error in ZlibDecompressionStream::NextDecompress");
 	}
 }
 
@@ -37,7 +46,7 @@ function unpackBlock(codec: OrcCodec, source: Uint8Array, out: Uint8Array): numb
 	switch (codec) {
 		case "zlib": {
 			const bytes = inflate(source);
-			if (bytes.length > out.length) throw libraryError("std::logic_error", "Buffer error in ZlibDecompressionStream::NextDecompress");
+			if (bytes.length > out.length) throw logicError("Buffer error in ZlibDecompressionStream::NextDecompress");
 			out.set(bytes);
 			return bytes.length;
 		}
@@ -48,7 +57,7 @@ function unpackBlock(codec: OrcCodec, source: Uint8Array, out: Uint8Array): numb
 			} catch {
 				throw parseError("SnappyDecompressionStream choked on corrupt input");
 			}
-			if (bytes.length > out.length) throw libraryError("std::logic_error", "Snappy length exceeds block size");
+			if (bytes.length > out.length) throw logicError("Snappy length exceeds block size");
 			out.set(bytes);
 			return bytes.length;
 		}

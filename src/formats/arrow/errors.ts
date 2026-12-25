@@ -5,7 +5,7 @@ export class ArrowError extends Error {
 	/** The kind and the text, as Proton shows them. */
 	readonly status: string;
 
-	constructor(kind: "Invalid" | "IOError" | "NotImplemented" | "Type error" | "Key error", text: string) {
+	constructor(kind: "Invalid" | "IOError" | "NotImplemented" | "Type error" | "Key error" | "Unknown error", text: string) {
 		super(text);
 		this.status = `${kind}: ${text}`;
 	}

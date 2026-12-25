@@ -2,7 +2,7 @@ import type { ByteString } from "../../common/bstr.ts";
 import { ByteReader } from "../../common/bytes.ts";
 import { ArrowError, libraryError } from "../arrow/errors.ts";
 import { type ArrowField, type ArrowType, arrow, arrowField } from "../arrow/types.ts";
-import { codecs, type OrcCodec, parseError, unpackStream } from "./blocks.ts";
+import { codecs, nameOfPart, type OrcCodec, parseError, unpackStream } from "./blocks.ts";
 import {
 	type Fields,
 	type Footer,
@@ -74,9 +74,6 @@ function parse<T extends object>(bytes: Uint8Array, fields: Fields<T>, text: str
 	}
 }
 
-/** Statistics are of no use for those who read whole files. */
-const wantedOfFooter = footerFields.filter(([number]) => number !== 7);
-
 /** How many bytes at the end of a file are looked at first. */
 const TAIL_GUESS = 16 * 1024;
 
@@ -92,12 +89,12 @@ export function openOrc(bytes: Uint8Array): OrcFile {
 	const footerSize = tail.footerLength ?? 0;
 	const tailSize = 1 + size + footerSize;
 	if (tailSize >= length) throw parseError(`Invalid ORC tailSize=${tailSize}, fileLength=${length}`);
-	const codec = codecs[tail.compression ?? 0];
+	const codec = codecs[tail.compression ?? -1];
 	if (!codec) throw parseError("Unknown compression type");
 	const blockSize = tail.compressionBlockSize ?? 256 * 1024;
 	const footer: Footer = parse(
 		unpackStream(bytes.subarray(length - tailSize, length - 1 - size), codec, blockSize),
-		wantedOfFooter,
+		footerFields,
 		"Failed to parse the footer from ArrowInputFile",
 	);
 	const types = footer.types ?? [];
@@ -227,11 +224,10 @@ export function stripeFooter(file: OrcFile, stripe: number): StripeFooter {
 			`Malformed StripeInformation at stripe index ${stripe}: fileLength=${bytes.length}, StripeInfo=(offset=${offset}, indexLength=${indexLength}, dataLength=${dataLength}, footerLength=${footerLength})`,
 		);
 	}
-	const name = codec === "none" ? "" : `${codec}(`;
 	const footer = parse(
 		unpackStream(bytes.subarray(start, start + footerLength), codec, blockSize),
 		stripeFooterFields,
-		`bad StripeFooter from ${name}ArrowInputFile from ${start} for ${footerLength}${name ? ")" : ""}`,
+		`bad StripeFooter from ${nameOfPart(codec, start, footerLength)}`,
 	);
 	const actual = footer.columns?.length ?? 0;
 	if (actual !== typeCount) {

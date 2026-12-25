@@ -2,7 +2,7 @@ import type { Header } from "../../common/block.ts";
 import type { ByteReader } from "../../common/bytes.ts";
 import { DbError } from "../../common/errors.ts";
 import type { FormatSettings } from "../../serialization/index.ts";
-import { withStatus } from "../arrow/errors.ts";
+import { ArrowError, libraryError, withStatus } from "../arrow/errors.ts";
 import { ArrowConverter, headerFromArrow, lower, splitName } from "../arrow/from-arrow.ts";
 import type { ArrowField } from "../arrow/types.ts";
 import { type InputBlock, InputFormat, type InputParams } from "../input-format.ts";
@@ -11,7 +11,19 @@ import { columnsOf, type OrcFile, openOrc } from "./file.ts";
 import { StripeReader } from "./stripe-reader.ts";
 
 const openingFailed = (status: string): DbError => new DbError("BAD_ARGUMENTS", status);
-const readingFailed = (status: string): DbError => new DbError("CANNOT_READ_ALL_DATA", `Failed to create batch reader: ${status}`);
+
+/** Reads something of a stripe. Nobody turns the errors of the library into other ones there. */
+function fromStripe<T>(read: () => T): T {
+	try {
+		return read();
+	} catch (error) {
+		if (!(error instanceof ArrowError)) throw error;
+		const { status, message } = error;
+		if (status.startsWith("IOError")) throw libraryError("orc::ParseError", message);
+		if (status.startsWith("Unknown error")) throw libraryError("std::logic_error", message);
+		throw new DbError("CANNOT_READ_ALL_DATA", `Failed to create batch reader: ${status}`);
+	}
+}
 
 const magic = "ORC";
 
@@ -55,14 +67,14 @@ export class OrcInput extends InputFormat {
 	read(): InputBlock | undefined {
 		const file = (this.#file ??= this.#start());
 		if (this.#stripe >= file.stripes.length) return undefined;
-		const stripe = withStatus(() => new StripeReader(file, this.#stripe++), readingFailed);
+		const stripe = fromStripe(() => new StripeReader(file, this.#stripe++));
 		// Nothing is read behind a stripe without rows.
 		if (stripe.rows === 0) {
 			this.#stripe = file.stripes.length;
 			return undefined;
 		}
 		const missing = this.settings.defaultsForOmittedFields ? this.missing : undefined;
-		const columns = withStatus(() => this.#converter.convert(stripe.batch(this.#places), missing), readingFailed);
+		const columns = fromStripe(() => this.#converter.convert(stripe.batch(this.#places), missing));
 		return this.finishBlock(columns, stripe.rows);
 	}
 
