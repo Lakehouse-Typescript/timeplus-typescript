@@ -21,6 +21,7 @@ import type { SelectOptions } from "./query.ts";
 import { resolveExpressions } from "./resolve.ts";
 import type { RewriteContext } from "./rewrite/index.ts";
 import { semanticOf } from "./rewrite/semantic.ts";
+import { StreamingJoinStep } from "../streaming/join.ts";
 import { checkStreamJoin } from "./stream-join.ts";
 import { interpretSubquery } from "./subquery.ts";
 import type { JoinAlgorithm, TableJoin } from "./table-join.ts";
@@ -208,6 +209,13 @@ export class JoinPlan {
 			}
 			sorted = sortByKeys(sorted, leftKeys, "Left", settings);
 			right = sortByKeys(right, rightKeys, "Right", settings);
+		}
+		if (this.joinsStreams) {
+			return new StreamingJoinStep(left, right, description, {
+				changelog: this.#join.emitChangelog,
+				hybrid: settings.string("default_hash_join") === "hybrid",
+				lanes: this.#join.allowsParallelHash ? settings.number("max_threads") : 1,
+			});
 		}
 		return new JoinStep(sorted, right, description, {
 			algorithm: this.#algorithm,

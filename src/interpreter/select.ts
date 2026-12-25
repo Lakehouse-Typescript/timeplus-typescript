@@ -342,14 +342,14 @@ class SelectAnalysis {
 
 	/** Has the tables and subqueries give changelogs where the query needs them, and adds `_tp_delta` to a result that is one. */
 	async #trackChanges(): Promise<void> {
-		const { trackLeft, trackRight, input, output } = this.#semantics;
+		const { trackLeft, trackRight, output } = this.#semantics;
 		if (!trackLeft && !trackRight && !output.changelog) return;
 		this.#tracksChanges = trackLeft;
 		const options = {
 			trackLeft,
 			trackRight,
 			changelogOutput: output.changelog,
-			changelogInput: input.changelog,
+			changelogInput: this.#facts.changelog,
 			isSubquery: this.#options.isSubquery,
 		};
 		const { inputRewritten, deltaRequired } = trackChanges(this.#select, options);
