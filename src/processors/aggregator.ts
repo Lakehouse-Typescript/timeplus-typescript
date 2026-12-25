@@ -216,11 +216,12 @@ export class Aggregator {
 
 	/** Returns false if no more rows should be read. */
 	#checkLimit(size: number): boolean {
-		const { maxRowsToGroupBy, overflowMode } = this.params;
+		const { maxRowsToGroupBy, overflowMode, counters } = this.params;
 		if (maxRowsToGroupBy === 0 || size <= maxRowsToGroupBy) return true;
 		if (overflowMode === "throw") {
 			throw new DbError("TOO_MANY_ROWS", `Limit for rows to GROUP BY exceeded: has ${size} rows, maximum: ${maxRowsToGroupBy}`);
 		}
+		counters?.add(overflowMode === "break" ? "OverflowBreak" : "OverflowAny");
 		if (overflowMode === "break") return false;
 		this.#closed = true;
 		return true;

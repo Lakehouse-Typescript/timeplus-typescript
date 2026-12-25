@@ -1,6 +1,7 @@
 import { stateTypeOf } from "../aggregates/state-types.ts";
 import type { Value } from "../columns/index.ts";
 import type { Header, NameAndType } from "../common/block.ts";
+import type { EventCounters } from "../common/counters.ts";
 import { DbError } from "../common/errors.ts";
 import type { Settings } from "../common/settings.ts";
 import type { DataType } from "../types/index.ts";
@@ -25,12 +26,15 @@ export interface AggregationParams {
 	readonly maxBlockSize: number;
 	/** The input has states of the same functions already. */
 	readonly onlyMerge: boolean;
+	/** Where to count that a limit was reached. */
+	readonly counters?: EventCounters | undefined;
 }
 
 export interface AggregationOptions {
 	readonly overflowRow?: boolean;
 	readonly emptyResultForEmptySet?: boolean;
 	readonly onlyMerge?: boolean;
+	readonly counters?: EventCounters;
 }
 
 /** Takes the limits from the settings. */
@@ -51,6 +55,7 @@ export function aggregationParams(
 		constantKeys: settings.bool("optimize_group_by_constant_keys"),
 		maxBlockSize: settings.number("max_block_size"),
 		onlyMerge: options.onlyMerge ?? false,
+		counters: options.counters,
 	};
 }
 

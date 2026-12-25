@@ -558,16 +558,9 @@ class SelectPlanner {
 
 	#sort(): void {
 		const limit = limitForSorting(this.#query.select, this.#context);
-		if (this.#query.streaming) {
-			this.#step = new StreamingSortingStep(this.#step, this.#order, limit, "Streaming Sorting for ORDER BY");
-			return;
-		}
-		const sorting = new SortingStep(this.#step, this.#order, limit, sortingSettings(this.#settings), "Sorting for ORDER BY");
-		const { table, subquery, rows, select } = this.#query;
-		const isFinal = select.from?.some((element) => element.kind === "table" && element.table?.final);
-		const isPlain = !subquery && !rows && !isFinal && !this.#analyzer.hasAggregation && !this.#analyzer.hasWindows;
-		sorting.readsTable = isPlain && table?.metadata.sortingKey !== undefined;
-		this.#step = sorting;
+		this.#step = this.#query.streaming
+			? new StreamingSortingStep(this.#step, this.#order, limit, "Streaming Sorting for ORDER BY")
+			: new SortingStep(this.#step, this.#order, limit, sortingSettings(this.#settings), "Sorting for ORDER BY");
 	}
 
 	#mergeSorted(what: string): void {
