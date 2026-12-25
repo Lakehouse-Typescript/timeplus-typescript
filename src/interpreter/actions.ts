@@ -1,6 +1,7 @@
 import { type Column, type ColumnArray, ColumnConst, ColumnMap } from "../columns/index.ts";
 import type { Header, NameAndType } from "../common/block.ts";
 import { DbError } from "../common/errors.ts";
+import { dumpStructure } from "../functions/core/structure.ts";
 import {
 	type Argument,
 	ColumnFunction,
@@ -11,7 +12,7 @@ import {
 	resolveReturnType,
 } from "../functions/function.ts";
 import { ColumnSet } from "../processors/sets.ts";
-import { type DataType, isArray, isMap } from "../types/index.ts";
+import { type DataType, isArray, isLowCardinality, isMap, isNullable } from "../types/index.ts";
 
 export type ActionKind = "input" | "constant" | "alias" | "array_join" | "function";
 
@@ -41,6 +42,27 @@ export function arrayJoinElement(type: DataType): DataType | undefined {
 function toArray(column: Column): ColumnArray {
 	const full = column.full();
 	return full instanceof ColumnMap ? full.nested : (full as ColumnArray);
+}
+
+/** The result of a function if it is the same for all rows, given the values of the arguments that are known. */
+function constantResult(node: ActionNode, values: readonly (Column | undefined)[], context: FunctionContext): Column | undefined {
+	const definition = node.function!;
+	if (values.includes(undefined)) {
+		const { type } = node.children[0]!;
+		const isTest = definition.name === "is_null" || definition.name === "is_not_null";
+		if (isTest && !isNullable(type) && !isLowCardinality(type) && type.id !== "variant" && type.id !== "dynamic") {
+			return node.type.columnOf([definition.name === "is_not_null"]);
+		}
+		const infos = node.children.map((child, i) => ({ type: child.type, name: child.name, constant: values[i] }));
+		return definition.constantResult?.(infos, node.type, context);
+	}
+	// For one row there would be no telling whether the result is a constant.
+	const rows = 2;
+	const args = node.children.map(
+		(child, i): Argument => ({ type: child.type, name: child.name, column: new ColumnConst(values[i]!, rows) }),
+	);
+	const result = executeFunction(definition, args, node.type, rows, context);
+	return result instanceof ColumnConst ? result.data : undefined;
 }
 
 /** Expressions as a graph: each node is a column with a name and a type. */
@@ -358,7 +380,7 @@ export class ActionsDag {
 	}
 
 	/** The value of an output if it is the same for all rows, also where that follows only from the constants of the input. */
-	constantOf(name: string, input: Header): Column | undefined {
+	constantOf(output: string | ActionNode, input: Header): Column | undefined {
 		const given = new Map(input.map((column) => [column.name, column.constant]));
 		const values = new Map<ActionNode, Column | undefined>();
 		const visit = (node: ActionNode): Column | undefined => {
@@ -366,20 +388,29 @@ export class ActionsDag {
 			if (values.has(node)) return values.get(node);
 			let value = node.kind === "input" ? given.get(node.name) : undefined;
 			if (node.kind === "alias") value = visit(node.children[0]!);
-			const children = node.kind === "function" ? node.children.map(visit) : [];
-			if (children.length > 0 && children.every((child) => child !== undefined)) {
-				const args = children.map((child, i): Argument => {
-					const { type, name } = node.children[i]!;
-					return { type, name, column: new ColumnConst(child, 2) };
-				});
-				// For one row there would be no telling whether the result is a constant.
-				const result = executeFunction(node.function!, args, node.type, 2, this.context);
-				if (result instanceof ColumnConst) value = result.data;
-			}
+			if (node.kind === "function" && node.children.length > 0) value = constantResult(node, node.children.map(visit), this.context);
 			values.set(node, value);
 			return value;
 		};
-		return visit(this.get(name));
+		return visit(typeof output === "string" ? this.get(output) : output);
+	}
+
+	/** Throws if outputs with the same name are not of the same type. */
+	checkNames(input: () => Header): void {
+		const first = new Map<string, ActionNode>();
+		const show = (node: ActionNode): string => {
+			const constant = this.constantOf(node, input());
+			const column = constant ? new ColumnConst(constant, 0) : node.type.createColumn();
+			return `${node.name} ${node.type.name} ${dumpStructure(column, node.type)}`;
+		};
+		for (const node of this.outputs) {
+			const other = first.get(node.name);
+			if (!other) first.set(node.name, node);
+			else if (!other.type.equals(node.type)) {
+				const message = "Block structure mismatch in (columns with identical name must have identical structure) stream: different types:";
+				throw new DbError("AMBIGUOUS_COLUMN_NAME", `${message}\n${show(other)}\n${show(node)}`);
+			}
+		}
 	}
 
 	/**

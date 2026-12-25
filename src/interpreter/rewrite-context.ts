@@ -1,5 +1,6 @@
 import { aggregateProperties } from "../aggregates/index.ts";
 import type { NameAndType } from "../common/block.ts";
+import { DbError } from "../common/errors.ts";
 import { type FunctionDefinition, findFunction } from "../functions/function.ts";
 import type { Expression, FunctionCall } from "../parser/ast.ts";
 import type { DataType } from "../types/index.ts";
@@ -9,6 +10,20 @@ import { buildExpressions } from "./expression.ts";
 import { type AggregateTraits, type Constant, type Counters, newCounters, type RewriteContext } from "./rewrite/index.ts";
 
 const countersKey = "rewrite counters";
+
+/** Functions that are no ordinary ones: queries compute them in their own ways. */
+const ownFunctions = new Map(
+	["array_join", "grouping", "emit_version"].map((name): [string, FunctionDefinition] => {
+		const notOrdinary = (): never => {
+			throw new DbError("FUNCTION_NOT_ALLOWED", `Function ${name} can't be used here`);
+		};
+		const deterministic = name === "grouping";
+		return [
+			name,
+			{ name, foldable: false, deterministic, deterministicInQuery: deterministic, returnType: notOrdinary, execute: notOrdinary },
+		];
+	}),
+);
 
 /** Lets the rewriting of a query ask for functions, constants and types. */
 export class QueryRewriteContext implements RewriteContext {
@@ -34,7 +49,7 @@ export class QueryRewriteContext implements RewriteContext {
 	}
 
 	findFunction(name: string): FunctionDefinition | undefined {
-		return this.#userFunctions?.find(name, this.#context) ?? findFunction(name);
+		return this.#userFunctions?.find(name, this.#context) ?? findFunction(name) ?? ownFunctions.get(name);
 	}
 
 	findAggregateFunction(name: string): AggregateTraits | undefined {

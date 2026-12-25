@@ -28,7 +28,6 @@ import {
 	type QuerySemantics,
 	type RewriteContext,
 	repeatPrewhere,
-	resolveJoinStrictness,
 	rewriteJoins,
 	type SeekPoint,
 	semanticOf,
@@ -203,7 +202,8 @@ class SelectAnalysis {
 	/** All that is done before the tables are known. */
 	#prepareTree(): void {
 		const select = this.#select;
-		resolveJoinStrictness(select, this.#rewrite);
+		// Only checks the setting for joins that do not say it.
+		joinKindAndStrictness(select, this.#rewrite);
 		applySettings(select.settings, this.#context);
 		const depth = this.#settings.number("max_subquery_depth");
 		if (depth > 0 && this.#options.depth > depth) {

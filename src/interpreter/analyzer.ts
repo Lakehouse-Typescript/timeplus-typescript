@@ -7,7 +7,7 @@ import { ColumnSet } from "../processors/sets.ts";
 import { GROUPING_SET_COLUMN, type GroupingSet } from "../processors/steps/index.ts";
 import { type DataType, isDecimal, isLowCardinality, isNullable, types } from "../types/index.ts";
 import { ActionsDag } from "./actions.ts";
-import { ActionsChain, ArrayJoinChainStep, ExpressionChainStep, JoinChainStep } from "./actions-chain.ts";
+import { ActionsChain, ArrayJoinChainStep, type ChainStep, ExpressionChainStep, JoinChainStep } from "./actions-chain.ts";
 import { describeAggregates, describeWindows } from "./aggregate-calls.ts";
 import type { QueryContext } from "./context.ts";
 import { EMIT_VERSION_COLUMN, ExpressionBuilder, type ExpressionOptions } from "./expression.ts";
@@ -104,6 +104,13 @@ export interface AnalyzeOptions {
 type Mutable<T> = { -readonly [K in keyof T]: T[K] };
 
 const groupingSetColumn: NameAndType = { name: GROUPING_SET_COLUMN, type: types.uint64 };
+
+/** What comes out of a step, with the columns that are known to be the same for all rows. */
+function resultWithConstants(input: Header, step: ChainStep): Header {
+	if (!(step instanceof ExpressionChainStep)) return step.result;
+	const { actions } = step;
+	return actions.outputs.map((node) => ({ name: node.name, type: node.type, constant: actions.constantOf(node, input) }));
+}
 
 /** Works out what each step of a query computes. Needs all subqueries to be known, but runs nothing. */
 export class QueryAnalyzer {
@@ -519,6 +526,7 @@ export class QueryAnalyzer {
 			step.require(result);
 		}
 		step.actions.project(names);
+		step.actions.checkNames(() => chain.steps.slice(0, -1).reduce(resultWithConstants, this.input.sourceHeader));
 		return step.actions;
 	}
 }

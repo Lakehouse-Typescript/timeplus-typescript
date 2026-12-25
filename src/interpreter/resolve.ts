@@ -359,26 +359,22 @@ export async function resolveExpressions(
 	const source = { columns, table: options.table };
 	const available = sourceColumns(source, false);
 	const names = new Set(available.map(({ name }) => name));
-	const expressions: Expression[] = [];
-	for (const node of list) {
-		const normalized = normalizeQuery(node, names, rewriteContext, {
-			allowSelfAliases: options.allowSelfAliases ?? true,
-			keepParameters: options.parameterizedView ?? false,
-		});
-		let expression = await replaceScalarSubqueries(normalized.query as Expression, context, {
-			depth: 0,
-			onlyAnalyze: options.onlyAnalyze ?? false,
-			parameterizedView: options.parameterizedView ?? false,
-		});
-		if (settings.bool("legacy_column_name_of_tuple_literal")) markLegacyTuples(expression);
-		expression = optimizeConditions(expression, normalized.aliases, rewriteContext) as Expression;
-		if (!options.allowAggregates) assertNoAggregates(expression, "in wrong place", rewriteContext);
-		expressions.push(expression);
-	}
-	const collector = new ColumnCollector(available, source);
-	collector.collect(expressions.length === 1 ? expressions[0]! : call("tuple", ...expressions), undefined, undefined, {
-		text: options.text,
+	// Each of them can use the aliases of the others.
+	const normalized = normalizeQuery(list.length === 1 ? list[0]! : call("tuple", ...list), names, rewriteContext, {
+		allowSelfAliases: options.allowSelfAliases ?? true,
+		keepParameters: options.parameterizedView ?? false,
 	});
+	let whole = await replaceScalarSubqueries(normalized.query as Expression, context, {
+		depth: 0,
+		onlyAnalyze: options.onlyAnalyze ?? false,
+		parameterizedView: options.parameterizedView ?? false,
+	});
+	if (settings.bool("legacy_column_name_of_tuple_literal")) markLegacyTuples(whole);
+	whole = optimizeConditions(whole, normalized.aliases, rewriteContext) as Expression;
+	if (!options.allowAggregates) assertNoAggregates(whole, "in wrong place", rewriteContext);
+	const expressions = list.length === 1 ? [whole] : (whole as FunctionCall).args;
+	const collector = new ColumnCollector(available, source);
+	collector.collect(whole, undefined, undefined, { text: options.text });
 	const needed = new Set(collector.columns.map(({ name }) => name));
 	const extra = [...needed].filter((name) => !names.has(name));
 	const virtuals = (options.table?.virtuals ?? []).filter(({ name }) => extra.includes(name));
