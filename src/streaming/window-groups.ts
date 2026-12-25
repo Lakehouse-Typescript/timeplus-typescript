@@ -178,13 +178,13 @@ export class WindowGroups {
 		if (count > 0) this.#sorted = this.#sorted.slice(count);
 	}
 
-	save(output: ByteWriter): void {
+	*save(output: ByteWriter): Generator<void> {
 		output.varUInt(this.#sorted.length);
 		for (const name of this.#sorted) {
 			const { groups, window } = this.#buckets.get(name)!;
 			output.u64(name);
 			for (const [i, type] of this.#layout.windowTypes.entries()) saveColumn(output, type, window[i]!);
-			groups.save(output);
+			yield* groups.save(output);
 		}
 	}
 

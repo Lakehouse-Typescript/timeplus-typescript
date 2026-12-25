@@ -18,9 +18,9 @@ export abstract class QueueOperator extends Operator {
 
 	/**
 	 * Takes the next chunk of the input and calls {@link push} for each chunk that comes out of it. It gets the same chunk again if it
-	 * throws `NotReady`.
+	 * throws `NotReady`. With a promise it gets no other chunk until that is kept.
 	 */
-	protected abstract take(chunk: Chunk): void;
+	protected abstract take(chunk: Chunk): void | Promise<void>;
 
 	/** Called at the end of the input. */
 	protected finish(): void {}

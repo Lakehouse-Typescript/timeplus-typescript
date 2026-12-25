@@ -156,15 +156,23 @@ export class QueryCheckpoints {
 		this.#pending = pending;
 		const { run, settings } = this.#query;
 		const offsets = new Set(settings.offsetsOnly ? run.sources.map(({ node }) => node) : []);
+		const isWanted = (node: number): boolean => pending.failure === undefined && (!settings.offsetsOnly || offsets.has(node));
+		// The query goes on after an error, and there is another try later.
 		const request: CheckpointRequest = {
 			epoch,
 			save(node, version, write) {
-				if (pending.failure !== undefined) return;
-				if (settings.offsetsOnly && !offsets.has(node)) return;
+				if (!isWanted(node)) return;
 				try {
 					pending.writer.save(node, version, write);
 				} catch (error) {
-					// The query goes on, and there is another try later.
+					pending.failure = error;
+				}
+			},
+			async saveInSteps(node, version, write) {
+				if (!isWanted(node)) return;
+				try {
+					await pending.writer.saveInSteps(node, version, write);
+				} catch (error) {
 					pending.failure = error;
 				}
 			},
@@ -181,7 +189,9 @@ export class QueryCheckpoints {
 		const { writer, waiters } = pending;
 		// An error here is one of the query.
 		await this.#query.flush?.();
-		if (pending.failure === undefined) this.#commit(pending);
+		if (pending.failure === undefined) await this.#commit(pending);
+		// The query may have ended in the meantime.
+		if (this.#pending !== pending) return;
 		this.#mustRetry = pending.failure !== undefined;
 		if (this.#mustRetry) {
 			writer.abandon();
@@ -197,9 +207,11 @@ export class QueryCheckpoints {
 		this.#schedule(this.#mustRetry ? this.#retryDelay() : undefined);
 	}
 
-	#commit(pending: Pending): void {
+	async #commit(pending: Pending): Promise<void> {
 		const { writer, start } = pending;
 		try {
+			await writer.written();
+			if (this.#pending !== pending) return;
 			writer.commit();
 			this.#epoch = writer.epoch;
 			this.#facts = { epoch: writer.epoch, size: writer.size, duration: Date.now() - start, time: Date.now() };

@@ -1,7 +1,7 @@
 import type { Header } from "../common/block.ts";
 import type { ByteReader, ByteWriter } from "../common/bytes.ts";
 import { DbError } from "../common/errors.ts";
-import type { CheckpointStates } from "../processors/checkpoint.ts";
+import type { CheckpointRequest, CheckpointStates } from "../processors/checkpoint.ts";
 import { Chunk, emptyChunk, MIN_WATERMARK, TIMEOUT_WATERMARK, type Watermark } from "../processors/chunk.ts";
 import type { Operator } from "../processors/operator.ts";
 import type { StreamingAggregationParams } from "./aggregation.ts";
@@ -159,14 +159,14 @@ class SharedGroups {
 		return results;
 	}
 
-	save(output: ByteWriter): void {
+	*save(output: ByteWriter): Generator<void> {
 		output.varUInt(this.#watermarks.length);
 		for (const [i, watermark] of this.#watermarks.entries()) {
 			output.u64(watermark);
 			output.u8(this.#hadRows[i] ? 1 : 0);
 		}
 		for (const watermark of [this.#finalized, this.#finalizedEnd, this.#told]) output.u64(watermark);
-		this.#state.save(output);
+		yield* this.#state.save(output);
 	}
 
 	load(input: ByteReader): void {
@@ -202,15 +202,17 @@ export class StreamingAggregatingOperator extends QueueOperator {
 		return this.#parts.length;
 	}
 
-	protected take(chunk: Chunk): void {
+	async #save(checkpoint: CheckpointRequest): Promise<void> {
+		const parts = this.#parts;
+		await checkpoint.saveInSteps(this.node, VERSION, function* (output) {
+			for (const part of parts) yield* part.save(output);
+		});
+		this.push(emptyChunk(this.header, { checkpoint }));
+	}
+
+	protected take(chunk: Chunk): void | Promise<void> {
 		const { context, rows } = chunk;
-		if (context?.checkpoint) {
-			context.checkpoint.save(this.node, VERSION, (output) => {
-				for (const part of this.#parts) part.save(output);
-			});
-			this.push(emptyChunk(this.header, { checkpoint: context.checkpoint }));
-			return;
-		}
+		if (context?.checkpoint) return this.#save(context.checkpoint);
 		let isQuiet = rows === 0;
 		const inputs = this.input.streams;
 		const only = context?.input ?? (rows > 0 || inputs === 1 ? 0 : undefined);
@@ -270,17 +272,18 @@ export class SubstreamAggregatingOperator extends QueueOperator {
 		return { state: makeState(this.#layout, 1, this.#clock) as Substream["state"], finalized: NO_WATERMARK };
 	}
 
-	protected take(chunk: Chunk): void {
+	async #saveAll(checkpoint: CheckpointRequest): Promise<void> {
+		await checkpoint.saveInSteps(this.node, VERSION, (output) => this.#save(output));
+		this.push(emptyChunk(this.header, { checkpoint }));
+	}
+
+	protected take(chunk: Chunk): void | Promise<void> {
 		const { context, rows } = chunk;
 		if (!context && rows === 0) {
 			this.push(this.#quiet);
 			return;
 		}
-		if (context?.checkpoint) {
-			context.checkpoint.save(this.node, VERSION, (output) => this.#save(output));
-			this.push(emptyChunk(this.header, { checkpoint: context.checkpoint }));
-			return;
-		}
+		if (context?.checkpoint) return this.#saveAll(context.checkpoint);
 		const substream = context?.substream ?? "";
 		const groups = this.#inputs[context?.input ?? 0]!;
 		let own = groups.get(substream);
@@ -327,14 +330,14 @@ export class SubstreamAggregatingOperator extends QueueOperator {
 		return true;
 	}
 
-	#save(output: ByteWriter): void {
+	*#save(output: ByteWriter): Generator<void> {
 		output.varUInt(this.#inputs.length);
 		for (const groups of this.#inputs) {
 			output.varUInt(groups.size);
 			for (const [substream, { state, finalized }] of groups) {
 				output.string(substream);
 				output.u64(finalized);
-				state.save(output);
+				yield* state.save(output);
 			}
 		}
 	}

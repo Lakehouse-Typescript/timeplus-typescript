@@ -3,6 +3,7 @@ import { ByteReader, ByteWriter } from "../../common/bytes.ts";
 import { BlockCompressor, BlockDecompressor, transformAll } from "../../common/compression/index.ts";
 import { DbError } from "../../common/errors.ts";
 import type { CheckpointStates } from "../../processors/checkpoint.ts";
+import { isTurnOver, nextTurn } from "../../processors/turns.ts";
 import type { Files } from "../../storage/files.ts";
 
 /**
@@ -12,6 +13,8 @@ import type { Files } from "../../storage/files.ts";
 
 const FORMAT = 1;
 const committed = "committed";
+/** So many bytes are compressed without a break. */
+const STEP = 1 << 20;
 const nothing = new Uint8Array(0);
 
 export interface Round {
@@ -27,6 +30,9 @@ export class RoundWriter {
 	readonly #path: string;
 	/** Bytes of all states, compressed. */
 	size = 0;
+	/** Ends when all states that were taken are in their files. */
+	#writing: Promise<void> = Promise.resolve();
+	#isAbandoned = false;
 
 	constructor(files: Files, path: string, epoch: number) {
 		this.#files = files;
@@ -34,22 +40,62 @@ export class RoundWriter {
 		this.epoch = epoch;
 	}
 
+	/** Takes a state at once and writes it down later, see {@link written}. */
 	save(node: number, version: number, write: (output: ByteWriter) => void): void {
 		const state = new ByteWriter();
 		write(state);
-		const file = new ByteWriter();
-		file.u8(FORMAT);
-		file.varUInt(version);
-		file.raw(transformAll(new BlockCompressor(), state.view()));
-		this.size += file.view().length;
-		this.#files.write(`${this.#path}/${node}.ckpt`, file.view(), { sync: true });
+		this.#plan(node, version, state.view());
 	}
 
+	/** Takes a state bit by bit. */
+	async saveInSteps(node: number, version: number, write: (output: ByteWriter) => Generator<void>): Promise<void> {
+		const state = new ByteWriter();
+		for (const _ of write(state)) if (isTurnOver()) await nextTurn();
+		this.#plan(node, version, state.view());
+	}
+
+	#plan(node: number, version: number, state: Uint8Array): void {
+		this.#writing = this.#writing.then(() => this.#write(node, version, state));
+		// Whoever waits for the states gets the error.
+		this.#writing.catch(() => {});
+	}
+
+	async #write(node: number, version: number, state: Uint8Array): Promise<void> {
+		if (this.#isAbandoned) return;
+		const file = this.#files.open(`${this.#path}/${node}.ckpt`, "write");
+		try {
+			file.truncate(0);
+			const head = new ByteWriter();
+			head.u8(FORMAT);
+			head.varUInt(version);
+			file.append(head.view());
+			const compressor = new BlockCompressor();
+			for (let start = 0; start < state.length; start += STEP) {
+				file.append(compressor.push(state.subarray(start, start + STEP)));
+				if (isTurnOver()) await nextTurn();
+				if (this.#isAbandoned) return;
+			}
+			file.append(compressor.finish());
+			this.size += file.size();
+			if (file.syncLater) await file.syncLater();
+			else file.sync();
+		} finally {
+			file.close();
+		}
+	}
+
+	/** Waits until the disk has all states. */
+	written(): Promise<void> {
+		return this.#writing;
+	}
+
+	/** From now on the round counts. */
 	commit(): void {
 		this.#files.write(`${this.#path}/${committed}`, nothing, { sync: true });
 	}
 
 	abandon(): void {
+		this.#isAbandoned = true;
 		this.#files.remove(this.#path);
 	}
 }

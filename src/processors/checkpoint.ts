@@ -6,6 +6,8 @@ export interface CheckpointRequest {
 	readonly epoch: number;
 	/** Saves the state of an operator under its number. `write` is called at once. */
 	save(node: number, version: number, write: (output: ByteWriter) => void): void;
+	/** The same for large states: `write` yields now and then, so that others have a turn. Nothing may change until the promise is kept. */
+	saveInSteps(node: number, version: number, write: (output: ByteWriter) => Generator<void>): Promise<void>;
 	/** Called by the end of the query when the request has come through all of it. */
 	finished(): void;
 }

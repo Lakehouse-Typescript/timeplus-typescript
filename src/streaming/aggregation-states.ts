@@ -139,14 +139,15 @@ export abstract class AggregationState {
 		return [...columns, new ColumnVector("i64", versions)];
 	}
 
-	save(output: ByteWriter): void {
+	/** Yields now and then, so that others have a turn. */
+	*save(output: ByteWriter): Generator<void> {
 		const { groups, params } = this.layout;
 		output.u8(this.hasNewRows ? 1 : 0);
 		output.u64(this.#version);
 		output.u8(this.isEmpty ? 0 : 1);
 		if (this.isEmpty) return;
 		saveLayout(output, groups, params.hybrid);
-		this.saveGroups(output);
+		yield* this.saveGroups(output);
 	}
 
 	load(input: ByteReader): void {
@@ -157,7 +158,7 @@ export abstract class AggregationState {
 		if (input.u8() === 1) this.loadGroups(input, loadLayout(input, groups, params.hybrid));
 	}
 
-	protected abstract saveGroups(output: ByteWriter): void;
+	protected abstract saveGroups(output: ByteWriter): Generator<void>;
 
 	/** Fills a new state with what {@link saveGroups} has written. */
 	protected abstract loadGroups(input: ByteReader, saved: SavedLayout): void;
@@ -294,9 +295,9 @@ export class GlobalState extends AggregationState {
 		};
 	}
 
-	protected saveGroups(output: ByteWriter): void {
+	protected *saveGroups(output: ByteWriter): Generator<void> {
 		output.u8(this.#isInTurn ? 1 : 0);
-		for (const part of this.#parts) part.save(output);
+		for (const part of this.#parts) yield* part.save(output);
 	}
 
 	protected loadGroups(input: ByteReader, saved: SavedLayout): void {
@@ -343,8 +344,8 @@ export class OwnEmitState extends AggregationState {
 		return rows > 0 ? new Chunk(this.versionedEach(columns, rows), rows) : undefined;
 	}
 
-	protected saveGroups(output: ByteWriter): void {
-		this.#groups.save(output);
+	protected *saveGroups(output: ByteWriter): Generator<void> {
+		yield* this.#groups.save(output);
 	}
 
 	protected loadGroups(input: ByteReader, saved: SavedLayout): void {
@@ -505,8 +506,8 @@ export class WindowState extends AggregationState {
 		for (const part of this.#parts) part.removeUpTo(last);
 	}
 
-	protected saveGroups(output: ByteWriter): void {
-		for (const part of this.#parts) part.save(output);
+	protected *saveGroups(output: ByteWriter): Generator<void> {
+		for (const part of this.#parts) yield* part.save(output);
 	}
 
 	protected loadGroups(input: ByteReader, saved: SavedLayout): void {
@@ -569,8 +570,8 @@ export class SessionState extends WindowState {
 		this.groups.removeUpTo(this.#sessions.removeExpired(watermark));
 	}
 
-	protected override saveGroups(output: ByteWriter): void {
-		super.saveGroups(output);
+	protected override *saveGroups(output: ByteWriter): Generator<void> {
+		yield* super.saveGroups(output);
 		this.#sessions.save(output);
 	}
 

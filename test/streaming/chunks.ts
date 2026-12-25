@@ -78,6 +78,10 @@ export class SavedStates implements CheckpointRequest, CheckpointStates {
 		this.#states.set(node, { version, bytes: output.copy() });
 	}
 
+	async saveInSteps(node: number, version: number, write: (output: ByteWriter) => Generator<void>): Promise<void> {
+		this.save(node, version, (output) => void Array.from(write(output)));
+	}
+
 	finished(): void {}
 
 	load(node: number, read: (input: ByteReader, version: number) => void): boolean {

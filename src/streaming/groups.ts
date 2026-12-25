@@ -333,14 +333,18 @@ export class Groups {
 		for (let start = 0; start < groups.length; start += step) yield groups.subarray(start, start + step);
 	}
 
-	save(output: ByteWriter): void {
+	/** Yields now and then, so that others have a turn. */
+	*save(output: ByteWriter): Generator<void> {
 		const { keyTypes, functions, tracking, counts } = this.#layout;
 		const size = this.#size;
 		output.varUInt(size);
 		if (size === 0) return;
-		for (const [i, type] of keyTypes.entries()) saveColumn(output, type, this.#keys.columns![i]!);
+		for (const [i, type] of keyTypes.entries()) {
+			saveColumn(output, type, this.#keys.columns![i]!);
+			yield;
+		}
 		const all = countUp(size);
-		saveStates(output, functions, this.#states, all);
+		yield* saveStates(output, functions, this.#states, all);
 		if (counts) for (const group of all) output.i32(this.#counts[group]!);
 		if (tracking === "none") return;
 		const changed = this.changedInTurn();
@@ -351,7 +355,7 @@ export class Groups {
 		output.u8(this.#previous ? 1 : 0);
 		if (!this.#previous) return;
 		for (const group of changed) output.i32(this.#previousCounts[group]!);
-		saveStates(output, functions, this.#previous, changed);
+		yield* saveStates(output, functions, this.#previous, changed);
 	}
 
 	/** Fills new groups with what {@link save} has written; `saved` tells how the groups were then. */
@@ -383,13 +387,19 @@ export class Groups {
 	}
 }
 
-function saveStates(
+function* saveStates(
 	output: ByteWriter,
 	functions: readonly AggregateFunction[],
 	states: readonly GroupedStates[],
 	groups: Uint32Array,
-): void {
-	for (const [i, call] of functions.entries()) for (const group of groups) call.serialize(states[i]!.get(group), output);
+): Generator<void> {
+	for (const [i, call] of functions.entries()) {
+		const own = states[i]!;
+		for (let at = 0; at < groups.length; at++) {
+			call.serialize(own.get(groups[at]!), output);
+			if (at % 1024 === 1023) yield;
+		}
+	}
 }
 
 export function restoreState(states: GroupedStates, group: number, call: AggregateFunction, input: ByteReader): void {

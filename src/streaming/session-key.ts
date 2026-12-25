@@ -267,14 +267,15 @@ export class SessionKeyState extends AggregationState {
 		for (const states of this.#states) states.ensure(count);
 	}
 
-	protected saveGroups(output: ByteWriter): void {
+	protected *saveGroups(output: ByteWriter): Generator<void> {
 		const groups = [...this.#sessions.keys()].filter((group) => this.#sessions[group]);
 		output.varUInt(groups.length);
 		if (groups.length === 0) return;
 		const picked = Uint32Array.from(groups);
 		for (const [i, type] of this.layout.groups.keyTypes.entries()) saveColumn(output, type, this.#keys.columns![i]!.gather(picked));
 		const waiting = new Map(this.#waiting.map((entry, i) => [entry, i + 1]));
-		for (const group of groups) {
+		for (const [at, group] of groups.entries()) {
+			if (at % 1024 === 1023) yield;
 			const session = this.#sessions[group]!;
 			output.u64(session.first);
 			output.u64(session.last);
