@@ -2,6 +2,7 @@ import type { CreateQuery, Expression, FunctionCall, TableExpression } from "../
 import { type AnyNode, walk } from "../../parser/index.ts";
 import type { TableId } from "../../storage/table.ts";
 import type { QueryContext } from "../context.ts";
+import { isParameterizedView } from "../parameters.ts";
 import { isInOperator } from "../rewrite/walk.ts";
 
 function tableIn(argument: Expression | undefined, { currentDatabase }: QueryContext): TableId | undefined {
@@ -25,6 +26,8 @@ export function dependenciesOf(query: CreateQuery, context: QueryContext): Table
 		if (id) found.set(JSON.stringify([id.database, id.name]), id);
 	};
 	const { columns, select, storage, to } = query;
+	// Views with parameters are not kept in mind.
+	if (isParameterizedView(query)) return [];
 	if (columns) {
 		walk(columns, (node) => {
 			if (node.kind === "function") add(tableIn(namedTable(node as FunctionCall), context));
