@@ -3,7 +3,7 @@
  * in these tables, so sizes, collisions and growth have to be the same. A key of zeros is kept apart and comes first.
  */
 import type { StringBuilder } from "../../columns/index.ts";
-import { crc32cWords } from "../../common/hash/index.ts";
+import { crc32cWords, intHash64Words } from "../../common/hash/index.ts";
 import { bytesHash } from "./hashes.ts";
 
 /** Up to this degree most tables grow four times at once. */
@@ -138,13 +138,16 @@ export class WordsMap {
 /** Keys of one 64-bit word. Each cell is the two halves of the key and the number of the group plus one. */
 export class NumberMap {
 	readonly #growth: Growth;
+	readonly #better: boolean;
 	#degree = FIRST_DEGREE;
 	#cells = new Int32Array(3 << FIRST_DEGREE);
 	#zero = -1;
 	size = 0;
 
-	constructor(growth: Growth = "fast") {
+	/** `better` takes a hash that spreads keys more evenly. */
+	constructor(growth: Growth = "fast", better = false) {
 		this.#growth = growth;
+		this.#better = better;
 	}
 
 	get byteSize(): number {
@@ -154,7 +157,7 @@ export class NumberMap {
 	#seek(low: number, high: number): number {
 		const cells = this.#cells;
 		const mask = (1 << this.#degree) - 1;
-		let place = crc32cWords(-1, low, high) & mask;
+		let place = (this.#better ? intHash64Words(low, high) : crc32cWords(-1, low, high)) & mask;
 		for (;;) {
 			const cell = 3 * place;
 			if (cells[cell] === low && cells[cell + 1] === high) return cell;
@@ -226,19 +229,24 @@ export class NumberMap {
 	}
 }
 
+/** The hash of the bytes `[start, end)`. */
+export type BytesHash = (bytes: Uint8Array, start: number, end: number) => number;
+
 /** Strings, or values written as bytes. Each cell is the hash and the number of the group plus one. The bytes lie elsewhere. */
 export class BytesMap {
 	/** The key of each group. Who adds a key to the map has to append it here. */
 	readonly keys: StringBuilder;
 	readonly #growth: Growth;
+	readonly #hash: BytesHash;
 	#degree = FIRST_DEGREE;
 	#cells = new Int32Array(2 << FIRST_DEGREE);
 	#zero = -1;
 	size = 0;
 
-	constructor(keys: StringBuilder, growth: Growth = "fast") {
+	constructor(keys: StringBuilder, growth: Growth = "fast", hash: BytesHash = bytesHash) {
 		this.keys = keys;
 		this.#growth = growth;
+		this.#hash = hash;
 	}
 
 	get byteSize(): number {
@@ -271,7 +279,7 @@ export class BytesMap {
 			}
 			return this.#zero;
 		}
-		const hash = bytesHash(bytes, start, end);
+		const hash = this.#hash(bytes, start, end);
 		const place = this.#seek(bytes, start, end, hash);
 		const cells = this.#cells;
 		const known = cells[2 * place + 1]!;
@@ -285,7 +293,7 @@ export class BytesMap {
 	/** The group of bytes `[start, end)`, or -1. */
 	find(bytes: Uint8Array, start: number, end: number): number {
 		if (start === end) return this.#zero;
-		return this.#cells[2 * this.#seek(bytes, start, end, bytesHash(bytes, start, end)) + 1]! - 1;
+		return this.#cells[2 * this.#seek(bytes, start, end, this.#hash(bytes, start, end)) + 1]! - 1;
 	}
 
 	#grow(degree: number): void {

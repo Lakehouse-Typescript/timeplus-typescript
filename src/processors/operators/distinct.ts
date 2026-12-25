@@ -1,15 +1,106 @@
-import { DbError } from "../../common/errors.ts";
-import { type Next, Operator } from "../operator.ts";
+import type { Column } from "../../columns/index.ts";
+import type { Header } from "../../common/block.ts";
+import type { Chunk } from "../chunk.ts";
 import type { SizeLimits } from "../descriptions.ts";
+import { distinctTable } from "../hash-table/choose.ts";
+import type { KeyTable } from "../hash-table/key-table.ts";
+import { checkSize } from "../limits.ts";
+import { type Operator, Transform } from "../operator.ts";
 
-export class DistinctTransform extends Operator {
-	readonly name = "DistinctTransform";
+/** Finds rows by the values in some of their columns. */
+export class KeyFinder {
+	/** Positions of the keys that are not constant. */
+	readonly #positions: readonly number[];
+	readonly #header: Header;
+	#table: KeyTable | undefined;
+	#groups = new Uint32Array(0);
 
-	constructor(input: Operator, _columns: readonly string[], _limits: SizeLimits, _limitHint: number) {
-		super(input.header, [input]);
+	/** Without names all columns are keys. */
+	constructor(header: Header, names?: readonly string[], keepConstants = false) {
+		this.#header = header;
+		const positions = names?.length ? names.map((name) => header.findIndex((column) => column.name === name)) : [...header.keys()];
+		this.#positions = keepConstants ? positions : positions.filter((position) => !header[position]!.constant);
 	}
 
-	next(): Next {
-		throw new DbError("NOT_IMPLEMENTED", `${this.name} is not implemented yet`);
+	/** All keys are constant, so all rows are the same. */
+	get empty(): boolean {
+		return this.#positions.length === 0;
+	}
+
+	/** Number of different keys. */
+	get size(): number {
+		return this.#table?.size ?? 0;
+	}
+
+	get byteSize(): number {
+		return this.#table?.byteSize ?? 0;
+	}
+
+	#prepare(columns: readonly Column[], rows: number): { keys: Column[]; table: KeyTable; groups: Uint32Array } {
+		const keys = this.#positions.map((position) => columns[position]!.full());
+		const types = this.#positions.map((position) => this.#header[position]!.type);
+		this.#table ??= distinctTable(keys, types);
+		if (this.#groups.length < rows) this.#groups = new Uint32Array(rows);
+		return { keys, table: this.#table, groups: this.#groups };
+	}
+
+	/** Adds the keys of all rows. Gives the first row of each key that is new, in the order of the rows. */
+	insert(columns: readonly Column[], rows: number): Uint32Array {
+		const { keys, table, groups } = this.#prepare(columns, rows);
+		table.insert(keys, rows, groups);
+		return table.fresh.subarray(0, table.added);
+	}
+
+	/** Adds the keys of all rows and gives the number of the key of each row. */
+	groups(columns: readonly Column[], rows: number): Uint32Array {
+		const { keys, table, groups } = this.#prepare(columns, rows);
+		table.insert(keys, rows, groups);
+		return groups;
+	}
+
+	/** The number of the key of each row, or `NO_GROUP` for keys that were never added. */
+	find(columns: readonly Column[], rows: number): Uint32Array {
+		const { keys, table, groups } = this.#prepare(columns, rows);
+		table.find(keys, rows, groups);
+		return groups;
+	}
+}
+
+/** `DISTINCT`: lets the first row with each key pass. */
+export class DistinctTransform extends Transform {
+	readonly name = "DistinctTransform";
+	readonly #finder: KeyFinder;
+	readonly #limits: SizeLimits;
+	readonly #limitHint: number;
+	#only = false;
+
+	/** `limitHint` is the number of rows that are enough, or 0. */
+	constructor(input: Operator, columns: readonly string[], limits: SizeLimits, limitHint: number) {
+		super(input.header, input);
+		this.#finder = new KeyFinder(input.header, columns);
+		this.#limits = limits;
+		this.#limitHint = limitHint;
+	}
+
+	protected transform(chunk: Chunk): Chunk | undefined {
+		const { columns, rows } = chunk;
+		const finder = this.#finder;
+		if (this.#only || (this.#limitHint > 0 && finder.size >= this.#limitHint)) {
+			this.stop();
+			return undefined;
+		}
+		if (rows === 0) return chunk.context && chunk;
+		if (finder.empty) {
+			this.#only = true;
+			return chunk.slice(0, 1);
+		}
+		const fresh = finder.insert(columns, rows);
+		const enough = fresh.length > 0 && !checkSize(this.#limits, finder.size, finder.byteSize, "DISTINCT", "SET_SIZE_LIMIT_EXCEEDED");
+		if (fresh.length === rows && !enough) return chunk;
+		if (fresh.length === 0 || enough) return chunk.context && chunk.slice(0, 0);
+		return chunk.with(
+			columns.map((column) => column.gather(fresh)),
+			fresh.length,
+		);
 	}
 }

@@ -1,4 +1,4 @@
-import { crc32cWords, hash128to64 } from "../../common/hash/index.ts";
+import { cityHash64Into, crc32cWords, hash128to64 } from "../../common/hash/index.ts";
 import { high, mul, xorShift } from "../../common/hash/words.ts";
 
 /** The hash that most tables of numbers have: CRC-32C over the 64-bit words of a key. */
@@ -56,4 +56,22 @@ export function bytesHash(bytes: Uint8Array, start: number, end: number): number
 		at += 8;
 	} while (at + 8 < end);
 	return crc32cWords(hash, wordAt(bytes, end - 8), wordAt(bytes, end - 4)) | 0;
+}
+
+/** Better hashes, which Proton takes when it merges states that were grouped before. */
+export function betterHashOfWords4(words: Int32Array, at: number): number {
+	return hash128to64(words[at]!, words[at + 1]!, words[at + 2]!, words[at + 3]!) | 0;
+}
+
+export function betterHashOfWords8(words: Int32Array, at: number): number {
+	const low = hash128to64(words[at]!, words[at + 1]!, words[at + 2]!, words[at + 3]!);
+	const lowTop = high;
+	const next = hash128to64(words[at + 4]!, words[at + 5]!, words[at + 6]!, words[at + 7]!);
+	return hash128to64(low, lowTop, next, high) | 0;
+}
+
+const city = new Int32Array(2);
+export function betterBytesHash(bytes: Uint8Array, start: number, end: number): number {
+	cityHash64Into(bytes, start, end, city, 0);
+	return city[0]!;
 }

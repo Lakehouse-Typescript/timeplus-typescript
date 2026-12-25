@@ -32,8 +32,8 @@ function widthsOf(columns: readonly Column[]): number[] | undefined {
 
 const isSmallNumber = (column: Column): boolean => column instanceof ColumnVector;
 
-/** The table for keys of `GROUP BY`. */
-export function aggregationTable(keys: readonly DataType[]): KeyTable {
+/** The table for keys of `GROUP BY`. When states are merged that were grouped before, some tables have a `better` hash. */
+export function aggregationTable(keys: readonly DataType[], better = false): KeyTable {
 	const plain = keys.map(removeLowCardinality);
 	const nullable = plain.some((type) => type.id === "nullable");
 	const lowCardinality = keys.some((type) => type.id === "low_cardinality");
@@ -47,8 +47,8 @@ export function aggregationTable(keys: readonly DataType[]): KeyTable {
 			if (isSmallNumber(first!)) return dictionaryTable(nullableTable(numberTable(total)));
 			if (text) return dictionaryTable(nullableTable(stringTable("bytes")));
 		} else {
-			if (isSmallNumber(first!)) return nullable ? nullableTable(numberTable(total)) : numberTable(total);
-			if (text) return nullable ? nullableTable(stringTable("string")) : stringTable("string");
+			if (isSmallNumber(first!)) return nullable ? nullableTable(numberTable(total)) : numberTable(total, better && total === 8);
+			if (text) return nullable ? nullableTable(stringTable("string")) : stringTable(better ? "better" : "string");
 		}
 	}
 	if (widths && nullable && !lowCardinality) {
@@ -60,10 +60,10 @@ export function aggregationTable(keys: readonly DataType[]): KeyTable {
 		if (lowCardinality && total <= 16) return packedTable(4, { nullBytes: 0, order });
 		if (total <= 2) return smallPackedTable({ nullBytes: 0, order });
 		if (total <= 8) return packedTable(2, { nullBytes: 0, order });
-		if (total <= 16) return packedTable(4, { nullBytes: 0, order });
-		if (total <= 32) return packedTable(8, { nullBytes: 0, order });
+		if (total <= 16) return packedTable(4, { nullBytes: 0, order }, better);
+		if (total <= 32) return packedTable(8, { nullBytes: 0, order }, better);
 	}
-	return serializedTable(keys);
+	return serializedTable(keys, better);
 }
 
 /** The table for `DISTINCT` and the like, where only the rows of new keys matter and not their order in the table. */

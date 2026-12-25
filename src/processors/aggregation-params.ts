@@ -1,4 +1,4 @@
-import { AggregateFunctionType } from "../aggregates/aggregate-function.ts";
+import { stateTypeOf } from "../aggregates/state-types.ts";
 import type { Value } from "../columns/index.ts";
 import type { Header, NameAndType } from "../common/block.ts";
 import { DbError } from "../common/errors.ts";
@@ -20,7 +20,7 @@ export interface AggregationParams {
 	readonly overflowMode: "throw" | "break" | "any";
 	/** Without keys and without rows, give no row at all: `empty_result_for_aggregation_by_empty_set`. */
 	readonly emptyResultForEmptySet: boolean;
-	/** `empty_result_for_aggregation_by_constant_keys_on_empty_set` holds for keys that are all constant. */
+	/** `optimize_group_by_constant_keys` */
 	readonly constantKeys: boolean;
 	readonly maxBlockSize: number;
 	/** The input has states of the same functions already. */
@@ -55,12 +55,7 @@ export function aggregationParams(
 }
 
 /** The type of the states of an aggregate function. */
-export function stateType(aggregate: AggregateDescription): DataType {
-	const { function: call } = aggregate;
-	const parameters = call.parameters.length > 0 ? `(${call.parameters.map(literalText).join(", ")})` : "";
-	const args = call.argumentTypes.map((type) => `, ${type.name}`).join("");
-	return new AggregateFunctionType(call, `aggregate_function(${call.name}${parameters}${args})`);
-}
+export const stateType = (aggregate: AggregateDescription): DataType => stateTypeOf(aggregate.function);
 
 /** Names and types that an aggregation gives for an input. */
 export function aggregatedHeader(input: Header, params: AggregationParams, final: boolean): Header {

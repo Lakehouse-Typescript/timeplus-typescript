@@ -26,6 +26,8 @@ export interface ChunkContext {
 	readonly historicalEnd?: boolean;
 	/** The watermark must not be moved by these rows. */
 	readonly avoidWatermark?: boolean;
+	/** The one row stands for all groups beyond `max_rows_to_group_by`. */
+	readonly overflow?: boolean;
 }
 
 /** Columns of the same length on their way through a query. The {@link Operator} that gives them knows their names and types. */

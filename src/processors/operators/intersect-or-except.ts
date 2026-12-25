@@ -1,17 +1,41 @@
-import { DbError } from "../../common/errors.ts";
-import { type Next, Operator } from "../operator.ts";
 import type { Header } from "../../common/block.ts";
+import type { Chunk } from "../chunk.ts";
+import { NO_GROUP } from "../hash-table/key-table.ts";
+import { GeneratorOperator, type Operator } from "../operator.ts";
+import { KeyFinder } from "./distinct.ts";
 
 export type SetOperation = "intersect" | "except";
 
-export class IntersectOrExceptOperator extends Operator {
+/** Gives the rows of the first input that are in the second one too, or those that are not. */
+export class IntersectOrExceptOperator extends GeneratorOperator {
 	readonly name = "IntersectOrExcept";
+	readonly #operation: SetOperation;
 
-	constructor(header: Header, inputs: readonly Operator[], _operation: SetOperation) {
+	constructor(header: Header, inputs: readonly Operator[], operation: SetOperation) {
 		super(header, inputs);
+		this.#operation = operation;
 	}
 
-	next(): Next {
-		throw new DbError("NOT_IMPLEMENTED", `${this.name} is not implemented yet`);
+	protected async *run(): AsyncGenerator<Chunk, void> {
+		const [first, second] = this.inputs as [Operator, Operator];
+		const finder = new KeyFinder(this.header, undefined, true);
+		for await (const { columns, rows } of this.chunks(second)) if (rows > 0) finder.insert(columns, rows);
+		const wanted = this.#operation === "intersect";
+		for await (const chunk of this.chunks(first)) {
+			const { columns, rows } = chunk;
+			if (rows === 0) continue;
+			const groups = finder.find(columns, rows);
+			const kept = new Uint32Array(rows);
+			let count = 0;
+			for (let row = 0; row < rows; row++) if ((groups[row] !== NO_GROUP) === wanted) kept[count++] = row;
+			if (count === 0) continue;
+			const picked = kept.subarray(0, count);
+			yield count === rows
+				? chunk
+				: chunk.with(
+						columns.map((column) => column.gather(picked)),
+						count,
+					);
+		}
 	}
 }

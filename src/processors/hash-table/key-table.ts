@@ -10,7 +10,7 @@ import {
 } from "../../columns/index.ts";
 import { sipHash128Into } from "../../common/hash/index.ts";
 import type { DataType } from "../../types/index.ts";
-import { crcOfWords4, crcOfWords8, firstWord } from "./hashes.ts";
+import { betterBytesHash, betterHashOfWords4, betterHashOfWords8, bytesHash, crcOfWords4, crcOfWords8, firstWord } from "./hashes.ts";
 import { BytesMap, NumberMap, WordsMap } from "./maps.ts";
 import { numberWords, type PackedLayout, packKeys, serializeKeys } from "./packing.ts";
 import { StringMap } from "./strings-map.ts";
@@ -58,6 +58,11 @@ export abstract class KeyTable {
 		const out = new Uint32Array(this.size);
 		this.walk(out, 0);
 		return out;
+	}
+
+	/** The first group of {@link walk} is that of null, which has no place in the table itself. */
+	get hasNull(): boolean {
+		return false;
 	}
 
 	/** Makes room for a number of keys that is known before. */
@@ -118,11 +123,12 @@ function smallValues([column]: readonly Column[]): ArrayLike<number> {
 
 /** Keys that fit into 64 bits. */
 class NumberTable extends KeyTable {
-	readonly #map = new NumberMap();
+	readonly #map: NumberMap;
 	readonly #words: (columns: readonly Column[], rows: number) => Int32Array;
 
-	constructor(words: (columns: readonly Column[], rows: number) => Int32Array) {
+	constructor(words: (columns: readonly Column[], rows: number) => Int32Array, better = false) {
 		super();
+		this.#map = new NumberMap("fast", better);
 		this.#words = words;
 	}
 
@@ -216,6 +222,9 @@ class WordsTable extends KeyTable {
 	}
 }
 
+/** Several tables by length, one table, or one with a better hash. */
+type StringTableKind = "string" | "bytes" | "better";
+
 /** Keys that are strings, or that are written as strings. */
 class BytesTable extends KeyTable {
 	/** The string of each group. */
@@ -223,9 +232,10 @@ class BytesTable extends KeyTable {
 	readonly #map: BytesMap | StringMap;
 	readonly #strings: (columns: readonly Column[], rows: number) => ColumnString;
 
-	constructor(kind: "string" | "bytes", strings: (columns: readonly Column[], rows: number) => ColumnString) {
+	constructor(kind: StringTableKind, strings: (columns: readonly Column[], rows: number) => ColumnString) {
 		super();
-		this.#map = kind === "string" ? new StringMap(this.keys) : new BytesMap(this.keys);
+		if (kind === "string") this.#map = new StringMap(this.keys);
+		else this.#map = new BytesMap(this.keys, "fast", kind === "better" ? betterBytesHash : bytesHash);
 		this.#strings = strings;
 	}
 
@@ -291,6 +301,10 @@ class NullableTable extends KeyTable {
 		return this.#inner.byteSize;
 	}
 
+	override get hasNull(): boolean {
+		return this.#null >= 0;
+	}
+
 	#split([column]: readonly Column[], skip: Uint8Array | undefined): { nested: Column; nulls: Uint8Array | undefined } {
 		if (!(column instanceof ColumnNullable)) return { nested: column!, nulls: skip };
 		if (!skip) return { nested: column.nested, nulls: column.nulls };
@@ -343,6 +357,10 @@ class DictionaryTable extends KeyTable {
 
 	get byteSize(): number {
 		return this.#inner.byteSize;
+	}
+
+	override get hasNull(): boolean {
+		return this.#inner.hasNull;
 	}
 
 	/** Which values of the dictionary the rows use, in the order in which they come, and the first row of each. */
@@ -423,10 +441,11 @@ function plain(columns: readonly Column[]): Column[] {
 	return columns.map((column) => (column instanceof ColumnLowCardinality ? column.decode() : column.full()));
 }
 
-export function packedTable(words: number, layout: Omit<PackedLayout, "words">): KeyTable {
+export function packedTable(words: number, layout: Omit<PackedLayout, "words">, better = false): KeyTable {
 	const pack = (columns: readonly Column[], rows: number) => packKeys(plain(columns), rows, { ...layout, words });
 	if (words === 2) return new NumberTable(pack);
-	return new WordsTable(new WordsMap(words, words === 4 ? crcOfWords4 : crcOfWords8), pack);
+	const hash = words === 4 ? (better ? betterHashOfWords4 : crcOfWords4) : better ? betterHashOfWords8 : crcOfWords8;
+	return new WordsTable(new WordsMap(words, hash), pack);
 }
 
 export function smallPackedTable(layout: Omit<PackedLayout, "words">): KeyTable {
@@ -439,19 +458,19 @@ export function smallPackedTable(layout: Omit<PackedLayout, "words">): KeyTable 
 }
 
 /** One number of 1, 2, 4 or 8 bytes. */
-export function numberTable(width: number): KeyTable {
+export function numberTable(width: number, better = false): KeyTable {
 	if (width === 1 || width === 2) return new SmallTable(width === 1 ? 8 : 16, smallValues);
-	return new NumberTable(([column]) => numberWords(column!));
+	return new NumberTable(([column]) => numberWords(column!), better);
 }
 
 /** One string. The strings lie in the order of several tables, or of one. */
-export function stringTable(kind: "string" | "bytes"): KeyTable {
+export function stringTable(kind: StringTableKind): KeyTable {
 	return new BytesTable(kind, stringValues);
 }
 
 /** Any keys, written one after the other as bytes. */
-export function serializedTable(types?: readonly DataType[]): KeyTable {
-	return new BytesTable("bytes", (columns, rows) => serializeKeys(columns, rows, types));
+export function serializedTable(types?: readonly DataType[], better = false): KeyTable {
+	return new BytesTable(better ? "better" : "bytes", (columns, rows) => serializeKeys(columns, rows, types));
 }
 
 /** Any keys, by a hash of 128 bits. */
