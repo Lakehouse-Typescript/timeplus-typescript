@@ -239,6 +239,11 @@ export class StreamTable extends Table {
 		return this.#storages.reduce((sum, storage) => sum + storage.totalBytes(), 0);
 	}
 
+	/** True if `table(…)` does not give all rows yet. */
+	get isBehind(): boolean {
+		return this.shards.some((shard) => shard.isBehind);
+	}
+
 	/** Moves all rows that are in the log now to the parts. */
 	async flush(): Promise<void> {
 		await Promise.all(this.shards.map((shard) => shard.flush()));

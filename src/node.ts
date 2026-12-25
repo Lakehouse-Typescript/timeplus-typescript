@@ -1,0 +1,26 @@
+import { mkdirSync } from "node:fs";
+import { join, resolve } from "node:path";
+import { NativeRemotes } from "./client/remotes.ts";
+import { encodeUtf8 } from "./common/bstr.ts";
+import { NodeHost } from "./connectors/node-host.ts";
+import { usePlatform } from "./library/platform.ts";
+import { DiskFiles } from "./storage/disk-files.ts";
+import { NodeScripts } from "./storage/node-scripts.ts";
+
+/** The library in Node.js: it can use the disk, the network and other programs. */
+
+usePlatform({
+	options(path) {
+		const folder = path === undefined ? undefined : resolve(path);
+		if (folder !== undefined) mkdirSync(folder, { recursive: true });
+		return {
+			...(folder !== undefined && { files: new DiskFiles(folder), scripts: new NodeScripts(join(folder, "user_scripts")) }),
+			userFiles: { files: new DiskFiles("/"), root: "", folder: encodeUtf8(process.cwd()), anywhere: true },
+			web: { fetch, streamsBodies: true },
+			host: new NodeHost(),
+			remotes: new NativeRemotes(),
+		};
+	},
+});
+
+export * from "./index.ts";

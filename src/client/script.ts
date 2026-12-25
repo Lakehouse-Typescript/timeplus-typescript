@@ -1,10 +1,10 @@
-import { DbError } from "../common/errors.ts";
 import { ErrorCodes } from "../common/error-codes.ts";
+import { DbError } from "../common/errors.ts";
 
 /** What stands around the queries of a script: comments with hints for tests, tags, semicolons. All texts are byte strings. */
 
 const token =
-	/\s+|--[^\n]*(?:\n|$)|\/\*[\s\S]*?(?:\*\/|$)|#[ !][^\n]*(?:\n|$)|'(?:[^'\\]|\\[\s\S]|'')*'|"(?:[^"\\]|\\[\s\S]|"")*"|`(?:[^`\\]|\\[\s\S]|``)*`|[^\s'"`/#;-]+|[\s\S]/y;
+	/\s+|--[^\n]*(?:\n|$)|\/\*[\s\S]*?(?:\*\/|$)|#[ !][^\n]*(?:\n|$)|'(?:[^'\\]|\\[\s\S]|'')*'|"(?:[^"\\]|\\[\s\S]|"")*"|`(?:[^`\\]|\\[\s\S]|``)*`|\$(\w*)\$[\s\S]*?\$\1\$|[^\s'"`/#;$-]+|[\s\S]/y;
 
 const isComment = (text: string): boolean => text.startsWith("--") || text.startsWith("/*") || /^#[ !]/.test(text);
 const isSpace = (text: string): boolean => /^\s/.test(text);

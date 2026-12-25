@@ -1,6 +1,7 @@
 import type { Block, Header } from "../../common/block.ts";
 import { stringToBytes } from "../../common/bstr.ts";
 import { DbError } from "../../common/errors.ts";
+import type { MissingValues } from "../../formats/missing-values.ts";
 import { readBlocks } from "../../formats/read-blocks.ts";
 import { whenReady } from "../../functions/not-ready.ts";
 import type { Expression, FunctionCall, InsertQuery, SelectUnion } from "../../parser/ast.ts";
@@ -45,8 +46,8 @@ export interface RunningInsert {
 	readonly format: string;
 	/** Called when all rows are written, or with the error that ends it. */
 	onEnd: ((error?: unknown) => void) | undefined;
-	/** Adds rows with the columns of {@link header}. */
-	write(block: Block): Promise<void>;
+	/** Adds rows with the columns of {@link header}. Cells that are `missing` get the default of their column. */
+	write(block: Block, missing?: MissingValues): Promise<void>;
 	/** Adds the rows that are written in a format. Pieces may end anywhere. */
 	read(format: string, input: Iterable<Uint8Array> | AsyncIterable<Uint8Array>): Promise<void>;
 	finish(): Promise<void>;
@@ -78,15 +79,15 @@ class TableInsert implements RunningInsert {
 		this.#cells = new CellDefaults(writer.header, table.metadata.columns, context);
 	}
 
-	async write(block: Block): Promise<void> {
-		await this.#writer.write(chunkOf(block));
+	async write(block: Block, missing?: MissingValues): Promise<void> {
+		await this.#writer.write(chunkOf(missing ? await whenReady(() => this.#cells.fill(block, missing)) : block));
 	}
 
 	async read(format: string, input: Iterable<Uint8Array> | AsyncIterable<Uint8Array>): Promise<void> {
 		const settings = formatSettingsFrom(this.#context.settings);
 		const fillsCells = this.#context.settings.bool("input_format_defaults_for_omitted_fields");
 		for await (const { block, missing } of readBlocks(format, this.header, input, settings, inputParams(this.#context))) {
-			await this.write(fillsCells ? await whenReady(() => this.#cells.fill(block, missing)) : block);
+			await this.write(block, fillsCells ? missing : undefined);
 		}
 	}
 

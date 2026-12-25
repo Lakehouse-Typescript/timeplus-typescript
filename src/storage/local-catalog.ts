@@ -217,11 +217,14 @@ export class LocalCatalog implements Catalog {
 		return [...this.#databases.values()].sort((a, b) => (a.name < b.name ? -1 : 1));
 	}
 
+	/** The tables of all databases that somebody has used or made. */
+	loaded(): Table[] {
+		return [...this.#databases.values()].flatMap((database) => (database instanceof LocalDatabase ? [...database.loaded] : []));
+	}
+
 	/** Ends the work of all tables. */
 	async shutdown(): Promise<void> {
-		for (const database of this.#databases.values()) {
-			if (database instanceof LocalDatabase) for (const table of [...database.loaded]) await table.shutdown();
-		}
+		for (const table of this.loaded()) await table.shutdown();
 	}
 
 	getDatabase(name: string): Database {

@@ -288,6 +288,22 @@ export class StreamShard {
 		};
 	}
 
+	/** True if there are rows in the log that are not in the parts yet. */
+	get isBehind(): boolean {
+		return this.#reader !== undefined && this.#committed < this.#log!.committedSn;
+	}
+
+	/** Waits for rows that are on their way into the parts because there are many, unless there are too many parts for that. */
+	async settle(): Promise<void> {
+		if (this.#timer?.due !== 0) return;
+		try {
+			await this.storage!.store.checkPartCount(this.#context);
+		} catch {
+			return;
+		}
+		await this.flush();
+	}
+
 	/** Moves all rows that are in the log now to the parts. */
 	flush(): Promise<void> {
 		return this.#exclusive(async () => {
