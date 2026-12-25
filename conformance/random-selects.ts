@@ -148,7 +148,8 @@ class SelectMaker {
 				const other = right.columns.filter((column) => column.kind === of);
 				return other.length > 0 && of !== "float" ? [{ sql, other: random.pick(other).sql, of }] : [];
 			});
-			if (pairs.length === 0) return `${random.pick(left.columns).sql}::string = ${random.pick(right.columns).sql}::string`;
+			// A cast to `string` would fail for nulls.
+			if (pairs.length === 0) return `to_string(${random.pick(left.columns).sql}) = to_string(${random.pick(right.columns).sql})`;
 			const { sql, other, of } = random.pick(pairs);
 			if (of === "int" && random.once(3)) return `${sql} + ${random.below(3)} = ${other}`;
 			return random.once(8) ? `${other} = ${sql}` : `${sql} = ${other}`;

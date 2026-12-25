@@ -104,6 +104,12 @@ const mistakes: readonly (readonly [error: RegExp, name: string, query?: RegExp]
 	[/because it is constant but values of constants are different/, "EXCEPT and INTERSECT of constants", / (EXCEPT|INTERSECT) /],
 	[/must be a constant/, "a constant that a key of a join and the order of a window have", /JOIN[\s\S]*OVER|OVER[\s\S]*JOIN/],
 	[/columns with identical name must have identical structure/, "a filter on a union whose parts have other types", / UNION /],
+	[
+		/Not-ready Set is passed as the second argument/,
+		"a constant `IN (SELECT …)` over totals, asked before the set is there",
+		/ WITH TOTALS/,
+	],
+	[/type: std::out_of_range/, "a condition of ON that begins with NOT", / ON [\s\S]*\bNOT /],
 	[/Error in columns mapping in JOIN: /, "a join whose sides have columns of the same names"],
 	[/Cannot convert null value to non-nullable type/, "the value of a subquery is null while types are looked for", /JOIN[\s\S]*\(SELECT /],
 ];
@@ -120,6 +126,24 @@ function withoutExtremes(text: string, settings: RandomQuery["settings"]): strin
 	return end < 0 ? text : text.slice(0, end);
 }
 
+/** The keys of a `GROUP BY` that begins there. */
+function keysFrom(sql: string, start: number): string[] {
+	const keys: string[] = [];
+	let depth = 0;
+	let from = start;
+	for (let at = start; ; at++) {
+		const isEnd =
+			at === sql.length || (depth === 0 && /^(\)| (WITH|HAVING|WINDOW|ORDER|LIMIT|UNION|EXCEPT|INTERSECT)\b)/.test(sql.slice(at, at + 12)));
+		if (isEnd || (depth === 0 && sql[at] === ",")) {
+			keys.push(sql.slice(from, at).trim());
+			from = at + 1;
+		}
+		if (isEnd) return keys;
+		if (sql[at] === "(") depth++;
+		else if (sql[at] === ")") depth--;
+	}
+}
+
 /**
  * If a block has one key besides null, Proton takes the rows with null for rows with that key as well. With blocks of one row, or with a
  * second key, it cannot happen, and the answer has to be the one from here.
@@ -131,10 +155,10 @@ async function mixesNulls({ sql, settings }: RandomQuery, ours: string): Promise
 		return code === 0 && inAnyOrder(text) === inAnyOrder(ours);
 	};
 	if (await isOurs(sql, { max_block_size: "1" })) return true;
-	const withTwoKeys = sql.replaceAll(
-		/ GROUP BY ([\w.]+)(?=\)| (?:WITH TOTALS|HAVING|ORDER|LIMIT|UNION|EXCEPT|INTERSECT)|$)/g,
-		" GROUP BY $1, is_null($1)",
-	);
+	const withTwoKeys = sql.replaceAll(/ GROUP BY (?!CUBE|ROLLUP|GROUPING)/g, (text, at: number) => {
+		const columns = new Set(keysFrom(sql, at + text.length).filter((key) => /^[\w.]+$/.test(key)));
+		return `${text}${[...columns].map((key) => `is_null(${key}), `).join("")}`;
+	});
 	return withTwoKeys !== sql && isOurs(withTwoKeys, { optimize_group_by_function_keys: "0" });
 }
 
