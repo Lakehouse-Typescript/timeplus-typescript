@@ -1,6 +1,7 @@
 /**
  * Runs Proton's own SQL tests with this engine and compares the output with their reference files:
- * `node conformance/sql-tests.ts <folder> [--list=file with names] [--only=regex] [--part=1/8] [--seconds=60] [--workers=3] [--out=report.json]`.
+ * `node conformance/sql-tests.ts <folder> [--list=file with names] [--only=regex] [--part=1/8] [--seconds=60] [--limit=20] [--workers=3] [--out=report.json]`.
+ * `--seconds` counts for the whole run, `--limit` for each test.
  */
 import { existsSync, readdirSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
@@ -24,8 +25,6 @@ interface Result extends Outcome {
 	readonly line?: { readonly number: number; readonly ours: string; readonly theirs: string } | undefined;
 	readonly milliseconds: number;
 }
-
-const TIMEOUT = 20_000;
 
 /** One test in an engine of its own. */
 async function runTest(path: string): Promise<Outcome> {
@@ -59,7 +58,7 @@ class Runner {
 		return worker;
 	}
 
-	async run(path: string): Promise<Outcome | "timeout" | "crash"> {
+	async run(path: string, milliseconds: number): Promise<Outcome | "timeout" | "crash"> {
 		this.#worker ??= this.#start();
 		const worker = this.#worker;
 		let timer: ReturnType<typeof setTimeout> | undefined;
@@ -69,7 +68,7 @@ class Runner {
 				this.#worker = undefined;
 				void worker.terminate();
 				resolve("timeout");
-			}, TIMEOUT);
+			}, milliseconds);
 			worker.postMessage(path);
 		});
 		clearTimeout(timer);
@@ -117,6 +116,7 @@ async function main(): Promise<void> {
 	const [part, parts] = (options.get("part") ?? "1/1").split("/").map(Number) as [number, number];
 	const queue = files.filter((_, i) => i % parts === part - 1);
 	const end = performance.now() + Number(options.get("seconds") ?? 3600) * 1000;
+	const limit = Number(options.get("limit") ?? 20) * 1000;
 	const results: Result[] = [];
 	let next = 0;
 	const work = async (): Promise<void> => {
@@ -124,7 +124,7 @@ async function main(): Promise<void> {
 		while (next < queue.length && performance.now() < end) {
 			const file = queue[next++]!;
 			const start = performance.now();
-			const outcome = await runner.run(join(folder, file));
+			const outcome = await runner.run(join(folder, file), limit);
 			results.push(judge(file, outcome, bytesToString(readFileSync(referenceOf(file)!)), Math.round(performance.now() - start)));
 		}
 		await runner.close();
