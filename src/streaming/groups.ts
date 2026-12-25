@@ -122,7 +122,12 @@ export class Groups {
 		if (!this.#table) {
 			if (this.#size === 0) this.#grow(1);
 			this.#note(undefined, rows, delta);
-			for (const [i, states] of this.#states.entries()) states.addToOne(0, args[i]!, 0, rows, delta);
+			const isWindow = this.#window.length > 0;
+			for (const [i, states] of this.#states.entries()) {
+				// Functions of users can see that the window is a key as well.
+				if (isWindow && this.#layout.functions[i]!.isUserDefined) states.add(new Uint32Array(rows), args[i]!, 0, rows, delta);
+				else states.addToOne(0, args[i]!, 0, rows, delta);
+			}
 			return;
 		}
 		const groups = this.#find(input);
