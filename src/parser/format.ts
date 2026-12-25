@@ -281,7 +281,9 @@ function writeOperator(out: Printer, node: FunctionCall, frame: Frame): boolean 
 
 /** Tells if a node can stand behind the dot of `tuple.1`. */
 function isIndex(node: Expression): boolean {
-	return node.kind === "literal" && (node.value.type === "uint64" || node.value.type === "int64") && node.value.value >= 0n;
+	if (node.kind !== "literal" || (node.value.type !== "uint64" && node.value.type !== "int64")) return false;
+	// Taken as a signed number.
+	return BigInt.asIntN(64, node.value.value) >= 0n;
 }
 
 function writeWindow(out: Printer, { windowName, window }: FunctionCall, frame: Frame): void {
