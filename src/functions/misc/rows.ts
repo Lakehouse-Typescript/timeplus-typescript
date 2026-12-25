@@ -288,3 +288,14 @@ register(
 		},
 	},
 );
+
+register({
+	name: "__streaming_neighbor",
+	returnType() {
+		throw new DbError(
+			"FUNCTION_NOT_ALLOWED",
+			"__streaming_neighbor function is private and is not supposed to be used directly in a query",
+		);
+	},
+	execute: ([value]) => value!.column,
+});

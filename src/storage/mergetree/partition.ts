@@ -1,9 +1,9 @@
-import type { Value } from "../../columns/index.ts";
+import { JsonObjectValue, type Value, VariantValue } from "../../columns/index.ts";
 import { ByteReader, ByteWriter } from "../../common/bytes.ts";
 import { civilFromDays, daysFromCivil } from "../../common/days.ts";
 import { DbError } from "../../common/errors.ts";
 import { SipHash } from "../../common/hash/index.ts";
-import { type DataType, isLowCardinality, isNullable, TupleType } from "../../types/index.ts";
+import { type DataType, isLowCardinality, isNullable, type JsonType, parseType, TupleType } from "../../types/index.ts";
 import { fieldKind, fieldKinds } from "./fields.ts";
 import { readCells, valueText, writeValue } from "./values.ts";
 
@@ -23,6 +23,10 @@ const wideKinds: Record<string, number> = { uint128: 16, int128: 16, uint256: 32
 function hashValue(hash: SipHash, value: Value, type: DataType): void {
 	if (isNullable(type) || isLowCardinality(type)) {
 		hashValue(hash, value, type.nested);
+		return;
+	}
+	if (value instanceof VariantValue) {
+		hashValue(hash, value.value, parseType(value.type));
 		return;
 	}
 	const kind = value === null ? "null" : fieldKind(type);
@@ -62,6 +66,15 @@ function hashValue(hash: SipHash, value: Value, type: DataType): void {
 			});
 			return;
 		}
+	}
+	if (value instanceof JsonObjectValue) {
+		const pathTypes = (type as JsonType).typedPaths;
+		hash.updateWords(value.paths.size, 0);
+		for (const [path, inner] of value.paths) {
+			hash.updateText(path);
+			hashValue(hash, inner, pathTypes.get(path) ?? type);
+		}
+		return;
 	}
 	const width = wideKinds[kind];
 	if (!width) throw new DbError("NOT_IMPLEMENTED", `Type ${type.name} cannot be used in a partition key`);

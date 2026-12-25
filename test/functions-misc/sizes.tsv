@@ -1,0 +1,26 @@
+byte_size(1)	uint64	1
+byte_size()	uint64	0
+byte_size(null)	uint64	1
+byte_size([[1, 2], [3]], 'a')	uint64	37
+byte_size((1, 'a'))	uint64	11
+byte_size('a'::fixed_string(5))	uint64	5
+byte_size(to_string(number * 5), to_nullable(to_string(number)))	uint64	21	21	22	22
+byte_size(to_low_cardinality(to_string(number * 5)))	uint64	10	10	11	11
+byte_size(map_cast('a', 1, 'b', 2))	uint64	30
+byte_size('abc'::dynamic)	uint64	21
+byte_size(null::dynamic)	uint64	9
+byte_size(number::dynamic(max_types = 1))	uint64	17
+byte_size('{"a":1,"b":"xy"}'::json)	uint64	45
+byte_size('{"a":1,"b":2,"c":"xyz"}'::json(max_dynamic_paths = 1))	uint64	77
+is_constant(byte_size(number))	bool	true
+block_serialized_size()	uint64	0
+block_serialized_size(number, to_string(number), [number], to_nullable(number))	uint64	140
+block_serialized_size('abc'::dynamic)	uint64	44
+partition_id()	42	Function partition_id requires at least one argument
+partition_id(number, to_nullable(number))	nullable(string)	0-0	1-1	2-2	3-3
+partition_id(null)	nullable(nothing)	\N
+partition_id(to_date('2020-01-01'))	string	20200101
+partition_id(to_date('2020-01-01'), 'x')	string	e3f39fefeaadcbf5211085e1857d09f7
+partition_id(1.5, [1, 2])	string	af85cf9c7d6ea7b0e13611d58701ae46
+partition_id(number::dynamic)	dynamic	0	1	2	3
+partition_id('{"a":[1,2],"b":{"c":"xy"}}'::json(a array(uint8)))	string	84875977915dda110279fec56a31a0fe

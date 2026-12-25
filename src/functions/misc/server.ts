@@ -45,6 +45,8 @@ export interface ServerFacts {
 	readonly startTime?: number;
 	/** Space of the disk with a name; undefined if there is no such disk. */
 	disk?(name: string): DiskSpace | undefined;
+	/** The folder that the function `file` reads from, `user_files_path` in the configuration. */
+	readonly userFilesPath?: string;
 	/** Writes a line with the level `trace`. */
 	log?(message: string): void;
 	/** Host names of an ip address. Absent unless the server allows to ask for them. */
