@@ -104,7 +104,7 @@ register(
 					`Function accurate_cast_or_default expected 2 or 3 arguments. Actual ${args.length}`,
 				);
 			}
-			if (text!.type.id !== "string") {
+			if (text!.type.id !== "string" || !text!.constant) {
 				throw new DbError(
 					"ILLEGAL_TYPE_OF_ARGUMENT",
 					`Second argument to accurate_cast_or_default must be a constant string describing type. Actual ${text!.type.name}`,

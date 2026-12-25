@@ -68,5 +68,13 @@ cast(cast(number, 'dynamic'), 'string')	string	0	1	2	3
 cast(number, 'dynamic') + 1	dynamic	1	2	3	4
 to_int8(cast(1, 'dynamic'))	43	Illegal type dynamic of argument of function to_int8
 cast(1, 'no_such_type')	50	Unknown data type family: no_such_type
+'{"a": 1, "b": {"c": [1, "x"]}}'::json	json	{"a":1,"b":{"c":["1","x"]}}
+cast((1, 'a', number + 5000000000), 'tuple(x int8, y string, z int64)')::json	json	{"x":1,"y":"a","z":5000000000}	{"x":1,"y":"a","z":5000000001}	{"x":1,"y":"a","z":5000000002}	{"x":1,"y":"a","z":5000000003}
+cast('{\'k\': 9007199254740993}', 'map(string, int64)')::json	53	Unsupported types to CAST AS map. Left type: string, right type: map(string, int64)
+'{"a": 1, "b": 2, "c": "x"}'::json(b string)::json(max_dynamic_paths=1, a string)	json(max_dynamic_paths=1, a string)	{"a":"1","b":"2","c":"x"}
+'{"a.b": 1, "c": 2, "d": 3}'::json(max_dynamic_paths=0)::json(skip a.b, c string)	json(c string, SKIP `a.b`)	{"c":"2","d":3}
+'{"a": 1'::json	117	Cannot parse JSON object here: {"a": 1
+1::json	117	Cannot insert data into JSON column: Cannot read JSON object from JSON element: 1
+accurate_cast_or_null('1', 'json')	117	Cannot insert data into JSON column: Cannot read JSON object from JSON element: 1
 [1, 2]::array(string)	26	Cannot parse quoted string: expected opening quote ''', got '1'
 '5'::int8	int8	5

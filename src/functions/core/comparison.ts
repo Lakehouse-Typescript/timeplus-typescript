@@ -419,8 +419,6 @@ function compareColumns(comparison: Comparison, args: readonly [Argument, Argume
 		if (a.isConst && b.isConst) return new ColumnConst(compareStrings(comparison, a.slice(0, 1).full(), b.slice(0, 1).full(), 1), rows);
 		return compareStrings(comparison, a, b, rows);
 	}
-	const withText = compareWithText(comparison, args, rows, context);
-	if (withText) return withText;
 	const castTo = (type: DataType) =>
 		args.map((arg): Argument => ({ name: "", type, column: castColumn(arg.column, arg.type, type, context) }));
 	const isBytes = (type: DataType, other: DataType) =>
@@ -429,6 +427,8 @@ function compareColumns(comparison: Comparison, args: readonly [Argument, Argume
 		const [x, y] = castTo(types.ipv6);
 		return compareAlike(comparison, x!.column, y!.column, rows);
 	}
+	const withText = compareWithText(comparison, args, rows, context);
+	if (withText) return withText;
 	if (dates) {
 		const [x, y] = castTo(getLeastSupertype([left.type, right.type]));
 		return compareNumbers(comparison, x!.column, y!.column, rows);

@@ -24,7 +24,7 @@ import { DbError } from "../../common/errors.ts";
 import { findHints } from "../../common/hints.ts";
 import { Settings } from "../../common/settings.ts";
 import { TimeZone } from "../../common/time-zone.ts";
-import { type FormatSettings, formatSettingsFrom, serializationOf } from "../../serialization/index.ts";
+import { type FormatSettings, formatSettingsFrom, serializationOf, type TextMode } from "../../serialization/index.ts";
 import { fitsInteger, readFloat, readFloatPrecisely, readInteger } from "../../serialization/read-number.ts";
 import {
 	type DataType,
@@ -55,12 +55,16 @@ export function defaultFormatSettings(): FormatSettings {
 export function valuesToText(column: Column, type: DataType, rows: number): ColumnString {
 	if (column instanceof ColumnString) return column;
 	if (type.id === "fixed_string") return trimZeros(column as ColumnFixedString, rows);
+	return writeTexts(column, type, rows, "plain", defaultFormatSettings());
+}
+
+/** Writes each value as a string, the way a format does. */
+export function writeTexts(column: Column, type: DataType, rows: number, mode: TextMode, settings: FormatSettings): ColumnString {
 	const serialization = serializationOf(type);
-	const settings = defaultFormatSettings();
 	const output = new ByteWriter(rows * 8);
 	const offsets = new Uint32Array(rows + 1);
 	for (let row = 0; row < rows; row++) {
-		serialization.writeText("plain", column, row, output, settings);
+		serialization.writeText(mode, column, row, output, settings);
 		offsets[row + 1] = output.length;
 	}
 	return new ColumnString(offsets, output.view());

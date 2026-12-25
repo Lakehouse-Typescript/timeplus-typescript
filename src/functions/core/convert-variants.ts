@@ -1,4 +1,11 @@
-import { type Column, ColumnLowCardinality, ColumnNullable, ColumnVariant, NULL_DISCRIMINATOR } from "../../columns/index.ts";
+import {
+	type Column,
+	ColumnLowCardinality,
+	ColumnNullable,
+	ColumnVariant,
+	NULL_DISCRIMINATOR,
+	VariantBuilder,
+} from "../../columns/index.ts";
 import { DbError } from "../../common/errors.ts";
 import {
 	type DataType,
@@ -153,4 +160,23 @@ export function columnToDynamic(from: DataType, to: DataType, cast: Converter): 
 		const { values, discriminators, offsets } = splitNulls(column, rows);
 		return new ColumnVariant([name], [values], discriminators, offsets, "dynamic");
 	};
+}
+
+/** Keeps the types with the most values; those of the others become shared data. */
+export function limitTypes(column: ColumnVariant, maxTypes: number): ColumnVariant {
+	if (column.maxTypes <= maxTypes) return column;
+	const { types: names, variants, shared, statistics } = column;
+	const size = (index: number) => statistics?.values.get(names[index]!) ?? variants[index]!.size;
+	const own = [...names.keys()].filter((index) => !shared.has(index));
+	own.sort((a, b) => size(b) - size(a) || (names[a]! < names[b]! ? 1 : -1));
+	const kept = own.slice(0, maxTypes);
+	const builders = kept.map((index) => variants[index]!.cloneEmpty().builder());
+	const builder = new VariantBuilder(
+		kept.map((index) => names[index]!),
+		builders,
+		"dynamic",
+		{ maxTypes },
+	);
+	builder.appendRange(column, 0, column.size);
+	return builder.finish();
 }

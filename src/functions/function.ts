@@ -261,11 +261,14 @@ function dynamicPosition(definition: FunctionDefinition, args: readonly { readon
 /** The type of the result of a call, with nulls and dictionaries handled. */
 export function resolveReturnType(definition: FunctionDefinition, args: readonly ArgumentInfo[], context: FunctionContext): DataType {
 	checkArity(definition, args.length);
+	const variable = definition.constantArguments?.find((position) => position < args.length && !args[position]!.constant);
+	const notConstant = () =>
+		new DbError("ILLEGAL_COLUMN", `Argument at index ${variable} for function ${definition.name} must be constant`);
 	if (dynamicPosition(definition, args) >= 0) {
+		if (variable !== undefined) throw notConstant();
 		if (definition.dynamicResult) return makeNullableSafe(definition.dynamicResult);
 		return new DynamicType(Math.max(...args.map(({ type }) => (type instanceof DynamicType ? type.maxTypes : 0))));
 	}
-	const variable = definition.constantArguments?.find((position) => position < args.length && !args[position]!.constant);
 	if (variable === undefined) return resolveWithDictionaries(definition, args, context);
 	try {
 		resolveWithDictionaries(definition, args, context);
@@ -273,7 +276,7 @@ export function resolveReturnType(definition: FunctionDefinition, args: readonly
 		// Wrong types are reported first. Other errors come from the missing constant.
 		if (error instanceof DbError) throw error;
 	}
-	throw new DbError("ILLEGAL_COLUMN", `Argument at index ${variable} for function ${definition.name} must be constant`);
+	throw notConstant();
 }
 
 function resolveWithDictionaries(definition: FunctionDefinition, args: readonly ArgumentInfo[], context: FunctionContext): DataType {

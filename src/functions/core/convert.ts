@@ -1,10 +1,11 @@
-import { type Column, ColumnConst, ColumnLowCardinality, ColumnNullable } from "../../columns/index.ts";
+import { type Column, ColumnConst, ColumnLowCardinality, ColumnNullable, type ColumnVariant } from "../../columns/index.ts";
 import { DbError } from "../../common/errors.ts";
 import type { CastMode } from "../../interpreter/cast.ts";
 import { type FormatSettings, formatSettingsFrom } from "../../serialization/index.ts";
 import {
 	type DataType,
 	type DecimalType,
+	type DynamicType,
 	type EnumType,
 	type FixedStringType,
 	isDateTime64,
@@ -16,15 +17,17 @@ import {
 	isNullable,
 	isStringOrFixedString,
 	isVariant,
+	type JsonType,
 	makeNullable,
 	removeNullable,
 } from "../../types/index.ts";
 import type { FunctionContext } from "../function.ts";
+import { jsonConversion } from "./convert-json.ts";
 import { arrayConversion, mapConversion, tupleConversion } from "./convert-nested.ts";
 import { clearRows, convertNumbersExactly, type Kind, toBools } from "./convert-numbers.ts";
 import { asNullable, convertSimple } from "./convert-simple.ts";
 import { type DateParsing, namesToEnum, parseTexts, parseWholeTexts, textToFixed, toFixedStrings, valuesToText } from "./convert-text.ts";
-import { columnToDynamic, columnToVariant, variantToColumn, variantToVariant } from "./convert-variants.ts";
+import { columnToDynamic, columnToVariant, limitTypes, variantToColumn, variantToVariant } from "./convert-variants.ts";
 import { textsToIpv4, textsToIpv6 } from "./ip-text.ts";
 
 /**
@@ -89,14 +92,6 @@ const cppNames: Record<string, string> = { bool: "UInt8" };
 /** The name that some messages have for a type of numbers, such as `UInt8`. */
 const cppName = (type: DataType) =>
 	cppNames[type.id] ?? type.id.replace(/^u?[a-z]/, (start) => start.toUpperCase()).replace("Uint", "UInt");
-
-type JsonConversion = (from: DataType, to: DataType, cast: Converter) => Conversion | undefined;
-let jsonConversion: JsonConversion | undefined;
-
-/** Sets what converts from and to `json`; it returns nothing for types that this file takes care of. */
-export function setJsonConversion(conversion: JsonConversion): void {
-	jsonConversion = conversion;
-}
 
 /** Plans conversions between types. Planning fails for types that have no conversion at all. */
 export class Converter {
@@ -170,16 +165,14 @@ export class Converter {
 
 	#dynamic(from: DataType, to: DataType): Conversion {
 		if (!isDynamic(from)) return columnToDynamic(from, to, this);
-		return isDynamic(to) ? identity : variantToColumn(undefined, to, this);
+		return isDynamic(to)
+			? (column) => limitTypes(column as ColumnVariant, (to as DynamicType).maxTypes)
+			: variantToColumn(undefined, to, this);
 	}
 
 	/** Conversions between types that are not nullable. `isNullableTarget` tells that the result may have nulls. */
 	#plain(from: DataType, to: DataType, isNullableTarget: boolean): Conversion {
 		if (from.id === "uint8" && to.id === "bool") return toBools;
-		if (from.id === "json" || to.id === "json") {
-			const conversion = jsonConversion?.(from, to, this);
-			if (conversion) return conversion;
-		}
 		if (from.equals(to)) return identity;
 		if (from.id === "nothing") return (_, rows) => to.defaults(rows);
 		switch (to.id) {
@@ -203,11 +196,11 @@ export class Converter {
 				return tupleConversion(from, to, this);
 			case "map":
 				return mapConversion(from, to, this);
+			case "json":
+				return jsonConversion(from, to as JsonType, this);
 			case "aggregate_function":
 				if (from.id === "string") return this.wholeTexts(to, false);
 				return this.notSupported(from, to);
-			case "json":
-				throw new DbError("TYPE_MISMATCH", `Cast to JSON can be performed only from String/Map/Object/Tuple/JSON. Got: ${from.name}`);
 			case "interval":
 				return this.#simple(from, to);
 			case "nothing":
@@ -237,9 +230,9 @@ export class Converter {
 	}
 
 	/** Reads whole values of any type from strings with the settings of formats. */
-	wholeTexts(to: DataType, isNullableTarget: boolean): Conversion {
+	wholeTexts(to: DataType, isNullableTarget: boolean, orDefault: boolean = this.orNull): Conversion {
 		const type = isNullableTarget ? makeNullable(to) : to;
-		return (column, rows, nulls) => parseWholeTexts(column, type, rows, this.format, nulls, this.orNull);
+		return (column, rows, nulls) => parseWholeTexts(column, type, rows, this.format, nulls, orDefault);
 	}
 
 	#toAddress(to: DataType, isNullableTarget: boolean): Conversion {
