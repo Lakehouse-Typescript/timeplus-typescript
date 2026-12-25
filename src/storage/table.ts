@@ -255,6 +255,8 @@ export interface TableFeatures {
 	readonly prewhere?: boolean;
 	readonly sampling?: boolean;
 	readonly subcolumns?: boolean;
+	/** Can have columns such as `json`; by default if it has subcolumns. */
+	readonly dynamicSubcolumns?: boolean;
 	/** Can be read as a never ending stream. */
 	readonly streaming?: boolean;
 	/** Reading that starts at a time gives no row from before it. */

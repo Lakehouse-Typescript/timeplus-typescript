@@ -208,7 +208,7 @@ export async function buildTable(
 function checkTable(table: Table): void {
 	const { columns } = table.metadata;
 	const { features } = table;
-	if (!features.subcolumns && columns.all.some(({ type }) => hasDynamicSubcolumns(type))) {
+	if (!(features.dynamicSubcolumns ?? features.subcolumns) && columns.all.some(({ type }) => hasDynamicSubcolumns(type))) {
 		throw new DbError(
 			"ILLEGAL_COLUMN",
 			`Cannot create table with column of type Object, because storage ${table.engine} doesn't support dynamic subcolumns`,

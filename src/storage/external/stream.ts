@@ -91,7 +91,15 @@ export abstract class ExternalStream extends Table {
 	}
 
 	override get features(): TableFeatures {
-		return { streaming: true, subcolumns: true, settings: true, accurateSeek: true, external: true, insertBlocks: "as they come" };
+		return {
+			streaming: true,
+			subcolumns: true,
+			dynamicSubcolumns: false,
+			settings: true,
+			accurateSeek: true,
+			external: true,
+			insertBlocks: "as they come",
+		};
 	}
 
 	/** Throws if the stream cannot have these settings. They count from the next start on. */
