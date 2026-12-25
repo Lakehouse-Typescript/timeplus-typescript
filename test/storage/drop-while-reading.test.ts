@@ -11,6 +11,7 @@ import { type Files, MemoryFiles } from "../../src/storage/files.ts";
 import { StreamTable } from "../../src/storage/stream/table.ts";
 import type { TableId } from "../../src/storage/table.ts";
 import { StreamClient } from "../stream/client.ts";
+import { copyOf } from "../stream/copied-files.ts";
 
 const folder = mkdtempSync(join(tmpdir(), "timeplus-drop-"));
 after(() => rmSync(folder, { recursive: true, force: true }));
@@ -138,6 +139,7 @@ for (const [place, newFiles] of places) {
 					const late = client.run(`${count} ${from} WHERE a IN (SELECT number + 0 * sleep(0.2) FROM numbers(3000))`);
 					await wait(20);
 					for (const statement of sql) assert.equal(await client.run(statement), "");
+					const killed = client.files instanceof MemoryFiles ? copyOf(client.files) : undefined;
 					assert.equal(await late, `3000\t${all}`);
 					assert.equal(await begun.read(), all);
 					assert.equal(await planned.read(), all);
@@ -149,8 +151,13 @@ for (const [place, newFiles] of places) {
 					assert.deepEqual(client.files.list("metadata_dropped"), []);
 					await client.restart();
 					const later = await client.run(`${count} ${from}`);
-					assert.equal(later.split(" ")[0], comesBack ? `3000\t${all}` : now.split(" ")[0]);
+					const wanted = comesBack ? `3000\t${all}` : now.split(" ")[0];
+					assert.equal(later.split(" ")[0], wanted);
 					await client.engine.stop();
+					if (!killed) return;
+					const next = await StreamClient.start(killed);
+					assert.equal((await next.run(`${count} ${from}`)).split(" ")[0], wanted, "after a crash");
+					await next.engine.stop();
 				});
 			}
 		}

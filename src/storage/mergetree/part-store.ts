@@ -612,6 +612,16 @@ export class PartStore {
 		this.recordNew(covers, started);
 	}
 
+	/** Removes old parts that no other one stands for. If a query still reads them they get an empty one, or a crash would bring them back. */
+	async removeUncovered(): Promise<void> {
+		this.clearOldParts();
+		const { active, outdated } = this.parts;
+		const all = [...active, ...outdated];
+		const isCovered = (part: DataPart): boolean => all.some((other) => other !== part && other.name.contains(part.name));
+		const left = outdated.filter((part) => part.rows > 0 && !part.inMemory && !isCovered(part));
+		if (left.length > 0) await this.dropParts(left);
+	}
+
 	/** Waits, or throws, if there are so many parts that merges cannot keep up. */
 	async checkPartCount(context: QueryContext): Promise<void> {
 		const { settings } = this.schema;

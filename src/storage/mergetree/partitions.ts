@@ -355,12 +355,19 @@ export class PartitionWork {
 		});
 	}
 
-	async #commit(parts: readonly DataPart[], { store, maintenance }: PartOwner, started: number): Promise<void> {
+	/** Puts parts into a table. Those of this table that are to go do so at the same moment, so that no query sees both. */
+	async #commit(
+		parts: readonly DataPart[],
+		{ store, maintenance }: PartOwner,
+		started: number,
+		old: readonly DataPart[] = [],
+	): Promise<void> {
 		await store.settled(parts);
 		for (const part of parts) {
 			store.assignBlock(part, part.name.level);
 			store.commit(part);
 		}
+		this.#store.retire(old, 0);
 		await store.settled(parts);
 		store.recordNew(parts, started);
 		maintenance.trigger();
@@ -395,12 +402,11 @@ export class PartitionWork {
 				// Numbers of old parts that may still come are lower than those of the new ones.
 				store.nextBlock();
 			}
-			await this.#commit(added, owner, started);
+			await this.#commit(added, owner, started, old);
 			// Without a new part over them, old ones would come back after a restart as long as their files are there.
 			for (const part of store.parts.outdated) if (part.name.partition === partitionId && replace) part.removed = 0;
-			store.retire(old, 0);
+			await store.removeUncovered();
 		});
-		store.clearOldParts();
 		return [];
 	}
 
@@ -474,10 +480,9 @@ export class PartitionWork {
 				return new DbError("LOGICAL_ERROR", message);
 			});
 			if (added.length === 0) return;
-			await this.#commit(added, target, started);
-			store.retire(parts, 0);
+			await this.#commit(added, target, started, parts);
+			await store.removeUncovered();
 		});
-		store.clearOldParts();
 	}
 
 	/** Which partitions a backup is about. The old syntax also takes the start of a name, such as a year. */
