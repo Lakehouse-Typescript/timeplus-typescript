@@ -50,23 +50,31 @@ function searchWords(words: Int32Array, isSigned: boolean, isUp: boolean): Searc
 	};
 }
 
-/** Texts, four bytes at a time. */
+/** Texts, four bytes at a time. Bytes in the order of a text make a number that compares like the text once its highest bit is flipped. */
 function searchTexts({ offsets, chars }: ColumnString, isUp: boolean): Search {
 	const view = viewOf(chars);
+	const flip = 0x80000000 | 0;
 	return (from, to, bound) => {
 		const text = offsets[bound]!;
 		const size = offsets[bound + 1]! - text;
-		let row = from;
-		for (; row < to; row++) {
+		const words = Int32Array.from({ length: size >> 2 }, (_, i) => view.getInt32(text + 4 * i) ^ flip);
+		for (let row = from; row < to; row++) {
 			const start = offsets[row]!;
 			const length = offsets[row + 1]! - start;
+			const shared = (length < size ? length : size) >> 2;
+			let i = 0;
+			let word = 0;
+			while (i < shared && (word = view.getInt32(start + 4 * i) ^ flip) === words[i]) i++;
+			if (i < shared) {
+				if (word < words[i]! === isUp) return row;
+				continue;
+			}
 			const shorter = length < size ? length : size;
-			let at = 0;
-			while (at + 4 <= shorter && view.getInt32(start + at) === view.getInt32(text + at)) at += 4;
+			let at = 4 * i;
 			while (at < shorter && chars[start + at] === chars[text + at]) at++;
-			if (at < shorter ? chars[start + at]! < chars[text + at]! === isUp : isUp ? length <= size : length >= size) break;
+			if (at < shorter ? chars[start + at]! < chars[text + at]! === isUp : isUp ? length <= size : length >= size) return row;
 		}
-		return row;
+		return to;
 	};
 }
 
