@@ -202,7 +202,8 @@ class TestRun {
 		}
 		for (const id of listOf(depends_on)) {
 			await this.#until(async () => this.#done.has(id) || (await this.#server.isRunning(this.#ownId(id))));
-			await sleep(1);
+			// Python takes its time too. Without that, rows and timers would meet at the same moment.
+			await sleep(1.15);
 		}
 		for (const id of listOf(depends_on_done)) await this.#until(async () => this.#done.has(id));
 		if (!ignoresWait) await sleep(Number(wait ?? 0) + Number(rest ?? 0));

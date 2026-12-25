@@ -1,7 +1,7 @@
 import type { Header } from "../../common/block.ts";
 import { DbError } from "../../common/errors.ts";
 import { makeNullableSafe } from "../../types/index.ts";
-import { Chunk } from "../chunk.ts";
+import { Chunk, emptyChunk } from "../chunk.ts";
 import type { JoinDescription, SizeLimits } from "../descriptions.ts";
 import { HashJoin } from "../join/hash-join.ts";
 import type { JoinProbe, JoinSide } from "../join/join.ts";
@@ -29,10 +29,19 @@ abstract class JoiningOperator extends GeneratorOperator {
 		const [left] = this.inputs;
 		const probe: JoinProbe = side.probe(this.join, left!.header);
 		for await (const chunk of this.chunks(left!)) {
+			const { context } = chunk;
+			let last: Chunk | undefined;
 			for (const joined of probe.join(chunk)) {
-				yield joined;
-				await this.breathe();
+				if (last) {
+					yield context ? last.withContext({ ...context, watermark: undefined }) : last;
+					await this.breathe();
+				}
+				last = joined;
 			}
+			// Chunks of streams say something also if they have no rows. The watermark is for all rows, so the last ones carry it.
+			if (last) yield context ? last.withContext(context) : last;
+			else yield emptyChunk(this.header, context);
+			await this.breathe();
 		}
 		yield* probe.unmatched();
 	}
