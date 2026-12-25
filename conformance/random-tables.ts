@@ -1,4 +1,5 @@
 /** Random statements that make tables, fill them and change them. */
+import { AS_USER, isCounting, ObjectMaker, type ObjectOptions } from "./random-objects.ts";
 import type { Random } from "./random-queries.ts";
 
 export interface TableColumn {
@@ -16,6 +17,11 @@ export interface Table {
 	readonly sortingKey: string;
 	/** What stands behind `ENGINE = `. */
 	readonly engineArguments: string;
+	/** `mode` of a stream; empty if the definition has none. */
+	readonly mode: string;
+	readonly primaryKey: string;
+	/** A materialized view writes into it. */
+	readonly isFilled: boolean;
 	readonly columns: readonly TableColumn[];
 	readonly indexes: readonly string[];
 }
@@ -66,6 +72,8 @@ const allTypes = Object.keys(values);
 /** Types whose columns a sorting key can have without a setting. */
 const keyTypes = allTypes.filter((type) => !/nullable|map|tuple\(x|array/.test(type));
 
+/** Proton writes the condition of a row policy without quotes around other letters, and then cannot read it. */
+export const isPlainName = ({ name }: TableColumn): boolean => /^[ -~]*$/.test(name);
 const isNumber = (type: string): boolean => /^(u?int|float|decimal)/.test(type);
 const isText = (type: string): boolean => /^(string|fixed_string|low_cardinality\(string)/.test(type);
 const isTime = (type: string): boolean => /^date/.test(type);
@@ -99,10 +107,22 @@ export class StatementMaker {
 	/** Tables that were detached. */
 	readonly #detached = new Set<string>();
 	readonly #functions = new Set<string>();
+	readonly #options: ObjectOptions;
+	readonly #objects: ObjectMaker;
+	/** What comes next. */
+	#queue: string[] = [];
 	#names = 0;
 
-	constructor(random: Random) {
+	constructor(random: Random, options: ObjectOptions = { isKilled: false }) {
 		this.#random = random;
+		this.#options = options;
+		const tools = {
+			name: (prefix: string) => this.#name(prefix),
+			number: (columns: readonly TableColumn[]) => this.#number(columns),
+			condition: (columns: readonly TableColumn[]) => this.#condition(columns),
+			insertInto: (table: Table) => this.#insert(table),
+		};
+		this.#objects = new ObjectMaker(random, tools, options);
 	}
 
 	#name(prefix: string): string {
@@ -112,19 +132,23 @@ export class StatementMaker {
 	/** One of the tables; now and then one that is not there. */
 	#table(isWanted: (table: Table) => boolean = () => true): Table {
 		const random = this.#random;
-		const wanted = this.tables.filter(isWanted);
+		const tables = this.tables.filter(({ name }) => !isCounting(name));
+		const wanted = tables.filter(isWanted);
 		const nothing: Table = {
 			name: "t0",
 			engine: "MergeTree",
 			partitionKey: "",
 			sortingKey: "",
 			engineArguments: "",
+			mode: "",
+			primaryKey: "",
+			isFilled: false,
 			columns: [],
 			indexes: [],
 		};
 		if (random.once(60)) return nothing;
 		if (wanted.length > 0 && !random.once(12)) return random.pick(wanted);
-		return this.tables.length > 0 ? random.pick(this.tables) : nothing;
+		return tables.length > 0 ? random.pick(tables) : nothing;
 	}
 
 	#column({ columns }: Table, isWanted: (column: TableColumn) => boolean = () => true): TableColumn {
@@ -262,7 +286,10 @@ export class StatementMaker {
 			const mode = random.pick(["", "", "append", "changelog_kv", "versioned_kv", "changelog"]);
 			if (mode) settings.push(`mode = '${mode}'`);
 			if (mode.endsWith("_kv")) text += ` PRIMARY KEY ${quoted(keys[0]?.name ?? "nothing")}`;
-			if (random.once(8)) settings.push(`shards = ${1 + random.below(3)}`);
+			else if (mode && keys[0] && random.once(3)) text += ` ORDER BY ${quoted(keys[0].name)}`;
+			if (random.once(5)) settings.push(`shards = ${1 + random.below(3)}`);
+			if (keys[0] && random.once(8)) settings.push(`sharding_expr = 'city_hash64(${quoted(keys[0].name)})'`);
+			if (random.once(8)) text += ` TTL ${this.#ttl([...columns, { name: "_tp_time", type: "datetime64(3, 'UTC')", kind: "" }])}`;
 		} else {
 			const number = columns.find(({ type }) => /^u?int(8|16|32|64)$/.test(type));
 			const name = random.pick([
@@ -315,9 +342,8 @@ export class StatementMaker {
 		return `${start} ${name} ${engine.includes("(sign") ? text.replace("(", "(sign int8 DEFAULT 1, ") : text}${engine}`;
 	}
 
-	#insert(): string {
+	#insert({ name, columns } = this.#table(({ engine }) => !/View|Dictionary/.test(engine))): string {
 		const random = this.#random;
-		const { name, columns } = this.#table(({ engine }) => !/View|Dictionary/.test(engine));
 		// Proton cannot compute a default for a row if it needs a column that the INSERT does not name.
 		const withDefaults = random.once(2);
 		const given = columns.filter(({ kind, name }) => (kind === "" || (kind === "DEFAULT" && withDefaults)) && !name.startsWith("_tp_"));
@@ -451,20 +477,41 @@ export class StatementMaker {
 		return `CREATE ${kind} ${this.#name("v")} AS SELECT ${grouped || list} FROM ${from}${where}${grouped ? " GROUP BY g" : ""}`;
 	}
 
+	/** Without a port both servers would ask whatever server there is on 8463. */
+	#unreachable({ name }: Table): string {
+		return `SOURCE(CLICKHOUSE(PORT 9 DB '${DATABASE}' TABLE '${name}' USER 'proton' PASSWORD 'proton@t+'))`;
+	}
+
+	/** A dictionary asks its own server for the rows of a table; Proton does not understand itself with the native protocol. */
+	#overHttp({ name, engine }: Table, columns: readonly TableColumn[]): string {
+		const from = engine === "Stream" ? `table(${name})` : name;
+		const query = encodeURIComponent(`SELECT ${columns.map((column) => quoted(column.name)).join(", ")} FROM ${from}`);
+		const user = `user=proton&password=${encodeURIComponent("proton@t+")}`;
+		return `SOURCE(HTTP(URL 'http://127.0.0.1:{http}/?${user}&database=${DATABASE}&query=${query}' FORMAT 'TabSeparated'))`;
+	}
+
 	#dictionary(): string {
 		const random = this.#random;
-		const table = this.#table(({ engine, columns }) => /MergeTree|Memory/.test(engine) && columns.some(({ type }) => type === "uint64"));
+		const [known] = this.tables.filter(({ engine }) => engine === "Dictionary");
+		if (known && random.once(2)) {
+			if (random.once(2)) return `SYSTEM RELOAD DICTIONARY ${known.name}`;
+			const [key, column] = known.columns;
+			return `SELECT ${this.#number(known.columns)} AS x, dict_get('${DATABASE}.${known.name}', '${column?.name ?? "nothing"}', ${quoted(key?.name ?? "nothing")}) AS y FROM ${known.name} ORDER BY x, y`;
+		}
+		const table = this.#table(
+			({ engine, columns }) => /MergeTree|Memory|Stream/.test(engine) && columns.some(({ type }) => type === "uint64"),
+		);
 		const [key, ...others] = table.columns
-			.filter(({ kind }) => kind !== "ALIAS")
+			.filter(({ name, kind }) => kind !== "ALIAS" && !name.startsWith("_tp_"))
 			.sort((a, b) => Number(b.type === "uint64") - Number(a.type === "uint64"));
 		if (!key) return `DROP DICTIONARY IF EXISTS ${this.#name("d")}`;
 		const list = [key, ...others.slice(0, 3)].map(
 			({ name, type }) => `${quoted(name)} ${type}${random.once(4) && isNumber(type) ? " DEFAULT 5" : ""}`,
 		);
 		const layout = random.pick(["FLAT()", "HASHED()", "HASHED_ARRAY()", "COMPLEX_KEY_HASHED()", "DIRECT()", "CACHE(SIZE_IN_CELLS 100)"]);
-		// Without a port both would ask whatever server there is on 8463.
-		const source = `SOURCE(CLICKHOUSE(PORT 9 DB '${DATABASE}' TABLE '${table.name}' USER 'proton' PASSWORD 'proton@t+'))`;
-		const life = layout === "DIRECT()" ? "" : ` LIFETIME(${random.pick(["0", "MIN 0 MAX 1000"])})`;
+		const source =
+			this.#options.isKilled || random.once(4) ? this.#unreachable(table) : this.#overHttp(table, [key, ...others.slice(0, 3)]);
+		const life = layout === "DIRECT()" ? "" : ` LIFETIME(${random.pick(["0", "MIN 1000 MAX 2000"])})`;
 		return `CREATE DICTIONARY ${this.#name("d")} (${list.join(", ")}) PRIMARY KEY ${quoted(key.name)} ${source} LAYOUT(${layout})${life}`;
 	}
 
@@ -510,7 +557,7 @@ export class StatementMaker {
 			`GRANT ${rights} ON ${place} TO ${who}`,
 			`REVOKE ${rights} ON ${place} FROM ${who}`,
 			`GRANT ${DATABASE}_r TO ${DATABASE}_u`,
-			`CREATE ROW POLICY ${random.once(3) ? "OR REPLACE " : ""}y1 ON ${table.name} USING ${this.#condition(table.columns)} TO ${who}`,
+			`CREATE ROW POLICY ${random.once(3) ? "OR REPLACE " : ""}y1 ON ${table.name} USING ${this.#condition(table.columns.filter(isPlainName))} TO ${who}`,
 			`DROP ROW POLICY ${random.once(2) ? "IF EXISTS " : ""}y1 ON ${table.name}`,
 			`ALTER USER ${DATABASE}_u SETTINGS max_threads = ${1 + random.below(4)}`,
 		]);
@@ -519,7 +566,21 @@ export class StatementMaker {
 	/** The next statement. */
 	make(): string {
 		const random = this.#random;
+		const next = this.#queue.shift();
+		if (next) return next;
 		if (this.tables.length === 0) return this.#create();
+		if (random.once(6)) {
+			const [first, ...others] = this.#objects.make(this.tables.filter(({ name }) => !isCounting(name)));
+			this.#queue = others;
+			if (first) return first;
+		}
+		const sql = this.#makeForTables();
+		// Now and then the user with few rights tries it.
+		return random.once(40) ? AS_USER + sql : sql;
+	}
+
+	#makeForTables(): string {
+		const random = this.#random;
 		const roll = random.below(100);
 		if (roll < 12) return this.#create();
 		if (roll < 34) return this.#insert();

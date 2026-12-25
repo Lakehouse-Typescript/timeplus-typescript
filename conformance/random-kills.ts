@@ -75,7 +75,8 @@ const port = Number(options.port);
 const killed = new CountedServer("killed", port);
 const other = new CountedServer("other", port + 10);
 
-const isView = ({ engine }: Table): boolean => engine === "MaterializedView";
+/** Materialized views and the tables they write into have rows twice after a kill. */
+const isView = ({ engine, isFilled }: Table): boolean => engine === "MaterializedView" || isFilled;
 
 /** Tables that lose their rows with every end, or do not say when they have which. */
 const isMade = (sql: string): boolean => !/ENGINE = (Memory|Buffer)/.test(sql);
@@ -351,14 +352,14 @@ const nextDatabase = (): string => `k${options.seed}_${++databases}`;
 async function runRandom(random: Random): Promise<boolean> {
 	const run = new Run(nextDatabase());
 	await run.start();
-	const maker = new StatementMaker(random);
+	const maker = new StatementMaker(random, { isKilled: true });
 	const length = Math.ceil(Number(options.length) / 2) + random.below(Number(options.length));
 	try {
 		for (let i = 0; i < length; i++) {
 			maker.tables = await tablesOf(other, run.database);
 			const views = maker.tables.filter(isView).map(({ name }) => name);
 			// Rows that a view has twice must not get into other tables.
-			const copies = (sql: string): boolean => views.some((name) => new RegExp(`(FROM|AS|table\\() ?${name}\\b`).test(sql));
+			const copies = (sql: string): boolean => views.some((name) => new RegExp(`(FROM|AS|JOIN|table\\() ?(\\S+\\.)?${name}\\b`).test(sql));
 			let sql = maker.make();
 			while (!isMade(sql) || copies(sql)) sql = maker.make();
 			statements++;

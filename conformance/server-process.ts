@@ -158,7 +158,10 @@ export class ServerProcess {
 
 	request(sql: string, settings: Readonly<Record<string, string>> = {}, signal?: AbortSignal): Promise<Response> {
 		const query = new URLSearchParams({ default_format: "TabSeparated", ...settings });
-		return fetch(`${this.url}/?${query}`, { method: "POST", body: sql, headers, ...(signal && { signal }) });
+		// Another user has no password here.
+		const { authorization, ...others } = headers;
+		const own = settings.user === undefined ? headers : others;
+		return fetch(`${this.url}/?${query}`, { method: "POST", body: sql, headers: own, ...(signal && { signal }) });
 	}
 
 	/** Runs a statement to its end. */
