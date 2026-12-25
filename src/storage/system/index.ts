@@ -1,10 +1,15 @@
 import { Block } from "../../common/block.ts";
 import { types } from "../../types/index.ts";
 import { RowsTable } from "../rows-table.ts";
+import { accessTables } from "./access.ts";
 import { columnTables } from "./columns.ts";
+import { countTables } from "./counts.ts";
+import { diskTables } from "./disks.ts";
 import { nameTables } from "./names.ts";
 import { NumbersTable } from "./numbers.ts";
+import { otherTables } from "./others.ts";
 import { partTables } from "./parts.ts";
+import { runningTables } from "./running.ts";
 import { settingTables } from "./settings.ts";
 import type { TableMaker } from "./system-table.ts";
 import { tableTables } from "./tables.ts";
@@ -29,4 +34,9 @@ export const systemTables: readonly TableMaker[] = [
 	...partTables,
 	...settingTables,
 	...nameTables,
+	...runningTables,
+	...countTables,
+	...diskTables,
+	...accessTables,
+	...otherTables,
 ];

@@ -1,0 +1,279 @@
+import { DbError } from "../../common/errors.ts";
+import type { QueryContext } from "../../interpreter/context.ts";
+import type { CreateQuery } from "../../parser/ast.ts";
+import type { Table } from "../table.ts";
+import { allTables } from "./catalog-items.ts";
+import { defineTable } from "./system-table.ts";
+
+/** Facts about the server, and things that are configured, loaded or cached. */
+
+const none = (): never[] => [];
+
+interface InputItem {
+	readonly table: Table;
+	readonly definition: CreateQuery;
+}
+
+function* inputs(context: QueryContext): Generator<InputItem, void> {
+	for (const table of allTables(context)) if (table.definition?.input) yield { table, definition: table.definition };
+}
+
+export const otherTables = [
+	defineTable<QueryContext>({
+		name: "server",
+		columns: {
+			node_id: ["uint32", ({ engine }) => engine.services.server?.nodeId ?? 1],
+			node_uuid: ["string", ({ engine }) => engine.services.server?.uuid ?? ""],
+			hostname: ["string", ({ engine }) => engine.services.server?.hostName ?? "localhost"],
+			cluster_id: ["string", () => "proton"],
+			tcp_port: ["uint16", ({ engine }) => engine.services.server?.tcpPort],
+			http_port: ["uint16", ({ engine }) => engine.services.server?.ports?.get("http_port")],
+			grpc_port: ["uint16", ({ engine }) => engine.services.server?.ports?.get("grpc_port")],
+			table_tcp_port: ["uint16", ({ engine }) => engine.services.server?.ports?.get("table_tcp_port")],
+			table_http_port: ["uint16", ({ engine }) => engine.services.server?.ports?.get("table_http_port")],
+			postgresql_port: ["uint16", ({ engine }) => engine.services.server?.ports?.get("postgresql_port")],
+			memory_used_mb: ["uint32"],
+			os_memory_free_mb: ["uint32"],
+			cpu_usage: ["float64"],
+			os_cpu_usage: ["float64"],
+			disk_usage_percent: ["float64", ({ engine }) => 100 * (1 - engine.files.free() / engine.files.capacity())],
+			total_materialized_views: ["uint32"],
+			total_shards: ["uint32"],
+			disk_io_stats: ["map(string, array(float64))"],
+			disk_io_stats_updated: ["datetime64(3)"],
+			status: ["string", () => "active"],
+			uptime_seconds: ["uint64", ({ engine }) => (Date.now() - engine.startTime) / 1000],
+		},
+		items: (context) => [context],
+	}),
+	defineTable<readonly [name: string, value: string]>({
+		name: "macros",
+		columns: {
+			macro: ["string", ([name, value]) => name],
+			substitution: ["string", ([name, value]) => value],
+		},
+		items: ({ engine }) => engine.macros,
+	}),
+	defineTable<InputItem>({
+		name: "inputs",
+		columns: {
+			database: ["string", ({ table }) => table.id.database],
+			name: ["string", ({ table }) => table.id.name],
+			uuid: ["uuid", ({ table }) => table.id.uuid],
+			type: ["string"],
+			target_streams: ["array(string)"],
+			created: ["datetime64(3, 'UTC')"],
+			last_modified_by: ["string"],
+			created_by: ["string"],
+		},
+		items: inputs,
+	}),
+	defineTable<never>({
+		name: "merge_tree_metadata_cache",
+		columns: {
+			key: ["string"],
+			value: ["string"],
+		},
+		items() {
+			throw new DbError(
+				"BAD_ARGUMENTS",
+				"SELECT from system.merge_tree_metadata_cache table must contain condition like key = 'key' or key LIKE 'prefix%' in WHERE clause.",
+			);
+		},
+	}),
+	defineTable<never>({
+		name: "dictionaries",
+		columns: {
+			database: ["string"],
+			name: ["string"],
+			uuid: ["uuid"],
+			status: [
+				"enum8('NOT_LOADED' = 0, 'LOADED' = 1, 'FAILED' = 2, 'LOADING' = 3, 'FAILED_AND_RELOADING' = 4, 'LOADED_AND_RELOADING' = 5, 'NOT_EXIST' = 6)",
+			],
+			origin: ["string"],
+			type: ["string"],
+			"key.names": ["array(string)"],
+			"key.types": ["array(string)"],
+			"attribute.names": ["array(string)"],
+			"attribute.types": ["array(string)"],
+			bytes_allocated: ["uint64"],
+			hierarchical_index_bytes_allocated: ["uint64"],
+			query_count: ["uint64"],
+			hit_rate: ["float64"],
+			found_rate: ["float64"],
+			element_count: ["uint64"],
+			load_factor: ["float64"],
+			source: ["string"],
+			lifetime_min: ["uint64"],
+			lifetime_max: ["uint64"],
+			loading_start_time: ["datetime"],
+			last_successful_update_time: ["datetime"],
+			loading_duration: ["float32"],
+			last_exception: ["string"],
+			comment: ["string"],
+		},
+		items: none,
+	}),
+	defineTable<never>({
+		name: "models",
+		columns: {
+			name: ["string"],
+			status: [
+				"enum8('NOT_LOADED' = 0, 'LOADED' = 1, 'FAILED' = 2, 'LOADING' = 3, 'FAILED_AND_RELOADING' = 4, 'LOADED_AND_RELOADING' = 5, 'NOT_EXIST' = 6)",
+			],
+			origin: ["string"],
+			type: ["string"],
+			loading_start_time: ["datetime"],
+			loading_duration: ["float32"],
+			last_exception: ["string"],
+		},
+		items: none,
+	}),
+	defineTable<never>({
+		name: "named_collections",
+		columns: {
+			name: ["string"],
+			collection: ["map(string, string)"],
+			create_query: ["string"],
+		},
+		items: none,
+	}),
+	defineTable<never>({
+		name: "graphite_retentions",
+		engine: "SystemGraphite",
+		columns: {
+			config_name: ["string"],
+			rule_type: ["string"],
+			regexp: ["string"],
+			function: ["string"],
+			age: ["uint64"],
+			precision: ["uint64"],
+			priority: ["uint16"],
+			is_default: ["uint8"],
+			"Tables.database": ["array(string)"],
+			"Tables.table": ["array(string)"],
+		},
+		items: none,
+	}),
+	defineTable<never>({
+		name: "python_package_tasks",
+		columns: {
+			task_id: ["string"],
+			status: ["string"],
+			package_name: ["string"],
+			installed_version: ["string"],
+			operation: ["string"],
+			error_code: ["int32"],
+			error_message: ["string"],
+			created_at: ["datetime64(3)"],
+			started_at: ["nullable(datetime64(3))"],
+			completed_at: ["nullable(datetime64(3))"],
+		},
+		items: none,
+	}),
+	defineTable<never>({
+		name: "asynchronous_inserts",
+		engine: "AsynchronousInserts",
+		columns: {
+			query: ["string"],
+			database: ["string"],
+			table: ["string"],
+			format: ["string"],
+			first_update: ["datetime64(6)"],
+			total_bytes: ["uint64"],
+			"entries.query_id": ["array(string)"],
+			"entries.bytes": ["array(uint64)"],
+		},
+		items: none,
+	}),
+	defineTable<never>({
+		name: "distribution_queue",
+		columns: {
+			database: ["string"],
+			table: ["string"],
+			data_path: ["string"],
+			is_blocked: ["uint8"],
+			error_count: ["uint64"],
+			data_files: ["uint64"],
+			data_compressed_bytes: ["uint64"],
+			broken_data_files: ["uint64"],
+			broken_data_compressed_bytes: ["uint64"],
+			last_exception: ["string"],
+		},
+		items: none,
+	}),
+	defineTable<never>({
+		name: "filesystem_cache",
+		columns: {
+			cache_name: ["string"],
+			cache_base_path: ["string"],
+			cache_path: ["string"],
+			key: ["string"],
+			file_segment_range_begin: ["uint64"],
+			file_segment_range_end: ["uint64"],
+			size: ["uint64"],
+			state: ["string"],
+			cache_hits: ["uint64"],
+			references: ["uint64"],
+			downloaded_size: ["uint64"],
+			kind: ["string"],
+			unbound: ["uint8"],
+		},
+		items: none,
+	}),
+	defineTable<never>({
+		name: "remote_data_paths",
+		columns: {
+			disk_name: ["string"],
+			path: ["string"],
+			cache_base_path: ["string"],
+			local_path: ["string"],
+			remote_path: ["string"],
+			size: ["uint64"],
+			common_prefix_for_blobs: ["string"],
+			cache_paths: ["array(string)"],
+		},
+		items: none,
+	}),
+	defineTable<never>({
+		name: "schema_inference_cache",
+		engine: "SystemSettingsChanges",
+		columns: {
+			storage: ["string"],
+			source: ["string"],
+			format: ["string"],
+			additional_format_info: ["string"],
+			registration_time: ["datetime"],
+			schema: ["string"],
+		},
+		items: none,
+	}),
+	defineTable<never>({
+		name: "scheduler",
+		columns: {
+			resource: ["string"],
+			path: ["string"],
+			type: ["string"],
+			weight: ["float64"],
+			priority: ["int64"],
+			is_active: ["uint8"],
+			active_children: ["uint64"],
+			dequeued_requests: ["uint64"],
+			canceled_requests: ["uint64"],
+			dequeued_cost: ["int64"],
+			canceled_cost: ["int64"],
+			busy_periods: ["uint64"],
+			vruntime: ["nullable(float64)"],
+			system_vruntime: ["nullable(float64)"],
+			queue_length: ["nullable(uint64)"],
+			queue_cost: ["nullable(int64)"],
+			budget: ["nullable(int64)"],
+			is_satisfied: ["nullable(uint8)"],
+			inflight_requests: ["nullable(int64)"],
+			inflight_cost: ["nullable(int64)"],
+			max_requests: ["nullable(int64)"],
+			max_cost: ["nullable(int64)"],
+		},
+		items: none,
+	}),
+];

@@ -66,10 +66,19 @@ export interface Engine {
 export interface ClientInfo {
 	readonly interface: "tcp" | "http" | "postgres" | "embedded" | "background";
 	readonly address?: string;
+	readonly port?: number;
+	readonly osUser?: string;
+	readonly hostName?: string;
 	readonly clientName?: string;
+	readonly version?: readonly [major: number, minor: number, patch: number];
 	/** Revision of the native protocol that both sides understand. */
 	readonly revision?: number;
+	readonly httpMethod?: "get" | "post";
 	readonly httpUserAgent?: string;
+	readonly httpReferer?: string;
+	/** The header `X-Forwarded-For`. */
+	readonly forwardedFor?: string;
+	readonly quotaKey?: string;
 }
 
 /** What one client keeps between its queries. */

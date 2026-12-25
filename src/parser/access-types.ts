@@ -4,7 +4,7 @@
 type AccessTarget = "group" | "global" | "database" | "table" | "view" | "column" | "dictionary" | "named_collection";
 
 /** Name, target, parent and other names. */
-const rights: readonly (readonly [name: string, target: AccessTarget, parent: string, otherNames?: string])[] = [
+export const accessRights: readonly (readonly [name: string, target: AccessTarget, parent: string, otherNames?: string])[] = [
 	["SHOW DATABASES", "database", "SHOW"],
 	["SHOW TABLES", "table", "SHOW"],
 	["SHOW COLUMNS", "column", "SHOW"],
@@ -241,7 +241,7 @@ function nodeOf(name: string): AccessNode {
 export const grantable = { column: 0n, table: 0n, database: 0n, global: 0n };
 
 let nextBit = 1n;
-for (const [name, target, parent] of rights) {
+for (const [name, target, parent] of accessRights) {
 	const node = nodeOf(name);
 	if (target !== "group") {
 		node.flags = nextBit;
@@ -260,7 +260,7 @@ function collectFlags(node: AccessNode): bigint {
 }
 const all = nodeOf("ALL");
 grantable.global = collectFlags(all);
-for (const [name, , , otherNames] of rights) {
+for (const [name, , , otherNames] of accessRights) {
 	for (const known of [name, ...(otherNames?.split(", ") ?? [])]) flagsByName.set(known.toUpperCase(), nodeOf(name).flags);
 }
 
