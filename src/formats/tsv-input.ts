@@ -185,6 +185,11 @@ export function findTsvEnd(bytes: Uint8Array, end: number, settings: FormatSetti
 	return lastLineEnd(bytes, end, isFirst, settings.tsv.skipFirstLines + 3, true);
 }
 
+/** The same for lines that have no header. */
+export function findEscapedLinesEnd(bytes: Uint8Array, end: number): number {
+	return lastLineEnd(bytes, end, false, 0, true);
+}
+
 export function findLinesEnd(bytes: Uint8Array, end: number, settings: FormatSettings, isFirst: boolean): number {
 	return lastLineEnd(bytes, end, isFirst, settings.tsv.skipFirstLines + 3, false);
 }

@@ -3,9 +3,17 @@ import { Block, type Header } from "../common/block.ts";
 import type { ByteReader } from "../common/bytes.ts";
 import { DbError } from "../common/errors.ts";
 import type { Expression } from "../parser/ast.ts";
-import { type FormatSettings, getSerialization, readTextOrDefault, type Serialization, type TextMode } from "../serialization/index.ts";
+import {
+	type EscapingRule,
+	type FormatSettings,
+	getSerialization,
+	readTextOrDefault,
+	type Serialization,
+	type TextMode,
+} from "../serialization/index.ts";
 import { holdsNull } from "../serialization/nullable.ts";
 import type { DataType } from "../types/index.ts";
+import { modeOfRule } from "./escaping-rules.ts";
 import { MissingValues } from "./missing-values.ts";
 import type { CastColumn } from "./native.ts";
 
@@ -127,17 +135,13 @@ export function isEndOfInput(error: unknown): error is DbError {
 	return error instanceof DbError && (error.codeName === "CANNOT_READ_ALL_DATA" || error.codeName === "ATTEMPT_TO_READ_AFTER_EOF");
 }
 
-const textErrors: ReadonlySet<string> = new Set([
-	"CANNOT_PARSE_INPUT_ASSERTION_FAILED",
-	"CANNOT_PARSE_NUMBER",
-	"CANNOT_PARSE_UUID",
-	"CANNOT_PARSE_IPV4",
-	"CANNOT_PARSE_IPV6",
-]);
+const textErrors: ReadonlySet<string> = new Set(["CANNOT_PARSE_NUMBER", "CANNOT_PARSE_UUID", "CANNOT_PARSE_IPV4", "CANNOT_PARSE_IPV6"]);
 
 /** True for errors that name their place at the end of the text. */
 export function isTextError({ codeName, message }: DbError): boolean {
 	switch (codeName) {
+		case "CANNOT_PARSE_INPUT_ASSERTION_FAILED":
+			return !message.startsWith("Found garbage");
 		case "CANNOT_READ_ALL_DATA":
 			return /^(Unexpected (end of stream|EOF)|Cannot read all array|Input doesn't)/.test(message);
 		case "CANNOT_PARSE_QUOTED_STRING":
@@ -177,6 +181,13 @@ export class CellReader {
 		if (this.nullIsDefault) return readTextOrDefault(this.serialization, mode, input, this.builder, settings);
 		this.serialization.readText(mode, input, this.builder, settings);
 		return true;
+	}
+
+	readByRule(rule: EscapingRule, input: ByteReader, settings: FormatSettings): boolean {
+		if (rule === "None" || rule === "XML") {
+			throw new DbError("BAD_ARGUMENTS", `Escaping rule ${rule} is not suitable for deserialization`);
+		}
+		return this.read(modeOfRule(rule), input, settings);
 	}
 }
 

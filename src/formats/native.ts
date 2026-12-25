@@ -5,6 +5,7 @@ import { DbError } from "../common/errors.ts";
 import { Settings } from "../common/settings.ts";
 import { formatSettingsFrom } from "../serialization/format-settings.ts";
 import { type FormatSettings, getSerialization } from "../serialization/index.ts";
+import { type BulkSerialization, ColumnSparsity } from "../storage/mergetree/sparse.ts";
 import { type DataType, LowCardinalityType, NullableType, parseType } from "../types/index.ts";
 import { convertLowCardinality, decodeLowCardinality, withoutLowCardinality } from "./low-cardinality.ts";
 import type { MissingValues } from "./missing-values.ts";
@@ -96,6 +97,14 @@ export interface NativeReaderOptions {
 	readonly missing?: MissingValues;
 }
 
+/** Reads which columns leave out default values, for tuples also of their elements. */
+function readKinds(sparsity: ColumnSparsity, input: ByteReader): void {
+	const kind = input.u8();
+	if (kind > 1) throw new DbError("CORRUPTED_DATA", `Unknown serialization kind ${kind}`);
+	sparsity.sparse = kind === 1;
+	for (const element of sparsity.elements ?? []) readKinds(element, input);
+}
+
 /** Reads blocks one after the other. */
 export class NativeReader {
 	readonly #revision: number;
@@ -146,13 +155,13 @@ export class NativeReader {
 	}
 
 	#readColumn(input: ByteReader, type: DataType, rows: number): Column {
+		let serialization: BulkSerialization = getSerialization(type);
 		if (this.#revision >= revisionWithCustomSerialization && input.u8() !== 0) {
-			const kind = input.u8();
-			if (kind > 1) throw new DbError("CORRUPTED_DATA", `Unknown serialization kind ${kind}`);
-			if (kind === 1) throw new DbError("NOT_IMPLEMENTED", "Sparse columns over the network are not supported");
+			const sparsity = new ColumnSparsity(type);
+			readKinds(sparsity, input);
+			serialization = sparsity.wrap(serialization, getSerialization);
 		}
 		if (rows === 0) return type.createColumn();
-		const serialization = getSerialization(type);
 		const options = { stream: () => input, format: this.#settings, native: true };
 		const state = serialization.readPrefix([], options);
 		const column = serialization.readBulk(rows, [], options, state);

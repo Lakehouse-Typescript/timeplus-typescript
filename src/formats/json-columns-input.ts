@@ -192,7 +192,7 @@ export class JsonColumnsSchemaReader extends RowSchemaReader {
 		if (found.size === 0) throw noRows();
 		return Array.from(
 			found,
-			([name, type]): NameAndType => ({ name, type: hints.get(name) ?? this.finalType(type, name, settings.maxRowsForSchemaInference) }),
+			([name, type]): NameAndType => ({ name, type: hints.get(name) ?? this.finalType(type, name, 0, settings.maxRowsForSchemaInference) }),
 		);
 	}
 

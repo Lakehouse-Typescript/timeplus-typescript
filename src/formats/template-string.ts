@@ -64,16 +64,27 @@ export class TemplateString {
 			else if (/^\s*[+-]?\d+$/.test(name)) {
 				if (!allowsIndexes) throw new DbError("INVALID_TEMPLATE_FORMAT", "Indexes instead of names are not allowed");
 				this.columns.push(Number(name));
-			} else this.columns.push(findColumn(name));
+			} else this.columns.push(this.#guarded(() => findColumn(name)));
 			position++;
 			if (!hasRule) continue;
 			const close = template.indexOf("}", position);
 			if (close < 0) this.fail("Unbalanced parentheses", this.columns.length);
-			this.rules.push(findEscapingRule(template.slice(position, close)));
+			const rule = template.slice(position, close);
+			this.rules.push(this.#guarded(() => findEscapingRule(rule)));
 			this.delimiters.push("");
 			position = close + 1;
 		}
 		this.#extend(template.slice(position));
+	}
+
+	/** Errors in a field are shown along with the template. */
+	#guarded<T>(action: () => T): T {
+		try {
+			return action();
+		} catch (error) {
+			if (error instanceof DbError && error.codeName !== "INVALID_TEMPLATE_FORMAT") this.fail(error.message, this.columns.length);
+			throw error;
+		}
 	}
 
 	#extend(text: string): void {
@@ -84,7 +95,8 @@ export class TemplateString {
 		return this.columns.length;
 	}
 
-	#dump(): string {
+	/** Lists the parts for messages. */
+	dump(): string {
 		const lines = [`Delimiter 0: ${verboseText(this.delimiters[0]!)}`];
 		const fields = Math.max(this.rules.length, this.columns.length);
 		for (let i = 0; i < fields; i++) {
@@ -100,7 +112,7 @@ export class TemplateString {
 	fail(message: string, column: number): never {
 		throw new DbError(
 			"INVALID_TEMPLATE_FORMAT",
-			`Invalid format string for Template: ${message} (near column ${column}). Parsed format string:\n${this.#dump()}\n`,
+			`Invalid format string for Template: ${message} (near column ${column}). Parsed format string:\n${this.dump()}\n`,
 		);
 	}
 }
@@ -141,6 +153,9 @@ function readName(template: string, start: number): { name: string; end: number 
 
 /** Reads a template from the directory for schemas. */
 export function readTemplateFile(path: string, settings: FormatSettings): string {
+	if (path === "") {
+		throw new DbError("BAD_ARGUMENTS", "The format Template requires a schema. The 'format_schema' setting should be set");
+	}
 	const { readFile } = settings.schema;
 	if (!readFile) throw new DbError("FILE_DOESNT_EXIST", `File ${path} doesn't exist`);
 	return readFile(path);

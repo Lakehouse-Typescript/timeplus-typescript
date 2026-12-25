@@ -38,6 +38,9 @@ export abstract class FieldReader {
 	abstract readField(cell: CellReader, isLast: boolean): boolean;
 	abstract skipField(position: number, isLast: boolean): void;
 	/** True if there are no more rows; takes what stands behind them. */
+	/** The search for the end of the data went through all that is left. */
+	hasSeenEnd = false;
+
 	atEnd(): boolean {
 		return this.input.atEnd;
 	}
@@ -160,7 +163,7 @@ export abstract class ExplainingRowInput extends RowInput {
 	}
 
 	/** Goes through the row at the position of the input. Gives false if something is wrong with it. */
-	protected abstract explainAt(out: string[], isFirst: boolean): boolean;
+	protected abstract explainAt(out: string[]): boolean;
 	protected abstract reread(cell: CellReader | undefined, position: number): void;
 	protected isGarbage(_byte: number): boolean {
 		return false;
@@ -198,11 +201,11 @@ export abstract class ExplainingRowInput extends RowInput {
 		if (withPrevious && this.#previous >= 0) {
 			this.input.position = this.#previous;
 			out.push(`\nRow ${this.rowNumber - 1}:\n`);
-			if (!this.explainAt(out, this.rowNumber === 2)) return out.join("");
+			if (!this.explainAt(out)) return out.join("");
 		}
 		this.input.position = this.#current;
 		out.push(`\nRow ${this.rowNumber}:\n`);
-		this.explainAt(out, this.rowNumber === 1);
+		this.explainAt(out);
 		out.push("\n");
 		return out.join("");
 	}
@@ -254,7 +257,8 @@ export class FieldInput extends ExplainingRowInput {
 	readonly #options: HeaderOptions;
 	#mapping: Mapping | undefined;
 	#hasHeader = false;
-	#ended = false;
+	/** The end of the data was found, or there is nothing behind an error. */
+	protected hasEnded = false;
 	/** The first row was all there is when names were looked for in it. */
 	#hadOneRow = false;
 
@@ -267,7 +271,7 @@ export class FieldInput extends ExplainingRowInput {
 	override feed(input: ByteReader, isLast?: boolean): void {
 		super.feed(input, isLast);
 		this.reader.input = input;
-		this.#ended = false;
+		this.hasEnded = false;
 	}
 
 	override reset(): void {
@@ -275,6 +279,7 @@ export class FieldInput extends ExplainingRowInput {
 		this.reader.reset();
 		this.#mapping = undefined;
 		this.#hasHeader = false;
+		this.hasEnded = false;
 	}
 
 	protected override readPrefix(): void {
@@ -315,7 +320,7 @@ export class FieldInput extends ExplainingRowInput {
 	#detectHeader(): [names: string[], types: string[]] {
 		const { reader, input } = this;
 		if (reader.atEnd()) {
-			this.#ended = true;
+			this.hasEnded = true;
 			return [[], []];
 		}
 		let start = input.position;
@@ -328,7 +333,7 @@ export class FieldInput extends ExplainingRowInput {
 		}
 		this.#hasHeader = true;
 		if (reader.atEnd()) {
-			this.#ended = true;
+			this.hasEnded = true;
 			return [first, []];
 		}
 		start = input.position;
@@ -341,8 +346,8 @@ export class FieldInput extends ExplainingRowInput {
 
 	protected readRow(): boolean {
 		const { reader, cells } = this;
-		if (this.#ended || reader.atEnd()) {
-			this.#ended = true;
+		if (this.hasEnded || reader.atEnd()) {
+			this.hasEnded = true;
 			return false;
 		}
 		this.startOfRow();
@@ -365,7 +370,7 @@ export class FieldInput extends ExplainingRowInput {
 		return true;
 	}
 
-	protected override explainAt(out: string[], isFirst: boolean): boolean {
+	protected override explainAt(out: string[]): boolean {
 		const { reader } = this;
 		const { columns } = this.#mapping!;
 		if (this.input.atEnd) {
@@ -373,7 +378,7 @@ export class FieldInput extends ExplainingRowInput {
 			return false;
 		}
 		if (!reader.explainEnd(out)) return false;
-		if (!isFirst && !reader.explainBetweenRows(out)) return false;
+		if (this.rowNumber !== 1 && !reader.explainBetweenRows(out)) return false;
 		if (!reader.explainRowStart(out)) return false;
 		for (let i = 0; i < columns.length; i++) {
 			if (!this.explainField(out, columns[i]!, i)) return false;
@@ -391,7 +396,7 @@ export class FieldInput extends ExplainingRowInput {
 	}
 
 	protected override get isGone(): boolean {
-		return this.#hadOneRow;
+		return this.#hadOneRow || this.reader.hasSeenEnd;
 	}
 
 	protected override isGarbage(byte: number): boolean {

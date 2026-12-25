@@ -1,3 +1,4 @@
+// biome-ignore-all lint/suspicious/noTemplateCurlyInString: these are templates of the format
 import { encodeUtf8 } from "../src/common/bstr.ts";
 
 /** Data to read, right and wrong. The texts are byte strings. */
@@ -522,4 +523,265 @@ const jsonCases: InputCase[] = [
 	cases("JSONAsObject", undefined, ['{"a":1}'], { allow_experimental_json_type: 0 }),
 ];
 
-export const inputCases: readonly InputCase[] = [...valuesCases, ...tsvCases, ...csvCases, ...jsonCases];
+/** Files with templates by their names. */
+export const templates: Readonly<Record<string, string>> = {
+	"fmt_row.tmpl": "a=${a:CSV};b=${b:Quoted}!",
+	"fmt_json.tmpl": '{"x": ${a:JSON}, ${:JSON}: ${b:JSON}}',
+	"fmt_only_a.tmpl": "<${a:Escaped}>",
+	"fmt_index.tmpl": "${1:CSV}|${0:CSV}",
+	"fmt_twice.tmpl": "${a:CSV}|${a:CSV}",
+	"fmt_none.tmpl": "${a}|${b:CSV}",
+	"fmt_unknown.tmpl": "${a:CSV}|${zz:CSV}",
+	"fmt_xml.tmpl": "${a:XML}|${b:CSV}",
+	"fmt_much.tmpl": "${7:CSV}",
+	"fmt_result.tmpl": "START ${data} END ${:CSV}.",
+	"fmt_result_two.tmpl": "${data} ${data}",
+	"fmt_result_other.tmpl": "${data} ${rows:CSV}",
+};
+
+const template = (row: string, more: InputCase["settings"] = {}): InputCase["settings"] => ({ format_template_row: row, ...more });
+
+const templateCases: InputCase[] = ["Template", "TemplateIgnoreSpaces"].flatMap((name) => [
+	cases(
+		name,
+		types,
+		[
+			"a=1;b='x'!\na=2;b='y'!",
+			"a=1;b='x'!\na=2;b='y'!\n",
+			"a=1;b='x'!",
+			"",
+			"a=1;b=x!",
+			"a=z;b='x'!",
+			"a=1 ; b = 'x' !\n",
+			"a=1;b='x'",
+			"a=1;b='x'!\na=2",
+		],
+		template("fmt_row.tmpl"),
+	),
+	cases(
+		name,
+		types,
+		["a=1;b='x'!, a=2;b='y'!", "a=1;b='x'!,a=2;b='y'!,a=3;b='z'!"],
+		template("fmt_row.tmpl", { format_template_rows_between_delimiter: "," }),
+	),
+	cases(
+		name,
+		types,
+		[
+			"START a=1;b='x'!\na=2;b='y'! END 5.",
+			"START a=1;b='x'! END",
+			"BEGIN a=1;b='x'! END 5.",
+			"START  END 5.",
+			"START a=1;b='x'! END 5. more",
+		],
+		template("fmt_row.tmpl", { format_template_resultset: "fmt_result.tmpl" }),
+	),
+	cases(name, types, ['{"x": 5, "q": "y"}\n{"x": 6, "r": "z"}', '{"x": 5, "q": 7}', '{"x": 5}'], template("fmt_json.tmpl")),
+	cases(name, types, ["<1>\n<2>", "<\\N>"], template("fmt_only_a.tmpl")),
+	cases(name, types, ["x|1\ny|2", "x|1\ny"], template("fmt_index.tmpl")),
+	cases(name, types, ["1|1"], template("fmt_twice.tmpl")),
+	cases(name, types, ["1|1"], template("fmt_none.tmpl")),
+	cases(name, types, ["1|1"], template("fmt_unknown.tmpl")),
+	cases(name, types, ["1|1"], template("fmt_xml.tmpl")),
+	cases(name, types, ["1|1"], template("fmt_much.tmpl")),
+	cases(name, types, ["1|1"], template("fmt_row.tmpl", { format_template_resultset: "fmt_result_two.tmpl" })),
+	cases(name, types, ["1|1"], template("fmt_row.tmpl", { format_template_resultset: "fmt_result_other.tmpl" })),
+	// Proton never comes back from this one if it ignores spaces.
+	...(name === "Template" ? [cases(name, types, ["a=1;b='x'!\na=z;b='y'!\na=3;b='z'!"], template("fmt_row.tmpl", oneError))] : []),
+	cases(name, undefined, ["a=1;b='x'!\na=2;b='y'!", "a=1;b='x'!\na=2.5;b=5!", "a=1", ""], template("fmt_row.tmpl")),
+	cases(name, undefined, ['{"x": 5, "q": "y"}\n{"x": [6], "r": "z"}'], template("fmt_json.tmpl")),
+	cases(name, undefined, ["x|1"], template("fmt_index.tmpl")),
+]);
+
+const customSettings = {
+	format_custom_field_delimiter: "|",
+	format_custom_row_before_delimiter: "<",
+	format_custom_row_after_delimiter: ">",
+	format_custom_row_between_delimiter: ",\n",
+	format_custom_result_before_delimiter: "[",
+	format_custom_result_after_delimiter: "]",
+};
+const customRules = ["Escaped", "Quoted", "CSV", "JSON", "Raw"].map((rule) => ({ format_custom_escaping_rule: rule }));
+
+const customCases: InputCase[] = [
+	cases("CustomSeparated", types, [
+		"1\tx\n2\ty\n",
+		"1\tx\n2\ty",
+		"1\tx",
+		"",
+		"a\tb\n1\tx\n",
+		"a\tb\nint32\tstring\n1\tx\n",
+		"1\n",
+		"1\tx\ty\n",
+		"z\tx\n",
+		"1\tx\n\n\n",
+	]),
+	cases("CustomSeparated", types, ["1\tx\n\n\n", "1\tx\n\r\n"], { input_format_custom_skip_trailing_empty_lines: 1 }),
+	cases("CustomSeparated", types, ["1\tx\nz\ty\n3\tz\n"], oneError),
+	...customRules.flatMap((rule) => [
+		cases(
+			"CustomSeparated",
+			types,
+			["[<1|x>,\n<2|y>]", "[<1|'x'>,\n<2|'y'>]\n", '[<1|"x">,\n<2|"y">] ', "[<a|b>,\n<1|2>]", "[]", "[<1|x>", "<1|x>]", "[<1>]", "[<1;x>]"],
+			{ ...customSettings, ...rule },
+		),
+		cases("CustomSeparatedIgnoreSpaces", types, [" [ < 1 | 'x' > ,\n < 2 | 'y' > ] \n", '[ < 1 | "x" > ,\n < 2 | "y">]', "[<1 | 'x'>] z"], {
+			...customSettings,
+			...rule,
+		}),
+		cases(
+			"CustomSeparatedWithNames",
+			types,
+			["[<b|a>,\n<x|1>]", "[<'b'|'a'>,\n<'x'|1>]", '[<"b"|"a">,\n<"x"|1>]', '[<"b"|"q"|"a">,\n<"x"|5|1>]'],
+			{ ...customSettings, ...rule },
+		),
+		cases("CustomSeparatedWithNamesAndTypes", types, ['[<"b"|"a">,\n<"string"|"int32">,\n<"x"|1>]', "[<b|a>,\n<string|int32>,\n<x|1>]"], {
+			...customSettings,
+			...rule,
+		}),
+		cases(
+			"CustomSeparated",
+			undefined,
+			["[<1|x>,\n<2|y>]", "[<1|'x'>,\n<2.5|'y'>]\n", '[<1|"x">,\n<2|"y">]', '[<"a"|"b">,\n<1|2>]', '[<1|"x">,\n<2>]', "[]"],
+			{ ...customSettings, ...rule },
+		),
+	]),
+	cases("CustomSeparated", types, ["1||x;;2||y;;", "1||'x;;';;", "a||b;;1||x;;"], {
+		format_custom_field_delimiter: "||",
+		format_custom_row_after_delimiter: ";;",
+		format_custom_escaping_rule: "CSV",
+	}),
+	cases("CustomSeparatedWithNames", types, ["b,a,x,1,"], {
+		format_custom_field_delimiter: ",",
+		format_custom_row_after_delimiter: ",",
+		format_custom_escaping_rule: "CSV",
+	}),
+	cases("CustomSeparatedWithNames", undefined, ["a\tb\n1\tx\n"]),
+	cases("CustomSeparatedWithNamesAndTypes", undefined, ["a\tb\nint8\tstring\n1\tx\n"]),
+	cases("CustomSeparated", undefined, ["1\tx\n2\ty\tz\n", "1\tx\n2\ty\n"], { input_format_custom_allow_variable_number_of_columns: 1 }),
+];
+
+const regexp = (pattern: string, rule: string, more: InputCase["settings"] = {}): InputCase["settings"] => ({
+	format_regexp: pattern,
+	format_regexp_escaping_rule: rule,
+	...more,
+});
+
+const lineCases: InputCase[] = [
+	cases("TSKV", types, [
+		"a=1\tb=x\n",
+		"tskv\ta=1\tb=x\\ty\n",
+		"b=x\ta=1\n\n",
+		"a=1\tq=5\tb=\n",
+		"a=1",
+		"a=1\tb",
+		"a=1\ta=2\n",
+		"a=1\tb\n",
+		"a=1x\n",
+		"",
+		"\\x61=1\n",
+		"a=\\N\tb=\\N\n",
+		"a",
+		"a=1\tb=x=y\n",
+	]),
+	cases("TSKV", types, ["a=1\tq=5\n"], noUnknown),
+	cases("TSKV", types, ["a=1\na=z\na=3\n"], oneError),
+	cases("TSKV", undefined, ["a=1\tb=x\n", "a=1\nb=2020-01-01\ta=2.5\n", "a=\\N\n", "a\n", "", "a=1", "tskv\ta=[1,2]\n"]),
+	cases("LineAsString", "a string", ["x\ny\n", "x\ny", "", "\n\n", "x\r\ny\r\n", "\xff\n"]),
+	cases("LineAsString", types, ["x\n"]),
+	cases("LineAsString", "a int8", ["x\n"]),
+	cases("LineAsString", undefined, ["x\n"]),
+	cases("RawBLOB", "a string", ["x\ny\n", "", "\xff\0z"]),
+	cases("RawBLOB", "a nullable(string)", ["\\N"]),
+	cases("RawBLOB", "a low_cardinality(string)", ["abc"]),
+	cases("RawBLOB", types, ["x\n"]),
+	cases("RawBLOB", "a int8", ["1"]),
+	cases("RawBLOB", undefined, ["x\n"]),
+	cases("Regexp", types, ["1:x\n2:y\n", "1:x\r\n2:y", "1:x\nq\n3:z\n", "", "z:x\n", "\n"], regexp("(.*):(.*)", "Escaped")),
+	cases("Regexp", types, ["1:x\nq\n3:z\n", "q\n"], regexp("(\\d+):(.*)", "Escaped", { format_regexp_skip_unmatched: 1 })),
+	cases("Regexp", types, ["1:x\n", "1x:x\n", "1:'x'\n", '1:"x"\n', "1:[1]\n"], regexp("(.*):(.*)", "Quoted")),
+	cases("Regexp", types, ["1:x\n", '1:"x"\n', "\\N:x\n"], regexp("(.*):(.*)", "JSON")),
+	cases("Regexp", types, ["1:x\n", '1:"x"\n', ":x\n"], regexp("(.*):(.*)", "CSV")),
+	cases("Regexp", types, ["1:x\n", "1:\\tx\n"], regexp("(.*):(.*)", "Raw")),
+	cases("Regexp", types, ["1:x\n"], regexp("(.*):.*", "Raw")),
+	cases("Regexp", types, ["1x\n", "1\n"], regexp("(\\d)(x)?", "Raw")),
+	cases("Regexp", undefined, ["1:x\n2:5\n", "q\n", "", "1:x\n2.5:y\n"], regexp("(.*):(.*)", "Escaped")),
+	cases("Regexp", undefined, ['1:"x"\n2:"y"\n', "1:x\n"], regexp("(.*):(.*)", "JSON")),
+	cases("RawStoreEachRow", "_raw string, _tp_time datetime64(3, 'UTC')", [
+		'{"_raw":"x","_tp_time":"2020-01-02 03:04:05.678"}',
+		'{"_raw":"at 2020-01-02 03:04:05 x"}\n{"_raw":"at 2021-01-02 03:04:05.5 y"}',
+		'{"_raw":"at 20200102T030405 x"}',
+		'{"_raw":"nothing"}\n{"_raw":"at 2021-01-02 03:04:05.5 y"}',
+		'{"_tp_time":"2020-01-02 03:04:05.678"}',
+		'{"_tp_time":"2020-01-02 03:04:05.678","q":1}]',
+		'{"q":1}',
+	]),
+	cases(
+		"RawStoreEachRow",
+		"_raw string, _tp_time datetime64(3, 'UTC')",
+		['{"_raw":"{\\"a\\":{\\"t\\":[\\"2020-01-02 03:04:05\\"]}}"}', '{"_raw":"{}"}', '{"_raw":"{"}'],
+		{
+			rawstore_time_extraction_type: "json_path",
+			rawstore_time_extraction_rule: "a.t[0]",
+		},
+	),
+	cases("RawStoreEachRow", "_raw string, _tp_time datetime64(3, 'UTC')", ['{"_raw":"t=2020-01-02 03:04:05;"}', '{"_raw":"q"}'], {
+		rawstore_time_extraction_type: "regex",
+		rawstore_time_extraction_rule: "t=(?P<_tp_time>[^;]*);",
+	}),
+	cases("RawStoreEachRow", "_raw string, _tp_time datetime64(3, 'UTC')", ['{"_raw":"q"}'], {
+		rawstore_time_extraction_type: "regex",
+		rawstore_time_extraction_rule: "t=(.*)",
+	}),
+	cases("RawStoreEachRow", "_raw string, _tp_time datetime64(3, 'UTC')", ['{"_raw":"q"}'], { rawstore_time_extraction_type: "other" }),
+	cases("RawStoreEachRow", types, ['{"a":"1"}']),
+];
+
+const one = "\x01\0\0\0\x01x";
+const two = "\x02\0\0\0\x02yz";
+const binaryCases: InputCase[] = [
+	cases("RowBinary", types, [one + two, "", `${one}\x02\0`, `${one}\x02\0\0\0\x05ab`]),
+	cases("RowBinary", "a array(int8), b nullable(string), c map(string, int8), d low_cardinality(string)", [
+		"\x02\x01\x02\x01\x01\x01k\x05\x01z",
+		"\0\0\x01q\0\0",
+	]),
+	cases("RowBinary", "a dynamic, b json, c variant(int8, string)", ["\x07\x05\x01\x01k\x15\x01v\0\x07", "\0\0\xff"]),
+	cases("RowBinaryWithNames", types, [
+		`\x02\x01a\x01b${one}`,
+		"\x02\x01b\x01a\x01x\x05\0\0\0",
+		`\x03\x01a\x01b\x01c${one}`,
+		"\x01\x01b\x01x",
+		"\x02\x01b\x01b",
+	]),
+	cases("RowBinaryWithNamesAndTypes", types, [
+		`\x02\x01a\x01b\x05int32\x06string${one}${two}`,
+		`\x03\x01a\x01b\x01c\x05int32\x06string\x04int8${one}\x05${two}\x06`,
+		`\x02\x01a\x01b\x04int8\x06string${one}`,
+		`\x02\x01a\x01b\x03foo\x06string${one}`,
+	]),
+	cases("RowBinaryWithNamesAndTypes", types, [`\x02\x01a\x01b\x09\x15${one}`], { input_format_binary_decode_types_in_binary_format: 1 }),
+	cases("RowBinaryWithNamesAndTypes", undefined, [`\x02\x01a\x01b\x05int32\x06string${one}`, "\x02\x01a\x01b\x05int32", ""]),
+	cases("Native", types, [
+		"\x02\x02\x01a\x05int32\x01\0\0\0\x02\0\0\0\x01b\x06string\x01x\x01y",
+		"\x02\x01\x01b\x06string\x01x\x01a\x04int8\x05\x02\x01\x01a\x05int32\x01\0\0\0\x01b\x06string\x01z",
+		"\x01\x01\x01a\x0fnullable(int32)\x01\0\0\0\0",
+		"\x02\x01\x01a\x05int32\x01\0\0\0\x01c\x04int8\x05",
+		"\x02\x02\x01a\x05int32\x01\0\0\0\x02\0\0\0\x01b\x06string\x01x",
+		"\x02\x02\x01a\x05int32\x01\0",
+		"\x01\x01\x01a\x03foo\x01",
+		"",
+	]),
+	cases("Native", types, ["\x02\x01\x01a\x05int32\x01\0\0\0\x01c\x04int8\x05"], noUnknown),
+	cases("Native", undefined, ["\x02\x01\x01b\x06string\x01x\x01a\x04int8\x05", ""]),
+];
+
+export const inputCases: readonly InputCase[] = [
+	...valuesCases,
+	...tsvCases,
+	...csvCases,
+	...jsonCases,
+	...templateCases,
+	...customCases,
+	...lineCases,
+	...binaryCases,
+];

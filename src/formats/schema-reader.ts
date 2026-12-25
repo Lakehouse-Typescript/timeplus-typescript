@@ -84,8 +84,13 @@ export abstract class RowSchemaReader implements SchemaReader {
 
 	protected abstract readRows(maxRows: number): Header;
 
+	/** The type of a field for which none can be found. */
+	protected defaultTypeOf(_field: number): FoundType {
+		return this.defaultType;
+	}
+
 	/** Changes two types that differ so that they are the same, if there is a way. */
-	protected unify(pair: DataType[]): void {
+	protected unify(pair: DataType[], _field: number): void {
 		const common = tryLeastSupertype(pair);
 		if (common) pair[0] = pair[1] = common;
 	}
@@ -96,30 +101,32 @@ export abstract class RowSchemaReader implements SchemaReader {
 	}
 
 	/** The type for a column that had one type in the earlier rows and has another in this one. */
-	protected combine(type: FoundType, next: FoundType, name: string, row: number): FoundType {
+	protected combine(type: FoundType, next: FoundType, name: string, row: number, field = 0): FoundType {
 		if (!type) return next;
 		if (!next || type.equals(next)) return type;
 		const pair = [type, next];
-		this.unify(pair);
+		this.unify(pair, field);
 		if (typesAreEqual(pair)) return pair[0];
-		if (this.defaultType) return this.defaultType;
+		const defaultType = this.defaultTypeOf(field);
+		if (defaultType) return defaultType;
 		throw new DbError(
 			"TYPE_MISMATCH",
 			`Automatically defined type ${pair[0]!.name} for column '${name}' in row ${row} differs from type defined by previous rows: ${pair[1]!.name}. You can specify the type for this column using setting schema_inference_hints`,
 		);
 	}
 
-	protected finalType(type: FoundType, name: string, rows = this.rowsRead): DataType {
+	protected finalType(type: FoundType, name: string, field = 0, rows = this.rowsRead): DataType {
 		const finished = type && this.finish(type);
 		let result = finished;
 		if (!finished || !isCompleteType(finished)) {
-			if (!this.defaultType) {
+			const defaultType = this.defaultTypeOf(field);
+			if (!defaultType) {
 				throw new DbError(
 					"ONLY_NULLS_WHILE_READING_SCHEMA",
 					`Cannot determine type for column '${name}' by first ${rows} rows of data, most likely this column contains only Nulls or empty Arrays/Maps. You can specify the type for this column using setting schema_inference_hints. If your data contains complex JSON objects, try enabling one of the settings allow_experimental_object_type/input_format_json_read_objects_as_strings`,
 				);
 			}
-			result = this.defaultType;
+			result = defaultType;
 		}
 		return this.settings.schemaInferenceMakeColumnsNullable ? nullableEverywhere(result!, this.settings) : result!;
 	}
@@ -163,13 +170,13 @@ export abstract class OrderedSchemaReader extends RowSchemaReader {
 			this.combineRow(found, next, names, this.rowsRead);
 		}
 		if (found.length === 0) throw noRows();
-		return found.map((type, i) => ({ name: names[i]!, type: hints.get(names[i]!) ?? this.finalType(type, names[i]!) }));
+		return found.map((type, i) => ({ name: names[i]!, type: hints.get(names[i]!) ?? this.finalType(type, names[i]!, i) }));
 	}
 
 	protected combineRow(found: FoundType[], next: readonly FoundType[], names: readonly string[], row: number): void {
 		if (next.length !== found.length) throw new DbError("INCORRECT_DATA", "Rows have different amount of values");
 		next.forEach((type, i) => {
-			if (type && !this.hints.has(names[i]!)) found[i] = this.combine(found[i], type, String(i + 1), row);
+			if (type && !this.hints.has(names[i]!)) found[i] = this.combine(found[i], type, String(i + 1), row, i);
 		});
 	}
 }
@@ -269,9 +276,9 @@ export class FieldSchemaReader extends OrderedSchemaReader {
 		return waiting ?? this.typesOf(this.fields());
 	}
 
-	protected override unify(pair: DataType[]): void {
+	protected override unify(pair: DataType[], field: number): void {
 		if (this.info) unifyFieldTypes(pair, this.settings, this.rule, this.info);
-		else super.unify(pair);
+		else super.unify(pair, field);
 	}
 
 	/** Tells if the first row has names: all of its fields are text, and those of the rows behind it are not. */

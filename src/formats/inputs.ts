@@ -1,7 +1,9 @@
 import type { Header } from "../common/block.ts";
 import type { FormatSettings } from "../serialization/index.ts";
 import { types } from "../types/index.ts";
+import { BinaryReader, NativeInput, NativeSchemaReader, RowBinaryInput } from "./binary-input.ts";
 import { CsvInput, CsvReader, findCsvEnd } from "./csv-input.ts";
+import { CustomSchemaReader, CustomSeparatedInput } from "./custom-input.ts";
 import type { HeaderOptions } from "./field-input.ts";
 import type { InputFormat, InputParams } from "./input-format.ts";
 import { type ColumnsLayout, JsonColumnsInput, JsonColumnsSchemaReader } from "./json-columns-input.ts";
@@ -23,9 +25,12 @@ import {
 	JsonObjectSchemaReader,
 	MetadataSchemaReader,
 } from "./json-schema.ts";
+import { LineAsStringInput, RawBlobInput, RegexpInput, RegexpSchemaReader, TskvInput, TskvSchemaReader } from "./lines-input.ts";
+import { RawStoreInput } from "./raw-store-input.ts";
 import { type Format, registerFormat } from "./registry.ts";
 import { FieldSchemaReader, type SchemaReader } from "./schema-reader.ts";
-import { findLinesEnd, findTsvEnd, TabSeparatedInput, TsvReader } from "./tsv-input.ts";
+import { TemplateInput, TemplateSchemaReader } from "./template-input.ts";
+import { findEscapedLinesEnd, findLinesEnd, findTsvEnd, TabSeparatedInput, TsvReader } from "./tsv-input.ts";
 import { findValuesEnd, ValuesInput } from "./values-input.ts";
 
 type Creator = (header: Header, settings: FormatSettings, params: InputParams) => InputFormat;
@@ -137,4 +142,57 @@ add("JSONAsString", (header, settings, params) => new JsonAsStringInput(header, 
 });
 add("JSONAsObject", (header, settings, params) => new JsonAsObjectInput(header, settings, params), {
 	findRowsEnd: findObjectsEnd,
+});
+
+// Texts whose form the user sets
+
+for (const ignoresSpaces of [false, true]) {
+	addWithLines(
+		[ignoresSpaces ? "CustomSeparatedIgnoreSpaces" : "CustomSeparated"],
+		(header, settings, params, lines) => new CustomSeparatedInput(header, settings, params, lines, ignoresSpaces),
+		() => undefined,
+		(settings, lines) => new CustomSchemaReader(settings, lines, ignoresSpaces),
+	);
+	add(
+		ignoresSpaces ? "TemplateIgnoreSpaces" : "Template",
+		(header, settings, params) => new TemplateInput(header, settings, params, ignoresSpaces),
+		{ createSchemaReader: (settings) => new TemplateSchemaReader(settings, ignoresSpaces) },
+	);
+}
+add("Regexp", (header, settings, params) => new RegexpInput(header, settings, params), {
+	findRowsEnd: findLinesEnd,
+	createSchemaReader: (settings) => new RegexpSchemaReader(settings),
+});
+
+// Lines
+
+add("TSKV", (header, settings, params) => new TskvInput(header, settings, params), {
+	...byNames,
+	findRowsEnd: findEscapedLinesEnd,
+	createSchemaReader: (settings) => new TskvSchemaReader(settings),
+});
+add("LineAsString", (header, settings, params) => new LineAsStringInput(header, settings, params), {
+	hasFixedColumns: true,
+	createSchemaReader: () => new FixedSchemaReader([{ name: "line", type: types.string }]),
+});
+add("RawBLOB", (header, settings, params) => new RawBlobInput(header, settings, params), {
+	hasFixedColumns: true,
+	createSchemaReader: () => new FixedSchemaReader([{ name: "raw_blob", type: types.string }]),
+});
+add("RawStoreEachRow", (header, settings, params) => new RawStoreInput(header, settings, params), { findRowsEnd: findObjectsEnd });
+
+// Bytes
+
+add("RowBinary", (header, settings, params) => new RowBinaryInput(header, settings, params, { names: false, types: false }));
+add("RowBinaryWithNames", (header, settings, params) => new RowBinaryInput(header, settings, params, { names: true, types: false }), {
+	canReadSomeColumns: (settings) => settings.withNamesUseHeader,
+});
+const namesAndTypes = { names: true, types: true, isBinary: true };
+add("RowBinaryWithNamesAndTypes", (header, settings, params) => new RowBinaryInput(header, settings, params, namesAndTypes), {
+	canReadSomeColumns: (settings) => settings.withNamesUseHeader,
+	createSchemaReader: (settings) => new FieldSchemaReader(settings, new BinaryReader(settings), "None", namesAndTypes),
+});
+add("Native", (header, settings, params) => new NativeInput(header, settings, params), {
+	...byNames,
+	createSchemaReader: (settings) => new NativeSchemaReader(settings),
 });

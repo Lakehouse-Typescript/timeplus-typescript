@@ -156,6 +156,8 @@ export class JsonEachRowInput extends RowInput {
 
 	/** Reads what stands before the object. */
 	protected startRow(): void {}
+	/** Called when the object was read; can fill cells that were not in it. */
+	protected endRow(): void {}
 
 	protected readRow(): boolean {
 		if (this.hasEnded) return false;
@@ -166,6 +168,7 @@ export class JsonEachRowInput extends RowInput {
 		this.#prefix = "";
 		this.startRow();
 		this.#readObject();
+		this.endRow();
 		for (let i = 0; i < cells.length; i++) {
 			if (seen[i] !== 0) continue;
 			cells[i]!.builder.appendDefault();
