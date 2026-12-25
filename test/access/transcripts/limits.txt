@@ -1,0 +1,41 @@
+## quotas count queries
+proton> CREATE USER acl_u
+proton> CREATE QUOTA acl_q FOR INTERVAL 100 year MAX queries = 4, result_rows = 100, errors = 3 TO acl_u
+acl_u> SELECT count() FROM numbers(10)
+	10
+acl_u> SELECT 1
+	1
+acl_u> SHOW QUOTAS
+	Code: 497. DB::Exception: acl_u: Not enough privileges. To execute this query it's necessary to have grant SHOW QUOTAS ON *.*. (ACCESS_DENIED)
+acl_u> SELECT number FROM numbers(200) FORMAT Null
+	Code: 201. DB::Exception: Quota for user `acl_u` for 3155695200s has been exceeded: result_rows = 201/100. Interval will end at 2069-12-31 06:00:00. Name of quota template: `acl_q`. (QUOTA_EXCEEDED)
+acl_u> SELECT nosuch FROM numbers(1)
+	Code: 47. DB::Exception: Missing columns: 'nosuch' while processing query: 'SELECT
+	  nosuch
+	FROM
+	  numbers(1)', required columns: 'nosuch'. (UNKNOWN_IDENTIFIER)
+proton> SELECT queries, query_selects, query_inserts, errors FROM system.quotas_usage WHERE quota_name = 'acl_q'
+	2	2	0	3
+acl_u> SELECT count() FROM numbers(10)
+	Code: 201. DB::Exception: Quota for user `acl_u` for 3155695200s has been exceeded: result_rows = 202/100. Interval will end at 2069-12-31 06:00:00. Name of quota template: `acl_q`. (QUOTA_EXCEEDED)
+proton> ALTER QUOTA acl_q FOR INTERVAL 100 year MAX queries = 100
+acl_u> SELECT count() FROM numbers(10)
+	10
+
+## quotas count errors and written bytes
+proton> CREATE USER acl_u
+proton> CREATE DATABASE acl_d
+proton> CREATE STREAM acl_d.m(a int) ENGINE = Memory
+proton> GRANT INSERT ON acl_d.* TO acl_u
+proton> CREATE QUOTA acl_q FOR INTERVAL 100 year MAX errors = 1, written_bytes = 100 TO acl_u
+acl_u> INSERT INTO acl_d.m(a) VALUES (1)
+acl_u> INSERT INTO acl_d.m(a) SELECT number FROM numbers(100)
+	Code: 201. DB::Exception: Quota for user `acl_u` for 3155695200s has been exceeded: written_bytes = 404/100. Interval will end at 2069-12-31 06:00:00. Name of quota template: `acl_q`. (QUOTA_EXCEEDED)
+acl_u> INSERT INTO acl_d.m(a) VALUES (1)
+	Code: 201. DB::Exception: Quota for user `acl_u` for 3155695200s has been exceeded: written_bytes = 404/100. Interval will end at 2069-12-31 06:00:00. Name of quota template: `acl_q`. (QUOTA_EXCEEDED)
+acl_u> SELECT count() FROM numbers(1)
+	Code: 201. DB::Exception: Quota for user `acl_u` for 3155695200s has been exceeded: errors = 2/1. Interval will end at 2069-12-31 06:00:00. Name of quota template: `acl_q`. (QUOTA_EXCEEDED)
+acl_u> SELECT count() FROM numbers(1)
+	Code: 201. DB::Exception: Quota for user `acl_u` for 3155695200s has been exceeded: errors = 3/1. Interval will end at 2069-12-31 06:00:00. Name of quota template: `acl_q`. (QUOTA_EXCEEDED)
+proton> SELECT count() FROM acl_d.m
+	1

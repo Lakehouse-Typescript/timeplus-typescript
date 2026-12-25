@@ -1,0 +1,200 @@
+## tables and columns
+proton> CREATE DATABASE acl_d
+proton> CREATE STREAM acl_d.m(a int, b string, c int) ENGINE = Memory
+proton> INSERT INTO acl_d.m(a, b, c) VALUES (1, 'x', 10), (2, 'y', 20)
+proton> CREATE USER acl_u
+acl_u> SELECT 1
+	1
+acl_u> SELECT * FROM acl_d.m
+	Code: 497. DB::Exception: acl_u: Not enough privileges. To execute this query it's necessary to have grant SELECT(a, b, c) ON acl_d.m. (ACCESS_DENIED)
+acl_u> SELECT count() FROM acl_d.m
+	Code: 497. DB::Exception: acl_u: Not enough privileges. To execute this query it's necessary to have grant SELECT for at least one column on acl_d.m. (ACCESS_DENIED)
+acl_u> SELECT 1 FROM acl_d.nosuch
+	Code: 60. DB::Exception: Stream acl_d.nosuch doesn't exist. (UNKNOWN_STREAM)
+acl_u> INSERT INTO acl_d.m(a, b) VALUES (3, 'z')
+	Code: 497. DB::Exception: acl_u: Not enough privileges. To execute this query it's necessary to have grant INSERT(a, b) ON acl_d.m. (ACCESS_DENIED)
+acl_u> SHOW TABLES FROM acl_d
+acl_u> SELECT name FROM system.databases WHERE name = 'acl_d'
+proton> GRANT SELECT(a, b) ON acl_d.m TO acl_u
+acl_u> SELECT a, b FROM acl_d.m ORDER BY a
+	1	x
+	2	y
+acl_u> SELECT count() FROM acl_d.m
+	2
+acl_u> SELECT a FROM acl_d.m WHERE c = 10
+	Code: 497. DB::Exception: acl_u: Not enough privileges. To execute this query it's necessary to have grant SELECT(a, c) ON acl_d.m. (ACCESS_DENIED)
+acl_u> SELECT * FROM acl_d.m
+	Code: 497. DB::Exception: acl_u: Not enough privileges. To execute this query it's necessary to have grant SELECT(a, b, c) ON acl_d.m. (ACCESS_DENIED)
+acl_u> SHOW TABLES FROM acl_d
+	m
+acl_u> SELECT name FROM system.columns WHERE database = 'acl_d' ORDER BY name
+	a
+	b
+acl_u> SHOW GRANTS
+	GRANT SELECT(a, b) ON acl_d.m TO acl_u
+proton> GRANT INSERT ON acl_d.* TO acl_u
+acl_u> INSERT INTO acl_d.m(a, b, c) VALUES (3, 'z', 30)
+acl_u> DROP STREAM acl_d.m
+	Code: 497. DB::Exception: acl_u: Not enough privileges. To execute this query it's necessary to have grant DROP TABLE ON acl_d.m. (ACCESS_DENIED)
+acl_u> TRUNCATE STREAM acl_d.m
+	Code: 497. DB::Exception: acl_u: Not enough privileges. To execute this query it's necessary to have grant TRUNCATE ON acl_d.m. (ACCESS_DENIED)
+acl_u> ALTER STREAM acl_d.m ADD COLUMN d int
+	Code: 497. DB::Exception: acl_u: Not enough privileges. To execute this query it's necessary to have grant ALTER ADD COLUMN(d) ON acl_d.m. (ACCESS_DENIED)
+acl_u> CREATE STREAM acl_d.n(a int) ENGINE = Memory
+	Code: 497. DB::Exception: acl_u: Not enough privileges. To execute this query it's necessary to have grant CREATE TABLE ON acl_d.n. (ACCESS_DENIED)
+acl_u> CREATE DATABASE acl_e
+	Code: 497. DB::Exception: acl_u: Not enough privileges. To execute this query it's necessary to have grant CREATE DATABASE ON acl_e.*. (ACCESS_DENIED)
+acl_u> RENAME STREAM acl_d.m TO acl_d.n
+	Code: 497. DB::Exception: acl_u: Not enough privileges. To execute this query it's necessary to have grant SELECT, DROP TABLE ON acl_d.m. (ACCESS_DENIED)
+acl_u> SELECT * FROM numbers(1)
+	0
+acl_u> SELECT * FROM url('http://localhost:1/', 'CSV', 'a int')
+	Code: 497. DB::Exception: acl_u: Not enough privileges. To execute this query it's necessary to have grant CREATE TEMPORARY TABLE, URL ON *.*. (ACCESS_DENIED)
+acl_u> SYSTEM FLUSH LOGS
+	Code: 497. DB::Exception: acl_u: Not enough privileges. To execute this query it's necessary to have grant SYSTEM FLUSH LOGS ON *.*. (ACCESS_DENIED)
+acl_u> SHOW GRANTS
+	GRANT INSERT ON acl_d.* TO acl_u
+	GRANT SELECT(a, b) ON acl_d.m TO acl_u
+
+## grants and revokes
+proton> CREATE USER acl_u, acl_v
+proton> GRANT SELECT ON *.* TO acl_u WITH GRANT OPTION
+proton> REVOKE SELECT ON system.* FROM acl_u
+proton> REVOKE SELECT(secret) ON acl_d.t FROM acl_u
+proton> SHOW GRANTS FOR acl_u
+	GRANT SELECT ON *.* TO acl_u WITH GRANT OPTION
+	REVOKE SELECT(secret) ON acl_d.t FROM acl_u
+	REVOKE SELECT ON system.* FROM acl_u
+acl_u> GRANT SELECT ON acl_d.t2 TO acl_v
+acl_u> GRANT SELECT ON acl_d.t TO acl_v
+	Code: 497. DB::Exception: acl_u: Not enough privileges. To execute this query it's necessary to have grant SELECT ON acl_d.t WITH GRANT OPTION. (ACCESS_DENIED)
+acl_u> GRANT SELECT ON system.one TO acl_v
+	Code: 497. DB::Exception: acl_u: Not enough privileges. The required privileges have been granted, but without grant option. To execute this query it's necessary to have grant SELECT ON system.one WITH GRANT OPTION. (ACCESS_DENIED)
+acl_u> GRANT INSERT ON acl_d.t2 TO acl_v
+	Code: 497. DB::Exception: acl_u: Not enough privileges. To execute this query it's necessary to have grant INSERT ON acl_d.t2 WITH GRANT OPTION. (ACCESS_DENIED)
+acl_u> GRANT CURRENT GRANTS TO acl_v
+	Code: 62. DB::Exception: Syntax error: failed at position 22 ('TO'): TO acl_v. Expected one of: token, At, EXCEPT, TO. (SYNTAX_ERROR)
+proton> SHOW GRANTS FOR acl_v
+	GRANT SELECT ON acl_d.t2 TO acl_v
+proton> REVOKE GRANT OPTION FOR ALL ON *.* FROM acl_u
+proton> SHOW GRANTS FOR acl_u
+	GRANT SELECT ON *.* TO acl_u
+	REVOKE SELECT(secret) ON acl_d.t FROM acl_u
+	REVOKE SELECT ON system.* FROM acl_u
+acl_u> GRANT SELECT ON acl_d.t2 TO acl_v
+	Code: 497. DB::Exception: acl_u: Not enough privileges. The required privileges have been granted, but without grant option. To execute this query it's necessary to have grant SELECT ON acl_d.t2 WITH GRANT OPTION. (ACCESS_DENIED)
+proton> GRANT INSERT ON acl_d.* TO acl_v WITH REPLACE OPTION
+proton> SHOW GRANTS FOR acl_v
+	GRANT INSERT ON acl_d.* TO acl_v
+proton> REVOKE ALL ON *.* FROM acl_u, acl_v
+proton> SHOW GRANTS FOR acl_u, acl_v
+proton> GRANT SELECT(a) ON *.* TO acl_u
+proton> GRANT NOSUCH ON *.* TO acl_u
+	Code: 62. DB::Exception: Syntax error: failed at position 14 ('ON'): ON *.* TO acl_u. Expected one of: token, At, EXCEPT, TO. (SYNTAX_ERROR)
+proton> GRANT KILL QUERY ON acl_d.* TO acl_u
+	Code: 509. DB::Exception: KILL QUERY cannot be granted on the database level. (INVALID_GRANT)
+proton> GRANT SELECT ON *.* TO acl_nosuch
+	Code: 511. DB::Exception: There is no role `acl_nosuch` in user directories. (UNKNOWN_ROLE)
+proton> GRANT ALTER, CREATE TABLE ON acl_d.* TO acl_u
+proton> SHOW GRANTS FOR acl_u
+	GRANT SELECT ON *.* TO acl_u
+	GRANT ALTER, CREATE TABLE ON acl_d.* TO acl_u
+
+## roles
+proton> CREATE USER acl_u
+proton> CREATE ROLE acl_r1, acl_r2, acl_r3
+proton> GRANT SELECT ON acl_d.* TO acl_r1
+proton> GRANT INSERT ON acl_d.* TO acl_r2
+proton> GRANT acl_r1 TO acl_r2
+proton> GRANT acl_r1, acl_r2 TO acl_u
+proton> GRANT acl_r3 TO acl_u WITH ADMIN OPTION
+acl_u> SHOW GRANTS
+	GRANT acl_r1, acl_r2 TO acl_u
+	GRANT acl_r3 TO acl_u WITH ADMIN OPTION
+acl_u> SHOW CURRENT ROLES
+	acl_r1	0	1
+	acl_r2	0	1
+	acl_r3	1	1
+acl_u> SHOW ENABLED ROLES
+	acl_r1	0	1	1
+	acl_r2	0	1	1
+	acl_r3	1	1	1
+acl_u@s> SET ROLE acl_r1
+acl_u@s> SHOW CURRENT ROLES
+	acl_r1	0	1
+acl_u@s> SHOW ENABLED ROLES
+	acl_r1	0	1	1
+acl_u@s> SET ROLE ALL EXCEPT acl_r1
+acl_u@s> SHOW ENABLED ROLES
+	acl_r1	0	0	1
+	acl_r2	0	1	1
+	acl_r3	1	1	1
+acl_u@s> SET ROLE NONE
+acl_u@s> SHOW CURRENT ROLES
+acl_u@s> SET ROLE acl_nosuch
+	Code: 511. DB::Exception: There is no role `acl_nosuch` in user directories. (UNKNOWN_ROLE)
+acl_u@s> SET ROLE DEFAULT
+acl_u@s> SHOW CURRENT ROLES
+	acl_r1	0	1
+	acl_r2	0	1
+	acl_r3	1	1
+acl_u> SET DEFAULT ROLE acl_r1 TO acl_u
+	Code: 497. DB::Exception: acl_u: Not enough privileges. To execute this query it's necessary to have grant ALTER USER ON *.*. (ACCESS_DENIED)
+proton> SET DEFAULT ROLE acl_r1 TO acl_u
+acl_u> SHOW CURRENT ROLES
+	acl_r1	0	1
+proton> SHOW CREATE USER acl_u
+	CREATE USER acl_u DEFAULT ROLE acl_r1
+acl_u> GRANT acl_r3 TO acl_r1
+	Code: 497. DB::Exception: Not enough privileges. To execute this query it's necessary to have the role acl_r3 granted with ADMIN option. (ACCESS_DENIED)
+acl_u> GRANT acl_r2 TO acl_r1
+	Code: 497. DB::Exception: Not enough privileges. To execute this query it's necessary to have the role acl_r2 granted with ADMIN option. (ACCESS_DENIED)
+proton> SELECT user_name, role_name, granted_role_name, granted_role_is_default, with_admin_option FROM system.role_grants WHERE granted_role_name LIKE 'acl_%' ORDER BY user_name, role_name, granted_role_name
+	acl_u	\N	acl_r1	1	0
+	acl_u	\N	acl_r2	0	0
+	acl_u	\N	acl_r3	0	1
+	\N	acl_r2	acl_r1	1	0
+proton> DROP ROLE acl_r1
+proton> SHOW GRANTS FOR acl_u
+	GRANT acl_r2 TO acl_u
+	GRANT acl_r3 TO acl_u WITH ADMIN OPTION
+proton> SHOW CREATE USER acl_u
+	CREATE USER acl_u DEFAULT ROLE NONE
+acl_u> SHOW CURRENT ROLES
+proton> DROP ROLE acl_r1
+	Code: 511. DB::Exception: There is no role `acl_r1` in user directories. (UNKNOWN_ROLE)
+proton> DROP ROLE IF EXISTS acl_r1
+
+## queries of others
+proton> CREATE USER acl_u
+proton> CREATE USER acl_k
+proton> GRANT KILL QUERY ON *.* TO acl_k
+acl_u> KILL QUERY WHERE query_id = 'nosuch'
+acl_k> KILL QUERY WHERE query_id = 'nosuch'
+acl_u> KILL MUTATION WHERE database = 'acl_d'
+acl_u> SHOW ACCESS
+	Code: 497. DB::Exception: acl_u: Not enough privileges. To execute this query it's necessary to have grant SHOW ACCESS ON *.*. (ACCESS_DENIED)
+acl_u> SHOW CREATE USER acl_k
+	Code: 497. DB::Exception: acl_u: Not enough privileges. To execute this query it's necessary to have grant SHOW USERS ON *.*. (ACCESS_DENIED)
+acl_u> SHOW CREATE USER
+	Code: 497. DB::Exception: acl_u: Not enough privileges. To execute this query it's necessary to have grant SHOW USERS ON *.*. (ACCESS_DENIED)
+acl_u> SHOW GRANTS FOR acl_k
+	Code: 497. DB::Exception: acl_u: Not enough privileges. To execute this query it's necessary to have grant SHOW USERS ON *.*. (ACCESS_DENIED)
+acl_u> SHOW USERS
+	Code: 497. DB::Exception: acl_u: Not enough privileges. To execute this query it's necessary to have grant SHOW USERS ON *.*. (ACCESS_DENIED)
+acl_u> SELECT count() FROM system.users
+	Code: 497. DB::Exception: acl_u: Not enough privileges. To execute this query it's necessary to have grant SHOW USERS ON *.*. (ACCESS_DENIED)
+acl_u> CREATE USER acl_x
+	Code: 497. DB::Exception: acl_u: Not enough privileges. To execute this query it's necessary to have grant CREATE USER ON *.*. (ACCESS_DENIED)
+acl_u> ALTER USER acl_u SETTINGS max_threads = 1
+	Code: 497. DB::Exception: acl_u: Not enough privileges. To execute this query it's necessary to have grant ALTER USER ON *.*. (ACCESS_DENIED)
+acl_u> DROP USER acl_k
+	Code: 497. DB::Exception: acl_u: Not enough privileges. To execute this query it's necessary to have grant DROP USER ON *.*. (ACCESS_DENIED)
+acl_u> CREATE ROLE acl_x
+	Code: 497. DB::Exception: acl_u: Not enough privileges. To execute this query it's necessary to have grant CREATE ROLE ON *.*. (ACCESS_DENIED)
+acl_u> CREATE ROW POLICY acl_p ON acl_d.t USING 1
+	Code: 497. DB::Exception: acl_u: Not enough privileges. To execute this query it's necessary to have grant CREATE ROW POLICY ON *.*. (ACCESS_DENIED)
+acl_u> CREATE QUOTA acl_q
+	Code: 497. DB::Exception: acl_u: Not enough privileges. To execute this query it's necessary to have grant CREATE QUOTA ON *.*. (ACCESS_DENIED)
+acl_u> CREATE SETTINGS PROFILE acl_p
+	Code: 497. DB::Exception: acl_u: Not enough privileges. To execute this query it's necessary to have grant CREATE SETTINGS PROFILE ON *.*. (ACCESS_DENIED)

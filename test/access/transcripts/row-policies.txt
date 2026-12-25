@@ -1,0 +1,78 @@
+## who sees which rows
+proton> CREATE DATABASE acl_d
+proton> CREATE STREAM acl_d.g(a int, b string, c int) ENGINE = MergeTree ORDER BY a
+proton> INSERT INTO acl_d.g(a, b, c) SELECT number, to_string(number), number % 10 FROM numbers(1000)
+proton> CREATE USER acl_u, acl_v, acl_w
+proton> GRANT SELECT ON acl_d.* TO acl_u, acl_v, acl_w
+proton> CREATE ROW POLICY acl_1 ON acl_d.g USING c = 1 TO acl_u
+proton> CREATE ROW POLICY acl_2 ON acl_d.g USING c = 2 TO acl_u, acl_v
+proton> CREATE ROW POLICY acl_3 ON acl_d.g USING a < 100 AS RESTRICTIVE TO acl_u
+acl_u> SELECT count(), min(a), max(a) FROM acl_d.g
+	20	1	92
+acl_v> SELECT count(), min(a), max(a) FROM acl_d.g
+	100	2	992
+acl_w> SELECT count() FROM acl_d.g
+	0
+proton> SELECT count() FROM acl_d.g
+	0
+acl_u> SELECT count() FROM acl_d.g
+	20
+acl_u> SELECT count() FROM acl_d.g WHERE a < 50
+	10
+acl_u> SELECT count() FROM acl_d.g PREWHERE a < 50 WHERE c = 2
+	5
+acl_u> SELECT a, b FROM acl_d.g ORDER BY a DESC LIMIT 2
+	92	92
+	91	91
+acl_u> SELECT count() FROM acl_d.g AS x INNER JOIN acl_d.g AS y ON x.c = y.c WHERE y.a = 11
+	10
+acl_u> SELECT count() FROM (SELECT * FROM acl_d.g)
+	20
+acl_u> SELECT (SELECT max(a) FROM acl_d.g)
+	92
+acl_u> SELECT count() FROM numbers(1000) WHERE number IN (SELECT a FROM acl_d.g)
+	20
+acl_u> EXPLAIN SELECT b FROM acl_d.g
+	Expression ((Projection + Before ORDER BY))
+	  ReadFromMergeTree (acl_d.g)
+acl_u> EXPLAIN SELECT b FROM acl_d.g WHERE a < 10
+	Expression ((Projection + Before ORDER BY))
+	  ReadFromMergeTree (acl_d.g)
+proton> DROP ROW POLICY acl_1 ON acl_d.g
+acl_u> SELECT count() FROM acl_d.g
+	10
+proton> DROP ROW POLICY acl_2, acl_3 ON acl_d.g
+acl_u> SELECT count() FROM acl_d.g
+	1000
+
+## streams and views
+proton> CREATE DATABASE acl_d
+proton> CREATE STREAM acl_d.t(a int, b string)
+proton> CREATE VIEW acl_d.v AS SELECT a FROM table(acl_d.t)
+proton> INSERT INTO acl_d.t(a, b) VALUES (1, 'x'), (2, 'y'), (3, 'z')
+proton> CREATE USER acl_u
+proton> GRANT SELECT, CREATE TEMPORARY TABLE ON *.* TO acl_u
+proton> CREATE ROW POLICY acl_1 ON acl_d.t USING a > 1 TO acl_u
+proton> CREATE ROW POLICY acl_2 ON acl_d.v USING a = 3 TO acl_u
+proton> SELECT sleep(3)
+	0
+acl_u> SELECT a, b FROM table(acl_d.t) ORDER BY a
+	2	y
+	3	z
+acl_u> SELECT count() FROM table(acl_d.t)
+	2
+acl_u> SELECT a FROM acl_d.v
+	3
+acl_u> SELECT a FROM acl_d.t LIMIT 2 SETTINGS seek_to = 'earliest'
+	2
+	3
+acl_u> EXPLAIN SELECT a FROM table(acl_d.t)
+	Expression ((Projection + Before ORDER BY))
+	  Filter (Row-level security filter)
+	    ReadFromMergeTree (acl_d.t)
+acl_u> EXPLAIN SELECT a FROM acl_d.t SETTINGS optimize_move_to_prewhere = 0
+	Expression ((Projection + Before ORDER BY))
+	  Filter (Row-level security filter)
+	    ReadFromStorageShard (Stream(Dedicated))
+proton> SELECT count() FROM table(acl_d.t)
+	0

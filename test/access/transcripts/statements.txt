@@ -1,0 +1,137 @@
+## users
+proton> CREATE USER acl_a
+proton> CREATE USER acl_a
+	Code: 493. DB::Exception: user `acl_a`: cannot insert because user `acl_a` already exists in metastore. (ACCESS_ENTITY_ALREADY_EXISTS)
+proton> CREATE USER IF NOT EXISTS acl_a IDENTIFIED WITH sha256_password BY 'x'
+proton> SHOW CREATE USER acl_a
+	CREATE USER acl_a
+proton> CREATE USER OR REPLACE acl_a IDENTIFIED WITH plaintext_password BY 'secret' HOST IP '127.0.0.1', '10.0.0.0/8', NAME 'a.example', LIKE '%.example' DEFAULT DATABASE system SETTINGS max_threads = 2 MIN 1 MAX 4, readonly = 1
+proton> SHOW CREATE USER acl_a
+	CREATE USER acl_a IDENTIFIED WITH plaintext_password HOST LOCAL, IP \'10.0.0.0/8\', NAME \'a.example\', LIKE \'%.example\' DEFAULT DATABASE system SETTINGS max_threads = 2 MIN 1 MAX 4, readonly = 1
+proton> ALTER USER acl_a DROP HOST IP '10.0.0.0/8' ADD HOST LOCAL
+proton> SHOW CREATE USER acl_a
+	CREATE USER acl_a IDENTIFIED WITH plaintext_password HOST LOCAL, NAME \'a.example\', LIKE \'%.example\' DEFAULT DATABASE system SETTINGS max_threads = 2 MIN 1 MAX 4, readonly = 1
+proton> ALTER USER acl_a RENAME TO acl_b HOST ANY SETTINGS NONE
+proton> SHOW CREATE USER acl_b
+	CREATE USER acl_b IDENTIFIED WITH plaintext_password DEFAULT DATABASE system
+proton> SHOW CREATE USER acl_a
+	Code: 192. DB::Exception: There is no user `acl_a` in user directories. (UNKNOWN_USER)
+proton> CREATE USER acl_c IDENTIFIED WITH sha256_hash BY '2BB80D537B1DA3E38BD30361AA855686BDE0EACD7162FEF6A25FE97BF527A25B'
+proton> CREATE USER acl_d IDENTIFIED WITH sha256_hash BY 'zz'
+	Code: 36. DB::Exception: Cannot read password hash in hex, check for valid characters [0-9a-fA-F] and length. (BAD_ARGUMENTS)
+proton> SHOW CREATE USERS
+	CREATE USER acl_b IDENTIFIED WITH plaintext_password DEFAULT DATABASE system
+	CREATE USER acl_c IDENTIFIED WITH sha256_password
+	CREATE USER default IDENTIFIED WITH plaintext_password DEFAULT DATABASE default SETTINGS PROFILE default
+	CREATE USER local_api_user IDENTIFIED WITH plaintext_password HOST ANY
+	CREATE USER neutron IDENTIFIED WITH plaintext_password DEFAULT DATABASE neutron
+	CREATE USER pgadmin IDENTIFIED WITH plaintext_password DEFAULT DATABASE default
+	CREATE USER proton IDENTIFIED WITH plaintext_password HOST LOCAL DEFAULT DATABASE default
+	CREATE USER system IDENTIFIED WITH plaintext_password DEFAULT DATABASE system
+proton> SELECT name, storage, auth_type, auth_params, host_ip, default_roles_all, default_database FROM system.users WHERE name LIKE 'acl_%' ORDER BY name
+	acl_b	metastore	plaintext_password	{}	['::/0']	1	system
+	acl_c	metastore	sha256_password	{}	['::/0']	1
+proton> DROP USER acl_b, acl_c
+proton> DROP USER acl_b
+	Code: 192. DB::Exception: There is no user `acl_b` in user directories. (UNKNOWN_USER)
+proton> DROP USER proton
+	Code: 492. DB::Exception: ID(<uuid>) not found in metastore. (ACCESS_ENTITY_NOT_FOUND)
+proton> ALTER USER proton SETTINGS max_threads = 1
+	Code: 492. DB::Exception: ID(<uuid>) not found in metastore. (ACCESS_ENTITY_NOT_FOUND)
+proton> ALTER USER acl_nosuch RENAME TO acl_x
+	Code: 192. DB::Exception: There is no user `acl_nosuch` in user directories. (UNKNOWN_USER)
+proton> ALTER USER IF EXISTS acl_nosuch RENAME TO acl_x
+
+## quotas
+proton> CREATE ROLE acl_r
+proton> CREATE QUOTA acl_q KEYED BY user_name FOR INTERVAL 1 hour MAX queries = 10, result_rows = 1000, FOR RANDOMIZED INTERVAL 1 day MAX execution_time = 0.5 TO acl_r
+proton> SHOW CREATE QUOTA acl_q
+	CREATE QUOTA acl_q KEYED BY user_name FOR INTERVAL 1 hour MAX queries = 10, result_rows = 1000, FOR RANDOMIZED INTERVAL 1 day MAX execution_time = 0.5 TO acl_r
+proton> SELECT name, keys, durations, apply_to_all, apply_to_list FROM system.quotas WHERE name = 'acl_q'
+	acl_q	['user_name']	[3600,86400]	0	['acl_r']
+proton> SELECT * FROM system.quota_limits WHERE quota_name = 'acl_q' ORDER BY duration
+	acl_q	3600	0	10	\N	\N	\N	1000	\N	\N	\N	\N	\N
+	acl_q	86400	1	\N	\N	\N	\N	\N	\N	\N	\N	0.5	\N
+proton> ALTER QUOTA acl_q FOR INTERVAL 1 hour NO LIMITS, FOR INTERVAL 1 minute MAX errors = 3 TO ALL EXCEPT acl_r
+proton> SHOW CREATE QUOTA acl_q
+	CREATE QUOTA acl_q KEYED BY user_name FOR INTERVAL 1 minute MAX errors = 3, FOR RANDOMIZED INTERVAL 1 day MAX execution_time = 0.5 TO ALL EXCEPT acl_r
+proton> ALTER QUOTA acl_q NOT KEYED TO NONE
+proton> SHOW CREATE QUOTA acl_q
+	CREATE QUOTA acl_q FOR INTERVAL 1 minute MAX errors = 3, FOR RANDOMIZED INTERVAL 1 day MAX execution_time = 0.5
+proton> CREATE QUOTA acl_q2 KEYED BY nosuch
+	Code: 62. DB::Exception: Quota cannot be keyed by 'nosuch'. Expected one of the following identifiers: 'none', 'user_name', 'ip_address', 'forwarded_ip_address', 'client_key', 'client_key_or_user_name', 'client_key_or_ip_address'. (SYNTAX_ERROR)
+proton> CREATE QUOTA acl_q2 FOR INTERVAL 1 minute MAX nosuch = 1
+	Code: 62. DB::Exception: Syntax error: failed at position 47 ('nosuch'): nosuch = 1. Expected one of: QUERIES, QUERY SELECTS, QUERY INSERTS, ERRORS, RESULT ROWS, RESULT BYTES, READ ROWS, READ BYTES, EXECUTION TIME, WRITTEN BYTES, identifier, end of query. (SYNTAX_ERROR)
+proton> DROP QUOTA acl_q
+proton> SHOW CREATE QUOTA acl_q
+	Code: 199. DB::Exception: There is no quota `acl_q` in user directories. (UNKNOWN_QUOTA)
+
+## settings profiles
+proton> CREATE USER acl_u
+proton> CREATE SETTINGS PROFILE acl_p SETTINGS max_threads = 3 MIN 1 MAX 8, max_memory_usage = 1000000000 READONLY, INHERIT 'default' TO acl_u
+proton> SHOW CREATE SETTINGS PROFILE acl_p
+	CREATE SETTINGS PROFILE acl_p SETTINGS max_threads = 3 MIN 1 MAX 8, max_memory_usage = 1000000000 CONST, INHERIT default TO acl_u
+proton> SELECT profile_name, index, setting_name, value, min, max, writability, inherit_profile FROM system.settings_profile_elements WHERE profile_name = 'acl_p' ORDER BY index
+	acl_p	0	max_threads	3	1	8	\N	\N
+	acl_p	1	max_memory_usage	1000000000	\N	\N	CONST	\N
+	acl_p	2	\N	\N	\N	\N	\N	default
+acl_u> SELECT get_setting('max_threads'), get_setting('max_memory_usage')
+	3	1000000000
+acl_u> SELECT name, value, min, max, readonly FROM system.settings WHERE name IN ('max_threads', 'max_memory_usage') ORDER BY name
+	max_memory_usage	1000000000	\N	\N	1
+	max_threads	3	1	8	0
+acl_u> SELECT 1 SETTINGS max_threads = 9
+	Code: 452. DB::Exception: Setting max_threads shouldn't be greater than 8. (SETTING_CONSTRAINT_VIOLATION)
+acl_u> SELECT 1 SETTINGS max_threads = 8
+	1
+acl_u> SELECT 1 SETTINGS max_memory_usage = 5
+	Code: 452. DB::Exception: Setting max_memory_usage should not be changed. (SETTING_CONSTRAINT_VIOLATION)
+acl_u@s> SET max_threads = 0
+acl_u@s> SET max_threads = 5
+acl_u@s> SELECT get_setting('max_threads')
+	5
+proton> ALTER USER acl_u SETTINGS readonly = 1
+acl_u> SELECT 1 SETTINGS max_threads = 4
+	Code: 164. DB::Exception: Cannot modify 'max_threads' setting in readonly mode. (READONLY)
+acl_u> CREATE DATABASE acl_d
+	Code: 497. DB::Exception: acl_u: Not enough privileges. To execute this query it's necessary to have grant CREATE DATABASE ON acl_d.*. (ACCESS_DENIED)
+acl_u> INSERT INTO acl_d.t VALUES (1)
+	Code: 81. DB::Exception: Database acl_d doesn't exist. (UNKNOWN_DATABASE)
+proton> ALTER USER acl_u SETTINGS readonly = 2
+acl_u> SELECT 1 SETTINGS max_threads = 4
+	1
+acl_u> SELECT 1 SETTINGS readonly = 0
+	Code: 164. DB::Exception: Cannot modify 'readonly' setting in readonly mode. (READONLY)
+acl_u> CREATE DATABASE acl_d
+	Code: 497. DB::Exception: acl_u: Not enough privileges. To execute this query it's necessary to have grant CREATE DATABASE ON acl_d.*. (ACCESS_DENIED)
+proton> CREATE SETTINGS PROFILE acl_p2 SETTINGS nosuch = 1
+	Code: 115. DB::Exception: Unknown setting nosuch. (UNKNOWN_SETTING)
+proton> CREATE SETTINGS PROFILE acl_p2 SETTINGS PROFILE acl_nosuch
+	Code: 180. DB::Exception: There is no settings profile `acl_nosuch` in user directories. (THERE_IS_NO_PROFILE)
+proton> CREATE SETTINGS PROFILE acl_p2 SETTINGS max_threads = 'x'
+proton> DROP SETTINGS PROFILE acl_p
+proton> SHOW CREATE USER acl_u
+	CREATE USER acl_u SETTINGS readonly = 2
+acl_u> SELECT get_setting('max_memory_usage')
+	0
+
+## row policies
+proton> CREATE USER acl_u
+proton> CREATE ROW POLICY acl_p ON acl_d.t, acl_d.t2 USING a = 1 AND b != 'x' AS RESTRICTIVE TO acl_u
+proton> SHOW CREATE ROW POLICY acl_p ON acl_d.t
+	CREATE ROW POLICY acl_p ON acl_d.t AS restrictive FOR SELECT USING (a = 1) AND (b != \'x\') TO acl_u
+proton> SHOW ROW POLICIES ON acl_d.t2
+	acl_p
+proton> CREATE ROW POLICY acl_p ON acl_d.t
+	Code: 493. DB::Exception: row policy `acl_p ON acl_d.t`: cannot insert because row policy `acl_p ON acl_d.t` already exists in metastore. (ACCESS_ENTITY_ALREADY_EXISTS)
+proton> CREATE ROW POLICY OR REPLACE acl_p ON acl_d.t USING 1 TO ALL EXCEPT acl_u
+proton> SHOW CREATE ROW POLICY acl_p ON acl_d.t
+	CREATE ROW POLICY acl_p ON acl_d.t FOR SELECT USING 1 TO ALL EXCEPT acl_u
+proton> ALTER ROW POLICY acl_p ON acl_d.t RENAME TO acl_p3 FOR SELECT USING NONE
+proton> SELECT name, short_name, database, table, storage, select_filter, is_restrictive, apply_to_all, apply_to_list, apply_to_except FROM system.row_policies WHERE database = 'acl_d' ORDER BY name
+	acl_p ON acl_d.t2	acl_p	acl_d	t2	metastore	(a = 1) AND (b != \'x\')	1	0	['acl_u']	[]
+	acl_p3 ON acl_d.t	acl_p3	acl_d	t	metastore	\N	0	1	[]	['acl_u']
+proton> DROP ROW POLICY acl_p ON acl_d.t2
+proton> DROP ROW POLICY acl_p ON acl_d.t2
+	Code: 523. DB::Exception: There is no row policy `acl_p ON acl_d.t2` in user directories. (UNKNOWN_ROW_POLICY)
+proton> DROP ROW POLICY acl_p3 ON acl_d.t
