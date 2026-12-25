@@ -60,7 +60,7 @@ function keyMatcher(keys: Column, keyType: DataType, wanted: Column, wantedType:
 }
 
 /** Where the first entries with a key stand in the maps, or -1. */
-export function findKeys(map: Argument, wanted: Argument, rows: number, name: string): { values: Column; found: RowIndexes } {
+function findKeys(map: Argument, wanted: Argument, rows: number, name: string): { values: Column; found: RowIndexes } {
 	const { key } = map.type as MapType;
 	const isConst = map.column instanceof ColumnConst;
 	const { offsets, keys, values } = (isConst ? (map.column as ColumnConst).data : map.column) as ColumnMap;

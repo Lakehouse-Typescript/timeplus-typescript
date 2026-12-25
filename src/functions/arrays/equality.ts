@@ -95,7 +95,7 @@ function fieldKind(type: DataType): FieldKind {
 }
 
 /** Equality of the values that Proton makes of rows. Values of different kinds inside of arrays, tuples and maps are never equal. */
-export function sameFields(a: Column, aType: DataType, b: Column, bType: DataType): Match {
+function sameFields(a: Column, aType: DataType, b: Column, bType: DataType): Match {
 	const left = fieldEquals(aType, bType);
 	return (i, j) => left(a.get(i), b.get(j));
 }

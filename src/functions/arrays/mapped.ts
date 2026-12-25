@@ -149,7 +149,7 @@ export function mappedFunction(mapped: MappedFunction): FunctionDefinition {
 }
 
 /** The values of a lambda for the elements of arrays. */
-export function runLambda(lambda: ColumnFunction, offsets: Uint32Array, parameters: readonly Argument[]): Column {
+function runLambda(lambda: ColumnFunction, offsets: Uint32Array, parameters: readonly Argument[]): Column {
 	const { column } = lambda.replicate(offsets).call(parameters);
 	if (column instanceof ColumnLowCardinality) return column.decode();
 	if (column instanceof ColumnConst && column.data instanceof ColumnLowCardinality)
