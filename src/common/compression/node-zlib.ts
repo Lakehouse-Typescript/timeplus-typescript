@@ -1,6 +1,4 @@
 /** Compression by Node.js, which is faster than ours and can work in other threads. Each function gives nothing if Node.js does not know the method. */
-import type { Transform } from "node:stream";
-import type { ZlibOptions } from "node:zlib";
 import { DbError } from "../errors.ts";
 import { nodeModule } from "../node.ts";
 import type { CompressionMethod } from "./methods.ts";
@@ -62,9 +60,10 @@ function functionsOf(method: CompressionMethod) {
 	}
 }
 
+type Zlib = typeof import("node:zlib");
+type ZlibOptions = NonNullable<Parameters<Zlib["createGzip"]>[0]>;
+type NodeStream = ReturnType<Zlib["createGzip"]>;
 type OnceInNode = (bytes: Uint8Array, options: ZlibOptions) => Uint8Array;
-/** The stream says how much of the input it has used. */
-type NodeStream = Transform & { readonly bytesWritten: number };
 
 export function compressInNode(method: CompressionMethod, bytes: Uint8Array, options: NodeOptions): Uint8Array | undefined {
 	// Our own way to write brotli does not make it shorter, so every size is worth it.

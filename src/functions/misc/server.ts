@@ -1,4 +1,5 @@
 import { DbError } from "../../common/errors.ts";
+import { SipHash } from "../../common/hash/index.ts";
 import { nodeModule } from "../../common/node.ts";
 import { NO_UUID } from "../../common/uuid.ts";
 import { EDITION, REVISION, VERSION } from "../../common/version.ts";
@@ -90,6 +91,15 @@ function osVersion(facts: ServerFacts): string {
 	return facts.osVersion ?? (os ? `${os.type()} ${os.release()}` : "");
 }
 
+/** There is no linker that makes an id, so it is a hash of the version. */
+function usualBuildId(): string {
+	const hash = new SipHash();
+	hash.updateText(`${VERSION} ${EDITION}`);
+	const words = new Int32Array(4);
+	hash.finish128(words);
+	return Array.from(words, (word) => (word >>> 0).toString(16).padStart(8, "0").toUpperCase()).join("");
+}
+
 const sorted = (names: readonly string[] | undefined) => [...(names ?? [])].sort();
 
 /** Functions without arguments: names, type and value. */
@@ -97,7 +107,7 @@ const constants: Record<string, readonly [type: DataType, value: (facts: ServerF
 	version: [types.string, () => VERSION],
 	revision: [types.uint32, () => REVISION],
 	edition: [types.string, () => EDITION],
-	build_id: [types.string, (facts) => facts.buildId ?? ""],
+	build_id: [types.string, (facts) => facts.buildId ?? usualBuildId()],
 	hostname: [types.string, hostName],
 	node_id: [types.uint64, (facts) => BigInt(facts.nodeId ?? 1)],
 	node_epoch: [types.uint64, (facts) => BigInt(facts.nodeEpoch ?? 1)],
