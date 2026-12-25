@@ -119,6 +119,11 @@ export class StorageSettings {
 		this.#values.set(name, value);
 	}
 
+	/** The settings that somebody has set, in the form in which they are kept. */
+	get values(): ReadonlyMap<string, string | number> {
+		return this.#values;
+	}
+
 	string(name: string): string {
 		return String(this.#values.get(name) ?? known.get(name)?.[2] ?? "");
 	}

@@ -106,6 +106,7 @@ npx timeplus-ts server -- --path=./data --node.tcp.port=9000 --logger.level=warn
 | `node.tcp.port`, `node.http.port`, `node.table_tcp.port`, `node.table_http.port`, `node.postgresql.port`, `prometheus.port` | The ports. 0 leaves one closed. |
 | `users_config` | The file with the users, their passwords, networks and profiles. |
 | `settings.global` | Settings that every query starts with. |
+| `background_pool_size` | The most threads that merge parts. There are never more than half as many as the machine has cores. |
 | `logger.level` | How much the server tells: from `trace` to `fatal`. |
 
 Without a file, the users are those that Proton comes with: `default` for all,

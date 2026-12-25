@@ -76,6 +76,17 @@ export class PartTtl {
 		this.addPartTimes(this.table);
 	}
 
+	/** Makes these the times that another thread knows. Objects from there have no methods. */
+	take(other: PartTtl): void {
+		for (const group of groups) {
+			this[group].clear();
+			for (const [name, times] of other[group]) this[group].set(name, Object.assign(new TtlTimes(), times));
+		}
+		Object.assign(this.table, other.table);
+		this.min = other.min;
+		this.max = other.max;
+	}
+
 	get empty(): boolean {
 		return !this.min && this.moves.size === 0 && this.recompression.size === 0;
 	}

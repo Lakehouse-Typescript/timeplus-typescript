@@ -5,6 +5,7 @@ import { NodeHost } from "./connectors/node-host.ts";
 import { usePlatform } from "./library/platform.ts";
 import { DiskFiles } from "./storage/disk-files.ts";
 import { NodeScripts } from "./storage/node-scripts.ts";
+import { MergeThreads } from "./storage/threads/merge-threads.ts";
 
 /** The library in Node.js: it can use the disk, the network and other programs. */
 
@@ -18,6 +19,7 @@ usePlatform({
 			web: { fetch, streamsBodies: true },
 			host: new NodeHost(),
 			remotes: new NativeRemotes(),
+			merges: new MergeThreads(),
 		};
 	},
 });

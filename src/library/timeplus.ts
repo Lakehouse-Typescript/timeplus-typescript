@@ -4,6 +4,7 @@ import type { LogLevel } from "../common/loggers.ts";
 import { VERSION } from "../common/version.ts";
 import { type EngineOptions, LocalEngine } from "../engine.ts";
 import { type Files, MemoryFiles } from "../storage/files.ts";
+import { mergesHere } from "../storage/mergetree/merge-runner.ts";
 import { Connection, type SettingValues, setAll } from "./connection.ts";
 import { withPublicErrors } from "./errors.ts";
 import type { ValueOptions } from "./from-columns.ts";
@@ -20,6 +21,8 @@ export interface OpenOptions {
 	readonly values?: ValueOptions;
 	/** The time zone of `datetime` values in text that name none; `UTC` if left out. */
 	readonly timeZone?: string;
+	/** `false` if Node.js is not to start threads that merge what is on the disk. This thread does it then. */
+	readonly workers?: boolean;
 	/** Gets messages of the engine, such as that a materialized view starts again after an error. */
 	readonly log?: (level: LogLevel, source: string, message: string) => void;
 	/** The least important messages that `log` gets; `"information"` if left out. */
@@ -64,6 +67,7 @@ export class Timeplus extends Connection {
 				const access = new AccessControl({ files, timeZone });
 				const engineOptions: EngineOptions = {
 					...given,
+					...(options.workers === false && { merges: mergesHere }),
 					files,
 					timeZone,
 					access,

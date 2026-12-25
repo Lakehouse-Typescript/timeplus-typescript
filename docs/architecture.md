@@ -31,4 +31,8 @@ types, the same column names and the same errors as Proton does.
 
 **The core runs in browsers.** Only `src/server`, `src/connectors` and the disk part of `src/storage` may import `node:` modules.
 
+**One thread does all but merges.** Work that takes long lets others have their turn (`src/processors/turns.ts`). In Node.js, larger merges of
+parts on a local disk run in worker threads (`src/storage/threads`). A worker knows nothing but files and the definition of the table: it writes
+the new part into a temporary folder, and all else is done by the main thread. What needs more than that is merged there too.
+
 **Errors have Proton's code and text.** `throw new DbError("ILLEGAL_TYPE_OF_ARGUMENT", "…")`.

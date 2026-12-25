@@ -15,6 +15,7 @@ import type { Files } from "../storage/files.ts";
 import { mergeTreeSettingInfo } from "../storage/mergetree/settings.ts";
 import { defaultLogOptions, type LogOptions } from "../storage/nativelog/log.ts";
 import { NodeScripts } from "../storage/node-scripts.ts";
+import { MergeThreads } from "../storage/threads/merge-threads.ts";
 import type { CheckpointLimits } from "../streaming/checkpoints/index.ts";
 import { setServerTimeZone } from "../types/index.ts";
 import type { LiveConfig } from "./config/live.ts";
@@ -139,6 +140,7 @@ export function openDatabase({ config, live, configPath, displayName, ports, log
 			userFiles: { files: new DiskFiles("/"), root: "", folder: userFiles },
 			web: { fetch, streamsBodies: true, allows: (url) => live.allows(url) },
 			remotes: new NativeRemotes(),
+			merges: new MergeThreads(),
 			host: new NodeHost(),
 			scripts: new NodeScripts(resolve(config.string("user_scripts_path", join(data, "user_scripts")))),
 			userFunctions: {
