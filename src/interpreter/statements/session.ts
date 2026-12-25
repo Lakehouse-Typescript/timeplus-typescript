@@ -1,3 +1,4 @@
+import { DbError } from "../../common/errors.ts";
 import { registerStatement } from "../execute.ts";
 import { changeSettings } from "../setting-changes.ts";
 import { nothing } from "./common.ts";
@@ -19,4 +20,11 @@ registerStatement("set", async ({ changes, parameters = [] }, { session }) => {
 	session.settings = settings;
 	for (const { name, value } of parameters) session.parameters.set(name, value);
 	return nothing;
+});
+
+/** There are no transactions, as in Proton without the experimental ones, so that none can be going on. */
+registerStatement("transaction", async ({ action }, { session }) => {
+	if (session.isPassing) throw new DbError("INVALID_TRANSACTION", "Transaction Control Language queries are allowed only inside session");
+	if (action === "begin") throw new DbError("NOT_IMPLEMENTED", "Transactions are not supported");
+	throw new DbError("INVALID_TRANSACTION", "There is no current transaction");
 });

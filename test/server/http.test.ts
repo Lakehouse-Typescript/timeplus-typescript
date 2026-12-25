@@ -90,6 +90,9 @@ describe("HTTP interface", () => {
 	});
 
 	it("keeps sessions", async () => {
+		assert.match(await text("commit"), /^Code: 649\. .*Transaction Control Language queries are allowed only inside session/);
+		assert.match(await text("commit", "?session_id=t"), /^Code: 649\. .*There is no current transaction/);
+		assert.match(await text("begin transaction", "?session_id=t"), /^Code: 48\. .*Transactions are not supported/);
 		assert.match(await text("set max_threads = 3"), /^Code: 113\. .*There is no session or session context has expired/);
 		assert.equal(await text("set max_threads = 3", "?session_id=s"), "");
 		assert.equal(await text("select value from system.settings where name = 'max_threads'", "?session_id=s"), "3\n");
