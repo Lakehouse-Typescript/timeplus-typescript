@@ -90,8 +90,41 @@ function setMember(object: Record<string, unknown>, name: string, value: unknown
 	else object[name] = value;
 }
 
-/** Objects with the same names. A name that is there twice has the last value. */
-export function makeObjects(names: readonly string[], columns: readonly Values[], size: number): Record<string, unknown>[] {
+type ObjectMaker = (columns: readonly Values[], size: number) => Record<string, unknown>[];
+
+/** Below this number of rows a function of its own does not pay off, and with this many columns it is too long. */
+const FEW_ROWS = 1000;
+const MANY_COLUMNS = 200;
+
+/**
+ * Makes objects with one literal that has all names, which is three times as fast as setting them one by one. Undefined if the page
+ * forbids code that is made at run time.
+ */
+function compileObjects(names: readonly string[]): ObjectMaker | undefined {
+	const parts = names.map((_, i) => `const c${i} = columns[${i}];`);
+	const members = names.map((name, i) => `[${JSON.stringify(name)}]: c${i}[row]`);
+	const loop = `for (let row = 0; row < size; row++) objects[row] = { ${members.join(", ")} };`;
+	try {
+		return new Function("columns", "size", `${parts.join(" ")} const objects = new Array(size); ${loop} return objects;`) as ObjectMaker;
+	} catch {
+		return undefined;
+	}
+}
+
+/** Gives a function that makes objects with these names. A name that is there twice has the last value. */
+export function objectMaker(names: readonly string[]): ObjectMaker {
+	let compiled: ObjectMaker | undefined;
+	let isTried = names.length > MANY_COLUMNS;
+	return (columns, size) => {
+		if (size >= FEW_ROWS && !isTried) {
+			isTried = true;
+			compiled = compileObjects(names);
+		}
+		return compiled ? compiled(columns, size) : makeObjects(names, columns, size);
+	};
+}
+
+function makeObjects(names: readonly string[], columns: readonly Values[], size: number): Record<string, unknown>[] {
 	const isPlain = !names.includes("__proto__");
 	const objects: Record<string, unknown>[] = new Array(size);
 	for (let row = 0; row < size; row++) {

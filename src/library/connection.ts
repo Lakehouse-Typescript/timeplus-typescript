@@ -15,7 +15,7 @@ import { PlanRun } from "../processors/run.ts";
 import { MaterializedViewTable } from "../storage/matview/table.ts";
 import { StreamTable } from "../storage/stream/table.ts";
 import { publicError } from "./errors.ts";
-import { makeArrays, makeObjects, toValues, type ValueOptions } from "./from-columns.ts";
+import { makeArrays, objectMaker, toValues, type ValueOptions } from "./from-columns.ts";
 import { type Parameters, parameterTexts } from "./parameters.ts";
 import { type Append, appenderOf, takesNull } from "./to-columns.ts";
 
@@ -92,20 +92,18 @@ async function* piecesOf(data: Data): AsyncGenerator<Uint8Array, void> {
 /** Turns the chunks of a result into rows of JavaScript. */
 class RowReader<Row> {
 	readonly #header: Header;
-	readonly #names: readonly string[];
-	readonly #isArray: boolean;
+	readonly #makeRows: (columns: readonly unknown[][], size: number) => unknown[];
 	readonly #values: ValueOptions;
 
 	constructor(header: Header, values: ValueOptions, rowMode: QueryOptions["rowMode"]) {
 		this.#header = header;
-		this.#names = header.map(({ name }) => decodeUtf8(name));
-		this.#isArray = rowMode === "array";
+		this.#makeRows = rowMode === "array" ? makeArrays : objectMaker(header.map(({ name }) => decodeUtf8(name)));
 		this.#values = values;
 	}
 
 	read({ columns, rows }: Chunk): Row[] {
 		const values = columns.map((column, i) => toValues(column, this.#header[i]!.type, this.#values));
-		return (this.#isArray ? makeArrays(values, rows) : makeObjects(this.#names, values, rows)) as Row[];
+		return this.#makeRows(values, rows) as Row[];
 	}
 }
 
@@ -404,11 +402,12 @@ export class Connection implements AsyncDisposable {
 		return this.#run(options, async () => {
 			const running = await this.#startQuery(sql, parameters, options);
 			const { header, insert } = running.result;
-			const rows: Row[] = [];
+			const batches: Row[][] = [];
 			if (insert) await this.#finish(running);
 			this.#refuseEndless(running);
 			const reader = new RowReader<Row>(header, { ...this.#values, ...options.values }, options.rowMode);
-			for await (const chunk of running.chunks()) for (const row of reader.read(chunk)) rows.push(row);
+			for await (const chunk of running.chunks()) batches.push(reader.read(chunk));
+			const rows = batches.length === 1 ? batches[0]! : batches.flat();
 			return { columns: infoOf(header), rows, queryId: decodeUtf8(running.context.queryId) };
 		});
 	}
