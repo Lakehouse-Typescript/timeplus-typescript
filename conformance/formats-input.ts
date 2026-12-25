@@ -22,7 +22,7 @@ import { reference } from "./reference.ts";
 if (!process.env.PROTON_URL) throw new Error("PROTON_URL must be the address of a server that may crash");
 const schemas = process.env.PROTON_SCHEMAS;
 for (const [name, text] of Object.entries(templates)) if (schemas) writeFileSync(`${schemas}/${name}`, stringToBytes(text));
-const port = Number(process.env.PORT ?? 18097);
+const port = Number(process.env.PORT ?? 18_100 + (process.pid % 900));
 const contents: Uint8Array[] = [];
 const server = createServer((request, response) => {
 	const content = contents[Number(request.url!.slice(1))] ?? new Uint8Array();

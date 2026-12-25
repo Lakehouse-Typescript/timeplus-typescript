@@ -35,6 +35,10 @@ const closeBracket = 93;
 const openBrace = 123;
 const closeBrace = 125;
 
+/** 1 for bytes that do not matter for the borders of rows. */
+const isOrdinary = new Uint8Array(256).fill(1);
+for (const byte of [quote, backslash, openBracket, closeBracket, openBrace, closeBrace]) isOrdinary[byte] = 0;
+
 /** Finds the start of the last row in brackets, so that the rows before it can be read. Gives 0 if there are fewer than `least` before it. */
 function lastRowStart(bytes: Uint8Array, end: number, isArray: boolean, least: number): number {
 	const open = isArray ? openBracket : openBrace;
@@ -43,6 +47,7 @@ function lastRowStart(bytes: Uint8Array, end: number, isArray: boolean, least: n
 	let rows = 0;
 	let start = 0;
 	for (let at = 0; at < end; at++) {
+		if (isOrdinary[bytes[at]!] === 1) continue;
 		const byte = bytes[at]!;
 		if (byte === quote) {
 			at++;

@@ -167,31 +167,51 @@ export class CsvInput extends FieldInput {
 	}
 }
 
+const isBlank = 1;
+const isQuote = 2;
+const isLineEnd = 3;
+const isDelimiter = 4;
+
+/** What bytes mean between fields; 0 for those that are nothing special. */
+function kindsOfBytes(delimiter: number): Uint8Array {
+	const kinds = new Uint8Array(256);
+	kinds[space] = isBlank;
+	kinds[34] = isQuote;
+	kinds[39] = isQuote;
+	kinds[lineFeed] = isLineEnd;
+	kinds[carriageReturn] = isLineEnd;
+	if (kinds[delimiter] === 0) kinds[delimiter] = isDelimiter;
+	kinds[tab] = isBlank;
+	return kinds;
+}
+
 /** Finds the end of the last line; line ends in quotes do not count. The first piece needs lines for names, types and a row. */
 export function findCsvEnd(bytes: Uint8Array, end: number, { csv }: FormatSettings, isFirst: boolean): number {
 	const least = isFirst ? csv.skipFirstLines + 3 : 1;
-	const allowed = (quote: number): boolean => (quote === 34 ? csv.allowDoubleQuotes : csv.allowSingleQuotes);
+	const kinds = kindsOfBytes(csv.delimiter);
 	let lines = 0;
 	let last = 0;
-	let inQuotes = 0;
 	let atFieldStart = true;
 	for (let at = 0; at < end; at++) {
 		const byte = bytes[at]!;
-		if (inQuotes !== 0) {
-			if (byte === inQuotes) inQuotes = 0;
-			continue;
-		}
-		if (byte === space || byte === tab) continue;
-		const wasAtStart = atFieldStart;
-		atFieldStart = byte === csv.delimiter || byte === lineFeed || byte === carriageReturn;
-		if (byte === 34 || byte === 39) {
+		const kind = kinds[byte]!;
+		if (kind === 0) {
+			atFieldStart = false;
+			while (at + 1 < end && kinds[bytes[at + 1]!] === 0) at++;
+		} else if (kind === isDelimiter) atFieldStart = true;
+		else if (kind === isQuote) {
 			// Text with quotes in it can have quotes again behind a pair of them.
-			if ((wasAtStart || (at > 0 && bytes[at - 1] === byte)) && allowed(byte)) inQuotes = byte;
-		} else if (byte === lineFeed || byte === carriageReturn) {
+			const startsText = atFieldStart || (at > 0 && bytes[at - 1] === byte);
+			atFieldStart = byte === csv.delimiter;
+			if (startsText && (byte === 34 ? csv.allowDoubleQuotes : csv.allowSingleQuotes)) {
+				at++;
+				while (at < end && bytes[at] !== byte) at++;
+			}
+		} else if (kind === isLineEnd) {
+			atFieldStart = true;
 			// The other half of the line end may be in the next piece.
-			const other = byte === lineFeed ? carriageReturn : lineFeed;
 			if (at + 1 === end) break;
-			if (bytes[at + 1] === other) at++;
+			if (bytes[at + 1] === (byte === lineFeed ? carriageReturn : lineFeed)) at++;
 			else if (byte === carriageReturn && !csv.allowCr) continue;
 			lines++;
 			last = at + 1;

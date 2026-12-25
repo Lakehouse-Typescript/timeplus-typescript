@@ -58,11 +58,16 @@ function checkFieldWithoutValue(name: string): void {
 export class TskvInput extends RowInput {
 	readonly #places: ReadonlyMap<string, number>;
 	readonly #seen: Uint8Array;
+	/** The names in bytes with `=` behind them. */
+	readonly #names: readonly Uint8Array[];
+	/** The columns in the order of the row before, because most rows have the same fields. */
+	readonly #order: number[] = [];
 
 	constructor(header: Header, settings: FormatSettings, params: InputParams) {
 		super(header, settings, params);
 		this.#places = new Map(header.map(({ name }, i) => [name, i]));
 		this.#seen = new Uint8Array(header.length);
+		this.#names = header.map(({ name }) => stringToBytes(/[\\\t\n=]/.test(name) ? "" : `${name}=`));
 	}
 
 	protected override readPrefix(): void {
@@ -91,12 +96,25 @@ export class TskvInput extends RowInput {
 		return true;
 	}
 
+	/** Takes the name of the column that came at this place in the row before. */
+	#takeUsualName(field: number): number | undefined {
+		const column = this.#order[field];
+		if (column === undefined) return undefined;
+		const name = this.#names[column]!;
+		const { bytes, end, position } = this.input;
+		if (name.length === 0 || position + name.length > end) return undefined;
+		for (let i = 0; i < name.length; i++) if (bytes[position + i] !== name[i]) return undefined;
+		this.input.position = position + name.length;
+		return column;
+	}
+
 	#readFields(): void {
 		const { input, cells, settings } = this;
-		for (;;) {
-			const { name, hasValue } = readTskvName(input);
+		for (let field = 0; ; field++) {
+			const usual = this.#takeUsualName(field);
+			const { name, hasValue } = usual === undefined ? readTskvName(input) : { name: cells[usual]!.name, hasValue: true };
 			if (hasValue) {
-				const column = this.#places.get(name);
+				const column = usual ?? this.#places.get(name);
 				if (column === undefined) {
 					if (!settings.skipUnknownFields) {
 						throw new DbError("INCORRECT_DATA", `Unknown field found while parsing TSKV format: ${name}`);
@@ -107,6 +125,7 @@ export class TskvInput extends RowInput {
 						throw new DbError("INCORRECT_DATA", `Duplicate field found while parsing TSKV format: ${name}`);
 					}
 					this.#seen[column] = 1;
+					this.#order[field] = column;
 					if (!cells[column]!.read("escaped", input, settings)) this.markMissing(column);
 				}
 			} else checkFieldWithoutValue(name);
