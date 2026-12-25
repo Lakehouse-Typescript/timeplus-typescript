@@ -1,4 +1,4 @@
-import type { Column } from "../../columns/index.ts";
+import { type Column, ColumnLowCardinality, concatColumns } from "../../columns/index.ts";
 import type { Header } from "../../common/block.ts";
 import { DbError } from "../../common/errors.ts";
 import { updateWeakHash } from "../../common/hash/columns.ts";
@@ -6,10 +6,9 @@ import { crc32cWords } from "../../common/hash/crc.ts";
 import type { TemporaryData } from "../../storage/temporary-data.ts";
 import { Chunk } from "../chunk.ts";
 import type { JoinDescription } from "../descriptions.ts";
-import { plainColumn } from "../plain-column.ts";
-import { concatRows } from "../sort/merge-runs.ts";
-import type { Making } from "./counted-size.ts";
 import { fits, noLimits } from "../limits.ts";
+import { plainColumn } from "../plain-column.ts";
+import { keepNumberWidth, type Making } from "./counted-size.ts";
 import { HashJoin } from "./hash-join.ts";
 import { type JoinProbe, type JoinSide, positionOf } from "./join.ts";
 import { type MakeWaitingRows, type RowsBlock, type WaitingRows, waitingRows } from "./waiting-rows.ts";
@@ -25,6 +24,19 @@ export interface BucketSettings {
 interface Bucket {
 	readonly left: WaitingRows;
 	readonly right: WaitingRows;
+}
+
+/** The rows of some blocks in one. Dictionaries have only the values that are used then. */
+function putTogether(blocks: readonly RowsBlock[], rows: number): Column[] {
+	return blocks[0]!.columns.map((first, i) => {
+		const parts = blocks.map(({ columns }) => columns[i]!);
+		if (!(first instanceof ColumnLowCardinality)) return concatColumns(parts);
+		const builder = first.builder(rows);
+		for (const part of parts) builder.appendRange(part, 0, part.size);
+		const whole = builder.finish();
+		keepNumberWidth(whole, first);
+		return whole;
+	});
 }
 
 /** Room that Proton makes for the rows of one of `buckets` before it looks at them: a tenth more than if all get the same. */
@@ -137,7 +149,7 @@ export class GraceHashJoin implements JoinSide {
 		const rows = kept.reduce((sum, each) => sum + each.rows, 0);
 		if (rows === 0) return;
 		if (kept.length === 1) this.#hash.add(kept[0]!.columns, rows, roomFor(blocks[0]!.rows, 2 * buckets));
-		else this.#hash.add(concatRows(kept), rows, { by: "pieces", reserved: rows });
+		else this.#hash.add(putTogether(kept, rows), rows, { by: "pieces", reserved: rows });
 	}
 
 	/** Gives the rows of the bucket that is at work now. Those of later ones have to wait. */

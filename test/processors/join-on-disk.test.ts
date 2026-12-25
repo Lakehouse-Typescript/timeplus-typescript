@@ -196,4 +196,13 @@ test("sizes of the right side are those that Proton counts", async () => {
 		assert.match(await run(sql, { ...settings, max_bytes_in_join: String(bytes) }), /Too many grace hash join buckets/);
 		assert.equal(await run(sql, { ...settings, max_bytes_in_join: String(bytes + 1) }), "3");
 	}
+	const built = [
+		["to_string(number % 400)::low_cardinality(string)", "410.63 KiB"],
+		["if(number % 3 = 0, null, number % 400)::low_cardinality(nullable(uint16))", "406.44 KiB"],
+	] as const;
+	for (const [value, bytes] of built) {
+		const sql = `SELECT count() FROM (SELECT number AS k FROM numbers(3)) AS l ANY JOIN (SELECT number + 1 AS k, ${value} AS y FROM numbers(3000)) AS r ON l.k = r.k WHERE NOT ignore(y)`;
+		const error = await run(sql, { join_algorithm: "hash", max_bytes_in_join: "100000" });
+		assert.ok(error.includes(`Limit for JOIN exceeded, max bytes: 97.66 KiB, current bytes: ${bytes}`), error);
+	}
 });

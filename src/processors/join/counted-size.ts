@@ -14,8 +14,8 @@ import {
 } from "../../columns/index.ts";
 import type { ArrayType, DataType, LowCardinalityType, MapType, NullableType, TupleType } from "../../types/index.ts";
 import type { JoinMethod } from "../hash-table/choose.ts";
-import { fixedWidth, rawBytes } from "../hash-table/packing.ts";
 import { degreeFor, FIRST_DEGREE, nextDegree } from "../hash-table/maps.ts";
+import { fixedWidth, rawBytes } from "../hash-table/packing.ts";
 
 /**
  * How a column was made: at once with room for its rows and no more, or row by row or piece by piece after room for `reserved` rows was
@@ -23,7 +23,7 @@ import { degreeFor, FIRST_DEGREE, nextDegree } from "../hash-table/maps.ts";
  */
 export type Making = { readonly by: "size" } | { readonly by: "rows" | "pieces"; readonly reserved: number };
 
-/** Most functions and the reading of tables make columns like this. */
+/** Most functions make columns like this. Those of a table have less free room, up to a tenth, which nobody tells here. */
 export const usualMaking: Making = { by: "pieces", reserved: 0 };
 
 /** An array itself, without its values. */
@@ -73,44 +73,107 @@ function textBytes({ offsets, size }: ColumnString, making: Making): number {
 	);
 }
 
-/**
- * What is not in a dictionary here but has a place in one of Proton: null and the default value. `places` tells how many of them there are,
- * and `bytes` how much their values take.
- */
-function missingEntries(dictionary: Column): { readonly places: number; readonly bytes: number } {
+/** Values of a dictionary, and where null and the default value have a place in one of Proton, also if no row has them. */
+interface Entries {
+	/** Entries of values other than null and the default. */
+	readonly others: number;
+	/** Places for null and the default value. */
+	readonly special: number;
+	/** How many of the special places are missing here. */
+	readonly missing: number;
+	/** Characters of the values, if they are strings. */
+	readonly characters: number;
+}
+
+/** Looks at the entries of a dictionary, or only at those with a mark in `used`. */
+function entriesOf(dictionary: Column, used?: Uint8Array): Entries {
 	const [nulls, values] = dictionary instanceof ColumnNullable ? [dictionary.nulls, dictionary.nested] : [undefined, dictionary];
 	const isText = values instanceof ColumnString;
-	const width = isText ? 9 : fixedWidth(values);
+	const width = isText ? 0 : fixedWidth(values);
 	const raw = isText ? undefined : rawBytes(values);
-	const isDefault = (row: number): boolean => {
-		if (nulls?.[row]) return false;
-		if (isText) return values.offsets[row] === values.offsets[row + 1];
-		for (let at = row * width; at < (row + 1) * width; at++) if (raw![at] !== 0) return false;
-		return true;
-	};
-	let places = nulls && !nulls.includes(1) ? 1 : 0;
-	let row = 0;
-	while (row < values.size && !isDefault(row)) row++;
-	if (row === values.size) places++;
-	return { places, bytes: places * width };
+	const special = nulls ? 2 : 1;
+	let found = 0;
+	let others = 0;
+	let characters = 0;
+	for (let row = 0; row < values.size; row++) {
+		if (used?.[row] === 0) continue;
+		if (nulls?.[row]) {
+			found |= 1;
+			continue;
+		}
+		let isDefault = true;
+		if (isText) {
+			const length = values.offsets[row + 1]! - values.offsets[row]!;
+			characters += length;
+			isDefault = length === 0;
+		} else for (let at = row * width; isDefault && at < (row + 1) * width; at++) isDefault = raw![at] === 0;
+		if (isDefault) found |= 2;
+		else others++;
+	}
+	return { others, special, missing: special - (found & 1) - (found >> 1), characters };
 }
 
-function dictionaryBytes(dictionary: Column, type: DataType): number {
-	const isText = (dictionary instanceof ColumnNullable ? dictionary.nested : dictionary) instanceof ColumnString;
-	const { places, bytes } = missingEntries(dictionary);
-	const forNull = dictionary instanceof ColumnNullable ? ARRAY * (isText ? 3 : 2) + places : 0;
-	return columnBytes(dictionary, type, { by: "size" }) + DICTIONARY + bytes + forNull;
+/** The least width of numbers for a dictionary that was put together from others. */
+const leastWidths = new WeakMap<Column, number>();
+
+/** Bytes for the number of an entry in a dictionary that has so many. */
+const widthFor = (entries: number): number => (entries < 2 ** 8 ? 1 : entries < 2 ** 16 ? 2 : 4);
+
+const numberWidth = (dictionary: Column, { others, special }: Entries): number =>
+	Math.max(widthFor(others + special), leastWidths.get(dictionary) ?? 1);
+
+/** Tells that the numbers of a dictionary have to be as wide as those of the first column whose values came into it. */
+export function keepNumberWidth({ dictionary }: ColumnLowCardinality, first: ColumnLowCardinality): void {
+	leastWidths.set(dictionary, numberWidth(first.dictionary, entriesOf(first.dictionary)));
 }
 
-/** Bytes for the numbers of so many entries of a dictionary. */
-const numberWidth = (entries: number): number => (entries <= 2 ** 8 ? 1 : entries <= 2 ** 16 ? 2 : 4);
+/** Bytes of a dictionary that was copied as a whole. */
+function copiedBytes(dictionary: Column, type: DataType, { missing }: Entries): number {
+	const values = dictionary instanceof ColumnNullable ? dictionary.nested : dictionary;
+	const isText = values instanceof ColumnString;
+	const forNull = dictionary instanceof ColumnNullable ? ARRAY * (isText ? 3 : 2) + missing : 0;
+	return columnBytes(dictionary, type, { by: "size" }) + DICTIONARY + missing * (isText ? 9 : fixedWidth(values)) + forNull;
+}
+
+/** Bytes of an array that began with `first` values and grew one by one from there. */
+function grownBytes(count: number, width: number, first: number): number {
+	let bytes = first * width + padding(width);
+	while (bytes < count * width + padding(width)) bytes *= 2;
+	return bytes + ARRAY;
+}
+
+/** Bytes of a dictionary to which values were added one after the other, and of the table that finds them. */
+function builtBytes(dictionary: Column, { others, special, characters }: Entries): number {
+	const values = dictionary instanceof ColumnNullable ? dictionary.nested : dictionary;
+	const count = special + others;
+	const grows: Making = { by: others > 0 ? "pieces" : "size", reserved: 0 };
+	let bytes = DICTIONARY;
+	if (values instanceof ColumnString) bytes += grownBytes(count, 8, special) + arrayBytes(characters + count, 1, grows);
+	else if (values instanceof ColumnFixedString) bytes += arrayBytes(count * values.width, 1, grows) + 8;
+	else bytes += grownBytes(count, fixedWidth(values), special);
+	if (special > 1) bytes += arrayBytes(count, 1, grows) + ARRAY * (values instanceof ColumnString ? 3 : 2);
+	if (others === 0) return bytes;
+	let degree = FIRST_DEGREE;
+	while (others > 2 ** (degree - 1)) degree = nextDegree(degree, "fast");
+	const keepsHashes = values instanceof ColumnString || values instanceof ColumnFixedString;
+	return bytes + 2 ** degree * 8 + (keepsHashes ? ARRAY : 0);
+}
+
+/** The entries that rows have. */
+function usedEntries({ dictionary, indexes }: ColumnLowCardinality): Entries {
+	const used = new Uint8Array(dictionary.size);
+	for (const index of indexes) used[index] = 1;
+	return entriesOf(dictionary, used);
+}
 
 /** The bytes of the values themselves, without free room. */
 export function plainBytes(column: Column): number {
 	if (column instanceof ColumnLowCardinality) {
 		const { dictionary, size } = column;
 		const values = dictionary instanceof ColumnNullable ? dictionary.nested : dictionary;
-		return size * numberWidth(dictionary.size) + values.byteSize() + missingEntries(dictionary).bytes;
+		const entries = entriesOf(dictionary);
+		const missing = entries.missing * (values instanceof ColumnString ? 9 : fixedWidth(values));
+		return size * numberWidth(dictionary, entries) + values.byteSize() + missing;
 	}
 	if (column instanceof ColumnArray) return column.size * 8 + plainBytes(column.compact().data);
 	if (column instanceof ColumnTuple) return column.elements.reduce((sum, element) => sum + plainBytes(element), 0);
@@ -129,7 +192,11 @@ function columnBytes(column: Column, type: DataType, making: Making): number {
 	}
 	if (column instanceof ColumnLowCardinality) {
 		const { dictionary } = column;
-		return arrayBytes(size, numberWidth(dictionary.size), making) + dictionaryBytes(dictionary, (type as LowCardinalityType).nested);
+		// Buckets take the whole dictionary along. Where columns are made anew only the values of their rows come into it.
+		const isCopied = making.by !== "pieces";
+		const entries = isCopied ? entriesOf(dictionary) : usedEntries(column);
+		const bytes = isCopied ? copiedBytes(dictionary, (type as LowCardinalityType).nested, entries) : builtBytes(dictionary, entries);
+		return arrayBytes(size, numberWidth(dictionary, entries), making) + bytes;
 	}
 	if (column instanceof ColumnArray) {
 		const { nested } = type as ArrayType;
