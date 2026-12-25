@@ -1,10 +1,15 @@
 import assert from "node:assert/strict";
 import { after, test } from "node:test";
 import { assembleKernels } from "../../scripts/generate-kernels.ts";
+import type { ColumnString } from "../../src/columns/index.ts";
+import { ByteReader, ByteWriter } from "../../src/common/bytes.ts";
 import { lz4Bound, lz4CompressInto, lz4Decode, lz4DecompressInto } from "../../src/common/compression/lz4.ts";
 import { cityHash64, cityHash128Into } from "../../src/common/hash/city.ts";
 import { kernels, useKernels } from "../../src/common/kernels/index.ts";
 import { module } from "../../src/common/kernels/module.ts";
+import { getSerialization } from "../../src/serialization/index.ts";
+import type { BulkReadOptions } from "../../src/serialization/serialization.ts";
+import { types } from "../../src/types/index.ts";
 
 let seed = 1;
 /** A whole number below `end`. */
@@ -79,4 +84,40 @@ test("checksums are the same as without kernels", () => {
 	assert.equal(kernels(), undefined);
 	assert.deepEqual(quick, sums());
 	useKernels(true);
+});
+
+test("columns of texts are read as without kernels", () => {
+	const texts = getSerialization(types.string);
+	const read = (bytes: Uint8Array, start: number, rows: number): unknown => {
+		const input = new ByteReader(bytes);
+		input.position = start;
+		try {
+			const { chars, offsets } = texts.readBulk(rows, [], { stream: () => input } as unknown as BulkReadOptions, undefined) as ColumnString;
+			return { chars: Buffer.from(chars).toString("latin1"), offsets: [...offsets], position: input.position };
+		} catch (error) {
+			return (error as Error).message;
+		}
+	};
+	let failed = 0;
+	for (let round = 0; round < 400; round++) {
+		const rows = random(round % 20 === 0 ? 70_000 : 700);
+		const longest = [1, 12, 40, 300][random(4)]!;
+		const output = new ByteWriter();
+		for (let row = 0; row < rows; row++) {
+			const text = randomBytes(round % 9 === 0 && random(300) === 0 ? random(200_000) : random(longest));
+			output.varUInt(text.length);
+			output.append(text);
+		}
+		// some inputs end in the middle of a text, others go on behind the last one
+		const bytes = output.view().slice(0, round % 4 === 0 ? random(output.length + 1) : output.length);
+		const wanted = Math.max(0, rows + (round % 3 === 0 ? 40 : -random(20)));
+		useKernels(true);
+		const quick = read(bytes, 0, wanted);
+		useKernels(false);
+		const slow = read(bytes, 0, wanted);
+		assert.deepEqual(quick, slow, `round ${round}`);
+		if (typeof slow === "string") failed++;
+	}
+	useKernels(true);
+	assert.ok(failed > 20, `${failed} inputs are refused`);
 });

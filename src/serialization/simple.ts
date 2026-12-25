@@ -12,6 +12,7 @@ import { stringToBytes } from "../common/bstr.ts";
 import { ByteReader, ByteWriter } from "../common/bytes.ts";
 import { DbError } from "../common/errors.ts";
 import { findHints } from "../common/hints.ts";
+import { type Kernels, kernels } from "../common/kernels/index.ts";
 import type { BoolType, DataType, DecimalType, EnumType, FixedStringType } from "../types/index.ts";
 import { BaseSerialization, PlainSerialization, readFixed } from "./base.ts";
 import type { FormatSettings } from "./format-settings.ts";
@@ -118,6 +119,14 @@ function checkStringSize(size: number, settings: FormatSettings): void {
 	}
 }
 
+/** So many texts and more are read by a kernel, in pieces of so many bytes. */
+const LEAST_FOR_KERNEL = 32;
+const PIECE = 1 << 16;
+/** What is where in the memory of the kernel: the piece, its texts, the place behind the last of them, and their ends. */
+const TEXTS = PIECE + 32;
+const PLACE = 2 * TEXTS;
+const ENDS = PLACE + 4;
+
 export class StringSerialization extends PlainSerialization {
 	protected writeRows(column: Column, start: number, end: number, output: ByteWriter): void {
 		const { chars, offsets } = column as ColumnString;
@@ -145,6 +154,50 @@ export class StringSerialization extends PlainSerialization {
 	}
 
 	protected readRows(rows: number, input: ByteReader): Column {
+		const quick = rows >= LEAST_FOR_KERNEL ? kernels() : undefined;
+		return quick ? this.#readInKernel(quick, rows, input) : this.#readSlowly(rows, input);
+	}
+
+	/** Reads pieces of the input that have many texts each. A text that is not complete in its piece is read alone. */
+	#readInKernel(quick: Kernels, rows: number, input: ByteReader): Column {
+		const { bytes, end } = input;
+		const offsets = new Uint32Array(rows + 1);
+		let chars: Uint8Array<ArrayBufferLike> = new Uint8Array(Math.min(end - input.position, 2 * PIECE));
+		let row = 0;
+		const append = (piece: Uint8Array): void => {
+			const start = offsets[row]!;
+			const total = start + piece.length;
+			if (total > chars.length) {
+				// The other rows need as much as those so far, but not more than there is.
+				const more = new Uint8Array(Math.max(total, Math.min(start + end - input.position, Math.ceil((total * rows * 1.02) / (row + 1)))));
+				more.set(chars.subarray(0, start));
+				chars = more;
+			}
+			chars.set(piece, start);
+		};
+		while (row < rows && input.position < end) {
+			const { position } = input;
+			const size = Math.min(PIECE, end - position);
+			const memory = quick.bytes(ENDS + 4 * PIECE);
+			memory.set(bytes.subarray(position, position + size));
+			const count = quick.run.texts_read(0, size, rows - row, offsets[row]!, ENDS, TEXTS, PLACE);
+			if (count === 0) {
+				const text = (this.#readSlowly(1, input) as ColumnString).chars;
+				append(text);
+				offsets[row + 1] = offsets[row]! + text.length;
+				row++;
+				continue;
+			}
+			const words = new Uint32Array(memory.buffer, PLACE, count + 1);
+			append(memory.subarray(TEXTS, TEXTS + words[count]! - offsets[row]!));
+			offsets.set(words.subarray(1), row + 1);
+			row += count;
+			input.position = position + words[0]!;
+		}
+		return new ColumnString(offsets.subarray(0, row + 1), chars.subarray(0, offsets[row]!));
+	}
+
+	#readSlowly(rows: number, input: ByteReader): Column {
 		const { bytes, end } = input;
 		const start = input.position;
 		// The first pass finds where the values are, the second one copies them.
