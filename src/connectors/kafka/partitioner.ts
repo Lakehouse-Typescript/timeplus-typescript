@@ -1,5 +1,5 @@
 import { crc32 } from "../../common/hash/crc.ts";
-import { murmurHash2With32 } from "../../common/hash/murmur.ts";
+import { seededMurmurHash2 } from "../../common/hash/murmur.ts";
 
 /** Chooses the partition of a message by its key, as librdkafka does. */
 export type Partitioner = (key: Uint8Array | undefined, partitions: number) => number;
@@ -14,7 +14,7 @@ function fnv1a(key: Uint8Array): number {
 
 const none = new Uint8Array();
 const byCrc: Partitioner = (key = none, partitions) => crc32(key) % partitions;
-const byMurmur: Partitioner = (key = none, partitions) => (murmurHash2With32(key, 0, key.length, javaSeed) & 0x7fffffff) % partitions;
+const byMurmur: Partitioner = (key = none, partitions) => (seededMurmurHash2(javaSeed, key, 0, key.length) & 0x7fffffff) % partitions;
 const byFnv: Partitioner = (key = none, partitions) => fnv1a(key) % partitions;
 
 /** Stays with one partition for a while, so that batches get larger. */

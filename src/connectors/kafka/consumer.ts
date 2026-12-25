@@ -265,7 +265,7 @@ export class KafkaConsumer {
 		for (const [i, queue] of queues.entries()) if (queue.offset < 0) queue.offset = offsets[i]!;
 	}
 
-	#receive(queue: PartitionQueue, { error, records, end, stable, aborted }: FetchedPartition, isolation: number): void {
+	#receive(queue: PartitionQueue, { error, records, low, end, stable, aborted }: FetchedPartition, isolation: number): void {
 		const { config, log } = this.#client.options;
 		const name = `${this.topic} [${queue.partition}]`;
 		if (error === outOfRange) {
@@ -289,6 +289,7 @@ export class KafkaConsumer {
 			return;
 		}
 		queue.high = isolation === 0 || stable < 0 ? end : stable;
+		if (low >= 0) queue.low = low;
 		if (records.length === 0) return;
 		try {
 			const { batches, next } = readRecords(records, queue.offset, {

@@ -42,6 +42,8 @@ export interface InputParams {
 	readonly cast?: CastColumn;
 	/** Computes expressions in `VALUES`, all for one column of the given type. */
 	readonly evaluate?: (cells: readonly Expression[], type: DataType, settings: FormatSettings) => Awaitable<EvaluatedCells>;
+	/** What the fields of a row are for if there is no line with names, and the header has only some of them. */
+	readonly fieldNames?: readonly string[];
 	/** Where the data come from, for messages. */
 	readonly source?: string;
 	/** The format can be cut into pieces that are read at the same time; errors say less then. */
@@ -175,6 +177,7 @@ export abstract class RowInput extends InputFormat {
 	protected totalRows = 0;
 	#errors = 0;
 	#prefixRead = false;
+	#keepsRows = false;
 
 	constructor(header: Header, settings: FormatSettings, params: InputParams) {
 		super(header, settings, params);
@@ -339,9 +342,40 @@ export abstract class RowInput extends InputFormat {
 		return error;
 	}
 
+	/**
+	 * Reads the rows of a message, which is an input of its own, and puts them behind those of the messages before. Gives their number,
+	 * or throws and drops them. {@link takeRows} gives the rows of all messages.
+	 */
+	readMessage(message: ByteReader): number {
+		const { rows } = this;
+		this.#keepsRows = true;
+		this.reset();
+		this.#keepsRows = false;
+		this.feed(message);
+		try {
+			this.readPrefix();
+			while (this.#nextRow());
+			this.readSuffix();
+		} catch (error) {
+			this.rows = rows;
+			this.#dropRow();
+			throw error;
+		}
+		return this.rows - rows;
+	}
+
+	takeRows(): InputBlock {
+		const { rows } = this;
+		this.rows = 0;
+		return this.finishBlock(
+			this.cells.map(({ builder }) => builder.finish()),
+			rows,
+		);
+	}
+
 	override reset(): void {
 		super.reset();
-		this.dropBlock();
+		if (!this.#keepsRows) this.dropBlock();
 		this.totalRows = 0;
 		this.#errors = 0;
 		this.#prefixRead = false;

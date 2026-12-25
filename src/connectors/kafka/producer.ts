@@ -334,8 +334,9 @@ export class KafkaProducer {
 		this.lastError = undefined;
 	}
 
+	/** Forgets what is still waiting. The client stays open. */
 	close(): void {
 		clearTimeout(this.#timer);
-		this.#client.close();
+		this.#lanes.clear();
 	}
 }

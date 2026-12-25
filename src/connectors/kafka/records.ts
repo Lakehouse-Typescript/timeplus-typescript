@@ -13,6 +13,8 @@ export interface Messages {
 	readonly offsets: Float64Array;
 	/** Milliseconds since 1970, or -1. */
 	readonly times: Float64Array;
+	/** Whether the time is that of the producer or that of the broker. Old messages have none. */
+	readonly timeKind: "none" | "create" | "append";
 	/** Start and end of each key; both are -1 if there is none. */
 	readonly keys: Int32Array;
 	/** The same for what is in the messages. */
@@ -196,9 +198,11 @@ function readBatch(
 		}
 		input.at = end;
 	}
-	if (rows === count) return { bytes, count, offsets, times, keys, values, headers };
+	const timeKind = time === undefined ? "create" : "append";
+	if (rows === count) return { bytes, count, offsets, times, timeKind, keys, values, headers };
 	return {
 		bytes,
+		timeKind,
 		count: rows,
 		offsets: offsets.subarray(0, rows),
 		times: times.subarray(0, rows),
@@ -209,11 +213,19 @@ function readBatch(
 }
 
 /** One message, for the old formats. */
-const single = (bytes: Uint8Array, offset: number, time: number, key: readonly number[], value: readonly number[]): Messages => ({
+const single = (
+	bytes: Uint8Array,
+	offset: number,
+	time: number,
+	timeKind: Messages["timeKind"],
+	key: readonly number[],
+	value: readonly number[],
+): Messages => ({
 	bytes,
 	count: 1,
 	offsets: Float64Array.of(offset),
 	times: Float64Array.of(time),
+	timeKind,
 	keys: Int32Array.from(key),
 	values: Int32Array.from(value),
 	headers: Int32Array.of(-1),
@@ -240,9 +252,10 @@ function readLegacy(bytes: Uint8Array, start: number, end: number, from: number,
 	const key = span();
 	const value = span();
 	const codec = attributes & 7;
-	if (codec === 0) return offset >= from ? [single(bytes, offset, time, key, value)] : [];
+	const timeKind = magic === 0 ? "none" : (attributes & 8) !== 0 ? "append" : "create";
+	if (codec === 0) return offset >= from ? [single(bytes, offset, time, timeKind, key, value)] : [];
 	const inner = decompressRecords(codec, bytes.subarray(value[0], value[1]));
-	const found: Messages[] = [];
+	let found: Messages[] = [];
 	const parts = new BigEndianReader(inner);
 	while (parts.remaining >= 12) {
 		const place = parts.position;
@@ -254,11 +267,8 @@ function readLegacy(bytes: Uint8Array, start: number, end: number, from: number,
 	}
 	// In format 1 the numbers inside count from the first one, and the message around them has that of the last one.
 	const shift = magic === 1 && found.length > 0 ? offset - found.at(-1)!.offsets[0]! : 0;
-	const logTime = magic === 1 && (attributes & 8) !== 0 ? time : undefined;
-	for (const { offsets, times } of found) {
-		offsets[0]! += shift;
-		if (logTime !== undefined) times[0] = logTime;
-	}
+	for (const { offsets } of found) offsets[0]! += shift;
+	if (timeKind === "append") found = found.map((message) => ({ ...message, times: Float64Array.of(time), timeKind }));
 	return found.filter(({ offsets }) => offsets[0]! >= from);
 }
 

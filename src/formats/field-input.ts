@@ -296,7 +296,11 @@ export class FieldInput extends ExplainingRowInput {
 		}
 		this.#hasHeader = hasNames || hasTypes;
 		if (!this.#hasHeader && detect) [names, typeNames] = this.#detectHeader();
-		this.#mapping = names.length > 0 && settings.withNamesUseHeader ? mappingOfNames(names, header, settings) : mappingOfHeader(header);
+		const { fieldNames } = this.params;
+		if (names.length > 0 && settings.withNamesUseHeader) this.#mapping = mappingOfNames(names, header, settings);
+		else if (fieldNames && names.length === 0) {
+			this.#mapping = mappingOfNames(fieldNames, header, { ...settings, skipUnknownFields: true });
+		} else this.#mapping = mappingOfHeader(header);
 		if (typeNames.length > 0 && settings.withTypesUseHeader) this.#checkTypes(typeNames, this.#mapping.columns);
 	}
 

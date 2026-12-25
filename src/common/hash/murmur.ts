@@ -2,7 +2,9 @@
 import { add, type HashInto, high, mul, rotr, viewOf, xorShift } from "./words.ts";
 
 /** MurmurHash2 with 32 bits. */
-export function murmurHash2With32(bytes: Uint8Array, start: number, end: number, seed = 0): number {
+export const murmurHash2With32 = (bytes: Uint8Array, start: number, end: number): number => seededMurmurHash2(0, bytes, start, end);
+
+export function seededMurmurHash2(seed: number, bytes: Uint8Array, start: number, end: number): number {
 	const view = viewOf(bytes);
 	let h = seed ^ (end - start);
 	let p = start;

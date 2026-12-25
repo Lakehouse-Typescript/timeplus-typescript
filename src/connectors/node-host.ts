@@ -2,6 +2,7 @@ import { request as requestPlain } from "node:http";
 import { request as requestSecure } from "node:https";
 import { connect as connectPlain, isIP, type Socket } from "node:net";
 import { hostname } from "node:os";
+import { resolve } from "node:path";
 import { Readable } from "node:stream";
 import { type ConnectionOptions, connect as connectSecure, type PeerCertificate } from "node:tls";
 import { DiskFiles } from "../storage/disk-files.ts";
@@ -189,6 +190,7 @@ export class NodeHost implements Host {
 	readonly files = new DiskFiles("/");
 	readonly environment = process.env;
 	readonly name = hostname();
+	readonly fullPath = (path: string): string => resolve(path);
 
 	connect({ host, port }: Address, { tls, timeout }: ConnectOptions): Promise<Connection> {
 		const options = { host, port, noDelay: true, keepAlive: true };

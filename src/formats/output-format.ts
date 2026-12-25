@@ -191,6 +191,15 @@ export abstract class RowOutputFormat extends OutputFormat {
 		this.finish();
 	}
 
+	/** Adds one row to those that were written since the last {@link reset}. */
+	writeNext(columns: readonly Column[], row: number): void {
+		this.run(() => {
+			if (this.hasRows) this.betweenRows();
+			this.writeRow(columns, row);
+		});
+		this.hasRows = true;
+	}
+
 	protected abstract writeField(serialization: Serialization, column: Column, row: number): void;
 	protected fieldDelimiter(): void {}
 	protected rowStart(): void {}

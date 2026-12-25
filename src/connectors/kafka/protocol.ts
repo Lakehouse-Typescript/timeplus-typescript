@@ -229,6 +229,8 @@ export interface FetchedPartition {
 	readonly topic: string;
 	readonly partition: number;
 	readonly error: number;
+	/** The first offset that there is, or -1 if the broker does not tell it. */
+	readonly low: number;
 	/** The offset that the next message will get. */
 	readonly end: number;
 	/** The same without transactions that are not over. */
@@ -251,10 +253,10 @@ export function readFetch(input: Reader, version: number): { readonly error: num
 				const own = input.i16();
 				const end = input.int64();
 				const stable = input.int64();
-				if (version >= 5) input.int64();
+				const low = version >= 5 ? input.int64() : -1;
 				const aborted = input.list(() => ({ producerId: input.int64(), firstOffset: input.int64() }));
 				const preferredReplica = version >= 11 ? input.int32() : -1;
-				return { topic, partition, error: own, end, stable, aborted, preferredReplica, records: input.block() };
+				return { topic, partition, error: own, low, end, stable, aborted, preferredReplica, records: input.block() };
 			});
 		})
 		.flat();

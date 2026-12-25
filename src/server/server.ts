@@ -98,6 +98,7 @@ export class Server implements ServerCore {
 			files,
 			userFiles: { files: new DiskFiles("/"), root: "", folder: userFiles },
 			web: { fetch, streamsBodies: true },
+			host: new NodeHost(),
 			scripts: new NodeScripts(resolve(config.string("user_scripts_path", join(data, "user_scripts")))),
 			settings: this.#globalSettings(),
 			timeZone,

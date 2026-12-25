@@ -56,8 +56,10 @@ export interface Host {
 	connect(address: Address, options: ConnectOptions): Promise<Connection>;
 	/** `fetch` for servers whose certificates are not the usual ones. */
 	fetchWith(tls: TlsOptions): typeof fetch;
-	/** All files of the machine; paths are those from the root, without the first slash. */
+	/** All files of the machine. Paths begin at the root. */
 	readonly files: Files;
+	/** The path from the root for one that may begin somewhere else. */
+	fullPath(path: string): string;
 	readonly environment: Readonly<Record<string, string | undefined>>;
 	/** Name of the machine. */
 	readonly name: string;

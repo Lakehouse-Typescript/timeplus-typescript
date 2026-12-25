@@ -1,6 +1,6 @@
 import { stringToBytes } from "../../common/bstr.ts";
 import { type Address, ConnectionError, type Host, type TlsOptions } from "../host.ts";
-import { ScramLogin } from "../scram.ts";
+import { type ScramDigest, ScramLogin } from "../scram.ts";
 import { Wire } from "../wire.ts";
 import type { KafkaConfig } from "./config.ts";
 import { errorCode, KafkaError } from "./errors.ts";
@@ -43,6 +43,33 @@ export function tlsOf(config: KafkaConfig, host: Host): TlsOptions | undefined {
 		verifies: config.bool("enable.ssl.certificate.verification"),
 		checksName: config.number("ssl.endpoint.identification.algorithm") !== 0,
 	};
+}
+
+const mechanisms: ReadonlySet<string> = new Set(["PLAIN", "SCRAM-SHA-1", "SCRAM-SHA-256", "SCRAM-SHA-512", "OAUTHBEARER"]);
+
+/** What is wrong with the properties for logging in and for encryption, in the words of librdkafka. */
+export function accessProblem(config: KafkaConfig, host: Host): string | undefined {
+	const protocol = config.number("security.protocol");
+	if (protocol === secureProtocols.saslPlain || protocol === secureProtocols.saslSsl) {
+		const mechanism = config.string("sasl.mechanisms");
+		if (mechanism === "GSSAPI") {
+			return 'Invalid sasl.kerberos.kinit.cmd value: Property not available: "sasl.kerberos.keytab"';
+		}
+		if (!mechanisms.has(mechanism)) {
+			return mechanism.startsWith("SCRAM-SHA-")
+				? `Unsupported hash function: ${mechanism} (try SCRAM-SHA-512)`
+				: `Unsupported SASL mechanism: ${mechanism}`;
+		}
+		const isNamed = config.string("sasl.username") !== "" && config.string("sasl.password") !== "";
+		if (mechanism !== "OAUTHBEARER" && !isNamed) return "sasl.username and sasl.password must be set";
+	}
+	try {
+		const { ca } = tlsOf(config, host) ?? {};
+		if (ca === undefined || ca.includes("-----BEGIN")) return undefined;
+		return "ssl.ca.location failed: error:05800088:x509 certificate routines::no certificate or crl found";
+	} catch {
+		return "ssl.ca.location failed: error:05880020:x509 certificate routines::BIO lib";
+	}
 }
 
 export class BrokerConnection {
@@ -187,9 +214,10 @@ export class BrokerConnection {
 			case "PLAIN":
 				await step(`\0${user}\0${password}`);
 				return;
+			case "SCRAM-SHA-1":
 			case "SCRAM-SHA-256":
 			case "SCRAM-SHA-512": {
-				const login = new ScramLogin(mechanism === "SCRAM-SHA-256" ? "SHA-256" : "SHA-512", user, password);
+				const login = new ScramLogin(mechanism.slice("SCRAM-".length) as ScramDigest, user, password);
 				const proof = await login.answer(await step(login.first));
 				login.check(await step(proof));
 				return;

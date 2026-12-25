@@ -97,9 +97,8 @@ function lastSequence({ store }: MergeTreeTable): number {
 const isSameHeader = (a: Header, b: Header): boolean =>
 	a.length === b.length && a.every(({ name, type }, i) => name === b[i]!.name && type.equals(b[i]!.type));
 
-/** The number of the first record of each shard that a query reads. */
-function startsOf(points: readonly SeekPoint[], shards: readonly StreamShard[]): number[] {
-	const { length: count } = shards;
+/** One point for each shard, if there is one for all. */
+export function pointsOfShards(points: readonly SeekPoint[], count: number): readonly SeekPoint[] {
 	if (points.length !== 1 && points.length !== count) {
 		throw new DbError(
 			"BAD_ARGUMENTS",
@@ -111,8 +110,14 @@ function startsOf(points: readonly SeekPoint[], shards: readonly StreamShard[]):
 				`${count} timestamps or sequence numbers, but only found ${points.length} was specified`,
 		);
 	}
+	return Array.from({ length: count }, (_, i) => points[i] ?? points[0]!);
+}
+
+/** The number of the first record of each shard that a query reads. */
+function startsOf(given: readonly SeekPoint[], shards: readonly StreamShard[]): number[] {
+	const points = pointsOfShards(given, shards.length);
 	return shards.map((shard, i) => {
-		const { by, point } = points[i] ?? points[0]!;
+		const { by, point } = points[i]!;
 		return by === "time" ? shard.log.snOfTime(Number(point)) : Number(point);
 	});
 }
