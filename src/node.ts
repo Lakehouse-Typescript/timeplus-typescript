@@ -2,6 +2,7 @@ import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { NativeRemotes } from "./client/remotes.ts";
 import { encodeUtf8 } from "./common/bstr.ts";
+import { DbError } from "./common/errors.ts";
 import { NodeHost } from "./connectors/node-host.ts";
 import { patientFetch } from "./connectors/patient-fetch.ts";
 import { usePlatform } from "./library/platform.ts";
@@ -13,6 +14,7 @@ import { MergeThreads } from "./storage/threads/merge-threads.ts";
 
 usePlatform({
 	options(path) {
+		if (path === "") throw new DbError("BAD_ARGUMENTS", "The path is empty. Name a folder, or leave it out to keep everything in memory");
 		const folder = path === undefined ? undefined : resolve(path);
 		return {
 			...(folder !== undefined && { files: DiskFiles.alone(folder), scripts: new NodeScripts(join(folder, "user_scripts")) }),

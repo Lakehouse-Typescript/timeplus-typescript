@@ -100,7 +100,7 @@ try {
 	const nodeTypes = ["--lib", "ES2024,ESNext.Disposable", "--typeRoots", join(root, "node_modules/@types"), "--types", "node"];
 	tsc(...nodeTypes, "--module", "ESNext", "--moduleResolution", "bundler", "--noEmit", "for-node.ts");
 	tsc(...nodeTypes, "--module", "NodeNext", "--outDir", "out", "for-node.ts");
-	const browserTypes = ["--lib", "ES2024,ESNext.Disposable,DOM,DOM.AsyncIterable", "--types", ""];
+	const browserTypes = ["--lib", "ES2024,DOM,DOM.AsyncIterable", "--types", ""];
 	tsc(
 		...browserTypes,
 		"--module",
@@ -112,6 +112,16 @@ try {
 		"--noEmit",
 		"for-browser.ts",
 	);
+	// Also with the types of an older language, and with neither those of Node.js nor those of the browser.
+	writeFileSync(join(work, "plain.ts"), forAll);
+	for (const lib of ["ES2022", "ES2022,DOM"]) {
+		for (const [module, resolution] of [
+			["NodeNext", "NodeNext"],
+			["ESNext", "bundler"],
+		] as const) {
+			tsc("--target", "ES2022", "--lib", lib, "--types", "", "--module", module, "--moduleResolution", resolution, "--noEmit", "plain.ts");
+		}
+	}
 	assert.equal(run(process.execPath, ["out/for-node.js"]).trim(), "works");
 
 	const { version } = JSON.parse(readFileSync(join(root, "package.json"), "utf8")) as { version: string };

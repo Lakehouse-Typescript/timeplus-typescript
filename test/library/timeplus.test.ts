@@ -163,6 +163,37 @@ describe("library", () => {
 			assert.deepEqual((await db.query("SELECT id, e FROM table(t)")).rows, [{ id: 5, e: "a" }]);
 		}));
 
+	test("programs without types are told what is in the wrong place", () =>
+		withDatabase(async (db) => {
+			const open = (options: unknown) => Timeplus.open(options as object);
+			await assert.rejects(open("./data"), failure("BAD_ARGUMENTS", /takes an object.*not the string "\.\/data".* path,/));
+			await assert.rejects(open({ folder: "./data" }), failure("BAD_ARGUMENTS", /no option folder.* path,/));
+			await assert.rejects(open({ path: "" }), failure("BAD_ARGUMENTS", /path is empty/));
+			await assert.rejects(open({ logLevel: "warn" }), failure("BAD_ARGUMENTS", /warn.*warning/));
+			const settings = { max_block_size: "many" };
+			await assert.rejects(open({ settings }), failure("CANNOT_PARSE_INPUT_ASSERTION_FAILED", /setting max_block_size/));
+			await assert.rejects(db.connect({ database: "nope" }), failure("UNKNOWN_DATABASE", /nope/));
+			await assert.rejects(db.connect({ name: "Ada" } as object), failure("BAD_ARGUMENTS", /no option name.* user,/));
+
+			await db.exec("CREATE STREAM t (id int32)");
+			for (const rows of [{ id: 1 }, undefined, "id", Promise.resolve([{ id: 1 }])]) {
+				await assert.rejects(db.insert("t", rows as unknown as object[]), failure("BAD_ARGUMENTS", /array of rows.*\[row\]/));
+			}
+			await assert.rejects(db.insert("t", [{ id: 1 }, 2] as object[]), failure("TYPE_MISMATCH", /row 1 is number 2/));
+			await assert.rejects(db.query(undefined as unknown as string), failure("BAD_ARGUMENTS", /must be a string, not undefined/));
+			await assert.rejects(
+				db.query("SELECT 1", { rowMode: "array" }),
+				failure("BAD_ARGUMENTS", /no parameter rowMode.*after the parameters/),
+			);
+			await assert.rejects(
+				db.query("SELECT {a:int32}", [1] as unknown as Record<string, unknown>),
+				failure("BAD_ARGUMENTS", /object with names.*not Array/),
+			);
+			await assert.rejects(db.query("SELECT {a:string}", { a: {} }), failure("BAD_QUERY_PARAMETER", /object Object: parameter a/));
+			assert.deepEqual((await db.query("SELECT {values:int32} AS a", { values: 1 })).rows, [{ a: 1 }]);
+			assert.deepEqual((await db.query("SELECT count() AS n FROM table(t)")).rows, [{ n: 0n }]);
+		}));
+
 	test("rows go in and out in the formats of files", () =>
 		withDatabase(async (db) => {
 			await db.exec("CREATE STREAM t (id int32, name string)");

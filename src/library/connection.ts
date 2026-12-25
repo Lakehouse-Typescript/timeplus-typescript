@@ -1,3 +1,4 @@
+/// <reference lib="esnext.disposable" preserve="true" />
 import { skipBlank, skipQuery } from "../client/script.ts";
 import { Block, type Header } from "../common/block.ts";
 import { type ByteString, decodeUtf8, encodeUtf8, stringToBytes } from "../common/bstr.ts";
@@ -14,10 +15,16 @@ import type { Chunk } from "../processors/chunk.ts";
 import { PlanRun } from "../processors/run.ts";
 import { MaterializedViewTable } from "../storage/matview/table.ts";
 import { StreamTable } from "../storage/stream/table.ts";
+import { checkParameters, checkRows, sqlOf } from "./arguments.ts";
 import { publicError } from "./errors.ts";
 import { makeArrays, objectMaker, toValues, type ValueOptions } from "./from-columns.ts";
 import { type Parameters, parameterTexts } from "./parameters.ts";
 import { type Append, appenderOf, takesNull } from "./to-columns.ts";
+
+declare global {
+	/** Empty here, for programs that have neither the types of browsers nor those of Node.js. With them it is theirs. */
+	interface AbortSignal {}
+}
 
 export type SettingValues = Readonly<Record<string, string | number | bigint | boolean>>;
 
@@ -53,6 +60,7 @@ export interface ColumnInfo {
 export interface QueryResult<Row> {
 	readonly columns: readonly ColumnInfo[];
 	readonly rows: Row[];
+	/** The id by which the query stood in `system.processes`. */
 	readonly queryId: string;
 }
 
@@ -71,7 +79,11 @@ const infoOf = (header: Header): ColumnInfo[] => header.map(({ name, type }) => 
 
 export function setAll(settings: Settings, values: SettingValues = {}): void {
 	for (const [name, value] of Object.entries(values)) {
-		settings.set(name, typeof value === "boolean" ? (value ? "1" : "0") : encodeUtf8(String(value)));
+		try {
+			settings.set(name, typeof value === "boolean" ? (value ? "1" : "0") : encodeUtf8(String(value)));
+		} catch (error) {
+			throw error instanceof DbError && error.codeName !== "UNKNOWN_SETTING" ? error.addMessage(encodeUtf8(`setting ${name}`)) : error;
+		}
 	}
 }
 
@@ -293,7 +305,10 @@ class RowWriter {
 
 	/** Returns true when it is time to call {@link flush}. */
 	add(row: unknown): boolean {
-		if (row === null || typeof row !== "object") throw new DbError("TYPE_MISMATCH", "A row must be an object or an array");
+		if (row === null || typeof row !== "object") {
+			const what = row === null ? "null" : `${typeof row} ${String(row).slice(0, 60)}`;
+			throw new DbError("TYPE_MISMATCH", encodeUtf8(`A row must be an object or an array, and row ${this.#rows} is ${what}`));
+		}
 		const { header } = this.#insert;
 		const isArray = Array.isArray(row);
 		if (isArray && row.length > header.length) {
@@ -348,11 +363,12 @@ export class Connection implements AsyncDisposable {
 
 	async #startQuery(sql: string, parameters: Parameters | undefined, options: StatementOptions): Promise<Running> {
 		await this.#flushStreams();
-		return this.#start(encodeUtf8(sql), parameters, options);
+		return this.#start(sqlOf(sql), parameters, options);
 	}
 
 	async #start(sql: ByteString, parameters: Parameters | undefined, options: StatementOptions, input?: Data): Promise<Running> {
 		if (!this.#isOpen) throw new DbError("ABORTED", "The connection is closed");
+		checkParameters(sql, parameters);
 		const { signal } = options;
 		signal?.throwIfAborted();
 		const session = this.#session;
@@ -418,7 +434,13 @@ export class Connection implements AsyncDisposable {
 		if (flushes.length > 0) await Promise.all(flushes);
 	}
 
-	/** Runs a statement and gives all of its rows. */
+	/**
+	 * Runs a statement and gives all of its rows. In a query, `table(name)` reads what a stream has stored.
+	 *
+	 * @param parameters Values for what stands in the SQL as `{name:type}`.
+	 * @example
+	 * const { rows } = await db.query<{ id: number }>("SELECT id FROM table(users) WHERE name = {name:string}", { name: "Ada" });
+	 */
 	query<Row = Record<string, unknown>>(sql: string, parameters?: Parameters, options: QueryOptions = {}): Promise<QueryResult<Row>> {
 		return this.#run(options, async () => {
 			const running = await this.#startQuery(sql, parameters, options);
@@ -433,7 +455,15 @@ export class Connection implements AsyncDisposable {
 		});
 	}
 
-	/** Starts a query and gives its rows as they come. Rows that are added to a stream from now on are part of them. */
+	/**
+	 * Starts a query and gives its rows as they come. Rows that are added to a stream from now on are part of them.
+	 *
+	 * @param parameters Values for what stands in the SQL as `{name:type}`.
+	 * @example
+	 * for await (const { page, n } of await db.stream("SELECT page, count() AS n FROM clicks GROUP BY page EMIT ON UPDATE")) {
+	 * 	console.log(page, n);
+	 * }
+	 */
 	stream<Row = Record<string, unknown>>(sql: string, parameters?: Parameters, options: QueryOptions = {}): Promise<RowStream<Row>> {
 		return this.#run(options, async () => {
 			const running = await this.#startQuery(sql, parameters, options);
@@ -442,10 +472,15 @@ export class Connection implements AsyncDisposable {
 		});
 	}
 
-	/** Runs statements one after the other, with semicolons in between. */
+	/**
+	 * Runs statements one after the other, with semicolons in between.
+	 *
+	 * @example
+	 * await db.exec("CREATE STREAM users (id int32, name string); CREATE STREAM clicks (page string)");
+	 */
 	exec(sql: string, options: StatementOptions = {}): Promise<void> {
 		return this.#run(options, async () => {
-			const text = encodeUtf8(sql);
+			const text = sqlOf(sql);
 			for (let at = skipBlank(text, 0); at < text.length; ) {
 				const end = skipQuery(text, at);
 				const statement = text.slice(at, end).replace(/;$/, "");
@@ -458,9 +493,15 @@ export class Connection implements AsyncDisposable {
 		});
 	}
 
-	/** Adds rows to a stream or a table: objects with the names of the columns, or arrays. They are stored when the promise resolves. */
-	insert(table: string, rows: Iterable<unknown> | AsyncIterable<unknown>, options: InsertOptions = {}): Promise<void> {
+	/**
+	 * Adds rows to a stream or a table: objects with the names of the columns, or arrays. They are stored when the promise resolves.
+	 *
+	 * @example
+	 * await db.insert("users", [{ id: 1, name: "Ada" }, { id: 2, name: "Grace" }]);
+	 */
+	insert(table: string, rows: Iterable<object> | AsyncIterable<object>, options: InsertOptions = {}): Promise<void> {
 		return this.#run(options, async () => {
+			checkRows(rows);
 			const columns = options.columns ? ` (${options.columns.map((name) => backQuote(encodeUtf8(name))).join(", ")})` : "";
 			const running = await this.#start(`INSERT INTO ${quoteTable(table)}${columns} FORMAT Native`, undefined, options);
 			const insert = running.result.insert!;

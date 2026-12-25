@@ -1,10 +1,12 @@
 import { AccessControl } from "../access/access-control.ts";
 import { decodeUtf8, encodeUtf8 } from "../common/bstr.ts";
-import type { LogLevel } from "../common/loggers.ts";
+import { DbError } from "../common/errors.ts";
+import { type LogLevel, logLevels } from "../common/loggers.ts";
 import { VERSION } from "../common/version.ts";
 import { type EngineOptions, LocalEngine } from "../engine.ts";
 import { type Files, MemoryFiles } from "../storage/files.ts";
 import { mergesHere } from "../storage/mergetree/merge-runner.ts";
+import { checkOptions } from "./arguments.ts";
 import { Connection, type SettingValues, setAll } from "./connection.ts";
 import { withPublicErrors } from "./errors.ts";
 import type { ValueOptions } from "./from-columns.ts";
@@ -39,6 +41,24 @@ export interface ConnectOptions {
 	readonly values?: ValueOptions;
 }
 
+const openOptions: Readonly<Record<keyof OpenOptions, true>> = {
+	path: true,
+	files: true,
+	settings: true,
+	values: true,
+	timeZone: true,
+	workers: true,
+	log: true,
+	logLevel: true,
+};
+const connectOptions: Readonly<Record<keyof ConnectOptions, true>> = {
+	user: true,
+	password: true,
+	database: true,
+	settings: true,
+	values: true,
+};
+
 /** A database in this process, and a connection to it. */
 export class Timeplus extends Connection {
 	readonly #access: AccessControl;
@@ -55,10 +75,19 @@ export class Timeplus extends Connection {
 		this.#values = values;
 	}
 
-	/** Opens the database of a folder, or a new one in memory, and starts its materialized views. */
+	/**
+	 * Opens the database of a folder, or a new one in memory, and starts its materialized views.
+	 *
+	 * @example
+	 * const db = await Timeplus.open({ path: "./data" });
+	 */
 	static open(options: OpenOptions = {}): Promise<Timeplus> {
 		return withPublicErrors(async () => {
-			const { log, values = {} } = options;
+			checkOptions("Timeplus.open()", options, Object.keys(openOptions));
+			const { log, values = {}, logLevel = "information" } = options;
+			if (!logLevels.includes(logLevel)) {
+				throw new DbError("BAD_ARGUMENTS", encodeUtf8(`There is no logLevel ${logLevel}. There are: ${logLevels.join(", ")}`));
+			}
 			const given = currentPlatform().options(options.path);
 			const files: Files = options.files ?? given.files ?? new MemoryFiles();
 			let engine: LocalEngine | undefined;
@@ -71,7 +100,7 @@ export class Timeplus extends Connection {
 					files,
 					timeZone,
 					access,
-					logLevel: options.logLevel ?? "information",
+					logLevel,
 					...(log && { log: (level: LogLevel, source: string, message: string) => log(level, decodeUtf8(source), decodeUtf8(message)) }),
 				};
 				engine = new LocalEngine(engineOptions);
@@ -86,10 +115,15 @@ export class Timeplus extends Connection {
 	}
 
 	/** Another connection, with settings of its own and as another user if you like. */
-	connect({ user, password, database, settings, values }: ConnectOptions = {}): Promise<Connection> {
+	connect(options: ConnectOptions = {}): Promise<Connection> {
 		return withPublicErrors(async () => {
+			checkOptions("connect()", options, Object.keys(connectOptions));
+			const { user, password, database, settings, values } = options;
 			const session = await logIn(this.engine, this.#access, user, password);
-			if (database !== undefined) session.currentDatabase = encodeUtf8(database);
+			if (database !== undefined) {
+				this.engine.catalog.getDatabase(encodeUtf8(database));
+				session.currentDatabase = encodeUtf8(database);
+			}
 			setAll(session.settings, settings);
 			const connection = new Connection(session, { ...this.#values, ...values });
 			this.#connections.add(connection);

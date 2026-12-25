@@ -52,4 +52,12 @@ function textOf(value: unknown, quoted: boolean): string {
 
 /** The texts from which the engine reads the values of parameters. */
 export const parameterTexts = (parameters: Parameters = {}): Map<string, string> =>
-	new Map(Object.entries(parameters).map(([name, value]) => [encodeUtf8(name), textOf(value, false)]));
+	new Map(
+		Object.entries(parameters).map(([name, value]) => {
+			try {
+				return [encodeUtf8(name), textOf(value, false)];
+			} catch (error) {
+				throw error instanceof DbError ? error.addMessage(encodeUtf8(`parameter ${name}`)) : error;
+			}
+		}),
+	);
