@@ -29,6 +29,6 @@ for (const [type, text] of [
 		const block = readLarge(type, text);
 		await setTimeout(5);
 		collect();
-		assert.equal(block.deref(), undefined);
+		assert.ok(block.deref() === undefined);
 	});
 }
