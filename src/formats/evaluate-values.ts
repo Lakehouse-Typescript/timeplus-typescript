@@ -213,16 +213,23 @@ export function valuesEvaluator(context: QueryContext): NonNullable<InputParams[
 			template?.add(row, pattern.constants);
 			return template !== undefined;
 		};
-		for (const [row, node] of cells.entries()) {
+		const evaluate = async (node: Expression, row: number): Promise<void> => {
 			if (deduceTemplates) {
 				try {
-					if (await find(node, row)) continue;
+					if (await find(node, row)) return;
 				} catch (error) {
 					if (!interpretExpressions || !(error instanceof DbError)) throw error;
 				}
 				if (!interpretExpressions) throw new DbError("SYNTAX_ERROR", `Cannot deduce template of expression: ${formatNode(node)}`);
 			}
 			alone.push({ row, value: await evaluateAlone(node, type, settings) });
+		};
+		try {
+			for (const [row, node] of cells.entries()) await evaluate(node, row);
+		} catch (error) {
+			// What is wrong in the rows before comes first.
+			for (const template of templates.values()) template?.compute();
+			throw error;
 		}
 
 		// Everything is appended to one column, and then brought into the order of the rows.
