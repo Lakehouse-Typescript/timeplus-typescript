@@ -1,10 +1,22 @@
 /** `top_k`, `approx_top_k`, `top_k_exact` and their variants with weights. */
-import type { ArrayBuilder, Column, ColumnBuilder, TupleBuilder } from "../columns/index.ts";
+import type { ArrayBuilder, Column, ColumnBuilder, TupleBuilder, Value } from "../columns/index.ts";
 import type { ByteReader, ByteWriter } from "../common/bytes.ts";
 import { fail } from "../common/errors.ts";
 import { ArrayType, type DataType, DateTimeType, isInteger, TupleType, types } from "../types/index.ts";
-import type { Value } from "../columns/index.ts";
-import { AllCounters, type Counters, countOf, type Keys, keysOf, MOST_COUNTERS, newKey, SomeCounters } from "./counters.ts";
+import {
+	AllCounters,
+	areNumberKeys,
+	type Count,
+	type Counters,
+	countOf,
+	type Keys,
+	keysOf,
+	MOST_COUNTERS,
+	type NumberKeys,
+	newKey,
+	SomeCounters,
+} from "./counters.ts";
+import { NumberCounters } from "./number-counters.ts";
 import { unsignedWords } from "./quantile-base.ts";
 import {
 	BoundAggregate,
@@ -19,34 +31,32 @@ import {
 	wordParameter,
 	wrongCount,
 } from "./support.ts";
+import { numberWords } from "./unique-hashes.ts";
 
-abstract class TopFunction<S extends Counters> extends BoundAggregate<S> {
+interface TopState {
+	readonly size: number;
+	appendTop(count: number, values: ColumnBuilder, counts?: ColumnBuilder, errors?: ColumnBuilder): void;
+	write(output: ByteWriter): void;
+}
+
+abstract class TopFunction<S extends TopState> extends BoundAggregate<S> {
 	readonly resultType: DataType;
 	readonly #count: number;
 	readonly #hasCounts: boolean;
-	protected readonly keys: Keys;
 
-	constructor(call: Call, valueType: DataType, count: number, columns: number, keys: Keys) {
+	constructor(call: Call, valueType: DataType, count: number, columns: number) {
 		super(call.name, call.types, call.parameters);
 		this.#count = count;
 		this.#hasCounts = columns > 0;
-		this.keys = keys;
 		const counts = Array.from({ length: columns }, () => types.uint64);
 		this.resultType = new ArrayType(columns > 0 ? new TupleType([valueType, ...counts]) : valueType);
 	}
 
-	/** Called before values are added to a state. */
-	protected prepare(_state: S): void {}
-
-	bind([values, weights]: readonly Column[]): RowStep<S> {
-		const key = newKey();
-		const load = this.keys.rows(values!, key);
-		const words = weights && unsignedWords(this.argumentTypes[1]!, weights);
-		return (state, row) => {
-			this.prepare(state);
-			load(row);
-			state.insert(key, words ? countOf(words[2 * row]!, words[2 * row + 1]!) : 1, 0);
-		};
+	/** Gives how often a row counts. */
+	protected countsOf(weights: Column | undefined): (row: number) => Count {
+		if (!weights) return () => 1;
+		const words = unsignedWords(this.argumentTypes[1]!, weights);
+		return (row) => countOf(words[2 * row]!, words[2 * row + 1]!);
 	}
 
 	result(state: S, output: ColumnBuilder): void {
@@ -65,7 +75,30 @@ abstract class TopFunction<S extends Counters> extends BoundAggregate<S> {
 	}
 }
 
-class TopKFunction extends TopFunction<SomeCounters> {
+abstract class SortedTopFunction<S extends Counters> extends TopFunction<S> {
+	protected readonly keys: Keys;
+
+	constructor(call: Call, valueType: DataType, count: number, columns: number, keys: Keys) {
+		super(call, valueType, count, columns);
+		this.keys = keys;
+	}
+
+	/** Called before values are added to a state. */
+	protected prepare(_state: S): void {}
+
+	bind([values, weights]: readonly Column[]): RowStep<S> {
+		const key = newKey();
+		const load = this.keys.rows(values!, key);
+		const countOfRow = this.countsOf(weights);
+		return (state, row) => {
+			this.prepare(state);
+			load(row);
+			state.insert(key, countOfRow(row), 0);
+		};
+	}
+}
+
+class TopKFunction extends SortedTopFunction<SomeCounters> {
 	readonly #reserved: number;
 
 	constructor(call: Call, count: number, reserved: number, withCounts: boolean) {
@@ -99,13 +132,11 @@ class TopKFunction extends TopFunction<SomeCounters> {
 	}
 }
 
-class TopKExactFunction extends TopFunction<AllCounters> {
+class TopKExactFunction extends SortedTopFunction<AllCounters> {
 	readonly #limit: number;
 
-	constructor(call: Call, count: number, withCounts: boolean, limit: number) {
-		const [type] = call.types as [DataType];
-		// the time zone gets lost
-		super(call, type.id === "datetime" ? new DateTimeType() : type, count, withCounts ? 1 : 0, keysOf(type, /^(date|datetime)$/));
+	constructor(call: Call, valueType: DataType, count: number, columns: number, keys: Keys, limit: number) {
+		super(call, valueType, count, columns, keys);
 		this.#limit = limit;
 	}
 
@@ -122,6 +153,39 @@ class TopKExactFunction extends TopFunction<AllCounters> {
 	}
 
 	override clone(state: AllCounters): AllCounters {
+		return state.clone();
+	}
+}
+
+class TopNumbersFunction extends TopFunction<NumberCounters> {
+	readonly #keys: NumberKeys;
+	readonly #limit: number;
+
+	constructor(call: Call, valueType: DataType, count: number, columns: number, keys: NumberKeys, limit: number) {
+		super(call, valueType, count, columns);
+		this.#keys = keys;
+		this.#limit = limit;
+	}
+
+	create(): NumberCounters {
+		return new NumberCounters(this.#keys, this.#limit);
+	}
+
+	bind([values, weights]: readonly Column[]): RowStep<NumberCounters> {
+		const words = numberWords(values!, false);
+		const countOfRow = this.countsOf(weights);
+		return (state, row) => state.add(words[2 * row]!, words[2 * row + 1]!, countOfRow(row));
+	}
+
+	merge(state: NumberCounters, other: NumberCounters): void {
+		state.merge(other);
+	}
+
+	deserialize(input: ByteReader): NumberCounters {
+		return this.create().read(input);
+	}
+
+	override clone(state: NumberCounters): NumberCounters {
 		return state.clone();
 	}
 }
@@ -174,7 +238,7 @@ function topK(call: Call, isWeighted: boolean, isApproximate: boolean): TopKFunc
 	return new TopKFunction(call, count, reserved, withCounts);
 }
 
-function topKExact(call: Call, isWeighted: boolean): TopKExactFunction {
+function topKExact(call: Call, isWeighted: boolean): TopKExactFunction | TopNumbersFunction {
 	const { name, parameters } = call;
 	checkArguments(call, isWeighted);
 	const [first, second, third] = parameters;
@@ -182,7 +246,14 @@ function topKExact(call: Call, isWeighted: boolean): TopKExactFunction {
 	const limit = third === undefined ? 100 * 1024 * 1024 : unsignedParameter(third);
 	const count = first === undefined ? 10 : unsignedParameter(first);
 	if (count === 0) fail("ARGUMENT_OUT_OF_BOUND", `Parameter 0 is illegal for aggregate function '${name}'`);
-	return new TopKExactFunction({ ...call, name: withCounts ? `${name}_with_count` : name }, count, withCounts, limit);
+	const named = { ...call, name: withCounts ? `${name}_with_count` : name };
+	const [type] = call.types as [DataType];
+	// the time zone gets lost
+	const valueType = type.id === "datetime" ? new DateTimeType() : type;
+	const columns = withCounts ? 1 : 0;
+	const keys = keysOf(type, /^(date|datetime)$/);
+	if (areNumberKeys(keys)) return new TopNumbersFunction(named, valueType, count, columns, keys, limit);
+	return new TopKExactFunction(named, valueType, count, columns, keys, limit);
 }
 
 export function registerTopK(): void {

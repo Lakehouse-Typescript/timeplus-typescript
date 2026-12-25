@@ -39,7 +39,7 @@ export const countOf = (low: number, top: number): Count =>
 const readCount = (input: ByteReader): Count => wrapped(input.varUInt64());
 
 /** A value that can be looked up. Numbers with up to 64 bits have their words, all others are byte strings. */
-interface Key {
+export interface Key {
 	id: number | bigint | string;
 	low: number;
 	top: number;
@@ -67,6 +67,17 @@ export interface Keys {
 	append(key: Key, output: ColumnBuilder): void;
 }
 
+/** Keys that are numbers with up to 64 bits. */
+export interface NumberKeys extends Keys {
+	/** The bytes of a number. */
+	readonly width: number;
+	readonly isFloat: boolean;
+	/** Turns `key` into the number with these words. */
+	load(low: number, top: number, key: Key): void;
+}
+
+export const areNumberKeys = (keys: Keys): keys is NumberKeys => "load" in keys;
+
 export const newKey = (): Key => ({ id: 0, low: 0, top: 0 });
 
 /** Types that Proton keeps as numbers. */
@@ -76,7 +87,7 @@ export function keysOf(type: DataType, others: RegExp): Keys {
 	return width > 8 ? wideKeys(type, width) : smallKeys(type, width);
 }
 
-function smallKeys(type: DataType, width: number): Keys {
+function smallKeys(type: DataType, width: number): NumberKeys {
 	const kind = numberKindOf(type);
 	const isFloat = kind === "f32" || kind === "f64";
 	const float = new DataView(new ArrayBuffer(8));
@@ -99,23 +110,26 @@ function smallKeys(type: DataType, width: number): Keys {
 	};
 	const append = numberAppender(kind);
 	const bytes = new ByteWriter(8);
+	const load = (low: number, top: number, key: Key): void => {
+		key.low = low;
+		key.top = top;
+		setId(key);
+	};
 	return {
 		areNumbers: true,
+		width,
+		isFloat,
+		load,
 		size: () => width,
 		rows(column, key) {
 			const words = numberWords(column, false);
-			return (row) => {
-				key.low = words[2 * row]!;
-				key.top = words[2 * row + 1]!;
-				setId(key);
-			};
+			return (row) => load(words[2 * row]!, words[2 * row + 1]!, key);
 		},
 		hash: ({ low, top }) => crc32cWords(-1, low, top),
 		write: ({ low, top }, output) => writeWords(output, low, top, width),
 		read(input, key) {
-			key.low = width === 1 ? input.u8() : width === 2 ? input.u16() : input.i32();
-			key.top = width === 8 ? input.i32() : 0;
-			setId(key);
+			const low = width === 1 ? input.u8() : width === 2 ? input.u16() : input.i32();
+			load(low, width === 8 ? input.i32() : 0, key);
 		},
 		append({ low, top }, output) {
 			bytes.clear();
@@ -264,11 +278,21 @@ export abstract class Counters {
 /** All values with their exact counts, as long as they fit into some memory. */
 export class AllCounters extends Counters {
 	readonly #limit: number;
-	#used = 0;
+	#used: number;
 
-	constructor(keys: Keys, limit: number) {
+	constructor(keys: Keys, limit: number, used = 0) {
 		super(keys);
 		this.#limit = limit;
+		this.#used = used;
+	}
+
+	/** Appends values that are in order already. `load` turns the key into the next one and gives its count. */
+	fill(count: number, load: (i: number, key: Key) => number): void {
+		const key = newKey();
+		for (let i = 0; i < count; i++) {
+			const times = load(i, key);
+			this.push(key, times, 0);
+		}
 	}
 
 	insert(key: Key, increment: Count, error: Count): void {
@@ -296,9 +320,8 @@ export class AllCounters extends Counters {
 	}
 
 	clone(): AllCounters {
-		const copy = new AllCounters(this.keys, this.#limit);
+		const copy = new AllCounters(this.keys, this.#limit, this.#used);
 		copy.copyFrom(this);
-		copy.#used = this.#used;
 		return copy;
 	}
 }
