@@ -1,11 +1,14 @@
 import { ColumnString, ColumnVector } from "../../columns/index.ts";
 import { viewOf } from "../../common/hash/index.ts";
+import { type Kernels, kernels } from "../../common/kernels/index.ts";
 import { type Compare, keyCompare, type SortKey } from "./compare.ts";
 
 /** Limits up to this one are worth a search. */
 const MOST = 1000;
 /** Each of the first rows has to stand for so many. */
 const LEAST_SHARE = 8;
+/** Fewer texts are not worth the way into a kernel. */
+const LEAST_FOR_KERNEL = 256;
 
 /** Compares rows of one column without any preparation for the comparison of many. */
 function compareFew(key: SortKey): Compare {
@@ -78,9 +81,49 @@ function searchTexts({ offsets, chars }: ColumnString, isUp: boolean): Search {
 	};
 }
 
+/** Texts that the kernel looks at together. If they have more bytes than this, it takes longer to copy them than to compare them here. */
+const PIECE = { rows: 4096, bytes: 1 << 19 } as const;
+/** Where they are in the memory: behind the text that they are compared with, first their offsets and then the texts. */
+const PLACES = { offsets: 4096, chars: 4096 + 4 * (PIECE.rows + 1) } as const;
+
+function searchTextsInKernel({ run, bytes }: Kernels, { offsets, chars }: ColumnString, isUp: boolean, otherwise: Search): Search {
+	/** The rows of the piece, and whether they are in the memory. */
+	let first = 0;
+	let end = 0;
+	let fits = false;
+	return (from, to, bound) => {
+		const text = chars.subarray(offsets[bound], offsets[bound + 1]);
+		if (text.length > PLACES.offsets - 16) return otherwise(from, to, bound);
+		const memory = bytes(PLACES.chars + PIECE.bytes + 16);
+		memory.set(text);
+		for (let row = from; row < to; row = end) {
+			if (row >= end) {
+				first = row;
+				end = Math.min(to, row + PIECE.rows);
+				const start = offsets[first]!;
+				fits = offsets[end]! - start <= PIECE.bytes;
+				if (fits) {
+					new Uint32Array(memory.buffer, PLACES.offsets).set(offsets.subarray(first, end + 1));
+					memory.set(chars.subarray(start, offsets[end]), PLACES.chars);
+				}
+			}
+			const at = PLACES.offsets + 4 * (row - first);
+			const found = fits
+				? row + run.texts_search(at, end - row, PLACES.chars - offsets[first]!, 0, text.length, isUp ? 1 : -1)
+				: otherwise(row, end, bound);
+			if (found < end) return found;
+		}
+		return to;
+	};
+}
+
 function searchFor({ column, direction, nullsDirection, collator }: SortKey, compare: Compare): Search {
 	const isUp = direction > 0;
-	if (column instanceof ColumnString && !collator) return searchTexts(column, isUp);
+	if (column instanceof ColumnString && !collator) {
+		const search = searchTexts(column, isUp);
+		const quick = column.size < LEAST_FOR_KERNEL ? undefined : kernels();
+		return quick ? searchTextsInKernel(quick, column, isUp, search) : search;
+	}
 	if (column instanceof ColumnVector) {
 		if (column.kind === "i64" || column.kind === "u64") return searchWords(column.words, column.kind === "i64", isUp);
 		const data = column.data as ArrayLike<number>;

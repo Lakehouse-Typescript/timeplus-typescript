@@ -1,6 +1,7 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import { type Column, ColumnNullable, ColumnString, ColumnVector } from "../../src/columns/index.ts";
+import { useKernels } from "../../src/common/kernels/index.ts";
 import { rowsCompare, type SortKey } from "../../src/processors/sort/compare.ts";
 import { strictOrder } from "../../src/processors/sort/stable.ts";
 import { firstRows } from "../../src/processors/sort/top.ts";
@@ -80,6 +81,33 @@ test("the first rows are those of a full sort, unless some of them are equal", (
 		if (first) found++;
 	}
 	assert.ok(found > 300 && found < 1100, `${found}`);
+});
+
+test("the first of many texts are the same with and without the kernel", () => {
+	const text = "the same beginning, also of texts that are quite long\xff\x00\x80 or not";
+	/** Texts that differ late, end early or go on. Large ones do not fit into the memory of the kernel. */
+	const make = (large: number) => (): string =>
+		`${text.slice(0, random(text.length))}${String.fromCharCode(random(256), random(256), random(256))}${text.repeat(random(large))}`;
+	for (const [rows, large] of [
+		[300, 2],
+		[9000, 1],
+		[9000, 6],
+		[4096, 90],
+	] as const) {
+		const column = ColumnString.of(Array.from({ length: rows }, make(large)));
+		for (const direction of [1, -1] as const) {
+			const key: SortKey = { column, direction, nullsDirection: 1 };
+			const compare = rowsCompare([key]);
+			const all = Array.from({ length: rows }, (_, row) => row).sort(compare);
+			const isClear = all.slice(0, 20).every((row, i) => compare(row, all[i + 1]!) !== 0);
+			for (const isQuick of [true, false]) {
+				useKernels(isQuick);
+				const first = firstRows([key], rows, 20);
+				assert.deepEqual(first && [...first], isClear ? all.slice(0, 20) : undefined, `${rows} rows, ${direction}, ${isQuick}`);
+			}
+		}
+	}
+	useKernels(true);
 });
 
 test("rows that are all different have one order, others none", () => {

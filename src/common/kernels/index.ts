@@ -21,6 +21,7 @@ interface Exports {
 	texts_escape(offsets: number, count: number, chars: number, rules: number, low: number, marks: number, ends: number, at: number): number;
 	texts_gather(rows: number, count: number, offsets: number, chars: number, at: number): void;
 	texts_join(parts: number, count: number, rows: number, ends: number, at: number): void;
+	texts_search(offsets: number, count: number, chars: number, text: number, size: number, direction: number): number;
 	texts_write(offsets: number, rows: number, chars: number, at: number): number;
 	times_write(start: number, count: number, shifts: number, scale: number, at: number): void;
 	texts_read(start: number, end: number, rows: number, base: number, ends: number, at: number, result: number): number;
