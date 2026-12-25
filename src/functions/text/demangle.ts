@@ -10,7 +10,7 @@ import { TextWriter, textsOf } from "./texts.ts";
 register({
 	name: "demangle",
 	returnType(args, context) {
-		checkIntrospection(context);
+		checkIntrospection(context, "demangle");
 		if (args.length !== 1) {
 			throw new DbError(
 				"NUMBER_OF_ARGUMENTS_DOESNT_MATCH",

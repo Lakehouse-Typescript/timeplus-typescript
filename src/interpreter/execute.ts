@@ -1,3 +1,4 @@
+import type { QueryQuota } from "../access/access-control.ts";
 import type { Block, Header } from "../common/block.ts";
 import { DbError } from "../common/errors.ts";
 import type { SelectUnion, SettingChange, Statement, SubscriptionQuery } from "../parser/ast.ts";
@@ -50,6 +51,11 @@ export class StaticRows implements AsyncIterable<Chunk> {
 					]
 				: [],
 		);
+	}
+
+	/** Counts the rows for the quota of the user. */
+	countFor(quota: QueryQuota | undefined): void {
+		for (const chunk of quota ? this.#chunks : []) quota!.useResult(chunk);
 	}
 
 	totals(): undefined {
@@ -142,7 +148,15 @@ async function run(statement: Statement, context: QueryContext, life: QueryLife 
 	const { counters } = context;
 	prepareStatement(statement, context);
 	await life?.start(statement);
-	if (!context.internal) context.engine.access?.checkStatement?.(statement, context);
+	const { access } = context.engine;
+	if (access && life) {
+		context.origin = access.originOf(context);
+		context.quota = access.quotaOf(context);
+		// Those that read count once it is known what they read.
+		if (statement.kind === "insert") context.quota?.check("written_bytes");
+		if (statement.kind !== "union") context.quota?.start(statement.kind);
+	}
+	access?.checkStatement(statement, context);
 	const runner = runners.get(statement.kind);
 	if (!runner) throw new DbError("NOT_IMPLEMENTED", `Statement ${statement.kind} is not supported`);
 	counters.add("Query");
@@ -159,6 +173,7 @@ export async function executeStatement(statement: Statement, context: QueryConte
 	try {
 		const result = await run(statement, context, life);
 		const { rows, insert } = result;
+		if (rows instanceof StaticRows) rows.countFor(context.quota);
 		const end = (error?: unknown): void => life.end(error);
 		if (rows instanceof PlanRun) rows.onEnd = end;
 		else if (insert) insert.onEnd = end;
@@ -204,6 +219,8 @@ export async function executeQuery(sql: string, context: QueryContext): Promise<
 
 registerStatement("union", async (query, context) => {
 	const interpreter = await interpretQuery(query, context);
+	if (interpreter.ignoresQuota) context.quota = undefined;
+	context.quota?.start("union");
 	const { streaming } = interpreter.facts;
 	context.counters.add(streaming ? "StreamingSelectQuery" : "HistoricalSelectQuery");
 	checkExecMode(streaming, context);

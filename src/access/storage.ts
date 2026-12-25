@@ -197,6 +197,10 @@ export class AccessStorages {
 		return undefined;
 	}
 
+	storageOf(id: string): AccessStorage | undefined {
+		return this.#all.find((storage) => storage.get(id) !== undefined);
+	}
+
 	/** The entity, if there is one of this type. */
 	read<Type extends EntityType>(type: Type, id: string): EntityOf<Type> | undefined {
 		const entity = this.get(id);

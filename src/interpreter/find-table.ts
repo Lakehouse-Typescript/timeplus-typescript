@@ -63,6 +63,7 @@ export async function runTableFunction(
 		if (error instanceof DbError && error.codeName === "UNKNOWN_FUNCTION") error.addMessage(" or incorrect parameterized view");
 		throw error;
 	}
+	context.engine.access?.checkTableFunction(call.name, definition.allowReadonly ?? false, context);
 	const hints = select && { columns: (readsSomeColumns: boolean) => columnsOfInsert(select, context, readsSomeColumns) };
 	const table = await definition.execute(call, context, { ...hints, ...place });
 	if (!place.isTarget) context.tableFunctions.set(key, table);

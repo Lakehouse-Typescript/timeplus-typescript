@@ -218,6 +218,7 @@ export class TableWriter implements Sink {
 		const { progress } = this.#context;
 		progress.writtenRows += chunk.rows;
 		progress.writtenBytes += chunk.byteSize;
+		this.#context.root.quota?.use("written_bytes", chunk.byteSize);
 		if (!this.#squasher) return this.#pass(chunk);
 		if (chunk.rows === 0) return;
 		const ready = this.#squasher.add(chunk);

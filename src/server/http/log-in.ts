@@ -1,7 +1,8 @@
+import type { Credentials } from "../../access/passwords.ts";
 import { bytesToString } from "../../common/bstr.ts";
 import { DbError } from "../../common/errors.ts";
 import type { ClientInfo, Session } from "../../interpreter/context.ts";
-import type { Credentials, ServerCore } from "../core.ts";
+import type { ServerCore } from "../core.ts";
 import type { Form } from "./form.ts";
 import type { HttpRequest } from "./request.ts";
 

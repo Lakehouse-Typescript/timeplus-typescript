@@ -1,18 +1,11 @@
+import type { Credentials } from "../access/passwords.ts";
 import type { ClientInfo, Engine, Session } from "../interpreter/context.ts";
-
-/** How a client proves who it is. All texts are byte strings. */
-export type Credentials =
-	| { readonly kind: "password"; readonly password: string }
-	/** `Authorization: Bearer`, checked by the access control. */
-	| { readonly kind: "token"; readonly token: string };
 
 /** What the handlers of the protocols share: the engine, and what the server knows about users and about itself. */
 export interface ServerCore {
 	readonly engine: Engine;
 	readonly displayName: string;
 	readonly isStopping: boolean;
-	/** The sessions of requests that are not kept. */
-	readonly passingSessions: WeakSet<Session>;
 	/** The value of a key of the configuration, or `undefined`. */
 	option(key: string): string | undefined;
 	/** Sets the header fields that the configuration has for pages from elsewhere; false if it has none. */

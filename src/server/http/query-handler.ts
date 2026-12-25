@@ -164,7 +164,7 @@ export class HttpQuery {
 		const session = await logInOverHttp(core, request, form);
 		const id = form.get("session_id");
 		if (id === undefined) {
-			core.passingSessions.add(session);
+			session.isPassing = true;
 			return session;
 		}
 		const named = sessions.take(
@@ -193,8 +193,7 @@ export class HttpQuery {
 		const { headers } = request;
 		this.#useDatabase(session, headers.first("x-timeplus-database", "x-proton-database") || (form.get("database") ?? ""));
 		const format = headers.first("x-timeplus-format", "x-proton-format") || form.get("default_format");
-		for (const [name, value] of passed) core.engine.access?.checkSetting?.(settings, name, value);
-		for (const [name, value] of passed) settings.set(name, value);
+		settings.change(passed);
 		if (this.#mode.isSnapshot) settings.set("query_mode", "snapshot");
 		if (this.#mode.isClickhouseCompatible) settings.set("is_clickhouse_compatible", "1");
 

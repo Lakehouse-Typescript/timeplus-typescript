@@ -53,13 +53,15 @@ function parameterText({ value }: WireSetting): string {
 }
 
 function passSettings(settings: Settings, passed: readonly WireSetting[], log: (message: string) => void): void {
+	const known: [name: string, value: string][] = [];
 	for (const setting of passed) {
 		const { name, value, isImportant, isCustom } = setting;
-		if (settings.has(name)) settings.set(name, value);
+		if (settings.has(name)) known.push([name, value]);
 		else if (isCustom) settings.setCustom(name, parameterText(setting));
 		else if (isImportant) throw new DbError("UNKNOWN_SETTING", `Unknown setting ${name}`);
 		else log(`Unknown setting ${name}, skipping`);
 	}
+	settings.change(known);
 }
 
 const wrongPort = (tcpPort: string, httpPort: string | undefined): string =>

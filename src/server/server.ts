@@ -2,28 +2,29 @@ import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { createServer, type Server as NetServer, type Socket } from "node:net";
 import { hostname } from "node:os";
 import { dirname, isAbsolute, join, resolve } from "node:path";
-import { decodeUtf8, encodeUtf8 } from "../common/bstr.ts";
+import { AccessControl } from "../access/access-control.ts";
+import type { Credentials } from "../access/passwords.ts";
+import { encodeUtf8 } from "../common/bstr.ts";
 import { DbError, toDbError } from "../common/errors.ts";
 import { settingInfo } from "../common/settings.ts";
 import { randomUuid } from "../common/uuid.ts";
 import { type EngineOptions, LocalEngine } from "../engine.ts";
 import type { ServerFacts } from "../functions/misc/server.ts";
-import { type ClientInfo, Session } from "../interpreter/context.ts";
+import type { ClientInfo, Session } from "../interpreter/context.ts";
 import { DiskFiles } from "../storage/disk-files.ts";
 import { NodeScripts } from "../storage/node-scripts.ts";
 import { setServerTimeZone } from "../types/index.ts";
 import { embeddedConfig } from "./config/embedded.ts";
-import { UserAccess } from "./access.ts";
 import { loadConfig } from "./config/load.ts";
 import { Configuration } from "./config/node.ts";
-import type { Credentials, PortMode, ServerCore } from "./core.ts";
+import type { PortMode, ServerCore } from "./core.ts";
 import { serveHttp } from "./http/connection.ts";
 import type { HttpRoute } from "./http/exchange.ts";
 import { answerPing } from "./http/ping.ts";
 import { addConfiguredHeaders, makeRoutes } from "./http/routes.ts";
 import { NamedSessions } from "./http/sessions.ts";
+import { nodeNetwork } from "./network.ts";
 import { TcpConnection } from "./tcp/connection.ts";
-import { Users } from "./users.ts";
 
 const live: PortMode = { isSnapshot: false, isClickhouseCompatible: false };
 const snapshot: PortMode = { isSnapshot: true, isClickhouseCompatible: false };
@@ -64,8 +65,7 @@ export class Server implements ServerCore {
 	readonly engine: LocalEngine;
 	readonly displayName: string;
 	readonly config: Configuration;
-	readonly users: Users;
-	readonly passingSessions = new WeakSet<Session>();
+	readonly access: AccessControl;
 	isStopping = false;
 	readonly #userFiles: string;
 	readonly #sessions = new NamedSessions();
@@ -79,22 +79,30 @@ export class Server implements ServerCore {
 		mkdirSync(data, { recursive: true });
 		this.displayName = encodeUtf8(config.string("display_name") || hostname());
 		const usersFile = config.get("user_directories.users_xml.path") ?? config.get("users_config");
-		const usersConfig = usersFile && existsSync(beside(usersFile)) ? new Configuration(loadConfig(beside(usersFile))) : config;
-		this.users = new Users(usersConfig, config.string("default_profile", "default"));
+		const usersPath = usersFile ? beside(usersFile) : (configPath ?? "");
 		const userFiles = resolve(config.string("user_files_path", join(data, "user_files")));
 		mkdirSync(userFiles, { recursive: true });
 		this.#userFiles = userFiles;
 		const timeZone = config.string("timezone") || "Etc/UTC";
 		setServerTimeZone(timeZone);
+		const files = new DiskFiles(data);
+		this.access = new AccessControl({
+			files,
+			config,
+			...(usersFile && existsSync(usersPath) && { users: new Configuration(loadConfig(usersPath)) }),
+			usersPath,
+			network: nodeNetwork,
+			timeZone,
+		});
 		this.engine = new LocalEngine({
-			files: new DiskFiles(data),
+			files,
 			userFiles: { files: new DiskFiles("/"), root: "", folder: userFiles },
 			web: { fetch, streamsBodies: true },
 			scripts: new NodeScripts(resolve(config.string("user_scripts_path", join(data, "user_scripts")))),
 			settings: this.#globalSettings(),
 			timeZone,
 			facts: this.#facts(data),
-			access: new UserAccess(this.users, this.passingSessions),
+			access: this.access,
 			...(log && { log }),
 		});
 	}
@@ -141,14 +149,8 @@ export class Server implements ServerCore {
 		return addConfiguredHeaders(set, this.config);
 	}
 
-	async logIn(name: string, credentials: Credentials, client: ClientInfo): Promise<Session> {
-		const user = await this.users.authenticate(name, credentials, client.address ?? "", (reason) =>
-			this.engine.log("error", "AccessControl", decodeUtf8(reason)),
-		);
-		const session = new Session(this.engine, user.name, client);
-		this.users.applyProfiles(user, session.settings);
-		if (user.defaultDatabase) session.currentDatabase = user.defaultDatabase;
-		return session;
+	logIn(name: string, credentials: Credentials, client: ClientInfo): Promise<Session> {
+		return this.access.logIn(this.engine, name, credentials, client);
 	}
 
 	/** Loads the data and opens the ports. */

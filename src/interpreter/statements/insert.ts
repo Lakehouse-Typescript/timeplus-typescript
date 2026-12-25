@@ -246,7 +246,11 @@ async function openTarget(query: InsertQuery, context: QueryContext): Promise<{ 
 		throw new DbError("NOT_IMPLEMENTED", "PARTITION BY clause is not supported by storage");
 	}
 	const given = insertedColumns(table, query.columns, context);
-	if (!query.tableFunction) context.insertTable = { id: table.id, columns: given.map(({ name }) => name) };
+	if (!query.tableFunction) {
+		const columns = given.map(({ name }) => name);
+		context.insertTable = { id: table.id, columns };
+		context.engine.access?.checkInsert(table, columns, context);
+	}
 	if (query.watch) throw new DbError("NOT_IMPLEMENTED", "INSERT with WATCH is not supported");
 	return { table, given };
 }

@@ -43,6 +43,9 @@ function wide(text: string): Address {
 
 const isLoopback = (address: Address) => isSameAddress(address, loopback);
 
+/** Whether an address is one that only programs of the same machine can have. */
+export const isFromHere = (address: string): boolean => address !== "" && isLoopback(wide(address));
+
 function isInSubnet(address: Address, subnet: string): boolean {
 	const [prefixText = "", maskText = ""] = subnet.split("/");
 	const prefix = parseAddress(prefixText);

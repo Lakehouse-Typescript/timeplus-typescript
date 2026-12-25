@@ -5,8 +5,10 @@ import { ArrayType, type DataType, types } from "../../types/index.ts";
 import { register } from "../core/define.ts";
 import type { FunctionContext } from "../function.ts";
 
-/** Most users must not see how the server works inside. */
-export function checkIntrospection({ settings, currentUser }: FunctionContext): void {
+/** Most users must not see how the server works inside. `right` is what they would need. */
+export function checkIntrospection(context: FunctionContext, right: string): void {
+	const { settings, currentUser } = context;
+	context.checkRight?.(right);
 	if (settings.bool("allow_introspection_functions")) return;
 	throw new DbError(
 		"FUNCTION_NOT_ALLOWED",
@@ -14,17 +16,17 @@ export function checkIntrospection({ settings, currentUser }: FunctionContext): 
 	);
 }
 
-const addressFunctions: Readonly<Record<string, DataType>> = {
-	address_to_symbol: types.string,
-	address_to_line: types.string,
-	address_to_line_with_inlines: new ArrayType(types.string),
+const addressFunctions: Readonly<Record<string, readonly [right: string, DataType]>> = {
+	address_to_symbol: ["addressToSymbol", types.string],
+	address_to_line: ["addressToLine", types.string],
+	address_to_line_with_inlines: ["addressToLineWithInlines", new ArrayType(types.string)],
 };
 
-for (const [name, result] of Object.entries(addressFunctions)) {
+for (const [name, [right, result]] of Object.entries(addressFunctions)) {
 	register({
 		name,
 		returnType(args, context) {
-			checkIntrospection(context);
+			checkIntrospection(context, right);
 			if (args.length !== 1) {
 				throw new DbError(
 					"NUMBER_OF_ARGUMENTS_DOESNT_MATCH",

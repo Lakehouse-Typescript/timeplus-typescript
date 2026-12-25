@@ -299,6 +299,14 @@ export function usersFromConfig(config: Configuration, options: UsersConfigOptio
 	return storage;
 }
 
+/** One user who may do everything, for engines without a configuration. */
+export function onlyUser(): AccessStorage {
+	const storage = new AccessStorage("users.xml", "users.xml");
+	const rights = AccessRights.from([{ flags: allRights, grantOption: true }]);
+	for (const entity of [{ ...newUser("default"), rights }, newProfile("default")]) storage.set(idFor(entity.type, entity.name), entity);
+	return storage;
+}
+
 /** The user that programs of the server have, with a password that only the server knows. */
 export function localUser(config: Configuration): AccessStorage | undefined {
 	if (!config.bool("local_api_user.enabled", true)) return undefined;

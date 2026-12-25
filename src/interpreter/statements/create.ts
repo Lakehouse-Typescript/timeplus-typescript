@@ -242,6 +242,7 @@ async function addTable(query: CreateQuery, columns: ColumnsDescription, context
 	const name = query.table!;
 	if (query.temporary) {
 		const { temporaryTables } = context.session;
+		context.session.checkKept();
 		if (temporaryTables.has(name)) {
 			if (query.ifNotExists) return false;
 			throw new DbError("STREAM_ALREADY_EXISTS", `Temporary table ${backQuoteIfNeeded(name)} already exists.`);

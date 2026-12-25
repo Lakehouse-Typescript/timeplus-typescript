@@ -55,6 +55,7 @@ class QueryPace implements Pace {
 	readonly #speed: SpeedLimits;
 	readonly #limits;
 	readonly #leafLimits;
+	readonly #quota;
 	/** Seconds to wait before the query goes on, to keep to `max_execution_speed`. */
 	#wait = 0;
 	readonly limitsMemory: boolean;
@@ -63,6 +64,7 @@ class QueryPace implements Pace {
 		const { settings } = context;
 		this.limitsMemory = settings.number("max_memory_usage") > 0;
 		this.#context = context;
+		this.#quota = context.root.quota;
 		this.#speed = new SpeedLimits(settings);
 		this.#limits = sizeLimits(settings, "max_rows_to_read", "max_bytes_to_read", "read_overflow_mode");
 		this.#leafLimits = sizeLimits(settings, "max_rows_to_read_leaf", "max_bytes_to_read_leaf", "read_overflow_mode_leaf");
@@ -111,6 +113,8 @@ class QueryPace implements Pace {
 	count({ rows, byteSize }: Chunk): void {
 		this.#context.progress.readRows += rows;
 		this.#context.progress.readBytes += byteSize;
+		this.#quota?.use("read_rows", rows);
+		this.#quota?.use("read_bytes", byteSize);
 	}
 }
 
@@ -188,6 +192,9 @@ export class PlanRun implements AsyncIterable<Chunk> {
 	onEnd: ((error?: unknown) => void) | undefined;
 	/** Limits of the settings `max_result_rows` and so on. */
 	readonly #limits: SizeLimits | undefined;
+	/** Counts the result for the quota of the user. */
+	readonly #quota: QueryContext["quota"];
+	#countedTime = now();
 	#rows = 0;
 	#bytes = 0;
 	#isFull = false;
@@ -201,7 +208,10 @@ export class PlanRun implements AsyncIterable<Chunk> {
 
 	/** With `limitResult` the limits for the result of a whole query count. */
 	constructor(step: PlanStep, context: QueryContext, limitResult = false) {
-		if (limitResult) this.#limits = sizeLimits(context.settings, "max_result_rows", "max_result_bytes", "result_overflow_mode");
+		if (limitResult) {
+			this.#limits = sizeLimits(context.settings, "max_result_rows", "max_result_bytes", "result_overflow_mode");
+			this.#quota = context.root.quota;
+		}
 		this.#counters = context.counters;
 		this.#root = buildPlan(step, context);
 		this.header = this.#root.header;
@@ -335,6 +345,10 @@ export class PlanRun implements AsyncIterable<Chunk> {
 		if (limits.maxBytes > 0) this.#bytes += chunk.byteSize;
 		this.#isFull = !checkSize(limits, this.#rows, this.#bytes, "result", "TOO_MANY_ROWS_OR_BYTES");
 		if (this.#isFull) this.#counters.add("OverflowBreak");
+		if (!this.#quota) return;
+		const time = now();
+		this.#quota.useResult(chunk, Number(time - this.#countedTime) / 1e9);
+		this.#countedTime = time;
 	}
 
 	/** The row of `WITH TOTALS`; there after the last chunk. */
