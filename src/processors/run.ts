@@ -66,6 +66,8 @@ class QueryPace implements Pace {
 	}
 
 	async rest(): Promise<void> {
+		// Time can also pass without reading.
+		this.#speed.checkTime(this.#elapsed);
 		const { root } = this.#context;
 		const wait = this.#wait * 1000 + root.restTime;
 		if (wait > 0) {
@@ -106,7 +108,13 @@ class QueryPace implements Pace {
 }
 
 /** Errors that say nothing about where they come from. */
-const plainErrors = new Set(["TOO_MANY_ROWS_OR_BYTES", "QUOTA_EXCEEDED", "QUERY_WAS_CANCELLED", "QUERY_WAS_CANCELLED_BY_CLIENT"]);
+const plainErrors = new Set([
+	"TOO_MANY_ROWS_OR_BYTES",
+	"TIMEOUT_EXCEEDED",
+	"QUOTA_EXCEEDED",
+	"QUERY_WAS_CANCELLED",
+	"QUERY_WAS_CANCELLED_BY_CLIENT",
+]);
 
 /** Adds the name of the operator to errors that come out of it, and lets sources count their rows. */
 function prepare(

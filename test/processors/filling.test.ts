@@ -126,3 +126,8 @@ test("types that do not fit", async () => {
 		"Code: 475. DB::Exception: ORDER BY containing the same expression with and without WITH FILL modifier is not supported. (INVALID_WITH_FILL_EXPRESSION)",
 	);
 });
+
+test("too many rows for the time", async () => {
+	const error = await run("SELECT count() FROM (SELECT 1 AS a ORDER BY a WITH FILL TO 3000000000)", { max_execution_time: "1" });
+	assert.match(error, /^Code: 159\. DB::Exception: Timeout exceeded: elapsed 1\.\d+ seconds, maximum: 1\. \(TIMEOUT_EXCEEDED\)$/);
+});
