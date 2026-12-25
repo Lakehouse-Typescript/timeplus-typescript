@@ -9,6 +9,7 @@ import "../external/iceberg/table.ts";
 import "../external/kafka/table.ts";
 import "../external/log.ts";
 import "../external/nats/table.ts";
+import "../external/pulsar/table.ts";
 import "../external/timeplus/table.ts";
 import { streamSettings } from "../external/settings.ts";
 import { type ExternalStream, externalStreamType } from "../external/stream.ts";

@@ -25,7 +25,7 @@ interface Equality {
 type Conjunction = readonly Equality[];
 
 /** Reads the setting `shards`, such as `0,2`. */
-export function parseShards(setting: string, count: number): number[] {
+export function parseShards(setting: string, count = Number.POSITIVE_INFINITY): number[] {
 	const invalid = (message: string): DbError => new DbError("INVALID_SHARD_ID", message);
 	const shards = setting.split(",").map((text) => {
 		const [, sign, digits] = /^\s*([+-]?)(\d+)/.exec(text) ?? [];

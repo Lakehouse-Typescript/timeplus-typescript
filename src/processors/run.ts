@@ -260,9 +260,10 @@ export class PlanRun implements AsyncIterable<Chunk> {
 		return find(this.#failed ?? this.#root);
 	}
 
-	/** The query has failed with rows that a source had given. False if a source could not even read them. */
+	/** The query has failed with rows that a source had given, or with records that it could not read if it knows which ones. */
 	get hasFailedWithRows(): boolean {
-		return !(this.#failed instanceof StreamingSource) && this.blamedSources.some(({ facts }) => facts.processed.start > 0);
+		if (this.#failed instanceof StreamingSource && !this.#failed.namesBadRecords) return false;
+		return this.blamedSources.some(({ facts }) => facts.processed.start > 0);
 	}
 
 	/**
@@ -289,6 +290,11 @@ export class PlanRun implements AsyncIterable<Chunk> {
 	restartAt(points: readonly number[]): void {
 		for (const operator of this.#operators) operator.skipHistory();
 		for (const [i, source] of this.sources.entries()) source.restartAt(points[i]!);
+	}
+
+	/** Lets the sources take their places. */
+	async open(): Promise<void> {
+		await Promise.all(this.sources.map((source) => source.open()));
 	}
 
 	/** Gives no rows at all, since an earlier run has given all of them. */

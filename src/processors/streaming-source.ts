@@ -31,6 +31,8 @@ export interface SourceFacts {
  * the query. Checkpoints begin here: the state is how far the source has read.
  */
 export abstract class StreamingSource extends Operator {
+	/** After an error of its own, {@link facts} say which records it could not read, so that a view can go on without them. */
+	readonly namesBadRecords: boolean = false;
 	#request: CheckpointRequest | undefined;
 	readonly #empty: Chunk;
 	/** The position that the last checkpoint knows of; none if there was no checkpoint. */
@@ -40,6 +42,12 @@ export abstract class StreamingSource extends Operator {
 		super(header);
 		this.#empty = emptyChunk(header);
 	}
+
+	/**
+	 * Takes its place, so that it gives all that comes from now on. Views wait for this before they say that they are there; in other
+	 * queries the first {@link next} has to do it.
+	 */
+	open(): Promise<void> | void {}
 
 	/** The next rows, or {@link silence}. */
 	protected abstract read(): Next;

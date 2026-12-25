@@ -255,11 +255,10 @@ export class ViewPipeline {
 			flush: () => writer.flush(),
 			patience: LAST_TIME,
 		});
-		if (this.#points) {
-			run.restartAt(this.#points);
-			this.#points = undefined;
-		}
+		if (this.#points) run.restartAt(this.#points);
 		for (const [i, source] of run.sources.entries()) if (this.#leftOut[i]?.length) source.leaveOut(this.#leftOut[i]!);
+		await run.open();
+		this.#points = undefined;
 		const { traffic } = this;
 		const { readRows, readBytes } = traffic;
 		const countRead = (): void => {

@@ -127,6 +127,8 @@ export class NatsSource extends StreamingSource {
 	#own: { readonly jetStream: JetStream; readonly name: string } | undefined;
 	/** The next message to read, if that does not depend on the consumer. */
 	#next: number | undefined;
+	/** The first message that a shared consumer had to give when this source came. */
+	#first: number | undefined;
 	/** The last message that has to be read again before the consumer goes on, which has got it already. */
 	#target: number | undefined;
 	/** Messages up to this one have been read. */
@@ -219,6 +221,10 @@ export class NatsSource extends StreamingSource {
 		throw error;
 	}
 
+	override async open(): Promise<void> {
+		this.#pull ??= await this.#open();
+	}
+
 	async #take(): Promise<Chunk | undefined> {
 		const { context, traffic } = this.#options;
 		let found: readonly StreamMessage[];
@@ -305,7 +311,7 @@ export class NatsSource extends StreamingSource {
 		log("warning", `${this.#place}: reading stopped and will begin again: ${cause.message}`);
 		// Others may have got the messages that a query has missed, but a view is alone with its consumer.
 		if (this.#own) this.#next = this.#floor + 1;
-		else if (this.#isCareful && this.#processed >= 0) this.#next = this.#processed + 1;
+		else if (this.#isCareful) this.#next = this.#processed >= 0 ? this.#processed + 1 : this.#first;
 		this.#target = undefined;
 		await this.#closePull();
 		await sleep(this.#backoff.next());
@@ -331,6 +337,7 @@ export class NatsSource extends StreamingSource {
 		try {
 			if (!isShared) return await this.#openOwn(jetStream, consumer, isFinite);
 			const { delivered } = await jetStream.useConsumer(stream, consumer);
+			this.#first ??= delivered.stream_seq + 1;
 			const next = this.#next;
 			if (next !== undefined && delivered.stream_seq >= next && this.#target === undefined) {
 				const pull = await this.#catchUp(jetStream, next, delivered.stream_seq);

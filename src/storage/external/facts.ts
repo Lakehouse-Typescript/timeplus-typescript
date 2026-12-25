@@ -123,6 +123,15 @@ export function headersFact(type: DataType, headers: readonly (readonly (readonl
 	return ColumnMap.from(offsets, textColumn(type.key, names), textColumn(type.value, values));
 }
 
+/** The headers of each row of a map, as they stand there. */
+export function headerLister(column: Column): (row: number) => (readonly [name: string, value: string])[] {
+	const { offsets, keys, values } = column as ColumnMap;
+	return (row) => {
+		const start = offsets[row]!;
+		return Array.from({ length: offsets[row + 1]! - start }, (_, i) => [keys.get(start + i) as string, values.get(start + i) as string]);
+	};
+}
+
 /** The headers of each row of a map. If a name comes twice, the first one counts. */
 export function headerReader(column: Column): (row: number) => (readonly [name: string, value: string])[] {
 	const { offsets, keys, values } = column as ColumnMap;
