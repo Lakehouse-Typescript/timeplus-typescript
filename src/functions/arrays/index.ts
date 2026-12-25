@@ -16,6 +16,7 @@ import "./map-arithmetic.ts";
 import "./vectors.ts";
 import "./tuples.ts";
 import "./bits.ts";
+import "./bitmaps.ts";
 import "./range.ts";
 import "./predicates.ts";
 import "./aggregation.ts";

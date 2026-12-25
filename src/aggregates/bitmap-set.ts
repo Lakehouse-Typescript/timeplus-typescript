@@ -1,5 +1,5 @@
 import { DbError } from "../common/errors.ts";
-import type { ByteReader, ByteWriter } from "../common/bytes.ts";
+import { ByteReader, type ByteWriter } from "../common/bytes.ts";
 import { type Combination, difference, intersection, RoaringBitmap, symmetricDifference, union } from "../common/roaring.ts";
 import { NumberList } from "./value-list.ts";
 
@@ -264,8 +264,8 @@ export class BitmapSet {
 		const { bytes, signed } = numbers;
 		const kind = input.u8();
 		if (kind === 1) {
-			input.varUInt();
-			result.#large = RoaringBitmap.read(input, bytes === 8);
+			const content = new ByteReader(input.take(input.varUInt()));
+			result.#large = RoaringBitmap.read(content, bytes === 8);
 		} else if (kind === 0) {
 			const size = input.varUInt();
 			if (size > SMALL_SIZE) throw new DbError("INCORRECT_DATA", "Illegal size");
