@@ -3,13 +3,14 @@ import { test } from "node:test";
 import { stringToBytes } from "../../src/common/bstr.ts";
 import { NatsKey, readCredentials } from "../../src/connectors/nats/credentials.ts";
 import { readHeaders, writeHeaders } from "../../src/connectors/nats/headers.ts";
+import { MemoryFiles } from "../../src/storage/files.ts";
 import { TestClient } from "../system/support.ts";
 import { FakeNats } from "./fake-nats.ts";
 
 const nats = "type = 'nats_jetstream', url = 'nats://localhost:4222', stream_name = 'S'";
 
-async function start(server: FakeNats): Promise<TestClient> {
-	const client = new TestClient({ host: server });
+async function start(server: FakeNats, files = new MemoryFiles()): Promise<TestClient> {
+	const client = new TestClient({ host: server, files });
 	await client.engine.start();
 	return client;
 }
@@ -97,9 +98,10 @@ test("rows are written as messages", async () => {
 	await client.engine.stop();
 });
 
-test("a view gets each message once, whatever happens to the connection", async () => {
+test("a view gets each message once, whatever happens to the connection or the engine", async () => {
 	const server = new FakeNats();
-	const client = await start(server);
+	const files = new MemoryFiles();
+	let client = await start(server, files);
 	const settings = `${nats}, subject = 'a.*', data_format = 'JSONEachRow', reconnect_wait_ms = 1`;
 	for (const [name, consumer] of [
 		["one", ""],
@@ -113,7 +115,15 @@ test("a view gets each message once, whatever happens to the connection", async 
 		if (i % 2 === 0) server.breakAll();
 		await new Promise((done) => setTimeout(done, 30));
 	}
-	for (const name of ["one", "two"]) await until(client, `SELECT count(), uniq_exact(a), sum(a) FROM table(v_${name})`, "300\t300\t44850");
+	const check = async (wanted: string): Promise<void> => {
+		for (const name of ["one", "two"]) await until(client, `SELECT count(), uniq_exact(a), sum(a) FROM table(v_${name})`, wanted);
+	};
+	await check("300\t300\t44850");
+	await client.engine.stop();
+	server.put("a.x", '{"a":300}');
+	client = await start(server, files);
+	server.put("a.x", '{"a":301}');
+	await check("302\t302\t45451");
 	await client.engine.stop();
 });
 

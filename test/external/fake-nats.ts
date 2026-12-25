@@ -11,7 +11,11 @@ interface Kept {
 }
 
 /** Sends something to an inbox; a message of the stream keeps the subject that it was `shown` with. */
-type Answer = (to: string, payload: string, headers?: string, reply?: string, shown?: string) => void;
+interface Answer {
+	(to: string, payload: string, headers?: string, reply?: string, shown?: string): void;
+	/** Whether anybody listens. */
+	hears(to: string): boolean;
+}
 
 interface Consumer {
 	readonly config: { readonly name: string; readonly filter_subject: string; readonly opt_start_seq?: number };
@@ -56,6 +60,7 @@ export class FakeNats implements Host {
 	/** Every client has to connect again. */
 	breakAll(): void {
 		for (const end of this.#ends) end.close();
+		this.#ends.clear();
 	}
 
 	async connect({ port }: { readonly port: number }): Promise<Connection> {
@@ -69,13 +74,15 @@ export class FakeNats implements Host {
 		this.#ends.add(end);
 		const inboxes: [subject: string, id: string][] = [];
 		const say = (text: string): void => void end.write(stringToBytes(text));
+		const inboxOf = (to: string): string | undefined => inboxes.find(([subject]) => matches(to, subject))?.[1];
 		const answer: Answer = (to, payload, headers = "", reply = "", shown = to) => {
-			const id = inboxes.find(([subject]) => matches(to, subject))?.[1];
+			const id = inboxOf(to);
 			if (id === undefined) return;
 			const start = `${shown} ${id} ${reply && `${reply} `}`;
 			if (headers) say(`HMSG ${start}${headers.length} ${headers.length + payload.length}\r\n${headers}${payload}\r\n`);
 			else say(`MSG ${start}${payload.length}\r\n${payload}\r\n`);
 		};
+		answer.hears = (to) => this.#ends.has(end) && inboxOf(to) !== undefined;
 		say(`INFO {"server_id":"x","headers":true,"max_payload":1000000}\r\n`);
 		let text = "";
 		for (let chunk = await end.read(); chunk; chunk = await end.read()) {
@@ -143,6 +150,8 @@ export class FakeNats implements Host {
 		const end = Date.now() + (wish.expires ?? 0) / 1e6;
 		let given = 0;
 		while (given < wish.batch) {
+			// The server gives nothing to those who have gone.
+			if (!answer.hears(reply)) return;
 			const found = this.messages[consumer.at];
 			if (!found) {
 				if (wish.no_wait || Date.now() >= end) break;
