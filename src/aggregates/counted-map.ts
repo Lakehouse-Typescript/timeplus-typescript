@@ -121,7 +121,7 @@ export interface CountedArgument<A> {
 export class CountedArgumentMap<V, A> {
 	limit: number;
 	readonly #compare: Compare<V>;
-	readonly #same: Compare<A>;
+	readonly #same: (a: A, b: A) => boolean;
 	/** Keeps the greatest values and not the least ones. */
 	readonly #maximum: boolean;
 	values: V[] = [];
@@ -129,11 +129,11 @@ export class CountedArgumentMap<V, A> {
 	/** Number of pairs. */
 	size = 0;
 
-	constructor(limit: number, maximum: boolean, compare: Compare<V>, compareArguments: Compare<A>) {
+	constructor(limit: number, maximum: boolean, compare: Compare<V>, same: (a: A, b: A) => boolean) {
 		this.limit = limit;
 		this.#maximum = maximum;
 		this.#compare = compare;
-		this.#same = compareArguments;
+		this.#same = same;
 	}
 
 	get #isFull(): boolean {
@@ -174,7 +174,7 @@ export class CountedArgumentMap<V, A> {
 	add(value: V, argument: A): void {
 		if (this.#isFull && this.#order(this.#worst(), value) < 0) return;
 		const at = this.#find(value);
-		const known = at < 0 ? undefined : this.entries[at]!.find((entry) => this.#same(entry.argument, argument) === 0);
+		const known = at < 0 ? undefined : this.entries[at]!.find((entry) => this.#same(entry.argument, argument));
 		if (known) known.count++;
 		else {
 			if (at < 0) this.#put(value, [{ argument, count: 1 }]);
@@ -188,7 +188,7 @@ export class CountedArgumentMap<V, A> {
 		const at = this.#find(value);
 		if (at < 0) return;
 		const entries = this.entries[at]!;
-		const index = entries.findIndex((entry) => this.#same(entry.argument, argument) === 0);
+		const index = entries.findIndex((entry) => this.#same(entry.argument, argument));
 		if (index < 0) return;
 		if (--entries[index]!.count === 0) {
 			entries.splice(index, 1);
@@ -244,7 +244,7 @@ export class CountedArgumentMap<V, A> {
 			}
 			const entries = this.entries[at]!;
 			for (const entry of other.entries[from]!) {
-				const known = entries.find((one) => this.#same(one.argument, entry.argument) === 0);
+				const known = entries.find((one) => this.#same(one.argument, entry.argument));
 				if (known) known.count += entry.count;
 				else {
 					entries.push({ ...entry });

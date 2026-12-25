@@ -19,8 +19,10 @@ import { type AggregateFunctionType, wrapState } from "./aggregate-function.ts";
 export interface ValueCodec {
 	write(value: Value, output: ByteWriter): void;
 	read(input: ByteReader): Value;
-	/** The order of `Field`s: null is less than everything, and nan is equal to everything. */
+	/** The order of `Field`s of Proton, where null and nan are neither less nor greater than anything. */
 	compare(a: Value, b: Value): number;
+	/** Whether two values are the same. A float is never the same as nan on its own; within other values its bits count. */
+	equals(a: Value, b: Value): boolean;
 }
 
 function compareScalars(a: Value, b: Value): number {
@@ -28,7 +30,7 @@ function compareScalars(a: Value, b: Value): number {
 }
 
 function scalar(write: (value: never, output: ByteWriter) => void, read: (input: ByteReader) => Value): ValueCodec {
-	return { write: write as ValueCodec["write"], read, compare: compareScalars };
+	return { write: write as ValueCodec["write"], read, compare: compareScalars, equals: (a, b) => a === b };
 }
 
 function wide(words: number, signed: boolean): ValueCodec {
@@ -103,6 +105,11 @@ function fixed(width: number): ValueCodec {
 	);
 }
 
+function sameParts(a: Value, b: Value): boolean {
+	if (Array.isArray(a) && Array.isArray(b)) return a.length === b.length && a.every((one, i) => sameParts(one as Value, b[i] as Value));
+	return Object.is(a, b);
+}
+
 function nullable(nested: ValueCodec): ValueCodec {
 	return {
 		write(value, output) {
@@ -111,9 +118,9 @@ function nullable(nested: ValueCodec): ValueCodec {
 		},
 		read: (input) => (input.u8() !== 0 ? null : nested.read(input)),
 		compare(a, b) {
-			if (a === null || b === null) return a === b ? 0 : a === null ? -1 : 1;
-			return nested.compare(a, b);
+			return a === null || b === null ? 0 : nested.compare(a, b);
 		},
+		equals: (a, b) => a === b || (a !== null && b !== null && nested.equals(a, b)),
 	};
 }
 
@@ -139,6 +146,7 @@ function list(element: ValueCodec): ValueCodec {
 			}
 			return Math.sign(left.length - right.length);
 		},
+		equals: sameParts,
 	};
 }
 
@@ -155,6 +163,7 @@ function tuple(elements: readonly ValueCodec[]): ValueCodec {
 			}
 			return 0;
 		},
+		equals: sameParts,
 	};
 }
 

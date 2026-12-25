@@ -1,6 +1,12 @@
+import { registerExtremes } from "./extremes.ts";
+import { registerExtremeRows } from "./extremes-k.ts";
+import { registerRetractableExtremes } from "./extremes-retract.ts";
 import { registerSums } from "./sums.ts";
 
 registerSums();
+registerExtremes();
+registerExtremeRows();
+registerRetractableExtremes();
 
 export * from "./aggregate-function.ts";
 export {

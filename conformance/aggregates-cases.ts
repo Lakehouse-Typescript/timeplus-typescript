@@ -201,7 +201,53 @@ function* combinators(): Generator<Case> {
 	yield { name: "SUM_iF", args: [v("int8"), "1"] };
 }
 
+function* extremes(): Generator<Case> {
+	for (const name of ["min", "max", "any", "any_last", "any_heavy", "single_value_or_null", "latest"]) {
+		yield* unary(name, everything);
+		yield { name, args: [v("floats")] };
+		yield { name: `${name}_if`, args: [v("int32"), condition] };
+		yield { name: `${name}_if`, args: [nullable(v("int64")), condition] };
+		yield { name: `${name}_if`, args: [nullable(v("string")), condition] };
+		yield { name, args: [v("small")] };
+		yield { name, args: ["to_float64(5)"] };
+		yield { name, args: ["'abc'"] };
+		yield { name: `${name}_array`, args: [v("strings")] };
+	}
+	const types = ["int32", "uint64", "float32", "float64", "string", "decimal128", "date32", "array", "uuid", "tuple", "map", "decimal256"];
+	for (const name of ["arg_min", "arg_max"]) {
+		for (const argument of types) {
+			for (const value of [...types, "small"]) {
+				yield { name, args: [v(argument), v(value, 2)] };
+				if (value === "small" || value === "string" || value === "float64" || value === "int64") {
+					if (nested.includes(argument)) continue;
+					yield { name, args: [v(argument), nullable(v(value, 2))] };
+					yield { name, args: [nullable(v(argument)), v(value, 2)], rows: 199 };
+					yield { name, args: [nullable(v(argument)), nullable(v(value, 2), 11)], rows: 199 };
+					yield { name: `${name}_if`, args: [nullable(v(argument)), nullable(v(value, 2), 11), condition], rows: 199 };
+				}
+			}
+		}
+		yield { name, args: [v("int8")] };
+	}
+}
+
+function* extremeRows(): Generator<Case> {
+	for (const name of ["min_k", "max_k"]) {
+		for (const parameters of ["1", "3", "20"]) {
+			for (const type of everything) yield { name, parameters, args: [v(type)] };
+			yield { name, parameters, args: [v("small"), v("string"), v("uint64")] };
+			yield { name, parameters, args: [`(${v("small")}, ${v("string")})`, v("fixed_string")] };
+			yield { name, parameters, args: [nullable(v("small")), v("string")] };
+		}
+		yield { name, parameters: "3", args: [v("int32")], rows: 0 };
+		for (const parameters of ["0", "-1", "'a'", "1.9", "1, 2"]) yield { name, parameters, args: [v("int32")] };
+		yield { name, args: [] };
+	}
+}
+
 export function* cases(): Generator<Case> {
+	yield* extremeRows();
+	yield* extremes();
 	yield* sums();
 	yield* combinators();
 }

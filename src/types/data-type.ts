@@ -14,6 +14,7 @@ import {
 	ColumnVariant,
 	ColumnVector,
 	ColumnWide,
+	emptyDynamic,
 	isVectorKind,
 	type Value,
 	type VectorKind,
@@ -719,7 +720,7 @@ export class NullableType extends DataType {
 	constructor(nested: DataType) {
 		super();
 		if (!nested.canBeNullable) {
-			throw new DbError("ILLEGAL_TYPE_OF_ARGUMENT", `Nested type ${nested.name} cannot be inside nullable type`);
+			throw new DbError("ILLEGAL_TYPE_OF_ARGUMENT", `Nested type ${nested.name} cannot be inside Nullable type`);
 		}
 		this.nested = nested;
 		this.name = `nullable(${nested.name})`;
@@ -839,7 +840,7 @@ export class DynamicType extends DataType {
 	}
 
 	createColumn(): Column {
-		return new ColumnVariant([], [], new Uint8Array(0), new Uint32Array(0), "dynamic");
+		return emptyDynamic(this.maxTypes);
 	}
 
 	defaultValue(): Value {
@@ -977,6 +978,7 @@ export const isMap = (type: DataType): type is MapType => type instanceof MapTyp
 export const isNullable = (type: DataType): type is NullableType => type instanceof NullableType;
 export const isLowCardinality = (type: DataType): type is LowCardinalityType => type instanceof LowCardinalityType;
 export const isVariant = (type: DataType): type is VariantType => type instanceof VariantType;
+export const isDynamic = (type: DataType): type is DynamicType => type instanceof DynamicType;
 export const isDateTime = (type: DataType): type is DateTimeType => type instanceof DateTimeType;
 export const isDateTime64 = (type: DataType): type is DateTime64Type => type instanceof DateTime64Type;
 export const isStringOrFixedString = (type: DataType): boolean => type.id === "string" || type.id === "fixed_string";

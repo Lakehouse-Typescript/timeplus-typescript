@@ -164,6 +164,7 @@ async function run(one: Case): Promise<void> {
 	const whole = await reference(`SELECT ${call} AS r, ${bytesOf} AS s FROM ${source}`, "RowBinaryWithNamesAndTypes", options);
 	let aggregate: AggregateFunction | undefined;
 	let ours: unknown;
+	let ourBytes: Uint8Array = new Uint8Array();
 	const parsed = parseParameters(parameters);
 	const all = new Uint32Array(count);
 	let groups: ReturnType<typeof createGroups> | undefined;
@@ -174,6 +175,7 @@ async function run(one: Case): Promise<void> {
 		groups.ensure(1);
 		groups.addToOne(0, inputs, 0, count);
 		ours = groups.get(0);
+		ourBytes = stateBytes(aggregate, ours);
 		result = groups.results(new Uint32Array([0]));
 	} catch (error) {
 		if (!(error instanceof DbError)) throw error;
@@ -200,13 +202,24 @@ async function run(one: Case): Promise<void> {
 		if (bytes && !one.anyState && !isSimple) check(`${what}: state`, hex(bytes), hex(theirs.state));
 	};
 	check("type", type.name, expected.type);
-	compare("one group", valueBytes(type, result, 0), stateBytes(aggregate, ours), expected);
+	compare("one group", valueBytes(type, result, 0), ourBytes, expected);
 
-	// the state stays as it was, also in a copy, and can be read back
-	compare("again", resultBytes(aggregate, ours), stateBytes(aggregate, aggregate.clone(ours)), expected);
+	// a state gives the same result again, also in a copy, and can be read back
+	compare("again", resultBytes(aggregate, ours), undefined, expected);
+
 	const input = new ByteReader(isSimple ? stateBytes(aggregate, ours) : expected.state);
-	const read = aggregate.deserialize(input);
-	check("bytes left of the state", String(input.remaining), "0");
+	let read: unknown;
+	let refusal = "";
+	try {
+		read = aggregate.deserialize(input);
+	} catch (error) {
+		if (!(error instanceof DbError)) throw error;
+		refusal = `${error.code} ${error.message}`;
+	}
+	if (!refusal) {
+		check("bytes left of the state", String(input.remaining), "0");
+		check("copied state", hex(stateBytes(aggregate, aggregate.clone(read))), hex(stateBytes(aggregate, read)));
+	}
 	if (!isSimple && expected.state.length < 100000) {
 		// a state that was read may be laid out in another way
 		const typeName = getAggregateFunction(`${name}_state`, argumentTypes, parsed, context).resultType.name;
@@ -217,11 +230,15 @@ async function run(one: Case): Promise<void> {
 		);
 		// Proton cannot read the name that it gives to states of `_resample`
 		if (theirs.code === 63) return;
-		if (theirs.code !== 0) throw new Mismatch(`reading of the state: ${theirs.text}`);
+		if (theirs.code !== 0 || refusal) {
+			check("reading of the state", refusal, theirs.code ? Object.values(decodeError(theirs.text)).join(" ") : "none");
+			return;
+		}
 		// Proton copies the state by a merge into an empty one before it gives the result
 		const copy = aggregate.create();
 		aggregate.merge(copy, read);
-		compare("read state", resultBytes(aggregate, copy), stateBytes(aggregate, read), readExpected(theirs.bytes)[0]!);
+		const readBytes = stateBytes(aggregate, read);
+		compare("read state", resultBytes(aggregate, copy), readBytes, readExpected(theirs.bytes)[0]!);
 	}
 
 	const grouped = await reference(
@@ -236,12 +253,14 @@ async function run(one: Case): Promise<void> {
 	several.ensure(GROUPS);
 	several.add(all, inputs, 0, count);
 	const present = Uint32Array.from(many.keys());
+	const bytesOfGroups = Array.from(present, (group) => stateBytes(aggregate, several.get(group)));
 	const results = several.results(present);
 	const single = Array.from({ length: GROUPS }, () => aggregate.create());
 	for (let row = 0; row < count; row++) aggregate.add(single[all[row]!]!, inputs, row);
 	for (const [group, theirs] of many.entries()) {
-		compare(`group ${group}`, valueBytes(type, results, group), stateBytes(aggregate, several.get(group)), theirs);
-		compare(`row by row, group ${group}`, resultBytes(aggregate, single[group]), stateBytes(aggregate, single[group]), theirs);
+		compare(`group ${group}`, valueBytes(type, results, group), bytesOfGroups[group], theirs);
+		const bytes = stateBytes(aggregate, single[group]);
+		compare(`row by row, group ${group}`, resultBytes(aggregate, single[group]), bytes, theirs);
 	}
 
 	if (isSimple) return;
@@ -264,8 +283,10 @@ async function run(one: Case): Promise<void> {
 		aggregate.merge(sum, part);
 		target.merge(0, part);
 	}
-	compare("merged", resultBytes(aggregate, sum), stateBytes(aggregate, sum), together);
-	compare("merged groups", valueBytes(type, target.results(new Uint32Array([0])), 0), stateBytes(aggregate, target.get(0)), together);
+	const sumBytes = stateBytes(aggregate, sum);
+	compare("merged", resultBytes(aggregate, sum), sumBytes, together);
+	const targetBytes = stateBytes(aggregate, target.get(0));
+	compare("merged groups", valueBytes(type, target.results(new Uint32Array([0])), 0), targetBytes, together);
 	for (const [i, part] of parts.entries()) check("state after a merge", hex(stateBytes(aggregate, part)), before[i]!);
 }
 
