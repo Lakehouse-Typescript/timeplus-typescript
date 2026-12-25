@@ -3,6 +3,7 @@ import { bytesToString, decodeUtf8, encodeUtf8 } from "../src/common/bstr.ts";
 import { toDbError } from "../src/common/errors.ts";
 import { runLocally } from "./local.ts";
 import { reference } from "./reference.ts";
+import { shrink } from "./shrink.ts";
 
 /** The same numbers each time for the same seed. */
 export class Random {
@@ -33,7 +34,37 @@ export interface RandomQuery {
 	readonly settings: Readonly<Record<string, string>>;
 }
 
-/** Compares queries, as many as the first argument of the program says; the second one is the seed. Prints the first ones that differ. */
+/** The text of an error without the place where it happened, the numbers of subqueries and the contents of blocks. */
+const message = (text: string): string =>
+	text
+		.replace(/\.?: (while executing 'FUNCTION |While executing )[\s\S]*(?=\. \([A-Z_0-9]+\)\s*$)/, "")
+		.replace(/(Not found column [\s\S]*?):? {1,2}in block[\s\S]*(?=\. \([A-Z_0-9]+\)\s*$)/, "$1")
+		.replace(/(Unknown column: [\s\S]*?), there are only columns[\s\S]*(?=\. \([A-Z_0-9]+\)\s*$)/, "$1")
+		.replace(/_subquery\d+/g, "_subquery")
+		.trimEnd();
+
+/** Runs a query here and there. */
+export async function compareQuery({ sql, settings }: RandomQuery) {
+	const theirs = await reference(sql, "TSV", settings);
+	let ours: string;
+	let code = 0;
+	try {
+		ours = decodeUtf8(bytesToString(await runLocally(encodeUtf8(sql), "TSV", settings)));
+	} catch (error) {
+		const failure = toDbError(error);
+		code = failure.code;
+		ours = `${decodeUtf8(failure.display())}\n`;
+		if (process.env.STACK) console.log((error as Error).stack);
+	}
+	const expected = theirs.text.replace(" (version 3.0.33)", "");
+	const isSame = code === theirs.code && (code === 0 ? ours === expected : message(ours) === message(expected));
+	return { ours, theirs: { ...theirs, text: expected }, code, isSame };
+}
+
+/**
+ * Compares queries, as many as the first argument of the program says; the second one is the seed. Prints the first ones that differ,
+ * and with `ERRORS=1` the errors that are the same. `SHRINK=1` makes what differs as short as it can be, `MOST` says how many of them to print.
+ */
 export async function compareRandom(make: (random: Random) => RandomQuery): Promise<void> {
 	const count = Number(process.argv[2] ?? 200);
 	const random = new Random(Number(process.argv[3] ?? 1));
@@ -42,25 +73,15 @@ export async function compareRandom(make: (random: Random) => RandomQuery): Prom
 	/** Queries with functions that are not here yet. */
 	let missing = 0;
 	let errors = 0;
+	let failsHere = 0;
+	let failsThere = 0;
 	for (let i = 0; i < count; i++) {
-		const { sql, settings } = make(random);
-		const theirs = await reference(sql, "TSV", settings);
-		let ours: string;
-		let code = 0;
-		try {
-			ours = decodeUtf8(bytesToString(await runLocally(encodeUtf8(sql), "TSV", settings)));
-		} catch (error) {
-			const failure = toDbError(error);
-			code = failure.code;
-			ours = `${decodeUtf8(failure.display())}\n${process.env.STACK ? (error as Error).stack : ""}\n`;
-		}
-		const expected = theirs.text.replace(" (version 3.0.33)", "");
-		// Proton also tells what it was doing, sometimes.
-		const message = (text: string): string =>
-			text.replace(/\.?: (while executing 'FUNCTION |While executing )[\s\S]*(?=\. \([A-Z_0-9]+\)\s*$)/, "").trimEnd();
-		if (code === theirs.code && (code === 0 ? ours === expected : ours.split("\n")[0] === message(expected))) {
+		let { sql, settings } = make(random);
+		let { ours, theirs, code, isSame } = await compareQuery({ sql, settings });
+		if (isSame) {
 			same++;
 			if (code !== 0) errors++;
+			if (code !== 0 && process.env.ERRORS) console.log(`= ${message(ours).slice(0, 200)}`);
 			continue;
 		}
 		if (ours.includes("Unknown") && theirs.code === 0) {
@@ -68,8 +89,14 @@ export async function compareRandom(make: (random: Random) => RandomQuery): Prom
 			continue;
 		}
 		different++;
-		if (different > 12) continue;
-		const [here, there] = [ours.split("\n"), expected.split("\n")];
+		if (code !== 0 && theirs.code === 0) failsHere++;
+		if (code === 0 && theirs.code !== 0) failsThere++;
+		if (different > Number(process.env.MOST ?? 12)) continue;
+		if (process.env.SHRINK) {
+			({ sql, settings } = await shrink({ sql, settings }));
+			({ ours, theirs } = await compareQuery({ sql, settings }));
+		}
+		const [here, there] = [ours.split("\n"), theirs.text.split("\n")];
 		const line = Math.max(
 			here.findIndex((text, row) => text !== there[row]),
 			0,
@@ -78,4 +105,5 @@ export async function compareRandom(make: (random: Random) => RandomQuery): Prom
 		console.log(`   here:   ${here[line]?.slice(0, 300)}\n   Proton: ${there[line]?.slice(0, 300)}`);
 	}
 	console.log(`${same} are the same (${errors} of them errors), ${different} differ, ${missing} cannot run here`);
+	console.log(`of those that differ ${failsHere} fail only here, ${failsThere} only in Proton`);
 }
