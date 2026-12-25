@@ -237,6 +237,8 @@ export interface TableFeatures {
 	readonly partitions?: boolean;
 	readonly ttl?: boolean;
 	readonly mutations?: boolean;
+	/** Settings can be changed even if the definition has none. */
+	readonly settings?: boolean;
 	/** `count()` without a condition can be answered from {@link Table.totalRows}. */
 	readonly trivialCount?: boolean;
 	/** Conditions `x IN (…)` can use an index. */

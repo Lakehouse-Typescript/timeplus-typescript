@@ -71,8 +71,8 @@ export interface AlterChecks {
 	readonly isOld: boolean;
 	readonly parts: readonly DataPart[];
 	readonly partitionId: (partition: Partition) => string;
-	/** Names of the views that read a column. */
-	readonly viewsOf: (column: string) => Promise<readonly string[]>;
+	/** Throws if a column cannot be dropped because of what reads it. */
+	readonly checkDrop: (column: string) => Promise<void>;
 }
 
 /** Throws if the definition of a table cannot be changed in this way. */
@@ -127,11 +127,7 @@ export async function checkAlter(commands: readonly AlterCommand[], context: Que
 			case "drop_column":
 			case "clear_column": {
 				if (inKeys.has(name!)) throw forbidden(`Trying to ALTER DROP key ${quoted} column which is a part of key expression`);
-				const views = command.kind === "drop_column" ? await table.viewsOf(name!) : [];
-				if (views.length > 0) {
-					const list = `[${views.map((view) => `'${view}'`).join(", ")}]`;
-					throw forbidden(`Trying to ALTER DROP column ${quoted} which is referenced by materialized view ${list}`);
-				}
+				if (command.kind === "drop_column") await table.checkDrop(name!);
 				if (columns.has(name!)) dropped.add(name!);
 				else if (hasNested(columns, name!)) {
 					for (const column of columns) if (column.name.startsWith(`${name}.`)) dropped.add(column.name);

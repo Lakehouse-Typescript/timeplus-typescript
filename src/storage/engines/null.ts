@@ -1,8 +1,11 @@
 import { DbError } from "../../common/errors.ts";
 import { columnsOf } from "../../interpreter/table-reading.ts";
+import type { QueryContext } from "../../interpreter/context.ts";
 import type { AlterCommand } from "../../parser/ast.ts";
 import type { PlanStep } from "../../processors/plan.ts";
 import { readFromStorage } from "../rows-table.ts";
+import { alterName } from "../alter-commands.ts";
+import { checkNoViews } from "../dependent-views.ts";
 import { type ReadRequest, type Sink, Table, type TableFeatures } from "../table.ts";
 import { plainMetadata } from "./plain-metadata.ts";
 import { registerTableEngine } from "./registry.ts";
@@ -43,8 +46,9 @@ export class NullTable extends Table {
 
 	override truncate(): void {}
 
-	override checkAlter(commands: readonly AlterCommand[]): void {
+	override async checkAlter(commands: readonly AlterCommand[], context: QueryContext): Promise<void> {
 		this.allowOnly(commands, ({ kind }) => alterable.has(kind));
+		for (const command of commands) if (command.kind === "drop_column") await checkNoViews(this, alterName(command.name), context);
 	}
 }
 

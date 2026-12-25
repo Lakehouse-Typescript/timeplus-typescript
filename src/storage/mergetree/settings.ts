@@ -72,8 +72,18 @@ export function mergeTreeSettingInfo(name: string): SettingRow | undefined {
 export class StorageSettings {
 	readonly #values = new Map<string, string | number>();
 
+	readonly #first: readonly SettingChange[];
+
 	constructor(changes: readonly SettingChange[] = []) {
+		this.#first = changes;
 		this.apply(changes);
+	}
+
+	/** Settings that begin in the same way as these, but have other changes. */
+	renew(changes: readonly SettingChange[]): StorageSettings {
+		const settings = new StorageSettings(this.#first);
+		settings.apply(changes);
+		return settings;
 	}
 
 	apply(changes: readonly SettingChange[]): void {

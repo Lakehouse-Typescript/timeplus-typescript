@@ -349,9 +349,10 @@ export class PartReader {
 
 	#plan(column: NameAndType, inPart: NameAndType | undefined, nameInPart: string): PlannedColumn {
 		if (inPart) return { ...column, source: makeSource(this.#files, inPart) };
-		if (!isArray(column.type) || this.part.isCompact || nestedName(nameInPart) === nameInPart) return column;
+		if (!isArray(column.type) || nestedName(nameInPart) === nameInPart) return column;
+		// All arrays of a nested column have the same sizes.
 		const neighbor = this.part.columns.find(({ name, type }) => isArray(type) && nestedName(name) === nestedName(nameInPart));
-		return neighbor ? { ...column, sizes: plainSource(this.#files, neighbor.name, types.uint64, [{ kind: "array_sizes" }]) } : column;
+		return neighbor ? { ...column, sizes: makeSource(this.#files, neighbor, findSubcolumn(neighbor.type, "size0")) } : column;
 	}
 
 	#planPart(name: string, column: NameAndType, part: Subcolumn, inPart: NameAndType | undefined): PlannedColumn {

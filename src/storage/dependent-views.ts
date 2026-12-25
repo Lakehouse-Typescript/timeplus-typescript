@@ -2,10 +2,12 @@ import type { QueryContext } from "../interpreter/context.ts";
 import { defaultOptions } from "../interpreter/query.ts";
 import { SelectInterpreter } from "../interpreter/select.ts";
 import { cloneNode } from "../parser/index.ts";
+import { DbError } from "../common/errors.ts";
+import { backQuoteIfNeeded } from "../parser/index.ts";
 import type { Table } from "./table.ts";
 
 /** Names of the materialized views that read a column of a table. */
-export async function viewsOfColumn({ id }: Table, column: string, context: QueryContext): Promise<string[]> {
+async function viewsOfColumn({ id }: Table, column: string, context: QueryContext): Promise<string[]> {
 	const views: string[] = [];
 	for (const dependent of context.catalog.dependencies.dependents(id)) {
 		const view = context.catalog.find(dependent);
@@ -17,4 +19,15 @@ export async function viewsOfColumn({ id }: Table, column: string, context: Quer
 		}
 	}
 	return views;
+}
+
+/** Throws if a column cannot be dropped because of a materialized view. */
+export async function checkNoViews(table: Table, column: string, context: QueryContext): Promise<void> {
+	const views = await viewsOfColumn(table, column, context);
+	if (views.length === 0) return;
+	const list = views.map((view) => `'${view}'`).join(", ");
+	throw new DbError(
+		"ALTER_OF_COLUMN_IS_FORBIDDEN",
+		`Trying to ALTER DROP column ${backQuoteIfNeeded(column)} which is referenced by materialized view [${list}]`,
+	);
 }

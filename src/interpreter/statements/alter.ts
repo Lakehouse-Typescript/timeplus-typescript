@@ -150,7 +150,7 @@ class CommandChecker {
 				break;
 			case "modify_setting":
 			case "reset_setting":
-				if (this.#table.definition?.storage?.settings || metadata.settings.length > 0) break;
+				if (features.settings || this.#table.definition?.storage?.settings || metadata.settings.length > 0) break;
 				throw new DbError("BAD_ARGUMENTS", "Cannot alter settings, because the engine doesn't support settings changes");
 			case "remove_ttl":
 				if (!metadata.ttl?.definition.length) {
@@ -300,7 +300,10 @@ function changedQuery(query: CreateQuery, metadata: TableMetadata): CreateQuery 
 			...(named.length > 0 && { projections: named.map(({ definition }) => definition) }),
 		};
 	}
-	if (metadata.select) changed.select = metadata.select;
+	if (metadata.select) {
+		if (!query.select) throw new DbError("LOGICAL_ERROR", "AST subtree not found in children");
+		changed.select = metadata.select;
+	}
 	const { storage } = query;
 	if (storage && (storage.partitionBy || storage.primaryKey || storage.orderBy || storage.sampleBy || storage.settings)) {
 		const { partitionKey, sortingKey, primaryKey, samplingKey, ttl, settings } = metadata;
@@ -320,9 +323,31 @@ function changedQuery(query: CreateQuery, metadata: TableMetadata): CreateQuery 
 	return changed;
 }
 
+/** Engines whose definitions are shared by a cluster, and what can be changed there. */
+const shared = new Set(["Null", "View", "MaterializedView", "Stream", "ExternalStream", "ExternalTable", "Random", "Dictionary"]);
+const forShared: ReadonlySet<AlterCommand["kind"]> = new Set([
+	"modify_setting",
+	"modify_query_setting",
+	"reset_query_setting",
+	"add_index",
+	"drop_index",
+	"clear_index",
+	"add_column",
+	"rename_column",
+	"modify_ttl",
+	"remove_ttl",
+	"modify_query",
+	"modify_comment",
+]);
+
 async function alterDefinition(table: Table, commands: readonly AlterCommand[], context: QueryContext): Promise<void> {
 	await new CommandChecker(table, context).check(commands);
 	await table.checkAlter(commands, context);
+	const [first] = commands;
+	if (shared.has(table.engine) && !forShared.has(first!.kind)) {
+		const message = `Alter command='${alterTypeOf(first!)}' is not supported for storage engine='${table.engine}' yet`;
+		throw new DbError("NOT_IMPLEMENTED", message);
+	}
 	const metadata = applyCommands(table.metadata, commands, context);
 	const save = (): void => {
 		if (table.definition) table.definition = changedQuery(table.definition, metadata);

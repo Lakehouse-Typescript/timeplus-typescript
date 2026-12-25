@@ -1,6 +1,7 @@
 import type { Column } from "../../columns/index.ts";
-import { Block, type Header } from "../../common/block.ts";
+import { Block, type NameAndType } from "../../common/block.ts";
 import { DbError } from "../../common/errors.ts";
+import { castColumn } from "../../interpreter/cast.ts";
 import type { QueryContext } from "../../interpreter/context.ts";
 import { columnsOf } from "../../interpreter/table-reading.ts";
 import type { AlterCommand, SettingChange } from "../../parser/ast.ts";
@@ -9,7 +10,17 @@ import type { PlanStep } from "../../processors/plan.ts";
 import { resolveSubcolumn } from "../../types/subcolumns.ts";
 import { readFromStorage } from "../rows-table.ts";
 import { EngineSettings } from "../storage-settings.ts";
-import { type ReadRequest, type Sink, Table, type TableChange, type TableFeatures, type TableId, type TableMetadata } from "../table.ts";
+import {
+	type MutationCommand,
+	type ReadRequest,
+	type Sink,
+	Table,
+	type TableChange,
+	type TableFeatures,
+	type TableId,
+	type TableMetadata,
+} from "../table.ts";
+import { mutateBlocks } from "./memory-mutation.ts";
 import { plainMetadata } from "./plain-metadata.ts";
 import { registerTableEngine } from "./registry.ts";
 
@@ -56,23 +67,28 @@ export class MemoryTable extends Table {
 	}
 
 	override get features(): TableFeatures {
-		return { subcolumns: true, trivialCount: true, insertBlocks: "small" };
+		return { subcolumns: true, trivialCount: true, insertBlocks: "small", mutations: true, settings: true };
 	}
 
-	override read({ columns }: ReadRequest): PlanStep {
+	override read({ columns, context }: ReadRequest): PlanStep {
 		const header = columnsOf(this, columns);
-		const chunks = this.#blocks.map((block) => new Chunk(this.#take(block, header), block.rows));
+		const chunks = this.#blocks.map(
+			(block) =>
+				new Chunk(
+					header.map((column) => this.#take(block, column, context)),
+					block.rows,
+				),
+		);
 		return readFromStorage(this.engine, header, chunks);
 	}
 
-	/** Columns that were added after the rows came have the values of their type. */
-	#take(block: Block, header: Header): Column[] {
-		return header.map(({ name, type }) => {
-			const own = block.find(name);
-			if (own) return own.column;
-			const found = resolveSubcolumn({ get: (whole) => block.find(whole) }, name);
-			return found ? found.part.extract(found.column.column) : type.defaults(block.rows);
-		});
+	/** A column that came after the rows has the default value of its type. One that got another type since then is converted. */
+	#take(block: Block, { name, type }: NameAndType, context: QueryContext): Column {
+		const own = block.find(name);
+		const found = own ? undefined : resolveSubcolumn({ get: (whole) => block.find(whole) }, name);
+		if (found) return castColumn(found.part.extract(found.column.column), found.part.type, type, context);
+		if (!own) return type.defaults(block.rows);
+		return own.type.equals(type) ? own.column : castColumn(own.column, own.type, type, context);
 	}
 
 	override write(): Sink {
@@ -126,6 +142,10 @@ export class MemoryTable extends Table {
 
 	override drop(): void {
 		this.#keep([], 0);
+	}
+
+	override async mutate(commands: readonly MutationCommand[], context: QueryContext): Promise<void> {
+		this.#keep(await mutateBlocks(this, this.#blocks, commands, context), Number.POSITIVE_INFINITY);
 	}
 
 	override checkAlter(commands: readonly AlterCommand[]): void {

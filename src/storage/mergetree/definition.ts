@@ -181,6 +181,7 @@ export function defineMergeTree(input: MergeTreeDefinitionInput): MergeTreeDefin
 	const minMax = describer.minMaxCount(rangeColumns(partitionKey), partitionKey, primaryKey);
 	const samplingKey = describer.key(keys.sample);
 	const ttl = storage.ttl && extended ? describer.ttl(storage.ttl, primaryKey) : undefined;
+	if (extended) applySettings(settings, storage);
 	const metadata: TableMetadata = {
 		columns,
 		comment,
@@ -197,9 +198,7 @@ export function defineMergeTree(input: MergeTreeDefinitionInput): MergeTreeDefin
 		version: 0,
 	};
 
-	if (extended) {
-		applySettings(settings, storage);
-	} else {
+	if (!extended) {
 		const granularity = rest.at(-1)!;
 		if (granularity.kind !== "literal" || granularity.value.type !== "uint64") {
 			throw wrongArguments(`Index granularity must be a positive integer${help}`);

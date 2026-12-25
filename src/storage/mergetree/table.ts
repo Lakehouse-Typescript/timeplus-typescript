@@ -16,7 +16,7 @@ import {
 	type TableId,
 } from "../table.ts";
 import { mutationsOf } from "../alter-commands.ts";
-import { viewsOfColumn } from "../dependent-views.ts";
+import { checkNoViews } from "../dependent-views.ts";
 import { checkAlter, isSettingChange } from "./alter.ts";
 import type { MergeTreeDefinition } from "./definition.ts";
 import { InsertSink } from "./insert-sink.ts";
@@ -30,7 +30,7 @@ import { PartStore } from "./part-store.ts";
 import { partitionIdOf } from "./partition-commands.ts";
 import { ReadFromMergeTree } from "./read-step.ts";
 import { PartSchema } from "./schema.ts";
-import { StorageSettings } from "./settings.ts";
+
 import { virtualColumns } from "./virtuals.ts";
 
 export interface MergeTreeTableOptions {
@@ -194,7 +194,7 @@ export class MergeTreeTable extends Table {
 			isOld: store.dateColumn !== undefined,
 			parts: store.parts.active,
 			partitionId: (partition) => partitionIdOf(partition, store, context),
-			viewsOf: (column) => viewsOfColumn(this, column, context),
+			checkDrop: (column) => checkNoViews(this, column, context),
 		});
 	}
 
@@ -207,7 +207,7 @@ export class MergeTreeTable extends Table {
 			const last = mutations.list.at(-1);
 			if (last) await maintenance.waitForMutation(last.version, context);
 		}
-		const settings = metadata.settings.length > 0 ? new StorageSettings(metadata.settings) : old;
+		const settings = metadata.settings.length > 0 ? old.renew(metadata.settings) : old;
 		settings.check(poolTasks);
 		await save();
 		this.metadata = metadata;
