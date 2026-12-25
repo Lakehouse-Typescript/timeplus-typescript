@@ -184,10 +184,11 @@ export interface OrderByElement {
 	kind: "order_by_element";
 	expression: Expression;
 	descending: boolean;
-	/** `true` if nulls are greater than all values in the order that was asked for: last for ascending. */
+	/**
+	 * Set if `NULLS FIRST` or `NULLS LAST` was written: `true` if nulls count as greater than all values,
+	 * so they come last for ascending and first for descending order.
+	 */
 	nullsLast?: boolean;
-	/** `NULLS FIRST` or `NULLS LAST` was written. */
-	nullsExplicit?: boolean;
 	collation?: string;
 	withFill?: { from?: Expression; to?: Expression; step?: Expression; staleness?: Expression };
 }
@@ -276,6 +277,8 @@ export interface SelectQuery {
 	/** `GROUPING SETS`: replaces {@link groupBy}. */
 	groupingSets?: Expression[][];
 	groupByAll?: boolean;
+	/** Set by the planner: constant keys were taken out of {@link groupBy}. */
+	hasConstantKeys?: boolean;
 	withTotals?: boolean;
 	withRollup?: boolean;
 	withCube?: boolean;

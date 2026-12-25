@@ -488,7 +488,7 @@ export function writeWindowDefinition(out: Printer, node: WindowDefinition, oute
 function writeOrderBy(out: Printer, node: OrderByElement, frame: Frame): void {
 	writeExpression(out, node.expression, frame);
 	out.write(node.descending ? " DESC" : " ASC");
-	if (node.nullsLast !== undefined) out.write(` NULLS ${node.nullsLast ? "LAST" : "FIRST"}`);
+	if (node.nullsLast !== undefined) out.write(` NULLS ${node.nullsLast !== node.descending ? "LAST" : "FIRST"}`);
 	if (node.collation !== undefined) out.write(` COLLATE ${quoteString(node.collation)}`);
 	if (!node.withFill) return;
 	out.write(" WITH FILL");
