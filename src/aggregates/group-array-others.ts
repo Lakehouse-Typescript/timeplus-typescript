@@ -423,7 +423,9 @@ class ConcatFunction extends BoundAggregate<ConcatState> {
 		const places: number[] = [];
 		if (Number.isFinite(this.#limit)) {
 			const wrong = (message: string) => fail("BAD_ARGUMENTS", `Invalid ${message}`);
-			const count = 2 * input.varUInt();
+			const rows = input.varUInt64();
+			if (rows >= 1n << 63n) wrong(`groupConcat state: num_rows (${rows}) is too large and would overflow the offsets array.`);
+			const count = 2 * Number(rows);
 			for (let i = 0; i < count; i++) {
 				const place = input.varUInt();
 				if (place > text.length) wrong(`offset ${place} in groupConcat state: exceeds data size ${text.length}`);
