@@ -1,7 +1,8 @@
 import type { Header } from "../../common/block.ts";
 import { DbError } from "../../common/errors.ts";
 import { formatReadableSize } from "../../common/readable.ts";
-import { type Engine, QueryContext, Session } from "../../interpreter/context.ts";
+import type { Engine, QueryContext } from "../../interpreter/context.ts";
+import { backgroundContext } from "../background-context.ts";
 import type { Files } from "../files.ts";
 import type { TableId } from "../table.ts";
 import { partCodec } from "./codecs.ts";
@@ -122,9 +123,8 @@ export class PartStore {
 		this.engine.log(level, this.name, message);
 	}
 
-	/** A context for work that no query asked for. */
 	backgroundContext(): QueryContext {
-		return new QueryContext(new Session(this.engine, "default", { interface: "background" }), { internal: true });
+		return backgroundContext(this.engine);
 	}
 
 	#prepareFolder(attach: boolean): void {

@@ -10,6 +10,7 @@ import "./functions/text/index.ts";
 import "./formats/inputs.ts";
 import "./formats/outputs.ts";
 import "./interpreter/statements/index.ts";
+import "./storage/engines/buffer.ts";
 import "./storage/engines/join.ts";
 import "./storage/engines/join-get.ts";
 import "./storage/engines/memory.ts";

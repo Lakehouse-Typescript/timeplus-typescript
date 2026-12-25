@@ -49,7 +49,7 @@ async function dropTemporary(table: Table, action: DropQuery["action"], context:
 		return;
 	}
 	context.session.temporaryTables.delete(table.id.name);
-	await table.shutdown();
+	await table.shutdown(true);
 	await table.drop();
 }
 

@@ -544,8 +544,8 @@ export abstract class Table {
 	/** Called when the table has been made or loaded. */
 	startup(): void | Promise<void> {}
 
-	/** Ends background work and writes down what is only in memory. */
-	shutdown(): void | Promise<void> {}
+	/** Ends background work and writes down what is only in memory, unless the table is about to be dropped. */
+	shutdown(_dropping?: boolean): void | Promise<void> {}
 
 	/** Removes the data. Comes after {@link shutdown}. */
 	drop(): void | Promise<void> {}

@@ -19,6 +19,8 @@ export interface DefaultsOptions {
 	readonly nullAsDefault?: boolean;
 	/** Expressions such as `now()` have to be computed for each block. */
 	readonly streaming?: boolean;
+	/** For a step of a plan: {@link DefaultsFiller.actions} has to make all columns that are missing. */
+	readonly asStep?: boolean;
 }
 
 const takesNull = (type: DataType): boolean => isNullable(type) || (isLowCardinality(type) && isNullable(type.nested));
@@ -39,6 +41,8 @@ export class DefaultsFiller {
 	/** Columns without an expression that expressions of others need. */
 	readonly #plain: (NameAndType & { neighbor?: string | undefined })[] = [];
 	readonly #actions: CompiledActions | undefined;
+	/** What computes the columns; absent if there is nothing to compute. */
+	readonly actions: ActionsDag | undefined;
 
 	/** Makes `required` out of `available`. Columns of `available` keep their types. */
 	constructor(available: Header, required: Header, columns: ColumnsDescription, context: QueryContext, options: DefaultsOptions = {}) {
@@ -54,15 +58,16 @@ export class DefaultsFiller {
 			if (!expression) {
 				if (!description && !required.some((one) => one.name === name)) return;
 				const wanted = description?.type ?? type;
-				if (!given) {
+				const value = call("default_value_of_type_name", text(wanted.name));
+				if (!given && options.asStep) made.set(name, { ...value, alias: name });
+				else if (!given) {
 					// All arrays of a nested column have the same sizes.
 					const isInner = isArray(wanted) && nestedName(name) !== name;
 					const neighbor = isInner ? available.find((one) => isArray(one.type) && nestedName(one.name) === nestedName(name)) : undefined;
 					this.#plain.push({ name, type: wanted, neighbor: neighbor?.name });
 					has.set(name, wanted);
 				} else {
-					const value = call("_cast", call("default_value_of_type_name", text(wanted.name)), text(wanted.name));
-					made.set(name, { ...call("if_null", column(name), value), alias: name });
+					made.set(name, { ...call("if_null", column(name), call("_cast", value, text(wanted.name))), alias: name });
 				}
 				return;
 			}
@@ -76,7 +81,10 @@ export class DefaultsFiller {
 		for (const { name, type } of required) add(name, type, options.nullAsDefault ?? false);
 
 		const input = [...available, ...this.#plain];
-		if (made.size > 0) this.#actions = new CompiledActions(this.#build(made, input, context), input);
+		if (made.size > 0) {
+			this.actions = this.#build(made, input, context);
+			this.#actions = new CompiledActions(this.actions, input);
+		}
 		const types = new Map((this.#actions?.header ?? input).map(({ name, type }) => [name, type]));
 		this.header = required.map(({ name }) => {
 			const type = types.get(name);

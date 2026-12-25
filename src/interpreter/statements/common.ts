@@ -50,7 +50,7 @@ export async function dropTable(table: Table, context: QueryContext, wholeDataba
 	checkDependents(table, context, { wholeDatabase });
 	const { catalog } = context;
 	const changes = databaseOf(catalog.getDatabase(table.id.database));
-	await table.shutdown();
+	await table.shutdown(true);
 	catalog.dependencies.remove(table.id);
 	changes.remove(table.id.name);
 	await table.drop();
