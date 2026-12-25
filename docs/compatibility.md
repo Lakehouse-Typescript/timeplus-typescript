@@ -94,7 +94,8 @@ depends on when parts are merged, as it does in Proton.
 Live queries, materialized views, `AbortSignal`, functions in JavaScript and all
 file formats are tried in a page, in a worker, and in a page whose policy
 forbids `eval`. Functions in JavaScript need `eval`; all else works without it.
-The memory of a page stays level: 38 MiB after 120 tests, 41 MiB after 1,440.
+A page that has run all 1,773 tests one after the other holds 88 MiB. The bundles
+of esbuild and of webpack are both tested this way.
 
 ## Numbers
 
