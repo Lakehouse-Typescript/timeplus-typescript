@@ -4,9 +4,10 @@
  * statement or as after it, and the statement has to work then. No server is started, so this tries many more moments than
  * `random-kills.ts`; what threads do is only seen there.
  *
- * node conformance/random-crashes.ts [--sequences=100] [--seed=1] [--length=25] [--moments=3] [--most=20] [--file=…]
- * `--moments` is how many copies are made for each statement. With `--file` the statements come from a file: one per line, an empty line ends
- * a sequence, and `{db}` is the name of the database; copies are made before each change then.
+ * node conformance/random-crashes.ts [--sequences=100] [--seed=1] [--first=1] [--length=25] [--moments=3] [--most=20] [--file=…]
+ * `--first` is the number of the first sequence, to run one of them again, and `--moments` is how many copies are made for each statement.
+ * With `--file` the statements come from a file: one per line, an empty line ends a sequence, and `{db}` is the name of the database; copies
+ * are made before each change then.
  */
 import { readFileSync } from "node:fs";
 import { parseArgs } from "node:util";
@@ -38,6 +39,7 @@ const { values: options } = parseArgs({
 	options: {
 		sequences: { type: "string", default: "100" },
 		seed: { type: "string", default: "1" },
+		first: { type: "string", default: "1" },
 		length: { type: "string", default: "25" },
 		moments: { type: "string", default: "3" },
 		most: { type: "string", default: "20" },
@@ -437,7 +439,9 @@ if (options.file) {
 		statements += await run(`k${++sequences}`, () => lines.shift(), new Random(sequences), true);
 	}
 } else {
-	for (let i = 0; i < Number(options.sequences) && known.size < Number(options.most); i++) {
+	sequences = Number(options.first) - 1;
+	const last = sequences + Number(options.sequences);
+	for (let i = sequences; i < last && known.size < Number(options.most); i++) {
 		const random = new Random(Number(options.seed) * 1000 + i);
 		const maker = new StatementMaker(random, { isKilled: true });
 		let left = Math.ceil(Number(options.length) / 2) + random.below(Number(options.length));

@@ -154,7 +154,8 @@ export async function look(server: Asked, database: string, tables: readonly Tab
 				default_format: "TSVWithNamesAndTypes",
 			});
 			const [names, types, ...lines] = text.split("\n");
-			return [names, types, ...lines.sort()].join("\n");
+			// The answer has lost the empty cells at its end, and the servers need not have the same row there.
+			return [names, types, ...lines.map((line) => line.trimEnd()).sort()].join("\n");
 		};
 		questions.push(
 			[`SHOW CREATE ${name}`, ask(server, `SHOW CREATE ${quoted(name)}`, database, { default_format: "TSVRaw" })],
