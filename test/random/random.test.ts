@@ -32,7 +32,7 @@ test("generate_random gives the rows of a seed", async () => {
 async function rowsPerStep(options: Partial<RandomSourceOptions>, step: number, steps: number): Promise<number[]> {
 	let now = 0;
 	const context = new QueryContext(new Session(new LocalEngine()), { settings: new Settings() });
-	const columns = new ColumnsDescription([{ name: "a", type: types.uint8 }]);
+	const columns = new ColumnsDescription([{ name: "a", type: types.uint8, comment: "" }]);
 	const header = [{ name: "a", type: parseType("uint8") }];
 	const source = new RandomSource(header, {
 		random: new Pcg64(1n),
