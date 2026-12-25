@@ -78,7 +78,9 @@ export class StreamSink implements Sink {
 
 	flush(): void {}
 
-	finish(): void {}
+	async finish(): Promise<void> {
+		await Promise.all(this.#options.shards.map((shard) => shard.settle()));
+	}
 
 	abort(): void {}
 }

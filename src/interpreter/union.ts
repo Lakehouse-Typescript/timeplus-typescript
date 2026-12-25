@@ -1,6 +1,7 @@
 import type { Column } from "../columns/index.ts";
 import type { Header, NameAndType } from "../common/block.ts";
 import { DbError } from "../common/errors.ts";
+import type { Settings } from "../common/settings.ts";
 import type { SelectQuery, SelectUnion } from "../parser/ast.ts";
 import { cloneNode, columnName, parseExpression } from "../parser/index.ts";
 import { sizeLimits } from "../processors/limits.ts";
@@ -15,6 +16,7 @@ import {
 	UnionStep,
 } from "../processors/steps/index.ts";
 import type { StreamFacts } from "../storage/table.ts";
+import { ConcatStep, DelayStep } from "../streaming/concat.ts";
 import { type DataType, removeLowCardinality, removeNullable, types } from "../types/index.ts";
 import { getLeastSupertype } from "../types/supertype.ts";
 import { ActionsDag } from "./actions.ts";
@@ -201,7 +203,7 @@ export class UnionInterpreter extends CombinedInterpreter {
 		let step: PlanStep;
 		if (this.children.length === 1) step = await this.children[0]!.plan();
 		else {
-			step = new UnionStep(await this.planChildren(), settings.number("max_threads"));
+			step = unite(await this.planChildren(), settings);
 			if (this.#isDistinct) {
 				const names = this.header.map(({ name }) => name);
 				step = new DistinctStep(step, names, {
@@ -219,6 +221,16 @@ export class UnionInterpreter extends CombinedInterpreter {
 		}
 		return this.filterResult(step);
 	}
+}
+
+/** The rows of all queries; those of queries that end come before those of queries that do not. */
+function unite(steps: PlanStep[], settings: Settings): PlanStep {
+	const threads = settings.number("max_threads");
+	const ending = steps.filter(({ streaming }) => !streaming);
+	if (ending.length === 0 || ending.length === steps.length) return new UnionStep(steps, threads);
+	const live = steps.filter(({ streaming }) => streaming);
+	const history = settings.bool("union_historical_queries_in_parallel") ? new UnionStep(ending, threads) : new DelayStep(ending);
+	return new ConcatStep(history, new UnionStep(live, threads));
 }
 
 /** Makes `LIMIT` and `OFFSET` of a query smaller by the settings of the same names. Returns false if the query has something that forbids it. */

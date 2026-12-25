@@ -3,7 +3,8 @@ import { DbError } from "../../common/errors.ts";
 import { type Chunk, emptyChunk } from "../../processors/chunk.ts";
 import type { JoinDescription } from "../../processors/descriptions.ts";
 import { HashJoin } from "../../processors/join/hash-join.ts";
-import type { JoinProbe } from "../../processors/join/join.ts";
+import { Joiner } from "../../processors/join/joiner.ts";
+import { RightRows } from "../../processors/join/right-rows.ts";
 import { GeneratorOperator, type Operator } from "../../processors/operator.ts";
 import type { PlanStep } from "../../processors/plan.ts";
 import type { PlanRun } from "../../processors/run.ts";
@@ -41,6 +42,30 @@ export class TableSnapshot {
 	}
 }
 
+/**
+ * Gives all pairs of rows in chunks of at most `limit` rows, or in one chunk if it is 0. Like in Proton, a chunk that begins in the
+ * middle of the rows of the right side has only as many rows as if all left rows that follow began there as well.
+ */
+function* joinAll(joiner: Joiner, chunk: Chunk, limit: number): Iterable<Chunk> {
+	const { rows } = joiner.right;
+	if (rows === 0) return;
+	for (let row = 0, other = 0; row < chunk.rows; ) {
+		const all = (chunk.rows - row) * (rows - other);
+		const count = limit > 0 ? Math.min(all, limit) : all;
+		const left = new Uint32Array(count);
+		const right = new Uint32Array(count);
+		for (let at = 0; at < count; at++) {
+			left[at] = row;
+			right[at] = other;
+			if (++other === rows) {
+				other = 0;
+				row++;
+			}
+		}
+		yield joiner.combine(chunk, { left, right, count });
+	}
+}
+
 /** Joins each chunk of the left side with all rows that the right one has at that moment. */
 class DirectCrossOperator extends GeneratorOperator {
 	readonly name = "JoiningTransform";
@@ -57,7 +82,7 @@ class DirectCrossOperator extends GeneratorOperator {
 
 	protected async *run(): AsyncGenerator<Chunk, void> {
 		const [left] = this.inputs;
-		let probe: JoinProbe | undefined;
+		let joiner: Joiner | undefined;
 		for await (const chunk of this.chunks(left!)) {
 			const { context } = chunk;
 			if (chunk.rows === 0) {
@@ -66,12 +91,12 @@ class DirectCrossOperator extends GeneratorOperator {
 			}
 			const snapshot = await this.#snapshot.read();
 			if (snapshot) {
-				const side = new HashJoin(this.#join, this.#right);
-				for (const { columns, rows } of snapshot) side.add(columns, rows);
-				probe = side.probe(this.#join, left!.header);
+				const right = new RightRows(this.#right);
+				for (const { columns, rows } of snapshot) right.add(columns, rows);
+				joiner = new Joiner(right, this.#join, left!.header);
 			}
 			let last: Chunk | undefined;
-			for (const joined of probe!.join(chunk)) {
+			for (const joined of joinAll(joiner!, chunk, this.#join.maxBlockSize)) {
 				if (last) yield last;
 				last = joined;
 				await this.breathe();

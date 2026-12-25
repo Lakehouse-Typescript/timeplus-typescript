@@ -167,6 +167,7 @@ function sums(lines: readonly string[], hasDelta: boolean): string {
 
 async function play(server: StreamingServer, script: Script): Promise<{ lines: string[]; error: string | undefined }[]> {
 	for (const sql of script.creates) await server.run(sql);
+	if (server.failures.length > 0) throw new Error(server.failures[0]);
 	const insert = async (): Promise<void> => {
 		for (const sql of script.steps.flat()) {
 			await server.run(sql);
