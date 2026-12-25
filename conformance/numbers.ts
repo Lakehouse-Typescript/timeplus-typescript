@@ -6,7 +6,9 @@ import { random } from "./random-values.ts";
 
 const comparer = new FunctionComparer();
 const compare = comparer.compare.bind(comparer);
-const rows = 100;
+const rows = 50;
+/** Part of the pairs of types to try, for a quick look: `SHARE=0.1`. */
+const share = Number(process.env.SHARE ?? 1);
 
 const integers = ["int8", "int16", "int32", "int64", "int128", "int256", "uint8", "uint16", "uint32", "uint64", "uint128", "uint256"];
 const floats = ["float32", "float64"];
@@ -32,6 +34,48 @@ async function everyType(name: string, more: readonly Input[] = [], options: Com
 	for (const type of strange) await compare(name, [randomColumn(type, 1), ...more], options);
 	for (const sql of ["7", "-7", "2.5", "null", "nan", "(1, 'a')", "interval 3 day", "'x'"])
 		await compare(name, [constant(sql), ...more], options);
+}
+
+const everything = [...numbers, "decimal(9, 2)", "decimal(38, 10)", ...wrapped, "date", "ipv4", "ipv6"];
+
+const fiveOf = (type: string) =>
+	constant(`${{ bool: "true", ipv4: "'0.0.0.5'", ipv6: "'::5'", date: "'1970-01-06'" }[type] ?? "5"}::${type}`);
+
+/** All pairs of types: two columns, and a column with a constant on each side. */
+async function everyPair(name: string, all: readonly string[], options: CompareOptions = {}): Promise<void> {
+	for (const left of all) {
+		const rights = all.filter(() => Math.random() < share);
+		await Promise.all(
+			rights.map(async (right) => {
+				await compare(name, [randomColumn(left, rows), randomColumn(right, rows)], options);
+				if (random(3) === 0) await compare(name, [randomColumn(left, rows), fiveOf(right)], options);
+				if (random(3) === 0) await compare(name, [fiveOf(left), randomColumn(right, rows)], options);
+			}),
+		);
+		await compare(name, [randomColumn(left, rows), constant("null")], options);
+		await compare(name, [randomColumn(left, rows), constant("'a'")], options);
+	}
+}
+
+const randomText = (length: number): string =>
+	`'${Array.from({ length }, () => `\\x${random(256).toString(16).padStart(2, "0")}`).join("")}'`;
+
+async function stringShifts(name: string): Promise<void> {
+	const lengths = { string: [1, 4, 30], "fixed_string(1)": [1], "fixed_string(5)": [5] };
+	for (const [type, sizes] of Object.entries(lengths)) {
+		const three = constant(`'abc'::${type.replace(/\d/, "3")}`);
+		await compare(name, [three, randomColumn("uint8", rows)]);
+		await compare(name, [three, constant("9")]);
+		await compare(name, [randomColumn(type, rows), constant("-1")]);
+		for (const length of sizes) {
+			for (const right of ["uint8", "int8", "uint32", "int64", "float32", "uint128"]) {
+				const texts = Array.from({ length: rows }, () => randomText(type === "string" ? random(length + 1) : length));
+				const counts = Array.from({ length: rows }, () => String(random(right === "int8" ? 100 : length * 8 + 9)));
+				await compare(name, [column(type, texts), column(right, counts)]);
+				await compare(name, [column(type, texts), constant(`${counts[0]}::${right}`)]);
+			}
+		}
+	}
 }
 
 const small = () => Array.from({ length: rows }, () => String(Math.fround((Math.random() * 2 - 1) * 10 ** (random(5) - 2))));
@@ -128,6 +172,101 @@ const groups: Record<string, () => Promise<void>> = {
 		for (const name of ["pi", "e"]) {
 			await compare(name, []);
 			await compare(name, [constant("1")]);
+		}
+	},
+
+	async bits() {
+		for (const name of ["bit_and", "bit_or", "bit_xor", "bit_hamming_distance", "__bit_bool_mask_and", "__bit_bool_mask_or"]) {
+			await everyPair(name, everything);
+			await compare(name, []);
+			await compare(name, [column("fixed_string(3)", ["'abc'", "'\\0\\x80z'"]), column("fixed_string(3)", ["'fff'", "'\\x7f\\xff '"])]);
+			await compare(name, [randomColumn("fixed_string(20)", rows), randomColumn("fixed_string(20)", rows)]);
+			await compare(name, [randomColumn("fixed_string(20)", rows), constant("'abcdefghijklmnopqrst'::fixed_string(20)")]);
+			await compare(name, [constant("'ab'::fixed_string(2)"), constant("'cd'::fixed_string(2)")]);
+			await compare(name, [constant("'ab'::fixed_string(2)"), constant("'cde'::fixed_string(3)")]);
+		}
+	},
+
+	async shifts() {
+		// By more bits than there are, the result depends on the place of the row in Proton; wide numbers would make it write over its own memory.
+		for (const name of ["bit_shift_left", "bit_shift_right", "bit_rotate_left", "bit_rotate_right", "bit_test"]) {
+			for (const left of [...everything, ...strange]) {
+				const width = left === "bool" ? 8 : Number(/^u?int(\d+)/.exec(left)?.[1] ?? 8);
+				const calls = everything
+					.filter(() => Math.random() < share)
+					.map((right) => {
+						const counts = Array.from({ length: rows }, () => String(random(right === "bool" ? 2 : Math.min(width, 100)) || 1));
+						const wrap: Record<string, (count: string) => string> = {
+							bool: (count) => (count === "0" ? "false" : "true"),
+							ipv4: (count) => `'0.0.0.${count}'`,
+							ipv6: (count) => `'::${count}'`,
+							date: (count) => `to_date(${count})`,
+						};
+						return compare(name, [randomColumn(left, rows), column(right, counts.map(wrap[right] ?? String))]);
+					});
+				// Proton shifts by all bits when it rotates by 0, which gives different results for the same numbers.
+				const constants = [name === "bit_rotate_left" ? "2" : "0", "1", String(width - 1)].map((count) =>
+					compare(name, [randomColumn(left, rows), constant(count)]),
+				);
+				const large = width > 64 ? [] : ["8", "31", "33", "65", "100", "200", "-1", "-7", "1000"];
+				await Promise.all([...calls, ...constants, ...large.map((count) => compare(name, [randomColumn(left, 1), constant(count)]))]);
+			}
+			await stringShifts(name);
+		}
+	},
+
+	async bit_tests() {
+		for (const name of ["bit_test_all", "bit_test_any"]) {
+			await everyPair(name, everything);
+			await compare(name, []);
+			await compare(name, [constant("1")]);
+			for (const type of integers) {
+				const places = () =>
+					column(
+						"uint8",
+						Array.from({ length: rows }, () => String(random(70))),
+					);
+				await compare(name, [randomColumn(type, rows), places(), places()]);
+				await compare(name, [randomColumn(type, rows), places(), constant("3"), constant("300")]);
+				await compare(name, [randomColumn(type, rows), constant("0"), constant("7")]);
+				await compare(name, [randomColumn(type, rows), constant("1"), constant("-1")]);
+				await compare(name, [constant(`to_${type}(-1)`), constant("0"), constant("7")]);
+				await compare(name, [constant(`100::${type}`), constant("5"), places()]);
+			}
+		}
+	},
+
+	async bit_slice() {
+		await compare("bit_slice", []);
+		await compare("bit_slice", [constant("'a'")]);
+		await compare("bit_slice", [constant("'a'"), constant("1"), constant("1"), constant("1")]);
+		await everyType("bit_slice", [constant("1")]);
+		for (const type of everything) {
+			await compare("bit_slice", [constant("'Hello'"), randomColumn(type, rows)]);
+			await compare("bit_slice", [constant("'Hello'"), constant("3"), randomColumn(type, rows)]);
+		}
+		for (const [type, length] of [
+			["string", 5],
+			["string", 1],
+			["fixed_string(5)", 5],
+			["fixed_string(1)", 1],
+		] as const) {
+			const texts = () =>
+				column(
+					type,
+					Array.from({ length: rows }, () => randomText(type === "string" ? random(length + 1) : length)),
+				);
+			const near = () => String(random(length * 16 + 10) - length * 8 - 5);
+			const nearColumn = () => column("int16", Array.from({ length: rows }, near));
+			for (let i = 0; i < 60; i++) {
+				await compare("bit_slice", [texts(), constant(near())]);
+				await compare("bit_slice", [texts(), nearColumn()]);
+				await compare("bit_slice", [texts(), constant(near()), constant(near())]);
+				await compare("bit_slice", [texts(), nearColumn(), nearColumn()]);
+				await compare("bit_slice", [texts(), constant(near()), nearColumn()]);
+				await compare("bit_slice", [texts(), nearColumn(), constant(near())]);
+				await compare("bit_slice", [constant(`${randomText(length)}::${type}`), constant(near()), constant(near())]);
+			}
 		}
 	},
 

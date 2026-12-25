@@ -124,7 +124,9 @@ export class FunctionComparer {
 			const single = Array.from({ length: rows }, (_, row) =>
 				inputs.map((input) => ("values" in input ? { type: input.type, values: [input.values[row % input.values.length]!] } : input)),
 			);
-			single.length = Math.min(rows, options.errorRows ?? rows);
+			// Wrong types and numbers of arguments are wrong for all of them.
+			const isAboutTypes = [35, 42, 43].includes(answer.code);
+			single.length = Math.min(rows, options.errorRows ?? (isAboutTypes ? 1 : rows));
 			for (let i = 0; i < single.length; i += 8) await Promise.all(single.slice(i, i + 8).map((one) => this.compare(name, one, options)));
 			return;
 		}
