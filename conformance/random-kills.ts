@@ -141,6 +141,16 @@ class Run {
 		return this.#complain([`the answer\n      is:        ${here.slice(0, 500)}\n      should be: ${there.slice(0, 500)}`]);
 	}
 
+	/** Files of a merge that runs now are gone a little later. */
+	async #leftovers(server: ServerProcess): Promise<string[]> {
+		const look = async (): Promise<string[]> => leftovers(new DiskFiles(server.data), new Set((await server.run(uuidsQuery)).split("\n")));
+		const found = await look();
+		if (found.length === 0) return found;
+		await sleep(3000);
+		const later = new Set(await look());
+		return found.filter((path) => later.has(path));
+	}
+
 	#complain(what: readonly string[]): false {
 		problems++;
 		console.log(`\n-- ${this.database}\n${this.done.join("\n")}\n${what.map((line) => `   ${line}`).join("\n")}`);
@@ -213,7 +223,7 @@ class Run {
 			this.isOver = true;
 			wrong = [];
 		}
-		const left = leftovers(new DiskFiles(killed.data), new Set((await killed.run(uuidsQuery)).split("\n")));
+		const left = await this.#leftovers(killed);
 		if (left.length > 0) wrong.push(`left over: ${left.join(", ")}`);
 		return wrong.length === 0 || this.#complain([...wrong, place]);
 	}

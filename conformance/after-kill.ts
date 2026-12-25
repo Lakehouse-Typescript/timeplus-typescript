@@ -84,6 +84,12 @@ function countRows(view: View, name: string): Map<string, number> {
  * be missing.
  */
 export function isPart(sql: string, tables: readonly Table[], before: View, now: View, after: View): boolean {
+	if (/^RENAME STREAM [^,]+,/.test(sql)) {
+		// One table after the other gets its new name.
+		const rows = (view: View): string =>
+			JSON.stringify([...view].flatMap(([key, text]) => (key.startsWith("rows of ") ? [text] : [])).sort());
+		return rows(now) === rows(before);
+	}
 	const [, inserted] = /^INSERT INTO (\w+)/.exec(sql) ?? [];
 	const [, cleared] = /^(?:TRUNCATE|OPTIMIZE) STREAM (?:IF EXISTS )?(\w+)/.exec(sql) ?? [];
 	const [, changed, target] = /^ALTER STREAM (\w+) (?=.*(?:DROP|REPLACE|MOVE) PARTITION)(?:.* TO STREAM (\w+))?/.exec(sql) ?? [];
@@ -95,7 +101,8 @@ export function isPart(sql: string, tables: readonly Table[], before: View, now:
 	if (updated !== undefined && hasShards(updated)) names.push(updated);
 	if (!names.every((name) => hasParts(name) || hasShards(name))) return false;
 	if (inserted !== undefined) names.push(inserted);
-	if (names.length === 0) return false;
+	// A stream removes the files of an index once the definition is saved. They do no harm until the next merge.
+	if (names.length === 0 && !/\bDROP INDEX\b/.test(sql)) return false;
 	const isBetween = (count: (view: View) => ReadonlyMap<string, number>): boolean => {
 		const [old, mine, last] = [count(before), count(now), count(after)];
 		return [...new Set([...old.keys(), ...mine.keys(), ...last.keys()])].every((row) => {
