@@ -121,3 +121,12 @@ test("Errors about names show a query without the constant of ON, and with the v
 		/\) AS b\nWHERE\n {2}_cast\(1, 'nullable\(bool\)'\) AS _subquery\d+', required columns: 'x' 'x', joined columns: 'b'/,
 	);
 });
+
+test("The result of a call for no rows is the constant that it is for others, if it is one", async () => {
+	const client = new TestClient();
+	const query = (condition: string) =>
+		"SELECT l.a FROM (SELECT null::nullable(uint64) AS a) AS l " +
+		`LEFT JOIN (SELECT number::string AS s, number AS b FROM numbers(2)) AS r ON l.a = r.b WHERE ${condition}`;
+	assert.equal(await client.run(query("multi_if(true, '1', true, r.s, 'none') LIKE '%1%'")), "\\N");
+	assert.equal(await client.run(query("if(true, 0, r.s = '') OR multi_if(false, 1, true, 0, r.s = '')")), "");
+});

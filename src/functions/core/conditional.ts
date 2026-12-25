@@ -70,7 +70,8 @@ function choose(args: readonly Argument[], resultType: DataType, rows: number, c
 	/** The result of a single branch. A constant is one for the query only if no condition had to be looked at. */
 	const only = () => (open ? sources[0]!.full() : sources[0]!);
 
-	for (let i = 0; i + 1 < args.length && openCount > 0; i += 2) {
+	// Without rows a constant condition decides all the same what the result is, which can be a constant.
+	for (let i = 0; i + 1 < args.length && (openCount > 0 || rows === 0); i += 2) {
 		const condition = isLazyUse ? computedWhere(args[i]!, open ?? everything(), openCount) : args[i]!;
 		if (onlyNull(condition.type)) continue;
 		if (condition.column instanceof ColumnConst) {
