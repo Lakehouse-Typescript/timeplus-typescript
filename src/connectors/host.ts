@@ -64,18 +64,3 @@ export interface Host {
 	/** Name of the machine. */
 	readonly name: string;
 }
-
-/** `host:port`, `[::1]:port` or `host`, in a list with commas. */
-export function parseAddresses(list: string, defaultPort: number): Address[] {
-	return list
-		.split(",")
-		.map((one) => one.trim())
-		.filter((one) => one !== "")
-		.map((one) => parseAddress(one, defaultPort));
-}
-
-export function parseAddress(text: string, defaultPort: number): Address {
-	const [, v6, plain, port] = /^(?:\[([^\]]*)\]|([^:]*))(?::(\d+))?$/.exec(text) ?? [];
-	const host = v6 ?? plain;
-	return host === undefined ? { host: text, port: defaultPort } : { host, port: port === undefined ? defaultPort : Number(port) };
-}

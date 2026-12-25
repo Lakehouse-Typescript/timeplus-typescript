@@ -1,0 +1,155 @@
+import assert from "node:assert/strict";
+import { test } from "node:test";
+import { MemoryFiles } from "../../src/storage/files.ts";
+import { TestClient } from "../system/support.ts";
+import { FakeKafka } from "./fake-kafka.ts";
+
+const kafka = "type = 'kafka', brokers = 'localhost:9092'";
+
+async function start(broker: FakeKafka, files = new MemoryFiles()): Promise<TestClient> {
+	const client = new TestClient({ files, host: broker });
+	await client.engine.start();
+	return client;
+}
+
+/** Asks until the answer is there, or 5 seconds are over. */
+async function until(client: TestClient, sql: string, wanted: string): Promise<void> {
+	const end = Date.now() + 5000;
+	for (;;) {
+		const found = await client.run(sql);
+		if (found === wanted) return;
+		if (Date.now() > end) assert.equal(found, wanted);
+		await new Promise((done) => setTimeout(done, 10));
+	}
+}
+
+test("messages with all that belongs to them", async () => {
+	const broker = new FakeKafka();
+	broker.createTopic("t", 2);
+	broker.put("t", [
+		{ key: "k1", value: "one", headers: { a: "1", b: "2" }, time: 1_700_000_000_000 },
+		{ value: "two", time: 1_700_000_001_000 },
+		{ key: "k3", time: 1_700_000_002_000 },
+	]);
+	broker.put("t", [{ key: "", value: "three", time: 1_700_000_003_500 }], 1);
+	const client = await start(broker);
+	assert.equal(await client.run(`CREATE EXTERNAL STREAM s (raw string) SETTINGS ${kafka}, topic = 't'`), "");
+	const columns = "raw, _tp_shard, _tp_sn, _tp_time, _tp_append_time, _tp_message_key, _tp_message_headers";
+	assert.equal(
+		await client.run(`SELECT ${columns} FROM table(s) ORDER BY _tp_shard, _tp_sn`),
+		[
+			"one\t0\t0\t2023-11-14 22:13:20.000\t1970-01-01 00:00:00.000\tk1\t{'a':'1','b':'2'}",
+			"two\t0\t1\t2023-11-14 22:13:21.000\t1970-01-01 00:00:00.000\t\t{}",
+			"three\t1\t0\t2023-11-14 22:13:23.500\t1970-01-01 00:00:00.000\t\t{}",
+		].join("\n"),
+	);
+	const read = (settings: string): Promise<string> => client.run(`SELECT raw FROM table(s) ORDER BY raw SETTINGS ${settings}`);
+	assert.equal(await read("seek_to = '1,1'"), "two");
+	assert.equal(await read("seek_to = '2023-11-14 22:13:21'"), "three\ntwo");
+	assert.equal(await read("shards = '1'"), "three");
+	assert.equal(
+		await read("shards = '2'"),
+		"Code: 577. DB::Exception: Invalid shard_id=2. The stream has only 2 shards and the max shard id is 1. (INVALID_SHARD_ID)",
+	);
+	assert.equal(await client.run("SELECT raw FROM s LIMIT 1 SETTINGS seek_to = 'earliest', shards = '1'"), "three");
+	await client.engine.stop();
+});
+
+test("rows of a format, and messages that are wrong", async () => {
+	const broker = new FakeKafka();
+	broker.createTopic("t");
+	broker.put("t", [{ value: '{"a":1}{"b":"x"}' }, { value: "" }, { value: '{"a":"?"}' }, { value: '{"a":4,"b":"y","c":0}' }]);
+	const client = await start(broker);
+	await client.run(
+		`CREATE EXTERNAL STREAM s (a int32, b string DEFAULT 'none') SETTINGS ${kafka}, topic = 't', data_format = 'JSONEachRow'`,
+	);
+	assert.match(
+		await client.run("SELECT a, b FROM table(s)"),
+		/^Code: 27\. .*\(while reading the value of key a\): Failed to parse message topic=t partition=0 offset=2: While executing KafkaSource\. /,
+	);
+	assert.equal(
+		await client.run("SELECT a, b, _tp_sn FROM table(s) SETTINGS input_format_ignore_parsing_errors = 1"),
+		"1\t\t0\n0\tx\t0\n4\ty\t3",
+	);
+	await client.engine.stop();
+});
+
+test("rows are written as messages", async () => {
+	const broker = new FakeKafka();
+	for (const topic of ["one", "each", "keys", "split"]) broker.createTopic(topic, topic === "split" ? 3 : 1);
+	const client = await start(broker);
+	const create = (name: string, columns: string, more = ""): Promise<string> =>
+		client.run(`CREATE EXTERNAL STREAM ${name} (${columns}) SETTINGS ${kafka}, topic = '${name}', data_format = 'CSV'${more}`);
+	await create("one", "a int32, b string");
+	await create("each", "a int32, b string", ", one_message_per_row = true");
+	await create("keys", "a int32, _tp_message_key nullable(string), _tp_message_headers map(string, string)");
+	await create("split", "a int32", ", sharding_expr = 'a'");
+	const rows = "VALUES (1, 'x'), (2, 'y')";
+	assert.equal(await client.run(`INSERT INTO one ${rows}`, `INSERT INTO each ${rows}`), "");
+	await client.run("INSERT INTO keys VALUES (1, 'k', {'h': 'v'}), (2, NULL, {})", "INSERT INTO split SELECT number FROM numbers(6)");
+	assert.deepEqual(broker.messages("one"), [{ value: '1,"x"\n2,"y"\n' }]);
+	assert.deepEqual(broker.messages("each"), [{ value: '1,"x"\n' }, { value: '2,"y"\n' }]);
+	assert.deepEqual(broker.messages("keys"), [
+		{ key: "k", value: "1\n", headers: { h: "v" } },
+		{ key: "", value: "2\n" },
+	]);
+	assert.deepEqual(
+		[0, 1, 2].map((partition) => broker.messages("split", partition)),
+		[[{ value: "0\n3\n" }], [{ value: "1\n4\n" }], [{ value: "2\n5\n" }]],
+	);
+	assert.equal(await client.run("SELECT total_rows FROM system.tables WHERE name = 'each'"), "2");
+	await client.engine.stop();
+});
+
+test("a view reads each message once, even if the engine starts again", async () => {
+	const broker = new FakeKafka();
+	broker.createTopic("t", 2);
+	const files = new MemoryFiles();
+	let client = await start(broker, files);
+	await client.run(
+		`CREATE EXTERNAL STREAM s (a int32) SETTINGS ${kafka}, topic = 't', data_format = 'JSONEachRow'`,
+		"CREATE STREAM t (a int32)",
+	);
+	broker.put("t", [{ value: '{"a":1}' }]);
+	assert.equal(await client.run("CREATE MATERIALIZED VIEW v INTO t AS SELECT a FROM s SETTINGS seek_to = 'earliest'"), "");
+	broker.put("t", [{ value: '{"a":2}' }], 1);
+	await until(client, "SELECT a FROM table(t) ORDER BY a", "1\n2");
+	await client.engine.stop();
+	broker.put("t", [{ value: '{"a":3}' }]);
+	client = await start(broker, files);
+	broker.put("t", [{ value: '{"a":4}' }], 1);
+	await until(client, "SELECT a FROM table(t) ORDER BY a", "1\n2\n3\n4");
+	await client.engine.stop();
+});
+
+test("settings are checked", async () => {
+	const broker = new FakeKafka();
+	broker.createTopic("t");
+	const client = await start(broker);
+	const create = (settings: string, columns = "a string"): Promise<string> =>
+		client.run(`CREATE EXTERNAL STREAM s (${columns}) SETTINGS ${settings}`);
+	const cases: readonly [answer: string, settings: string, columns?: string][] = [
+		["Code: 674. DB::Exception: Failed to get partition count for topic=nope. (RESOURCE_NOT_FOUND)", `${kafka}, topic = 'nope'`],
+		["Code: 471. DB::Exception: Empty `topic` setting for kafka external stream. (INVALID_SETTING_VALUE)", kafka],
+		[
+			"Code: 471. DB::Exception: Unsupported property group.id. (INVALID_SETTING_VALUE)",
+			`${kafka}, topic = 't', properties = 'group.id=x'`,
+		],
+		[
+			"Code: 44. DB::Exception: `_tp_message_key` column does not support type date. (ILLEGAL_COLUMN)",
+			`${kafka}, topic = 't'`,
+			"_tp_message_key date",
+		],
+		[
+			"Code: 36. DB::Exception: Failed to create kafka handle: Unsupported SASL mechanism: plain. (BAD_ARGUMENTS)",
+			`${kafka}, topic = 't', security_protocol = 'SASL_PLAINTEXT', sasl_mechanism = 'plain', username = 'a', password = 'b'`,
+		],
+	];
+	for (const [answer, settings, columns] of cases) assert.equal(await create(settings, columns), answer);
+	assert.equal(await create(`${kafka}, topic = 't'`), "");
+	assert.equal(
+		await client.run("ALTER STREAM s MODIFY SETTING topic = ''"),
+		"Code: 471. DB::Exception: Empty `topic` setting for kafka external stream. (INVALID_SETTING_VALUE)",
+	);
+	await client.engine.stop();
+});

@@ -1,4 +1,4 @@
-import { type Address, parseAddresses } from "../host.ts";
+import type { Address } from "../host.ts";
 import { Backoff, sleep, within } from "../timing.ts";
 import { BrokerConnection, type BrokerOptions } from "./broker.ts";
 import { KafkaConsumer } from "./consumer.ts";
@@ -30,6 +30,32 @@ type Body = Parameters<BrokerConnection["request"]>[1];
 /** What a connection is for. Answers come in order, so that nothing else can go along with fetches, which wait for messages. */
 export type Purpose = "ask" | "fetch" | "produce";
 
+const protocols = ["plaintext", "ssl", "sasl_plaintext", "sasl_ssl"];
+const isUrl = /^([^:]*):\/\/([^/]*)/;
+
+/** `[protocol://]host[:port]`; nothing if the protocol is not the one of the other settings. */
+function parseBroker(text: string, protocol: number): Address | undefined {
+	const [, scheme, place = text] = isUrl.exec(text) ?? [];
+	if (scheme !== undefined && protocols.indexOf(scheme.toLowerCase()) !== protocol) return undefined;
+	const colon = place.lastIndexOf(":");
+	const hasPort = colon >= 0 && (place.indexOf(":") === colon || place[colon - 1] === "]");
+	const host = (hasPort ? place.slice(0, colon) : place).replace(/^\[(.*)\]$/, "$1");
+	const port = hasPort ? (Number.parseInt(place.slice(colon + 1), 10) || 0) & 65535 : 9092;
+	return { host: host || "localhost", port };
+}
+
+/** The brokers of a list with commas, up to one that is wrong. */
+function parseBrokers(list: string, protocol: number): Address[] {
+	const found: Address[] = [];
+	for (const text of list.split(",").map((one) => one.replace(/^ +/, ""))) {
+		if (text === "") continue;
+		const address = parseBroker(text, protocol);
+		if (!address) break;
+		found.push(address);
+	}
+	return found;
+}
+
 const timedOut = (): KafkaError => new KafkaError("_TIMED_OUT");
 
 interface Slot {
@@ -53,7 +79,8 @@ export class KafkaClient {
 
 	constructor(options: BrokerOptions) {
 		this.options = options;
-		const addresses = parseAddresses(options.config.string("metadata.broker.list"), 9092);
+		const { config } = options;
+		const addresses = parseBrokers(config.string("metadata.broker.list"), config.number("security.protocol"));
 		// Not all clients start with the same broker.
 		const start = Math.floor(Math.random() * addresses.length);
 		this.#first = [...addresses.slice(start), ...addresses.slice(0, start)];
