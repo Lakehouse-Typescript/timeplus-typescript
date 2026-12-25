@@ -1,0 +1,160 @@
+import type { Block, Header } from "../../common/block.ts";
+import { stringToBytes } from "../../common/bstr.ts";
+import { DbError } from "../../common/errors.ts";
+import { valuesEvaluator } from "../../formats/evaluate-values.ts";
+import type { InputParams } from "../../formats/input-format.ts";
+import { readBlocks } from "../../formats/read-blocks.ts";
+import type { InsertQuery, SelectUnion } from "../../parser/ast.ts";
+import { Chunk } from "../../processors/chunk.ts";
+import { formatSettingsFrom } from "../../serialization/index.ts";
+import { CellDefaults } from "../../storage/defaults.ts";
+import type { Table } from "../../storage/table.ts";
+import { withNull } from "../../types/subcolumns.ts";
+import { castColumn } from "../cast.ts";
+import type { QueryContext } from "../context.ts";
+import { registerStatement } from "../execute.ts";
+import { getTable, runTableFunction } from "../find-table.ts";
+import { canBeNull } from "../literal.ts";
+import { interpretQuery } from "../query.ts";
+import { startPlan } from "../run-query.ts";
+import { insertedColumns, TableWriter } from "../table-writer.ts";
+import { nothing, targetId } from "./common.ts";
+
+async function findTarget(query: InsertQuery, context: QueryContext): Promise<Table> {
+	const { tableFunction } = query;
+	if (!tableFunction) return getTable(targetId(query, context), context);
+	return runTableFunction(tableFunction, context);
+}
+
+/** What a format needs to know to read the rows of an `INSERT`. */
+export function inputParams(context: QueryContext): InputParams {
+	return {
+		maxRows: context.settings.number("max_insert_block_size"),
+		cast: (column, from, to) => castColumn(column, from, to, context),
+		evaluate: valuesEvaluator(context),
+	};
+}
+
+/** An `INSERT` that waits for its rows. */
+export class RunningInsert {
+	/** Columns that blocks must have. */
+	readonly header: Header;
+	readonly table: Table;
+	/** `FORMAT` of the statement. */
+	readonly format: string;
+	readonly #writer: TableWriter;
+	readonly #cells: CellDefaults;
+	readonly #context: QueryContext;
+
+	constructor(table: Table, writer: TableWriter, format: string, context: QueryContext) {
+		this.table = table;
+		this.format = format;
+		this.header = writer.header;
+		this.#writer = writer;
+		this.#context = context;
+		this.#cells = new CellDefaults(writer.header, table.metadata.columns, context);
+	}
+
+	/** Adds rows with the columns of {@link header}. */
+	async write(block: Block): Promise<void> {
+		await this.#writer.write(
+			new Chunk(
+				block.columns.map(({ column }) => column),
+				block.rows,
+			),
+		);
+	}
+
+	/** Adds the rows that are written in a format. Pieces may end anywhere. */
+	async read(format: string, input: Iterable<Uint8Array> | AsyncIterable<Uint8Array>): Promise<void> {
+		const settings = formatSettingsFrom(this.#context.settings);
+		const fillsCells = this.#context.settings.bool("input_format_defaults_for_omitted_fields");
+		for await (const { block, missing } of readBlocks(format, this.header, input, settings, inputParams(this.#context))) {
+			await this.write(fillsCells ? this.#cells.fill(block, missing) : block);
+		}
+	}
+
+	finish(): Promise<void> {
+		return this.#writer.finish();
+	}
+
+	abort(error: unknown): void {
+		this.#writer.abort(error);
+	}
+}
+
+const isTrivial = ({ queries, modes }: SelectUnion): boolean =>
+	modes.every((mode) => mode === "all") &&
+	queries.every((query) => {
+		if (query.kind !== "select") return false;
+		const { from, distinct, limitWithTies, prewhere, where, groupBy, having, orderBy, limitBy } = query;
+		const [first] = from ?? [];
+		if (from?.length !== 1 || first?.kind !== "table" || first.table.subquery) return false;
+		return !(distinct || limitWithTies || prewhere || where || groupBy || having || orderBy || limitBy);
+	});
+
+async function insertFrom(select: SelectUnion, table: Table, given: Header, context: QueryContext): Promise<void> {
+	const { settings } = context;
+	const inner = context.child();
+	if (isTrivial(select) && settings.bool("optimize_trivial_insert_select") && (table.features.insertBlocks ?? "large") === "large") {
+		const rows = settings.string("min_insert_block_size_rows");
+		const bytes = settings.string("min_insert_block_size_bytes");
+		if (rows !== "0") inner.settings.set("max_block_size", rows);
+		if (bytes !== "0") inner.settings.set("preferred_block_size_bytes", bytes);
+	}
+	const interpreter = await interpretQuery(select, inner);
+	const plan = await interpreter.plan();
+	const from = interpreter.header;
+	if (from.length !== given.length) throw new DbError("NUMBER_OF_COLUMNS_DOESNT_MATCH", "Number of columns doesn't match");
+	const nullAsDefault = settings.bool("insert_null_as_default");
+	const header = given.map(({ name, type }, i) => {
+		const isNull = nullAsDefault && canBeNull(from[i]!.type) && !canBeNull(type);
+		return { name, type: isNull ? withNull(type) : type };
+	});
+	const { streaming } = interpreter.semantic;
+	const writer = await TableWriter.open(table, header, context, { fromQuery: true, streaming });
+	try {
+		const run = await startPlan(plan, inner);
+		for await (const chunk of run) {
+			if (chunk.rows === 0) continue;
+			await writer.write(
+				chunk.with(chunk.columns.map((column, i) => castColumn(column.full(), run.header[i]!.type, header[i]!.type, context))),
+			);
+		}
+	} catch (error) {
+		writer.abort(error);
+		throw error;
+	}
+	await writer.finish();
+}
+
+registerStatement("insert", async (query, context) => {
+	const table = await findTarget(query, context);
+	if (query.partitionBy && !table.features.insertPartitions) {
+		throw new DbError("NOT_IMPLEMENTED", "PARTITION BY clause is not supported by storage");
+	}
+	const given = insertedColumns(table, query.columns, context);
+	if (!query.tableFunction) context.insertTable = { id: table.id, columns: given.map(({ name }) => name) };
+	if (query.select) {
+		await insertFrom(query.select, table, given, context);
+		return nothing;
+	}
+	if (query.watch) throw new DbError("NOT_IMPLEMENTED", "INSERT with WATCH is not supported");
+	const { dataStart, format = "" } = query;
+	const insert = new RunningInsert(table, await TableWriter.open(table, given, context), format, context);
+	if (dataStart === undefined && !context.input) return { ...nothing, insert };
+	if (!format) throw new DbError("LOGICAL_ERROR", "INSERT query requires format to be set");
+	try {
+		await insert.read(format, withTail(dataStart === undefined ? "" : context.text.slice(dataStart), context.input));
+	} catch (error) {
+		insert.abort(error);
+		throw error;
+	}
+	await insert.finish();
+	return nothing;
+});
+
+async function* withTail(text: string, tail: AsyncIterable<Uint8Array> | undefined): AsyncGenerator<Uint8Array, void> {
+	if (text) yield stringToBytes(text);
+	if (tail) yield* tail;
+}

@@ -237,6 +237,19 @@ export interface TableFeatures {
 	readonly external?: boolean;
 	/** Made by the engine, such as `system.one`. */
 	readonly system?: boolean;
+	/** A column can be `AUTO_INCREMENT`. */
+	readonly autoIncrement?: boolean;
+	/** `DELETE FROM` removes the rows from the blocks. */
+	readonly deletes?: boolean;
+	/** `DELETE FROM` marks the rows in the column `_row_exists`. */
+	readonly lightweightDelete?: boolean;
+	/** `INSERT … PARTITION BY` */
+	readonly insertPartitions?: boolean;
+	/**
+	 * How the blocks of an `INSERT` are put together for {@link Table.write}: `large` ones of `min_insert_block_size_rows`, which is what
+	 * tables get if they do not say anything, `small` ones of `max_block_size`, or as they come.
+	 */
+	readonly insertBlocks?: "large" | "small" | "as they come";
 }
 
 export interface JoinSideRequest {
@@ -359,6 +372,9 @@ export abstract class Table {
 		return undefined;
 	}
 
+	/** The table that `name(parameter = value)` stands for, if this is a view with parameters. */
+	withParameters?(values: ReadonlyMap<string, string>, context: QueryContext): Promise<Table>;
+
 	/** The values of a table that is made for the right side of `IN`. */
 	get preparedSet(): PreparedSet | undefined {
 		return undefined;
@@ -395,7 +411,7 @@ export abstract class Table {
 	/** Names of columns that look like a name that is not there. */
 	columnHints(name: string): string[] {
 		const names = Array.from(this.queryMetadata.columns, (column) => column.name).filter((other) => !other.includes("."));
-		return findHints(name, names);
+		return findHints(name, names, 1);
 	}
 
 	/** Adds the step that reads the table. */
@@ -406,6 +422,11 @@ export abstract class Table {
 	/** Rows of an `INSERT` into the given columns; all physical ones if none are given. */
 	write(_context: QueryContext, _columns?: readonly string[]): Sink | Promise<Sink> {
 		throw this.#cannot("Method write");
+	}
+
+	/** Columns that an `INSERT` has no values for, and that have no default, are left out of what {@link write} gets. */
+	leavesOutColumns(_settings: QueryContext["settings"]): boolean {
+		return false;
 	}
 
 	/** Exact number of rows, if that is known without reading. */

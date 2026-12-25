@@ -1,9 +1,12 @@
-import { DbError } from "../common/errors.ts";
 import type { Header } from "../common/block.ts";
+import { DbError } from "../common/errors.ts";
 import { findFunction } from "../functions/function.ts";
 import { ActionsDag } from "../interpreter/actions.ts";
 import { castFunction } from "../interpreter/cast.ts";
+import type { QueryContext } from "../interpreter/context.ts";
+import { parseParameter } from "../interpreter/parameters.ts";
 import { describeQuery, interpretQuery } from "../interpreter/query.ts";
+import { queryParameters, replaceQueryParameters } from "../interpreter/rewrite/index.ts";
 import type { SelectUnion } from "../parser/ast.ts";
 import { cloneNode, formatNode } from "../parser/index.ts";
 import type { PlanStep } from "../processors/plan.ts";
@@ -11,8 +14,8 @@ import { ExpressionStep } from "../processors/steps/index.ts";
 import { type DataType, isNullable, types } from "../types/index.ts";
 import { ColumnsDescription } from "./columns.ts";
 import { metadataOf, pickColumns } from "./rows-table.ts";
-import { registerTableFunctions } from "./table-functions/registry.ts";
 import { type ReadRequest, Table, type TableId, type TableMetadata } from "./table.ts";
+import { registerTableFunctions } from "./table-functions/registry.ts";
 
 const hasJoin = ({ queries }: SelectUnion): boolean =>
 	queries.some((query) => query.kind === "select" && query.from?.some((element) => element.kind === "table" && element.join));
@@ -32,7 +35,17 @@ export class ViewTable extends Table {
 
 	constructor(id: TableId, metadata: TableMetadata) {
 		super(id, metadata);
-		if (!metadata.select) throw new DbError("INCORRECT_QUERY", "SELECT query is not specified for View");
+		const { select } = metadata;
+		if (!select) throw new DbError("INCORRECT_QUERY", "SELECT query is not specified for View");
+		if (queryParameters(select).size === 0) return;
+		this.withParameters = (values, context) => ViewTable.withParameters(id, select, values, context);
+	}
+
+	/** The view that the call of a view with parameters stands for. */
+	static async withParameters(id: TableId, select: SelectUnion, values: ReadonlyMap<string, string>, context: QueryContext) {
+		const query = replaceQueryParameters(cloneNode(select), values, parseParameter);
+		const { header } = await describeQuery(cloneNode(query), formatNode(query), context);
+		return new ViewTable(id, { ...metadataOf(ColumnsDescription.of(header)), select: query });
 	}
 
 	override get inlineQuery(): SelectUnion {

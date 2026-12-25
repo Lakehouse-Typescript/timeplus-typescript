@@ -1,20 +1,16 @@
 import type { Block, Header } from "../common/block.ts";
+import { DbError } from "../common/errors.ts";
+import type { SelectUnion, SettingChange, Statement } from "../parser/ast.ts";
+import { parseStatement } from "../parser/index.ts";
 import { Chunk } from "../processors/chunk.ts";
 import type { PlanRun } from "../processors/run.ts";
-import type { SelectUnion, SettingChange, Statement } from "../parser/ast.ts";
-import { stringToBytes } from "../common/bstr.ts";
-import { ByteReader } from "../common/bytes.ts";
-import { DbError } from "../common/errors.ts";
-import { Settings } from "../common/settings.ts";
-import { formatSettingsFrom, getSerialization } from "../serialization/index.ts";
-import { parseType } from "../types/index.ts";
-import { valueToLiteral } from "./literal.ts";
-import { parseStatement } from "../parser/index.ts";
 import type { QueryContext } from "./context.ts";
+import { isParameterizedView, parseParameter } from "./parameters.ts";
 import { interpretQuery } from "./query.ts";
-import { applyWithGlobal, normalizeUnions, replaceQueryParameters, type ParseValue, separateIntersectExcept } from "./rewrite/index.ts";
+import { applyWithGlobal, normalizeUnions, replaceQueryParameters, separateIntersectExcept } from "./rewrite/index.ts";
 import { startPlan } from "./run-query.ts";
 import { applySettings } from "./setting-changes.ts";
+import type { RunningInsert } from "./statements/insert.ts";
 
 /** What a statement gives back. */
 export interface QueryResult {
@@ -25,6 +21,8 @@ export interface QueryResult {
 	readonly rows?: PlanRun | StaticRows;
 	/** `FORMAT` of the statement. */
 	readonly format?: string | undefined;
+	/** An `INSERT` that did not have its rows with it. Whoever gets it has to bring them and to finish it. */
+	readonly insert?: RunningInsert | undefined;
 }
 
 /** Rows that are there already, in the form of a running query. */
@@ -70,9 +68,11 @@ export class StaticRows implements AsyncIterable<Chunk> {
 	}
 }
 
+type StatementOf<Kind, S = Statement> = S extends { kind: infer Own } ? (Kind extends Own ? S : never) : never;
+
 /** Carries out one kind of statement. */
 export type StatementRunner<Kind extends Statement["kind"] = Statement["kind"]> = (
-	statement: Extract<Statement, { kind: Kind }>,
+	statement: StatementOf<Kind>,
 	context: QueryContext,
 ) => Promise<Omit<QueryResult, "statement">>;
 
@@ -85,19 +85,6 @@ export function registerStatement<Kind extends Statement["kind"]>(kind: Kind, ru
 const settingsOfUnion = ({ queries }: SelectUnion): SettingChange[] | undefined => {
 	const last = queries.at(-1);
 	return last?.kind === "select" ? last.settings : undefined;
-};
-
-const parameterSettings = formatSettingsFrom(new Settings());
-
-/** Reads the value of `{name:type}`. */
-const parseParameter: ParseValue = (text, typeName) => {
-	const type = parseType(typeName);
-	const builder = type.builder(1);
-	const reader = new ByteReader(stringToBytes(text));
-	getSerialization(type).readText("escaped", reader, builder, parameterSettings);
-	const value = valueToLiteral(builder.finish().get(0), type);
-	if (!value) throw new DbError("BAD_QUERY_PARAMETER", `A query parameter cannot have the type ${typeName}`);
-	return { value, length: reader.position };
 };
 
 /** Settings that a statement brings along are in force before anything else is done with it. Inner ones win. */
@@ -123,11 +110,19 @@ function applySettingsOf(statement: Statement, context: QueryContext): void {
 	}
 }
 
+/** A view keeps its `{name:type}`: they get their values where it is used. */
+function makesParameterizedView(statement: Statement): boolean {
+	const query = statement.kind === "explain" ? statement.query : statement;
+	return query?.kind === "create" && isParameterizedView(query);
+}
+
 /** Runs a statement that was parsed already. The tree is changed. */
 export async function executeStatement(statement: Statement, context: QueryContext): Promise<QueryResult> {
 	applySettingsOf(statement, context);
 	const { settings } = context;
-	if (context.parameters.size > 0) replaceQueryParameters(statement, context.parameters, parseParameter);
+	if (context.parameters.size > 0 && !makesParameterizedView(statement)) {
+		replaceQueryParameters(statement, context.parameters, parseParameter);
+	}
 	if (settings.bool("enable_global_with_statement")) applyWithGlobal(statement);
 	separateIntersectExcept(statement);
 	normalizeUnions(statement, settings.string("union_default_mode"));

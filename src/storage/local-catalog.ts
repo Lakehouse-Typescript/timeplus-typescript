@@ -1,0 +1,256 @@
+import { bytesToString, stringToBytes } from "../common/bstr.ts";
+import { DbError } from "../common/errors.ts";
+import { NO_UUID } from "../common/uuid.ts";
+import type { CreateQuery } from "../parser/ast.ts";
+import { backQuote, backQuoteIfNeeded, cloneNode, formatNode, parseStatement } from "../parser/index.ts";
+import { type Catalog, type Database, type DatabaseChanges, Dependencies } from "./catalog.ts";
+import { escapeFileName, unescapeFileName } from "./file-name.ts";
+import type { Files } from "./files.ts";
+import type { Table, TableId } from "./table.ts";
+
+const DETACHED = ".detached";
+
+/** Text of a definition file: everything that is needed to make the table again. Its name is that of the file. */
+function definitionText(definition: CreateQuery): string {
+	const { asTable, ifNotExists, orReplace, output, database, select, ...rest } = definition;
+	const saved: CreateQuery = { ...rest };
+	if (definition.object !== "dictionary") saved.attach = true;
+	// The query of a view belongs to it, that of a stream has only filled it.
+	if (select && (definition.object === "view" || definition.object === "materialized_view")) saved.select = select;
+	if (definition.uuid) {
+		if (definition.table !== undefined) saved.table = "_";
+		else saved.database = "_";
+	} else if (definition.table === undefined && database !== undefined) saved.database = database;
+	return `${formatNode(saved, { multiline: true })}\n`;
+}
+
+function parseDefinition(files: Files, path: string): CreateQuery {
+	const statement = parseStatement(bytesToString(files.read(path)), { maxDepth: 0 });
+	if (statement.kind !== "create") throw new DbError("INCORRECT_QUERY", `Metadata file ${path} contains incorrect CREATE query`);
+	return statement;
+}
+
+/** A database whose tables are all in memory. The definitions of an atomic one are kept in files too. */
+class LocalDatabase implements Database, DatabaseChanges {
+	name: string;
+	definition: CreateQuery;
+	readonly uuid: string;
+	readonly engine: string;
+	readonly hasUuids: boolean;
+	readonly #files: Files;
+	/** Folder with the definitions of the tables; undefined if they are not kept. */
+	readonly #folder: string | undefined;
+	readonly #tables = new Map<string, Table>();
+
+	constructor(files: Files, definition: CreateQuery) {
+		this.#files = files;
+		this.name = definition.database!;
+		this.definition = definition;
+		this.engine = definition.storage!.engine!.name;
+		this.uuid = definition.uuid ?? NO_UUID;
+		this.hasUuids = this.engine === "Atomic";
+		if (this.engine !== "Memory") this.#folder = this.hasUuids ? `store/${this.uuid}` : `metadata/${escapeFileName(this.name)}`;
+	}
+
+	get comment(): string {
+		return this.definition.comment ?? "";
+	}
+
+	get changes(): DatabaseChanges {
+		return this;
+	}
+
+	table(name: string): Table | undefined {
+		return this.#tables.get(name);
+	}
+
+	tableNames(): Iterable<string> {
+		return this.#tables.keys();
+	}
+
+	dataPath({ name, uuid }: TableId): string {
+		return this.hasUuids ? `store/${uuid}` : `data/${escapeFileName(this.name)}/${escapeFileName(name)}`;
+	}
+
+	definitionPath(name: string): string {
+		return this.#folder === undefined ? "" : `${this.#folder}/${escapeFileName(name)}.sql`;
+	}
+
+	savedDefinition(name: string): CreateQuery | undefined {
+		const table = this.#tables.get(name);
+		if (table) return table.definition;
+		const path = this.definitionPath(name);
+		if (!path || !this.#files.exists(path)) return undefined;
+		const definition = parseDefinition(this.#files, path);
+		definition.database = this.name;
+		definition.table = name;
+		return definition;
+	}
+
+	/** Names and definitions of all tables that are in files and not detached for good. */
+	*savedDefinitions(): Generator<CreateQuery, void> {
+		if (this.#folder === undefined) return;
+		const names = this.#files.list(this.#folder);
+		for (const file of names) {
+			if (!file.endsWith(".sql") || names.includes(file + DETACHED)) continue;
+			yield this.savedDefinition(unescapeFileName(file.slice(0, -4)))!;
+		}
+	}
+
+	/** Adds a table that has its definition already. */
+	attach(table: Table): void {
+		this.#tables.set(table.id.name, table);
+	}
+
+	add(table: Table): void {
+		this.save(table);
+		this.attach(table);
+	}
+
+	save(table: Table): void {
+		const path = this.definitionPath(table.id.name);
+		if (!path || !table.definition) return;
+		this.#files.write(path, stringToBytes(definitionText(table.definition)), { sync: true });
+		this.#files.remove(path + DETACHED);
+	}
+
+	detach(name: string, permanently: boolean): void {
+		this.#tables.delete(name);
+		const path = this.definitionPath(name);
+		if (permanently && path) this.#files.write(path + DETACHED, new Uint8Array());
+	}
+
+	remove(name: string): void {
+		this.#tables.delete(name);
+		const path = this.definitionPath(name);
+		if (path) this.#files.remove(path);
+	}
+
+	rename(table: Table, name: string): void {
+		const old = table.id;
+		const [from, to] = [this.definitionPath(old.name), this.definitionPath(name)];
+		if (from && this.#files.exists(from)) this.#files.rename(from, to);
+		// Tables are listed in the order in which they came under their present name.
+		this.#tables.delete(old.name);
+		table.rename({ ...old, database: this.name, name });
+		if (table.definition) {
+			table.definition.database = this.name;
+			table.definition.table = name;
+		}
+		this.#tables.set(name, table);
+	}
+
+	checkName(name: string): void {
+		const path = this.definitionPath(name);
+		if (!path || !this.#files.exists(path)) return;
+		const how = this.#files.exists(path + DETACHED) ? "detached permanently" : "detached";
+		throw new DbError("STREAM_ALREADY_EXISTS", `Metadata ${backQuote(this.name)}.${backQuote(name)} already exists (${how})`);
+	}
+}
+
+/**
+ * All databases of a server. `metadata/<database>.sql` says what a database is, and `store/<uuid of the database>/<table>.sql` what a
+ * table is.
+ */
+export class LocalCatalog implements Catalog {
+	readonly dependencies = new Dependencies();
+	readonly #files: Files;
+	readonly #databases = new Map<string, Database>();
+
+	constructor(files: Files) {
+		this.#files = files;
+	}
+
+	/** Adds a database that is not kept in files, such as `system`. */
+	add(database: Database): void {
+		this.#databases.set(database.name, database);
+	}
+
+	database(name: string): Database | undefined {
+		return this.#databases.get(name);
+	}
+
+	/** In the order of their names. */
+	databases(): Iterable<Database> {
+		return [...this.#databases.values()].sort((a, b) => (a.name < b.name ? -1 : 1));
+	}
+
+	getDatabase(name: string): Database {
+		const database = this.#databases.get(name);
+		if (!database) throw new DbError("UNKNOWN_DATABASE", `Database ${backQuoteIfNeeded(name)} doesn't exist`);
+		return database;
+	}
+
+	find({ database, name }: TableId): Table | undefined {
+		return this.#databases.get(database)?.table(name);
+	}
+
+	get(id: TableId): Table {
+		const table = this.getDatabase(id.database).table(id.name);
+		if (table) return table;
+		throw new DbError("UNKNOWN_STREAM", `Stream ${backQuoteIfNeeded(id.database)}.${backQuoteIfNeeded(id.name)} doesn't exist`);
+	}
+
+	#pathOf(name: string): string {
+		return `metadata/${escapeFileName(name)}.sql`;
+	}
+
+	/** Makes the databases that are in the files. Their tables follow with {@link savedTables}. */
+	load(): void {
+		for (const file of this.#files.list("metadata")) {
+			if (!file.endsWith(".sql")) continue;
+			const definition = parseDefinition(this.#files, `metadata/${file}`);
+			definition.database = unescapeFileName(file.slice(0, -4));
+			delete definition.attach;
+			this.add(new LocalDatabase(this.#files, definition));
+		}
+	}
+
+	/** Definitions of all tables that were there when the server was last stopped. */
+	*savedTables(): Generator<CreateQuery, void> {
+		for (const database of this.#databases.values()) if (database instanceof LocalDatabase) yield* database.savedDefinitions();
+	}
+
+	/** Adds a table that was in the files. */
+	attach(table: Table): void {
+		const database = this.getDatabase(table.id.database);
+		if (database instanceof LocalDatabase) database.attach(table);
+	}
+
+	createDatabase(definition: CreateQuery): Database {
+		const database = new LocalDatabase(this.#files, cloneNode(definition));
+		if (database.engine !== "Memory") this.#save(database);
+		this.add(database);
+		return database;
+	}
+
+	#save({ name, definition }: Database): void {
+		this.#files.write(this.#pathOf(name), stringToBytes(definitionText(definition)), { sync: true });
+	}
+
+	removeDatabase(name: string): void {
+		const database = this.#databases.get(name);
+		if (!database) return;
+		this.#databases.delete(name);
+		this.#files.remove(this.#pathOf(name));
+		if (database.engine === "Atomic") this.#files.remove(`store/${database.uuid}`);
+	}
+
+	renameDatabase(name: string, newName: string): void {
+		const database = this.getDatabase(name);
+		if (!(database instanceof LocalDatabase) || !database.hasUuids) {
+			throw new DbError("NOT_IMPLEMENTED", `${database.engine}: RENAME DATABASE is not supported`);
+		}
+		this.#databases.delete(name);
+		database.name = newName;
+		database.definition.database = newName;
+		this.add(database);
+		this.#save(database);
+		this.#files.remove(this.#pathOf(name));
+		for (const tableName of database.tableNames()) {
+			const table = database.table(tableName)!;
+			table.rename({ ...table.id, database: newName });
+			if (table.definition) table.definition.database = newName;
+		}
+	}
+}

@@ -1,7 +1,8 @@
 import type { Column } from "../columns/index.ts";
 import { Block, type Header, type NameAndType } from "../common/block.ts";
 import { DbError } from "../common/errors.ts";
-import { CompiledActions, type ActionsDag } from "../interpreter/actions.ts";
+import type { MissingValues } from "../formats/missing-values.ts";
+import { type ActionsDag, CompiledActions } from "../interpreter/actions.ts";
 import type { QueryContext } from "../interpreter/context.ts";
 import { buildExpressions } from "../interpreter/expression.ts";
 import { collectRequiredColumns, normalizeQuery } from "../interpreter/rewrite/index.ts";
@@ -107,4 +108,56 @@ function pick(columns: readonly (NameAndType & { column: Column })[], header: He
 		header.map(({ name }) => byName.get(name)!),
 		rows,
 	);
+}
+
+/** Puts values of `other` where `mask` is not 0. Rows behind the end of the mask stay. */
+function mix(column: Column, other: Column, mask: Uint8Array): Column {
+	const rows = column.size;
+	const builder = column.builder(rows);
+	const isOther = (row: number): boolean => row < mask.length && mask[row] !== 0;
+	for (let start = 0; start < rows; ) {
+		const fromOther = isOther(start);
+		let end = start + 1;
+		while (end < rows && isOther(end) === fromOther) end++;
+		builder.appendRange(fromOther ? other : column, start, end);
+		start = end;
+	}
+	return builder.finish();
+}
+
+/** Puts the values of `DEFAULT` into the cells that the input left out. */
+export class CellDefaults {
+	readonly #header: Header;
+	readonly #columns: ColumnsDescription;
+	readonly #context: QueryContext;
+	/** One for each combination of columns with cells to fill. */
+	readonly #fillers = new Map<string, DefaultsFiller>();
+
+	constructor(header: Header, columns: ColumnsDescription, context: QueryContext) {
+		this.#header = header;
+		this.#columns = columns;
+		this.#context = context;
+	}
+
+	fill(block: Block, missing: MissingValues): Block {
+		if (missing.isEmpty) return block;
+		const masks = this.#header.map(({ name }, i) => (this.#columns.get(name)?.defaultExpression ? missing.maskOf(i) : undefined));
+		if (!masks.some((mask) => mask)) return block;
+		const key = masks.map((mask) => (mask ? 1 : 0)).join("");
+		let filler = this.#fillers.get(key);
+		const isGiven = (_: unknown, i: number): boolean => !masks[i];
+		if (!filler) {
+			const given = this.#header.filter(isGiven).map(({ name, type }) => ({ name, type }));
+			filler = new DefaultsFiller(given, this.#header, this.#columns, this.#context);
+			this.#fillers.set(key, filler);
+		}
+		const defaults = filler.fill(new Block(block.columns.filter(isGiven), block.rows));
+		return new Block(
+			block.columns.map((one, i) => {
+				const mask = masks[i];
+				return mask ? { ...one, column: mix(one.column, defaults.columns[i]!.column, mask) } : one;
+			}),
+			block.rows,
+		);
+	}
 }

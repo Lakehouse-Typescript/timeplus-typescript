@@ -1,0 +1,92 @@
+import { DbError } from "../../common/errors.ts";
+import { randomUuid } from "../../common/uuid.ts";
+import type { CreateQuery, FunctionCall, StorageDefinition } from "../../parser/ast.ts";
+import type { QueryContext } from "../context.ts";
+
+/** What the engines of databases take. */
+const engines: Readonly<Record<string, { arguments?: boolean; settings?: boolean; overrides?: boolean }>> = {
+	Atomic: { settings: true },
+	Ordinary: {},
+	Memory: {},
+	Lazy: { arguments: true },
+	MySQL: { arguments: true, settings: true },
+	PostgreSQL: { arguments: true },
+	Iceberg: { arguments: true, settings: true },
+};
+
+/** `CREATE DATABASE … SETTINGS type = 'mysql', address = '…'` is another way to write `ENGINE = MySQL('…')`. */
+function engineFromSettings(storage: StorageDefinition): FunctionCall | undefined {
+	const { settings } = storage;
+	if (storage.engine || !settings) return storage.engine;
+	const take = (name: string, required = true): FunctionCall["args"][number] | undefined => {
+		const place = settings.findIndex((change) => change.name === name);
+		if (place >= 0) return { kind: "literal", value: settings.splice(place, 1)[0]!.value };
+		if (required) throw new DbError("BAD_ARGUMENTS", `Setting ${name} is not set.`);
+		return undefined;
+	};
+	const build = (name: string, ...args: (FunctionCall["args"][number] | undefined)[]): FunctionCall => ({
+		kind: "function",
+		name,
+		args: args.filter((argument) => argument !== undefined),
+		noBrackets: true,
+	});
+	const type = take("type", false);
+	if (!type) throw new DbError("BAD_ARGUMENTS", "Database 'type' missing in SETTINGS");
+	const name = type.kind === "literal" && type.value.type === "string" ? type.value.value : "";
+	const server = ["address", "database", "user", "password"];
+	switch (name) {
+		case "mysql":
+			return build("MySQL", ...server.map((one) => take(one)));
+		case "postgresql": {
+			const args = server.map((one) => take(one));
+			const schema = take("schema", false);
+			return build("PostgreSQL", ...args, schema, schema && take("use_table_cache", false));
+		}
+		case "iceberg":
+			return build("Iceberg", take("catalog_uri"));
+		default:
+			throw new DbError("BAD_ARGUMENTS", `Unknown database engine type: type=${name}`);
+	}
+}
+
+function checkEngine({ storage, overrides }: CreateQuery): void {
+	const { engine, settings, partitionBy, primaryKey, orderBy, sampleBy } = storage!;
+	const { name } = engine!;
+	const features = engines[name];
+	if (!features) throw new DbError("UNKNOWN_DATABASE_ENGINE", `Unknown database engine: ${name}`);
+	if (engine!.args.length > 0 && !features.arguments) {
+		throw new DbError("BAD_ARGUMENTS", `Database engine \`${name}\` cannot have arguments`);
+	}
+	if (engine!.parameters || partitionBy || primaryKey || orderBy || sampleBy || (settings && !features.settings)) {
+		throw new DbError(
+			"UNKNOWN_ELEMENT_IN_AST",
+			`Database engine \`${name}\` cannot have parameters, primary_key, order_by, sample_by, settings`,
+		);
+	}
+	if (overrides && !features.overrides) throw new DbError("BAD_ARGUMENTS", `Database engine \`${name}\` cannot have table overrides`);
+}
+
+export function createDatabase(query: CreateQuery, context: QueryContext): void {
+	const name = query.database!;
+	const { catalog, settings } = context;
+	if (catalog.database(name)) {
+		if (query.ifNotExists) return;
+		throw new DbError("DATABASE_ALREADY_EXISTS", `Database ${name} already exists.`);
+	}
+	if (!query.storage) {
+		if (query.attach) throw new DbError("UNKNOWN_DATABASE_ENGINE", "Database engine must be specified for ATTACH DATABASE query");
+		query.storage = { kind: "storage" };
+		const engine = settings.string("default_database_engine") === "Ordinary" ? "Ordinary" : "Atomic";
+		query.storage.engine = { kind: "function", name: engine, args: [], noBrackets: true };
+	}
+	const engine = engineFromSettings(query.storage);
+	if (engine) query.storage.engine = engine;
+	checkEngine(query);
+	const isAtomic = query.storage.engine!.name === "Atomic";
+	if (query.uuid && !isAtomic) {
+		throw new DbError("INCORRECT_QUERY", `${query.storage.engine!.name} database engine does not support UUID`);
+	}
+	if (isAtomic) query.uuid ??= randomUuid();
+	const { attach, ifNotExists, ...definition } = query;
+	catalog.createDatabase(definition);
+}

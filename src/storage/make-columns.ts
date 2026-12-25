@@ -56,7 +56,7 @@ async function checkDefaults(
 	}
 	const source: Header = columns.map(({ name }) => ({ name, type: known.get(name) ?? types.uint8 }));
 	try {
-		const list: Expression = call("tuple", ...expressions);
+		const list: Expression = call("tuple_cast", ...expressions);
 		const { actions } = await resolveExpressions([list], source, context, new QueryRewriteContext(context), { allowSelfAliases: false });
 		if (actions.hasArrayJoin) {
 			throw new DbError("THERE_IS_NO_DEFAULT_VALUE", "Unsupported default value that requires ARRAY JOIN action");

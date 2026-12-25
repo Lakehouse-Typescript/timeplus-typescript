@@ -2,6 +2,7 @@ import type { Block } from "../common/block.ts";
 import { DbError } from "../common/errors.ts";
 import type { Settings } from "../common/settings.ts";
 import type { FunctionContext, FunctionServices } from "../functions/function.ts";
+import type { QueryOrigin } from "../functions/misc/server.ts";
 import type { Expression } from "../parser/ast.ts";
 import type { Catalog } from "../storage/catalog.ts";
 import type { Files } from "../storage/files.ts";
@@ -91,6 +92,8 @@ export interface QueryOptions {
 	readonly parameters?: ReadonlyMap<string, string>;
 	/** Not asked for by a client but by the engine itself. */
 	readonly internal?: boolean;
+	/** Bytes that follow the text of the query, for an `INSERT`. */
+	readonly input?: AsyncIterable<Uint8Array>;
 }
 
 let counter = 0;
@@ -116,6 +119,15 @@ export class QueryContext implements FunctionContext {
 	insertTable: { readonly id: TableId; readonly columns?: readonly string[] } | undefined;
 	/** The text of the query, a byte string. */
 	text = "";
+	readonly input: AsyncIterable<Uint8Array> | undefined;
+	/** Where the query comes from, for functions like `connection_id` and `current_roles`. */
+	origin: QueryOrigin | undefined;
+	/** Milliseconds that functions like `sleep` want the query to rest. */
+	restTime = 0;
+	/** Makes the query rest once the running block is done. */
+	readonly pause = (milliseconds: number): void => {
+		this.root.restTime += milliseconds;
+	};
 	/** 0 for the query itself. */
 	readonly depth: number;
 	readonly #parent: QueryContext | undefined;
@@ -135,6 +147,8 @@ export class QueryContext implements FunctionContext {
 		this.tableFunctions = parent?.tableFunctions ?? new Map();
 		this.insertTable = parent?.insertTable;
 		this.text = parent?.text ?? "";
+		this.origin = parent?.origin;
+		this.input = options.input;
 		this.depth = parent ? parent.depth + 1 : 0;
 		this.#parent = parent;
 	}

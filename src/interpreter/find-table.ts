@@ -1,8 +1,9 @@
 import { DbError } from "../common/errors.ts";
-import type { FunctionCall, Identifier } from "../parser/ast.ts";
+import type { Expression, FunctionCall, Identifier, LiteralValue } from "../parser/ast.ts";
 import { formatNode } from "../parser/index.ts";
 import type { Table, TableId } from "../storage/table.ts";
 import { getTableFunction } from "../storage/table-functions/registry.ts";
+import { evaluateLiteral } from "./constant.ts";
 import type { QueryContext } from "./context.ts";
 
 /** Which table a name means. Temporary tables come first if there is no database. */
@@ -20,11 +21,36 @@ export function getTable(id: TableId, context: QueryContext): Table {
 	return (id.database === "" ? context.session.temporaryTables.get(id.name) : undefined) ?? context.catalog.get(id);
 }
 
+/** Values of `{name:type}` that a view is called with, such as `v(limit = 5)`. */
+function parameterValues(call: FunctionCall, context: QueryContext): Map<string, string> {
+	const values = new Map<string, string>();
+	const textOf = (value: LiteralValue): string => (value.type === "string" ? value.value : formatNode({ kind: "literal", value }));
+	const visit = (node: Expression): void => {
+		if (node.kind !== "function") return;
+		const [name, value] = node.args;
+		if (node.name === "equals" && node.args.length === 2 && name?.kind === "identifier") {
+			const [cast] = value!.kind === "function" && ["cast", "_cast"].includes(value!.name) ? value!.args : [];
+			if (value!.kind === "literal") values.set(name.parts.join("."), textOf(value!.value));
+			else if (cast?.kind === "literal") values.set(name.parts.join("."), textOf(cast.value));
+			else if (value!.kind === "function" && !cast) {
+				values.set(name.parts.join("."), textOf(evaluateLiteral(value!, context)));
+			}
+		}
+		for (const argument of node.args) visit(argument);
+	};
+	visit(call);
+	return values;
+}
+
 /** Runs a table function, once for all places of a query that call it in the same way. */
 export async function runTableFunction(call: FunctionCall, context: QueryContext): Promise<Table> {
 	const key = formatNode(call);
 	const known = context.tableFunctions.get(key);
 	if (known) return known;
+	const parts = call.name.split(".");
+	const view =
+		parts.length > 2 ? undefined : context.catalog.find({ database: parts.at(-2) ?? context.currentDatabase, name: parts.at(-1)! });
+	if (view?.withParameters) return view.withParameters(parameterValues(call, context), context);
 	let definition: ReturnType<typeof getTableFunction>;
 	try {
 		definition = getTableFunction(call.name);
