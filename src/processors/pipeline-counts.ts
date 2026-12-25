@@ -40,7 +40,9 @@ export function countPipeline(operators: readonly Operator[], isOpen: boolean): 
 		const metric: Record<string, number> = {};
 		if (isSource) {
 			const { start, end } = operator.facts.processed;
-			Object.assign(metric, { last_processed_sn_end: end, last_processed_sn_start: start });
+			// Before the first record it is the one before those that will be read.
+			const before = operator.position - 1;
+			Object.assign(metric, { last_processed_sn_end: end < 0 ? before : end, last_processed_sn_start: start < 0 ? before : start });
 		}
 		metric.processed_bytes = sum("bytes");
 		metric.processed_rows = sum("rows");
