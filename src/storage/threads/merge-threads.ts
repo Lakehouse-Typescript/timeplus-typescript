@@ -61,7 +61,8 @@ const STOP_TIME = 5000;
 function usualFile(): string | undefined {
 	const own: string | undefined = import.meta.url;
 	if (!own?.startsWith("file:")) return undefined;
-	return fileURLToPath(new URL(own.endsWith(".ts") ? "./merge-worker.ts" : "./merge-worker.js", own));
+	// Bundlers name their files `.mjs` too.
+	return fileURLToPath(new URL(`./merge-worker${/\.\w+$/.exec(own)?.[0] ?? ".js"}`, own));
 }
 
 /** The task cannot be done in a thread, but it can here. */
