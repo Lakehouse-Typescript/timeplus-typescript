@@ -11,6 +11,7 @@ import {
 	findFunction,
 	resolveReturnType,
 } from "../functions/function.ts";
+import { NotReady } from "../functions/not-ready.ts";
 import { ColumnSet } from "../processors/sets.ts";
 import { type DataType, isArray, isLowCardinality, isMap, isNullable } from "../types/index.ts";
 
@@ -505,6 +506,17 @@ interface Step {
 	readonly context: FunctionContext;
 }
 
+/** A run that has not come to its end because a function has to wait. It goes on when it is started again with the same columns. */
+interface PausedRun {
+	readonly columns: readonly Column[];
+	readonly step: number;
+	readonly places: (Column | undefined)[];
+	readonly rest: Column[];
+	readonly inputs: readonly Column[];
+	readonly count: number;
+	readonly signals: readonly NotReady[];
+}
+
 /** An {@link ActionsDag} made ready to run on chunks with a given header. */
 export class CompiledActions {
 	/** What comes out: the outputs, and behind them the columns of the input that were not taken, unless the input is projected. */
@@ -514,6 +526,7 @@ export class CompiledActions {
 	readonly #outputs: readonly number[];
 	readonly #rest: readonly number[];
 	readonly #expands: boolean;
+	#paused: PausedRun | undefined;
 
 	constructor(dag: ActionsDag, input: Header) {
 		const byName = new Map<string, number[]>();
@@ -611,11 +624,14 @@ export class CompiledActions {
 
 	/** Computes the outputs. Only `array_join` changes the number of rows. */
 	run(columns: readonly Column[], rows: number): { columns: Column[]; rows: number } {
-		const places: (Column | undefined)[] = new Array(this.#places);
-		let rest = this.#rest.map((i) => columns[i]!);
-		let inputs = columns;
-		let count = rows;
-		for (const { node, args, target, lazy, release, inputPosition, context } of this.#steps) {
+		const paused = this.#paused?.columns === columns ? this.#paused : undefined;
+		this.#paused = undefined;
+		const places = paused?.places ?? new Array<Column | undefined>(this.#places);
+		let rest = paused?.rest ?? this.#rest.map((i) => columns[i]!);
+		let inputs = paused?.inputs ?? columns;
+		let count = paused?.count ?? rows;
+		for (let step = paused?.step ?? 0; step < this.#steps.length; step++) {
+			const { node, args, target, lazy, release, inputPosition, context } = this.#steps[step]!;
 			switch (node.kind) {
 				case "input":
 					places[target] = inputs[inputPosition]!;
@@ -635,9 +651,20 @@ export class CompiledActions {
 						const child = node.children[i]!;
 						return { column: places[place]!, type: child.type, name: child.name };
 					});
-					places[target] = lazy
-						? new ColumnFunction(count, values, 0, node.type, (inner, size) => executeLazy(node, inner, size, context))
-						: executeFunction(node.function!, values, node.type, count, context);
+					if (lazy) {
+						places[target] = new ColumnFunction(count, values, 0, node.type, (inner, size) => executeLazy(node, inner, size, context));
+						break;
+					}
+					const signals = paused?.step === step ? paused.signals : [];
+					try {
+						places[target] = executeFunction(node.function!, values, node.type, count, context);
+					} catch (error) {
+						if (error instanceof NotReady) {
+							this.#paused = { columns, step, places, rest, inputs, count, signals: [...signals, error] };
+						}
+						throw error;
+					}
+					for (const signal of signals) signal.release();
 					break;
 				}
 				case "array_join": {

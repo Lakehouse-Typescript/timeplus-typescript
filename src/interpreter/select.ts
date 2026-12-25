@@ -1,5 +1,6 @@
 import type { Header, NameAndType } from "../common/block.ts";
 import { DbError } from "../common/errors.ts";
+import { untilReady } from "../functions/not-ready.ts";
 import type { Expression, SelectQuery, SelectUnion, TableExpression } from "../parser/ast.ts";
 import { cloneNode, formatNode, parseExpression } from "../parser/index.ts";
 import type { PlanStep } from "../processors/plan.ts";
@@ -22,10 +23,10 @@ import {
 	checkEmitVersion,
 	collectSeekPoints,
 	emitsChangelog,
-	joinKindAndStrictness,
-	moveToPrewhere,
 	isFixedPoint,
 	isKeyedStorage,
+	joinKindAndStrictness,
+	moveToPrewhere,
 	parseSeekTo,
 	type QuerySemantics,
 	type RewriteContext,
@@ -154,7 +155,7 @@ export class SelectInterpreter implements QueryInterpreter {
 	}
 
 	plan(): Promise<PlanStep> {
-		return planSelect(this.prepared);
+		return untilReady(() => planSelect(this.prepared));
 	}
 }
 

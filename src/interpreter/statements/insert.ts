@@ -2,6 +2,7 @@ import type { Block, Header } from "../../common/block.ts";
 import { stringToBytes } from "../../common/bstr.ts";
 import { DbError } from "../../common/errors.ts";
 import { readBlocks } from "../../formats/read-blocks.ts";
+import { whenReady } from "../../functions/not-ready.ts";
 import type { Expression, InsertQuery, SelectUnion } from "../../parser/ast.ts";
 import { formatNode } from "../../parser/index.ts";
 import { Chunk } from "../../processors/chunk.ts";
@@ -69,7 +70,7 @@ export class RunningInsert {
 		const settings = formatSettingsFrom(this.#context.settings);
 		const fillsCells = this.#context.settings.bool("input_format_defaults_for_omitted_fields");
 		for await (const { block, missing } of readBlocks(format, this.header, input, settings, inputParams(this.#context))) {
-			await this.write(fillsCells ? this.#cells.fill(block, missing) : block);
+			await this.write(fillsCells ? await whenReady(() => this.#cells.fill(block, missing)) : block);
 		}
 	}
 

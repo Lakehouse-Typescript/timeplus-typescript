@@ -1,7 +1,9 @@
 import type { Header } from "../common/block.ts";
 import { DbError, toDbError } from "../common/errors.ts";
+import { whenReady } from "../functions/not-ready.ts";
 import type { QueryContext } from "../interpreter/context.ts";
 import { now } from "../interpreter/context.ts";
+import type { CheckpointRequest, CheckpointStates } from "./checkpoint.ts";
 import type { Chunk } from "./chunk.ts";
 import type { SizeLimits } from "./descriptions.ts";
 import { checkSize, SpeedLimits, sizeLimits } from "./limits.ts";
@@ -9,6 +11,7 @@ import type { Next, Operator, Pace } from "./operator.ts";
 import { LimitTransform } from "./operators/limit.ts";
 import { SortingTransform } from "./operators/sorting.ts";
 import { buildPlan, type PlanStep } from "./plan.ts";
+import { type StreamingSource, streamingSourcesOf } from "./streaming-source.ts";
 
 /** Milliseconds that a query may work before other work has its turn. */
 const TURN = 10;
@@ -111,13 +114,14 @@ class QueryPace implements Pace {
 const plainErrors = new Set(["TOO_MANY_ROWS_OR_BYTES", "QUOTA_EXCEEDED", "QUERY_WAS_CANCELLED", "QUERY_WAS_CANCELLED_BY_CLIENT"]);
 
 /** Adds the name of the operator to errors that come out of it, and lets sources count their rows. */
-function prepare(operator: Operator, pace: QueryPace, blamed: WeakSet<object>): void {
+function prepare(operator: Operator, pace: QueryPace, blamed: WeakSet<object>, fail: (operator: Operator) => void): void {
 	const next = operator.next.bind(operator);
 	const isSource = operator.inputs.length === 0;
 	const blame = (thrown: unknown): never => {
 		const error = toDbError(thrown);
 		if (!blamed.has(error)) {
 			blamed.add(error);
+			fail(operator);
 			if (operator.isNamedInErrors && !plainErrors.has(error.codeName)) error.addMessage(`While executing ${operator.name}`);
 		}
 		throw error;
@@ -149,6 +153,16 @@ function collect(operator: Operator, all: Operator[]): Operator[] {
 	return all;
 }
 
+/** Takes part in a query that does not end. The query waits for what the functions do. */
+export interface RunFollower {
+	/** All rows before a checkpoint have been taken from the query. */
+	checkpoint?(request: CheckpointRequest): void | Promise<void>;
+	/** There was nothing new for a moment. */
+	idle?(): void | Promise<void>;
+	/** The query has ended. */
+	end?(): void;
+}
+
 /** A running query. Whoever starts one has to read it to the end or to call {@link close}. */
 export class PlanRun implements AsyncIterable<Chunk> {
 	readonly header: Header;
@@ -164,6 +178,11 @@ export class PlanRun implements AsyncIterable<Chunk> {
 	#bytes = 0;
 	#isFull = false;
 	#open = true;
+	readonly #followers: RunFollower[] = [];
+	/** The operator that the error came from. */
+	#failed: Operator | undefined;
+	/** Totals and extremes are worked out with the last chunk, since functions in them may have to wait. */
+	#last: { readonly totals: Chunk | undefined; readonly extremes: Chunk | undefined } | undefined;
 
 	/** With `limitResult` the limits for the result of a whole query count. */
 	constructor(step: PlanStep, context: QueryContext, limitResult = false) {
@@ -174,10 +193,51 @@ export class PlanRun implements AsyncIterable<Chunk> {
 		this.#operators = collect(this.#root, []);
 		this.#pace = new QueryPace(context);
 		const blamed = new WeakSet<object>();
-		for (const [i, operator] of this.#operators.entries()) {
-			operator.node = i;
-			prepare(operator, this.#pace, blamed);
-		}
+		const fail = (operator: Operator): void => {
+			this.#failed ??= operator;
+		};
+		for (const operator of this.#operators) prepare(operator, this.#pace, blamed, fail);
+		// Only these get a number, so that a query keeps its states when other parts of it change.
+		for (const [i, operator] of this.#stateful.entries()) operator.node = i;
+	}
+
+	get #stateful(): readonly Operator[] {
+		return this.#operators.filter(({ hasState }) => hasState);
+	}
+
+	/** Names of the operators that have a state, in the order of their numbers. */
+	get statefulNames(): readonly string[] {
+		return this.#stateful.map(({ name }) => name);
+	}
+
+	/** What the query reads that does not end. */
+	get sources(): readonly StreamingSource[] {
+		return streamingSourcesOf(this.#root);
+	}
+
+	/** The sources whose rows the query has failed with; all of them if that is not known. */
+	get blamedSources(): readonly StreamingSource[] {
+		return streamingSourcesOf(this.#failed ?? this.#root);
+	}
+
+	/** Goes on with the states of an earlier run. Must be called before the first call of {@link next}. */
+	restore(states: CheckpointStates): void {
+		// From the end to the sources: a step that leaves out an input which it has seen already must do that first.
+		for (const operator of this.#operators.toReversed()) operator.restore(states);
+	}
+
+	follow(follower: RunFollower): void {
+		this.#followers.push(follower);
+	}
+
+	async #tell(chunk: Chunk): Promise<void> {
+		const request = chunk.context?.checkpoint;
+		for (const follower of this.#followers) await (request ? follower.checkpoint?.(request) : follower.idle?.());
+	}
+
+	#end(error?: unknown): void {
+		this.onEnd?.(error);
+		for (const follower of this.#followers.splice(0)) follower.end?.();
 	}
 
 	/** The next chunk that has rows, or a context to tell of. */
@@ -186,21 +246,29 @@ export class PlanRun implements AsyncIterable<Chunk> {
 		try {
 			for (;;) {
 				if (this.#isFull) {
-					this.onEnd?.();
+					this.#end();
 					return undefined;
 				}
 				if (this.#pace.due()) await this.#pace.rest();
 				const next = this.#root.next();
 				const chunk = next instanceof Promise ? await next : next;
 				if (chunk && this.#limits) this.#count(chunk, this.#limits);
-				if (!chunk) this.onEnd?.();
-				if (!chunk || chunk.rows > 0 || chunk.context) return chunk;
+				if (!chunk) {
+					this.#last = await whenReady(() => this.#finish());
+					this.#end();
+				}
+				if (chunk?.rows === 0 && this.#followers.length > 0) await this.#tell(chunk);
+				if (!chunk || chunk.rows > 0 || (chunk.context && !chunk.context.checkpoint)) return chunk;
 			}
 		} catch (error) {
-			this.onEnd?.(error);
+			this.#end(error);
 			this.close();
 			throw error;
 		}
+	}
+
+	#finish(): { totals: Chunk | undefined; extremes: Chunk | undefined } {
+		return { totals: this.#root.totals(), extremes: this.#root.extremes() };
 	}
 
 	#count(chunk: Chunk, limits: SizeLimits): void {
@@ -212,12 +280,12 @@ export class PlanRun implements AsyncIterable<Chunk> {
 
 	/** The row of `WITH TOTALS`; there after the last chunk. */
 	totals(): Chunk | undefined {
-		return this.#root.totals();
+		return (this.#last ?? this.#finish()).totals;
 	}
 
 	/** Two rows for the setting `extremes`; there after the last chunk. */
 	extremes(): Chunk | undefined {
-		return this.#root.extremes();
+		return (this.#last ?? this.#finish()).extremes;
 	}
 
 	/** How many rows there were at least before `LIMIT`; nothing without one. */
@@ -245,7 +313,7 @@ export class PlanRun implements AsyncIterable<Chunk> {
 	close(): void {
 		if (!this.#open) return;
 		this.#open = false;
-		this.onEnd?.();
+		this.#end();
 		this.#root.close();
 	}
 

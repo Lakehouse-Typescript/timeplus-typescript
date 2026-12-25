@@ -7,6 +7,7 @@ import { inferSchema } from "../formats/infer-schema.ts";
 import type { OutputFormat } from "../formats/output-format.ts";
 import { readBlocks } from "../formats/read-blocks.ts";
 import { createOutput, findFormat } from "../formats/registry.ts";
+import { whenReady } from "../functions/not-ready.ts";
 import type { QueryContext } from "../interpreter/context.ts";
 import { inputParams } from "../interpreter/input-params.ts";
 import { columnsOf } from "../interpreter/table-reading.ts";
@@ -138,7 +139,7 @@ export class FormatReading {
 			const source = compression === "none" ? bytes : decompressStream(compression, bytes, { windowLogMax });
 			const params = { ...inputParams(context), maxRows: maxBlockSize, source: path };
 			for await (const { block, missing } of readBlocks(this.#format, this.#read, source, this.#settings, params)) {
-				const filled = cells ? cells.fill(block, missing) : block;
+				const filled = cells ? await whenReady(() => cells.fill(block, missing)) : block;
 				yield new Chunk(
 					this.header.map((column) => this.#take(column, filled, path)),
 					block.rows,

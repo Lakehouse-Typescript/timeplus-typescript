@@ -1,5 +1,6 @@
 import { type Column, ColumnVector } from "../../columns/index.ts";
 import { Block, type Header, type NameAndType } from "../../common/block.ts";
+import { whenReady } from "../../functions/not-ready.ts";
 import type { ActionsDag } from "../../interpreter/actions.ts";
 import type { QueryContext } from "../../interpreter/context.ts";
 import { rowFilter } from "../../processors/filter.ts";
@@ -138,6 +139,8 @@ export class PartStream implements SortedInput {
 	readonly #dropsFlags: boolean;
 	readonly #bytesPerRow: number;
 	#granules: number;
+	/** The granules of a block that could not be made at the first attempt, because a function has to wait. */
+	#pending: MarkRange | undefined;
 
 	constructor(selected: SelectedPart, plan: ReadPlan) {
 		const { part, ranges } = selected;
@@ -261,10 +264,16 @@ export class PartStream implements SortedInput {
 	}
 
 	/** The next block, or one without rows and columns if none of its rows are left. */
-	next(): Block | undefined {
-		const range = this.#nextRange();
+	next(): Block | undefined | Promise<Block | undefined> {
+		return whenReady(() => this.#next());
+	}
+
+	#next(): Block | undefined {
+		const range = this.#pending ?? this.#nextRange();
 		if (!range) return undefined;
+		this.#pending = range;
 		const block = this.#read(range) ?? new Block([], 0);
+		this.#pending = undefined;
 		return this.#plan.reversed && block.rows > 1 ? reversedRows(block) : block;
 	}
 

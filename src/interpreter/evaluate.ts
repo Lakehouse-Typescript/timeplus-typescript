@@ -1,12 +1,13 @@
 import { DbError } from "../common/errors.ts";
+import { untilReady } from "../functions/not-ready.ts";
 import type { Expression, LiteralValue } from "../parser/ast.ts";
 import { cloneNode } from "../parser/index.ts";
+import { types } from "../types/index.ts";
 import { type ConstantResult, evaluateSync } from "./constant.ts";
 import type { QueryContext } from "./context.ts";
 import { literalToValue, literalType, valueToLiteral } from "./literal.ts";
 import { resolveExpressions } from "./resolve.ts";
 import { QueryRewriteContext } from "./rewrite-context.ts";
-import { types } from "../types/index.ts";
 
 /** Computes an expression as it was written, which may have scalar subqueries and `{name:type}` in it. */
 export async function evaluateConstant(node: Expression, context: QueryContext): Promise<ConstantResult> {
@@ -15,13 +16,11 @@ export async function evaluateConstant(node: Expression, context: QueryContext):
 		const value = literalToValue(node.value, type);
 		return { value, type, column: type.columnOf([value]) };
 	}
-	const { expressions } = await resolveExpressions(
-		[cloneNode(node)],
-		[{ name: "_dummy", type: types.uint8 }],
-		context,
-		new QueryRewriteContext(context),
-	);
-	return evaluateSync(expressions[0]!, context);
+	const input = [{ name: "_dummy", type: types.uint8 }];
+	return untilReady(async () => {
+		const { expressions } = await resolveExpressions([cloneNode(node)], input, context, new QueryRewriteContext(context));
+		return evaluateSync(expressions[0]!, context);
+	});
 }
 
 /** The value of an expression as a literal. */

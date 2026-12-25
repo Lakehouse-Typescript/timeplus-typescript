@@ -2,6 +2,7 @@ import type { Column, ColumnBuilder, Value } from "../columns/index.ts";
 import type { Header, NameAndType } from "../common/block.ts";
 import { DbError } from "../common/errors.ts";
 import { findFunction } from "../functions/function.ts";
+import { untilReady, whenReady } from "../functions/not-ready.ts";
 import { CompiledActions } from "../interpreter/actions.ts";
 import { castColumn } from "../interpreter/cast.ts";
 import type { QueryContext } from "../interpreter/context.ts";
@@ -207,7 +208,7 @@ export function valuesEvaluator(context: QueryContext): NonNullable<InputParams[
 			const key = [formatNode(pattern.expression), ...pattern.constants.map((constant) => constant.type.name)].join("\n");
 			if (!templates.has(key)) {
 				templates.set(key, undefined);
-				templates.set(key, await Template.make(pattern, type, findNulls, context));
+				templates.set(key, await untilReady(() => Template.make(pattern, type, findNulls, context)));
 			}
 			const template = templates.get(key);
 			template?.add(row, pattern.constants);
@@ -228,7 +229,7 @@ export function valuesEvaluator(context: QueryContext): NonNullable<InputParams[
 			for (const [row, node] of cells.entries()) await evaluate(node, row);
 		} catch (error) {
 			// What is wrong in the rows before comes first.
-			for (const template of templates.values()) template?.compute();
+			for (const template of templates.values()) if (template) await whenReady(() => template.compute());
 			throw error;
 		}
 
@@ -245,7 +246,7 @@ export function valuesEvaluator(context: QueryContext): NonNullable<InputParams[
 		}
 		for (const template of templates.values()) {
 			if (!template || template.rows.length === 0) continue;
-			const [values, areNull] = template.compute();
+			const [values, areNull] = await whenReady(() => template.compute());
 			const start = builder.size;
 			builder.appendRange(values!, 0, values!.size);
 			for (const [i, row] of template.rows.entries()) {

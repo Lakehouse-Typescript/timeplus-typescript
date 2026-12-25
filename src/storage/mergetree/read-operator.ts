@@ -98,10 +98,15 @@ export class ReadPartsOperator extends Operator {
 				this.#stream = this.#files.open(part);
 			}
 			const block = this.#stream.next();
-			if (block) return block.rows > 0 ? finish(block, this.#options) : emptyChunk(this.header);
+			if (block instanceof Promise) return block.then((late) => (late ? this.#chunk(late) : this.next()));
+			if (block) return this.#chunk(block);
 			this.#files.close(this.#stream);
 			this.#stream = undefined;
 		}
+	}
+
+	#chunk(block: Block): Chunk {
+		return block.rows > 0 ? finish(block, this.#options) : emptyChunk(this.header);
 	}
 
 	override close(): void {
@@ -161,7 +166,10 @@ export class MergePartsOperator extends GeneratorOperator {
 		const { merged, keyActions } = this.#options;
 		const names = merged.map(({ name }) => name);
 		const stream = this.#files.open(part);
-		for (let block = stream.next(); block; block = stream.next()) {
+		for (;;) {
+			const next = stream.next();
+			const block = next instanceof Promise ? await next : next;
+			if (!block) break;
 			if (block.rows > 0) yield pickColumns(addComputed(keyActions, block), names);
 			await this.breathe();
 		}

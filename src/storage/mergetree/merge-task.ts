@@ -231,14 +231,16 @@ async function* mergedRows(request: MergeRequest, columns: Header, vertical: boo
 		},
 	};
 	const streams = parts.map((part, index) => new PartStream({ part, index, ranges: [{ begin: 0, end: part.granularity.granules }] }, plan));
-	const inputs = streams.map((stream) => ({
-		next: () => {
-			let block = stream.next();
+	const take = (stream: PartStream): Block | undefined | Promise<Block | undefined> => {
+		for (;;) {
+			const block = stream.next();
+			if (block instanceof Promise) return block.then((late) => (late && late.rows > 0 ? withKeys(late) : late && take(stream)));
 			// Nothing is left of these rows: they were deleted.
-			while (block?.rows === 0) block = stream.next();
-			return block && sortingKey ? addComputed(sortingKey.actions, block) : block;
-		},
-	}));
+			if (block?.rows !== 0) return block && withKeys(block);
+		}
+	};
+	const withKeys = (block: Block): Block => (sortingKey ? addComputed(sortingKey.actions, block) : block);
+	const inputs = streams.map((stream) => ({ next: () => take(stream) }));
 	for (const part of parts) part.readers++;
 	try {
 		const names = new Set(columns.map(({ name }) => name));

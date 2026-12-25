@@ -2,6 +2,7 @@ import { type Column, type ColumnArray, concatColumns } from "../columns/index.t
 import { Block, type Header, type NameAndType } from "../common/block.ts";
 import { DbError } from "../common/errors.ts";
 import { sameOffsets } from "../functions/arrays/support.ts";
+import { whenReady } from "../functions/not-ready.ts";
 import type { Expression, InsertQuery } from "../parser/ast.ts";
 import { cloneNode, columnName } from "../parser/index.ts";
 import { Chunk } from "../processors/chunk.ts";
@@ -159,10 +160,11 @@ export class TableWriter implements Sink {
 		}
 		const names = required.map(({ name }) => name);
 		const sink = await table.write(context, names, options);
-		const filler = new DefaultsFiller(given, sink.header, columns, context, {
+		const fillerOptions = {
 			nullAsDefault: (options.fromQuery ?? false) && settings.bool("insert_null_as_default"),
 			streaming: features.streaming || (options.streaming ?? false),
-		});
+		};
+		const filler = await whenReady(() => new DefaultsFiller(given, sink.header, columns, context, fillerOptions));
 		const { insertBlocks = "large" } = features;
 		let squasher: Squasher | undefined;
 		if (insertBlocks === "small") squasher = new Squasher(settings.number("max_block_size"), 0);
@@ -177,7 +179,7 @@ export class TableWriter implements Sink {
 			this.header.map(({ name, type }, i) => ({ name, type, column: chunk.columns[i]!.full() })),
 			chunk.rows,
 		);
-		const filled = this.#filler.fill(block);
+		const filled = await whenReady(() => this.#filler.fill(block));
 		const columns = this.#sink.header.map(({ type }, i) => {
 			const { column, type: from } = filled.columns[i]!;
 			return castColumn(column, from, type, this.#context);

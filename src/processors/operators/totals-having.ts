@@ -52,14 +52,15 @@ export class TotalsHavingTransform extends Transform {
 		}
 		if (chunk.rows === 0) return chunk.context ? chunk.with([...chunk.columns]) : undefined;
 		const finalized = this.#options.final ? finalizeStates(chunk.columns, this.#functions) : chunk.columns;
-		this.#keys += chunk.rows;
 		const plain = chunk.withContext({ overflow: undefined });
 		if (this.#condition < 0) {
+			this.#keys += chunk.rows;
 			this.#add(chunk);
 			this.#passed += chunk.rows;
 			return plain.with(finalized);
 		}
 		const { columns, rows } = this.#run(finalized, chunk.rows);
+		this.#keys += chunk.rows;
 		if (rows !== chunk.rows) throw new DbError("ILLEGAL_COLUMN", "Having clause cannot contain arrayJoin");
 		const condition = columns[this.#condition]!;
 		const kept = this.#withoutCondition(columns);

@@ -1,4 +1,5 @@
 import type { Header } from "../common/block.ts";
+import { untilReady } from "../functions/not-ready.ts";
 import type { SelectQuery, SelectUnion } from "../parser/ast.ts";
 import type { PlanStep } from "../processors/plan.ts";
 import type { StreamFacts } from "../storage/table.ts";
@@ -84,9 +85,11 @@ export async function interpretQuery(
 	required: readonly string[] = [],
 ): Promise<QueryInterpreter> {
 	const all = { ...defaultOptions, ...options };
-	if (query.kind === "select") return SelectInterpreter.create(query, context, all, { required });
-	if (isIntersect(query)) return IntersectInterpreter.create(query, context, all);
-	return UnionInterpreter.create(query, context, all, required);
+	return untilReady(async () => {
+		if (query.kind === "select") return SelectInterpreter.create(query, context, all, { required });
+		if (isIntersect(query)) return IntersectInterpreter.create(query, context, all);
+		return UnionInterpreter.create(query, context, all, required);
+	});
 }
 
 function isIntersect({ modes }: SelectUnion): boolean {

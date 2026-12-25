@@ -1,4 +1,5 @@
 import type { Header } from "../common/block.ts";
+import { whenReady } from "../functions/not-ready.ts";
 import type { CheckpointStates } from "./checkpoint.ts";
 import type { Chunk } from "./chunk.ts";
 
@@ -102,12 +103,17 @@ export abstract class Transform extends Operator {
 			if (chunk instanceof Promise) return this.#later(chunk);
 			if (!chunk) {
 				this.#done = true;
-				return this.finish();
+				return whenReady(() => this.finish());
 			}
-			const result = this.transform(chunk);
+			const result = whenReady(() => this.transform(chunk));
+			if (result instanceof Promise) return this.#waited(result);
 			if (result) return result;
 		}
 		return undefined;
+	}
+
+	async #waited(result: Promise<Chunk | undefined>): Promise<Chunk | undefined> {
+		return (await result) ?? this.next();
 	}
 
 	async #rested(): Promise<Chunk | undefined> {
@@ -118,13 +124,15 @@ export abstract class Transform extends Operator {
 	async #later(first: Promise<Chunk | undefined>): Promise<Chunk | undefined> {
 		let chunk = await first;
 		while (chunk) {
-			const result = this.transform(chunk);
+			const taken = chunk;
+			const made = whenReady(() => this.transform(taken));
+			const result = made instanceof Promise ? await made : made;
 			if (result) return result;
 			if (this.#done) return undefined;
 			chunk = await (this.pace?.due() ? this.#rested() : this.input.next());
 		}
 		this.#done = true;
-		return this.finish();
+		return whenReady(() => this.finish());
 	}
 }
 
