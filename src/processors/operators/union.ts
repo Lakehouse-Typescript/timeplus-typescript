@@ -3,6 +3,12 @@ import type { Chunk } from "../chunk.ts";
 import { type Next, Operator } from "../operator.ts";
 import { Extremes } from "./extremes.ts";
 
+/** Columns that are constant in one input only become plain ones. */
+export function withoutConstants(chunk: Chunk, header: Header): Chunk {
+	if (!chunk.columns.some((column, i) => column.isConst && !header[i]!.constant)) return chunk;
+	return chunk.with(chunk.columns.map((column, i) => (header[i]!.constant ? column : column.full())));
+}
+
 /** The rows of all inputs, one input after the other. */
 export class UnionOperator extends Operator {
 	readonly name = "Union";
@@ -16,7 +22,7 @@ export class UnionOperator extends Operator {
 		while (this.#current < this.inputs.length) {
 			const chunk = this.inputs[this.#current]!.next();
 			if (chunk instanceof Promise) return this.#later(chunk);
-			if (chunk) return this.#adapt(chunk);
+			if (chunk) return withoutConstants(chunk, this.header);
 			this.#current++;
 		}
 		return undefined;
@@ -24,18 +30,9 @@ export class UnionOperator extends Operator {
 
 	async #later(first: Promise<Chunk | undefined>): Promise<Chunk | undefined> {
 		const chunk = await first;
-		if (chunk) return this.#adapt(chunk);
+		if (chunk) return withoutConstants(chunk, this.header);
 		this.#current++;
 		return this.next();
-	}
-
-	/** Columns that are constant in one input only become plain ones. */
-	#adapt(chunk: Chunk): Chunk {
-		if (!chunk.columns.some((column, i) => column.isConst && !this.header[i]!.constant)) return chunk;
-		return chunk.with(
-			chunk.columns.map((column, i) => (this.header[i]!.constant ? column : column.full())),
-			chunk.rows,
-		);
 	}
 
 	/** The first totals that there are. */

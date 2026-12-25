@@ -1,4 +1,5 @@
 import type { Column } from "../columns/index.ts";
+import type { Header } from "../common/block.ts";
 import type { CheckpointRequest } from "./checkpoint.ts";
 
 /** No event with a time up to this one will come any more. Counted in ticks of the time column: seconds for datetime, 10^-scale for datetime64. */
@@ -11,7 +12,10 @@ export const TIMEOUT_WATERMARK: Watermark = (1n << 63n) - 1n;
 /** What a chunk of a streaming query says besides its rows. */
 export interface ChunkContext {
 	readonly watermark?: Watermark;
-	/** A request to save states. It travels through the query, and each operator saves its state when it passes. */
+	/**
+	 * A request to save states. It travels through the query on a chunk without rows, and each operator saves its state when it
+	 * passes.
+	 */
 	readonly checkpoint?: CheckpointRequest;
 	/** The rows belong to one group of `PARTITION BY`. A byte string made of the keys. */
 	readonly substream?: string;
@@ -28,6 +32,8 @@ export interface ChunkContext {
 	readonly avoidWatermark?: boolean;
 	/** The one row stands for all groups beyond `max_rows_to_group_by`. */
 	readonly overflow?: boolean;
+	/** Which of several inputs side by side, such as the shards of a stream, the rows come from. Each has a watermark of its own. */
+	readonly input?: number;
 }
 
 /** Columns of the same length on their way through a query. The {@link Operator} that gives them knows their names and types. */
@@ -71,4 +77,13 @@ export class Chunk {
 		for (const column of this.columns) total += column.byteSize();
 		return total;
 	}
+}
+
+/** A chunk without rows, for something that only the context says. */
+export function emptyChunk(header: Header, context?: ChunkContext): Chunk {
+	return new Chunk(
+		header.map(({ type }) => type.defaults(0)),
+		0,
+		context,
+	);
 }

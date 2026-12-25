@@ -6,6 +6,7 @@ import type { JsonMap } from "../json-text.ts";
 import type { Operator } from "../operator.ts";
 import { CreatingSetsOperator, CreatingSetTransform } from "../operators/creating-sets.ts";
 import { IntersectOrExceptOperator, type SetOperation } from "../operators/intersect-or-except.ts";
+import { StreamingUnion } from "../operators/streaming-union.ts";
 import { UnionOperator } from "../operators/union.ts";
 import { PipelineModel } from "../pipeline-model.ts";
 import { type PlanOutput, PlanStep } from "../plan.ts";
@@ -37,7 +38,7 @@ function commonHeader(inputs: readonly PlanOutput[], step: string): Header {
 	});
 }
 
-/** `UNION ALL`: the rows of all inputs, one input after the other. */
+/** `UNION ALL`: the rows of all inputs, one input after the other, or as they come if one of them does not end. */
 export class UnionStep extends PlanStep {
 	readonly name = "Union";
 	readonly maxThreads: number;
@@ -64,7 +65,7 @@ export class UnionStep extends PlanStep {
 	}
 
 	build(inputs: readonly Operator[]): Operator {
-		return new UnionOperator(this.header, inputs);
+		return this.streaming && inputs.length > 1 ? new StreamingUnion(this.header, inputs) : new UnionOperator(this.header, inputs);
 	}
 
 	override modelPipeline(inputs: readonly PipelineModel[]): PipelineModel {
