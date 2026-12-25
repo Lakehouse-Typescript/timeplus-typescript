@@ -99,7 +99,7 @@ export class LimitByStep extends TransformStep {
 	readonly columns: readonly string[];
 	readonly traits = { ...NARROWING, singleStream: true, streams: false };
 
-	constructor(input: PlanStep, length: number, offset: number, columns: readonly string[], description = "LIMIT BY") {
+	constructor(input: PlanStep, length: number, offset: number, columns: readonly string[], description = "") {
 		super(input);
 		this.length = length;
 		this.offset = offset;
@@ -154,7 +154,7 @@ export class DistinctStep extends TransformStep {
 		this.preliminary = options.preliminary;
 		this.inOrder = options.inOrder;
 		this.#limitHint = options.limitHint;
-		this.description = description || (options.preliminary ? "Preliminary DISTINCT" : "DISTINCT");
+		this.description = description || (options.preliminary ? "Preliminary DISTINCT" : "");
 	}
 
 	get limitHint(): number {

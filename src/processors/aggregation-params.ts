@@ -5,7 +5,7 @@ import { DbError } from "../common/errors.ts";
 import type { Settings } from "../common/settings.ts";
 import type { DataType } from "../types/index.ts";
 import type { AggregateDescription } from "./descriptions.ts";
-import { JsonMap } from "./json-text.ts";
+import { ARROW, JsonMap } from "./json-text.ts";
 
 /** What a `GROUP BY` has to do. */
 export interface AggregationParams {
@@ -91,7 +91,7 @@ export function explainAggregation(params: AggregationParams): string[] {
 	for (const { name, function: call, parameters, arguments: args } of params.aggregates) {
 		const own = call.parameters.length > 0 ? `(${call.parameters.map(literalText).join(", ")})` : "";
 		const argumentTypes = call.argumentTypes.map((type) => type.name).join(", ");
-		lines.push(`    ${name}`, `      Function: ${call.name}${own}(${argumentTypes}) \u2192 ${call.resultType.name}`);
+		lines.push(`    ${name}`, `      Function: ${call.name}${own}(${argumentTypes})${ARROW}${call.resultType.name}`);
 		if (parameters.length > 0) lines.push(`      Parameters: ${parameters.map(literalText).join(", ")}`);
 		lines.push(`      Arguments: ${args.join(", ") || "none"}`);
 	}

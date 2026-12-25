@@ -2,7 +2,7 @@ import type { Column } from "../../columns/index.ts";
 import type { Header } from "../../common/block.ts";
 import { DbError } from "../../common/errors.ts";
 import { type DataType, removeLowCardinality, removeNullable } from "../../types/index.ts";
-import { Chunk } from "../chunk.ts";
+import type { Chunk } from "../chunk.ts";
 import type { JoinDescription } from "../descriptions.ts";
 import { isJoinNumber, type JoinMethod, joinMethod } from "../hash-table/choose.ts";
 import { NO_GROUP } from "../hash-table/key-table.ts";

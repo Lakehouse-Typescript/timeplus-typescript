@@ -987,7 +987,7 @@ export class FunctionType extends DataType {
 /** The type of the right side of `IN`. */
 export class SetType extends DataType {
 	readonly id = "set";
-	readonly name = "Set";
+	readonly name = "set";
 
 	override get canBeNullable(): boolean {
 		return false;

@@ -92,11 +92,9 @@ export class IntersectOrExceptStep extends PlanStep {
 	}
 
 	override modelPipeline(inputs: readonly PipelineModel[]): PipelineModel {
-		for (const input of inputs) input.transform("Resize", 1);
-		const added = inputs.flatMap((input) => input.take());
-		const model = PipelineModel.unite(inputs, this.header);
-		for (const processor of added) model.add(processor);
-		return model.transform("IntersectOrExcept", 1, this.header);
+		// Proton puts a Resize behind each input, but does not count it to any step.
+		for (const input of inputs) input.transform("Resize", 1).take();
+		return PipelineModel.unite(inputs, this.header).transform("IntersectOrExcept", 1, this.header);
 	}
 }
 

@@ -24,15 +24,16 @@ export class ExpressionStep extends TransformStep {
 	}
 
 	get traits() {
+		const { header, sorted } = this.input.output;
 		const expands = this.actions.hasArrayJoin;
-		return { distinct: !expands, sorting: false, singleStream: false, streams: true, rows: !expands };
+		const sorting = isSortingPreserved(this.actions, header, sorted?.columns ?? []);
+		return { distinct: !expands, sorting, singleStream: false, streams: true, rows: !expands };
 	}
 
 	protected override computeOutput([input]: readonly PlanOutput[]): PlanOutput {
 		const output = this.derive(input!, this.actions.resultHeader(input!.header));
-		const sorting = input!.sorted && isSortingPreserved(this.actions, input!.header, input!.sorted.columns);
-		const shuffling = input!.shuffledBy && keepsKeys(this.actions, input!.shuffledBy.columns);
-		return { ...output, sorted: sorting ? input!.sorted : undefined, shuffledBy: shuffling ? input!.shuffledBy : undefined };
+		const { shuffledBy } = input!;
+		return { ...output, shuffledBy: shuffledBy && keepsKeys(this.actions, shuffledBy.columns) ? shuffledBy : undefined };
 	}
 
 	build([input]: readonly Operator[], _context: QueryContext): Operator {
@@ -78,19 +79,20 @@ export class FilterStep extends TransformStep {
 	}
 
 	get traits() {
-		return { distinct: !this.actions.hasArrayJoin, sorting: false, singleStream: false, streams: true, rows: false };
+		const { actions, filterColumn, removeFilter } = this;
+		const { header, sorted } = this.input.output;
+		const order = sorted?.columns ?? [];
+		const sorting =
+			isSortingPreserved(actions, header, order, removeFilter ? filterColumn : "") &&
+			!(removeFilter && order.some(({ name }) => name === filterColumn));
+		return { distinct: !actions.hasArrayJoin, sorting, singleStream: false, streams: true, rows: false };
 	}
 
 	protected override computeOutput([input]: readonly PlanOutput[]): PlanOutput {
 		const { actions, filterColumn, removeFilter } = this;
-		const { sorted, shuffledBy, header } = input!;
+		const { shuffledBy, header } = input!;
 		const output = this.derive(input!, filteredHeader(actions.resultHeader(header), filterColumn, removeFilter));
-		const sorting =
-			sorted &&
-			isSortingPreserved(actions, header, sorted.columns, removeFilter ? filterColumn : "") &&
-			!(removeFilter && sorted.columns.some(({ name }) => name === filterColumn));
-		const shuffling = shuffledBy && keepsKeys(actions, shuffledBy.columns);
-		return { ...output, sorted: sorting ? sorted : undefined, shuffledBy: shuffling ? shuffledBy : undefined };
+		return { ...output, shuffledBy: shuffledBy && keepsKeys(actions, shuffledBy.columns) ? shuffledBy : undefined };
 	}
 
 	build([input]: readonly Operator[], _context: QueryContext): Operator {

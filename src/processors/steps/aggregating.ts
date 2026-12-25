@@ -125,10 +125,11 @@ export class AggregatingStep extends TransformStep {
 		const plain = this.groupingSets.length > 0 ? header.slice(1) : header;
 		if (this.groupingSets.length > 0) {
 			const sets = this.groupingSets.length;
+			const headers = this.groupingSets.map(({ missingKeys }) => plain.filter(({ name }) => !missingKeys.includes(name)));
 			const { streams } = model;
 			for (let i = 0; i < streams; i++) model.add({ name: "Copy", inputs: 1, outputs: new Array(sets).fill(model.header) });
-			for (let i = 0; i < sets * streams; i++) model.add({ name: "AggregatingTransform", inputs: 1, outputs: [plain] });
-			if (streams > 1) for (let i = 0; i < sets; i++) model.add({ name: "Resize", inputs: streams, outputs: [plain] });
+			for (let i = 0; i < sets * streams; i++) model.add({ name: "AggregatingTransform", inputs: 1, outputs: [headers[i % sets]!] });
+			if (streams > 1) for (const own of headers) model.add({ name: "Resize", inputs: streams, outputs: [own] });
 			for (let i = 0; i < sets; i++) model.add({ name: "ExpressionTransform", inputs: 1, outputs: [header] });
 			model.streams = sets;
 			model.header = header;

@@ -4,7 +4,9 @@ import type { ActionsDag } from "../../interpreter/actions.ts";
 import type { SizeLimits, SortDescription, WindowDescription } from "../descriptions.ts";
 import type { Operator } from "../operator.ts";
 import { FillingTransform } from "../operators/filling.ts";
+import { MergingSortedOperator } from "../operators/merging.ts";
 import { SortingTransform } from "../operators/sorting.ts";
+import { UnionOperator } from "../operators/union.ts";
 import { WindowTransform } from "../operators/window.ts";
 import type { PipelineModel } from "../pipeline-model.ts";
 import type { JsonMap } from "../json-text.ts";
@@ -110,11 +112,17 @@ export class SortingStep extends TransformStep {
 	}
 
 	build([input]: readonly Operator[]): Operator {
-		let known: SortDescription = [];
-		if (this.#kind === "finish") known = this.#prefix;
-		else if (this.#kind === "merge" || this.#inputOrder === "stream" || this.#inputOrder === "global") known = this.order;
-		if (this.#kind === "full" && this.#inputOrder === "global") return input!;
-		return new SortingTransform(input!, this.order, known, this.#limit, this.settings);
+		if (this.#kind !== "finish" && this.#inputOrder === "global") return input!;
+		if (this.#kind === "finish") {
+			const several = input instanceof UnionOperator && input.inputs.length > 1;
+			const sorted = several ? new MergingSortedOperator(input.header, input.inputs, this.#prefix, this.settings.maxBlockSize) : input!;
+			if (this.#prefix.length >= this.order.length) return sorted;
+			return new SortingTransform(sorted, this.order, this.#prefix, this.#limit, this.settings);
+		}
+		// Streams that are sorted come one after the other here, so that they are sorted runs like any others.
+		const isMerge = this.#kind === "merge" || this.#inputOrder === "stream";
+		const settings = isMerge ? { ...this.settings, limits: { ...this.settings.limits, maxRows: 0, maxBytes: 0 } } : this.settings;
+		return new SortingTransform(input!, this.order, [], this.#limit, settings);
 	}
 
 	override describeActions(): string[] {

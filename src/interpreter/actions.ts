@@ -232,41 +232,53 @@ export class ActionsDag {
 	/** Expressions that do `first` and then `second`. Outputs of `first` that `second` does not take stay, unless `second` projects its input. */
 	static merge(first: ActionsDag, second: ActionsDag): ActionsDag {
 		const result = first.clone();
+		result.append(second);
+		return result;
+	}
+
+	/** Goes on with what `second` does, as {@link merge}, but in place: the nodes that are there stay the same objects. */
+	append(second: ActionsDag): void {
 		const available = new Map<string, ActionNode[]>();
-		for (const node of result.outputs) {
+		for (const node of this.outputs) {
 			const list = available.get(node.name);
 			if (list) list.push(node);
 			else available.set(node.name, [node]);
 		}
 		const map = new Map<ActionNode, ActionNode>();
-		const taken = new Set<ActionNode>();
+		/** How often each output is taken: one node can come out several times. */
+		const taken = new Map<ActionNode, number>();
 		for (const input of second.inputs) {
 			const found = available.get(input.name)?.shift();
 			if (found) {
-				taken.add(found);
+				taken.set(found, (taken.get(found) ?? 0) + 1);
 				map.set(input, found);
 			} else {
-				if (first.projectsInput) {
-					throw new DbError("NOT_FOUND_COLUMN_IN_BLOCK", `Cannot find column ${input.name} in ActionsDAG result ${first.names.join(", ")}`);
+				if (this.projectsInput) {
+					throw new DbError("NOT_FOUND_COLUMN_IN_BLOCK", `Cannot find column ${input.name} in ActionsDAG result ${this.names.join(", ")}`);
 				}
-				map.set(input, result.#add({ ...input }));
+				map.set(input, this.#add({ ...input }));
 			}
 		}
 		const visit = (node: ActionNode): ActionNode => {
 			let copy = map.get(node);
 			if (!copy) {
-				copy = result.#add({ ...node, children: node.children.map(visit) });
+				copy = this.#add({ ...node, children: node.children.map(visit) });
 				map.set(node, copy);
 			}
 			return copy;
 		};
 		for (const node of second.nodes) visit(node);
 		const outputs = second.outputs.map(visit);
-		if (!second.projectsInput) for (const node of result.outputs) if (!taken.has(node)) outputs.push(node);
-		result.outputs = outputs;
-		result.projectsInput = first.projectsInput || second.projectsInput;
-		result.isProjected = first.isProjected || second.isProjected;
-		return result;
+		if (!second.projectsInput) {
+			for (const node of this.outputs) {
+				const count = taken.get(node) ?? 0;
+				if (count > 0) taken.set(node, count - 1);
+				else outputs.push(node);
+			}
+		}
+		this.outputs = outputs;
+		this.projectsInput ||= second.projectsInput;
+		this.isProjected ||= second.isProjected;
 	}
 
 	/**
@@ -284,49 +296,44 @@ export class ActionsDag {
 
 		const first = new ActionsDag(this.context);
 		const second = new ActionsDag(this.context);
-		const firstCopies = new Map<ActionNode, ActionNode>();
-		const secondCopies = new Map<ActionNode, ActionNode>();
-		const firstOutputs = new Set<ActionNode>();
-		const names = new Set<string>();
-
-		const visitFirst = (node: ActionNode): ActionNode => {
-			let copy = firstCopies.get(node);
-			if (!copy) {
-				copy = first.#add({ ...node, children: node.children.map(visitFirst) });
-				firstCopies.set(node, copy);
-			}
-			return copy;
+		const toFirst = new Map<ActionNode, ActionNode>();
+		const toSecond = new Map<ActionNode, ActionNode>();
+		const outputs = new Set(this.outputs);
+		/** Nodes that the second part takes from the first one. */
+		const passed: ActionNode[] = [];
+		const pass = (node: ActionNode): ActionNode => {
+			passed.push(node);
+			return second.addInput(node.name, node.type);
 		};
-		for (const node of this.nodes) if (inFirst.has(node)) visitFirst(node);
-
-		const visitSecond = (node: ActionNode): ActionNode => {
-			let copy = secondCopies.get(node);
-			if (copy) return copy;
-			if (!inFirst.has(node) || node.kind === "input" || (node.kind === "constant" && node.children.length === 0)) {
-				if (node.kind === "input" && inFirst.has(node)) firstOutputs.add(firstCopies.get(node)!);
-				copy = second.#add({ ...node, children: node.children.map(visitSecond) });
-			} else {
-				// Comes from the first part; needs a name that nothing else there has.
-				let made = firstCopies.get(node)!;
-				if (names.has(made.name)) {
-					let index = 0;
-					while (names.has(`${node.name}_${index}`)) index++;
-					made = first.addAlias(made, `${node.name}_${index}`);
+		const visited = new Set<ActionNode>();
+		const visit = (node: ActionNode): void => {
+			if (visited.has(node)) return;
+			visited.add(node);
+			node.children.forEach(visit);
+			if (inFirst.has(node)) {
+				toFirst.set(node, first.#add({ ...node, children: node.children.map((child) => toFirst.get(child)!) }));
+				if (outputs.has(node)) toSecond.set(node, pass(node));
+				return;
+			}
+			const children = node.children.map((child) => {
+				let copy = toSecond.get(child);
+				if (!copy) {
+					copy = child.kind === "constant" ? second.#add({ ...child }) : pass(child);
+					toSecond.set(child, copy);
 				}
-				names.add(made.name);
-				firstOutputs.add(made);
-				copy = second.addInput(made.name, made.type, made.constant);
+				return copy;
+			});
+			toSecond.set(node, second.#add({ ...node, children }));
+			if (node.kind === "input") {
+				toFirst.set(node, first.#add({ ...node }));
+				passed.push(node);
 			}
-			secondCopies.set(node, copy);
-			return copy;
 		};
-		for (const node of this.inputs) names.add(node.name);
-		for (const node of this.nodes) if (!inFirst.has(node)) visitSecond(node);
-		second.outputs = this.outputs.map(visitSecond);
-		for (const node of this.inputs) if (secondCopies.has(node) && !inFirst.has(node)) firstOutputs.add(visitFirst(node));
-		first.inputs = this.inputs.map(visitFirst);
-		first.outputs = [...firstOutputs];
-		first.projectsInput = this.projectsInput;
+		this.nodes.forEach(visit);
+		first.inputs = this.inputs.map((node) => toFirst.get(node)!);
+		first.outputs = passed.map((node) => toFirst.get(node)!);
+		second.inputs = passed.map((node) => toSecond.get(node)!);
+		second.outputs = this.outputs.map((node) => toSecond.get(node)!);
 		second.projectsInput = this.projectsInput;
 		return [first, second];
 	}

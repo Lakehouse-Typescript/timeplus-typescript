@@ -102,7 +102,8 @@ class ReadNumbersStep extends FilterableSource {
 
 	override modelPipeline(): PipelineModel {
 		if (this.#ranges?.length === 0) return new PipelineModel(header).source("NullSource", 1);
-		return new PipelineModel(header).source(this.#ranges ? "NumbersRange" : "Numbers", this.#streams);
+		const model = new PipelineModel(header).source(this.#ranges ? "NumbersRange" : "Numbers", this.#streams);
+		return this.#ranges || this.#table.limit === undefined ? model : model.simple("Limit");
 	}
 }
 

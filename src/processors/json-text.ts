@@ -1,5 +1,8 @@
 import { decodeUtf8, encodeUtf8 } from "../common/bstr.ts";
 
+/** An arrow with spaces around it, as a byte string. */
+export const ARROW = encodeUtf8(" → ");
+
 export type JsonValue = string | number | boolean | JsonMap | JsonValue[];
 
 /** An object of JSON whose keys come in the order in which they were added. A key can be there twice, as Proton has it. */

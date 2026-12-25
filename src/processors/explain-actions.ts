@@ -1,38 +1,12 @@
+import { columnTypeName } from "../functions/core/structure.ts";
 import type { ActionNode, ActionsDag } from "../interpreter/actions.ts";
-import { type DataType, isArray, isLowCardinality, isMap, isNullable, isTuple, isVariant } from "../types/index.ts";
 import { JsonMap } from "./json-text.ts";
 import { ColumnSet } from "./sets.ts";
-
-/** Names of columns in memory where they are not those of the type. */
-const storedAs: Partial<Record<DataType["id"], string>> = {
-	bool: "uint8",
-	date: "uint16",
-	date32: "int32",
-	datetime: "uint32",
-	enum8: "int8",
-	enum16: "int16",
-	interval: "int64",
-	decimal32: "decimal32",
-	decimal64: "decimal64",
-	decimal128: "decimal128",
-	decimal256: "decimal256",
-	datetime64: "datetime64",
-};
-
-function columnName(type: DataType): string {
-	if (isLowCardinality(type)) return "ColumnLowCardinality";
-	if (isNullable(type)) return `nullable(${columnName(type.nested)})`;
-	if (isArray(type)) return `array(${columnName(type.nested)})`;
-	if (isTuple(type)) return `tuple(${type.elements.map(columnName).join(", ")})`;
-	if (isMap(type)) return `map(${columnName(type.key)}, ${columnName(type.value)})`;
-	if (isVariant(type)) return `variant(${type.variants.map(columnName).join(", ")})`;
-	return storedAs[type.id] ?? type.baseName;
-}
 
 /** The name of a constant column. The set of a subquery has not been made yet, so it is not constant. */
 function constantName(node: ActionNode): string {
 	if (node.type.id === "set") return node.constant instanceof ColumnSet && node.constant.future ? "set" : "const(set)";
-	return `const(${columnName(node.type)})`;
+	return `const(${columnTypeName(node.type)})`;
 }
 
 const nodeTypes = { input: "INPUT", constant: "COLUMN", alias: "ALIAS", array_join: "ARRAY_JOIN", function: "FUNCTION" } as const;

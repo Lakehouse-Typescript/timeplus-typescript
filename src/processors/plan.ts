@@ -99,13 +99,51 @@ export abstract class PlanStep {
 	}
 }
 
+/** The order in which later steps want the rows of a table. */
+export interface InputOrder {
+	/** Number of columns of the sorting key that the order goes by. */
+	readonly prefix: number;
+	readonly direction: 1 | -1;
+	/** No more than this many rows are needed; 0 means all. */
+	readonly limit: number;
+}
+
 /** Reads a table that can skip rows. Conditions of later steps are added when the plan is complete. */
 export abstract class FilterableSource extends PlanStep {
+	/** The names of the sorting key, and what computes it from the columns of the table. */
+	readonly sortingKey: { readonly names: readonly string[]; readonly actions: ActionsDag } | undefined;
+	#inputOrder: InputOrder | undefined;
+
 	/** Conditions that all rows of the result meet. The steps that they come from still check them. */
 	readonly filters: { readonly actions: ActionsDag; readonly column: string }[] = [];
 
 	addFilter(actions: ActionsDag, column: string): void {
 		this.filters.push({ actions, column });
+	}
+
+	/** Set if all rows have to come in the order of the sorting key, as one sequence and not part by part. */
+	get inputOrder(): InputOrder | undefined {
+		return this.#inputOrder;
+	}
+
+	/** Asks for rows in the order of the sorting key, or against it. With a direction of 0 either will do. */
+	readInOrder(prefix: number, direction: 1 | -1 | 0, limit: number): void {
+		this.#inputOrder = { prefix, direction: direction || (this.#inputOrder?.direction ?? 1), limit };
+		this.changed();
+	}
+
+	/** The order of the rows for {@link output}: within each chunk, or as asked for by {@link readInOrder}. */
+	protected keyOrder(header: Header): PlanOutput["sorted"] {
+		const present = new Set(header.map(({ name }) => name));
+		const known: string[] = [];
+		for (const name of this.sortingKey?.names ?? []) {
+			if (!present.has(name)) break;
+			known.push(name);
+		}
+		if (known.length === 0) return undefined;
+		const { prefix, direction } = this.#inputOrder ?? { prefix: known.length, direction: 1 };
+		const columns = known.slice(0, prefix).map((name) => ({ name, direction, nullsDirection: 1 as const }));
+		return { columns, scope: this.#inputOrder ? "stream" : "chunk" };
 	}
 }
 
