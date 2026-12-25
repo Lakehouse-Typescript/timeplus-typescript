@@ -129,7 +129,7 @@ class KeyCollector {
 			return;
 		}
 		if (node.name === "minus" || node.name === "date_diff") return;
-		if (inequality && this.#visitRange(node, inequality)) return;
+		if (this.#visitRange(node, inequality)) return;
 		if (this.#isAsof && inequality) {
 			if (this.#asof) invalid(`ASOF JOIN expects exactly one inequality in ON section. Unexpected '${text(node)}'`);
 			this.#setAsof(node.args[0]!, node.args[1]!, inequality);
@@ -188,8 +188,9 @@ class KeyCollector {
 	}
 
 	/** One end of a range: `a.x - b.x < 10` or `date_diff('second', a.t, b.t) >= -5`, or the same with the number first. */
-	#visitRange(node: FunctionCall, written: AsofInequality): boolean {
-		const [left, right] = node.args as [Expression, Expression];
+	#visitRange(node: FunctionCall, written: AsofInequality | undefined): boolean {
+		const [left, right] = node.args;
+		if (!left || !right) return false;
 		const literal = left.kind === "literal" ? left : right.kind === "literal" ? right : undefined;
 		if (!literal || (left.kind === "literal" && right.kind === "literal")) return false;
 		const expression = literal === left ? right : left;
@@ -205,11 +206,11 @@ class KeyCollector {
 		}
 		const value = integerOf(literal);
 		if (value === undefined) {
-			const kind = literal.value.type === "float64" ? "Float64" : literal.value.type === "string" ? "String" : literal.value.type;
-			throw new DbError("BAD_QUERY_PARAMETER", `Range join only supports integral range, but got ${kind}`);
+			throw new DbError("BAD_QUERY_PARAMETER", `Range join only supports integral range, but got ${literal.value.type}`);
 		}
-		this.#range ??= this.#compared(expression);
-		const { leftFirst, factor } = this.#range;
+		const { leftFirst, factor } = this.#range ?? this.#compared(expression);
+		if (!written) return false;
+		this.#range ??= { expression, leftFirst, factor };
 		// Brought into the form `left - right <inequality> bound`.
 		const literalFirst = literal === left;
 		const inequality = literalFirst === leftFirst ? reversed[written] : written;

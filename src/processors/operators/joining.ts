@@ -27,8 +27,12 @@ abstract class JoiningOperator extends GeneratorOperator {
 	protected async *probe(side: JoinSide): AsyncGenerator<Chunk, void> {
 		this.#side = side;
 		const { kind } = this.join;
-		if (side.empty && (kind === "inner" || kind === "right" || kind === "cross" || kind === "comma")) return;
 		const [left] = this.inputs;
+		if (side.empty && (kind === "inner" || kind === "right" || kind === "cross" || kind === "comma")) {
+			// The first rows are read all the same, and can give an error.
+			for await (const _ of this.chunks(left!)) break;
+			return;
+		}
 		const probe: JoinProbe = side.probe(this.join, left!.header);
 		for await (const chunk of this.chunks(left!)) {
 			const { context } = chunk;

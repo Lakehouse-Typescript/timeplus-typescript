@@ -256,3 +256,28 @@ test("totals of a side without them", async () => {
 	assert.equal(await run(`SELECT n, c, d FROM ${left} LEFT JOIN ${right} ON n = k`), "0\t5\t1\n1\t5\t2\n\n0\t5\t0");
 	assert.equal(await run(`SELECT n, c, d FROM ${left} JOIN (SELECT 5 AS c, 1 AS d, 1 AS k WHERE 0) AS b ON n = k`), "\n0\t5\t1");
 });
+
+test("the first rows of the left side are read for an empty right one", async () => {
+	const joined = (bad: number): Promise<string> =>
+		run(`SELECT n FROM (SELECT throw_if(number = ${bad}) AS n FROM numbers(200000)) AS l JOIN (SELECT 1 AS z WHERE 0) AS r ON n = z`);
+	assert.match(await joined(0), /^Code: 395\. DB::Exception: Value passed to 'throw_if' function is non-zero/);
+	assert.equal(await joined(150000), "");
+});
+
+test("conditions on both sides that are no pair of keys", async () => {
+	const left = "(SELECT number::int32 AS n FROM numbers(5)) AS l";
+	const joined = (condition: string): Promise<string> =>
+		run(`SELECT n, k FROM ${left} JOIN (SELECT number::int32 AS k FROM numbers(5)) AS r ON n = k AND ${condition}`);
+	const integers = "Code: 457. DB::Exception: Range join only supports integral range, but got";
+	assert.equal(await joined("n - k > 1.5"), `${integers} float64. (BAD_QUERY_PARAMETER)`);
+	assert.equal(await joined("n + k LIKE 'a'"), `${integers} string. (BAD_QUERY_PARAMETER)`);
+	assert.equal(await joined("(n = k + 1 OR false)"), `${integers} bool. (BAD_QUERY_PARAMETER)`);
+	assert.equal(
+		await joined("n + k != 1"),
+		"Code: 48. DB::Exception: Function plus is not supported in stream to stream join clause. (NOT_IMPLEMENTED)",
+	);
+	assert.equal(
+		await joined("(n = k + 1 OR n = k)"),
+		"Code: 403. DB::Exception: Unsupported JOIN ON conditions. Unexpected '(n = (k + 1)) OR (n = k)'. (INVALID_JOIN_ON_EXPRESSION)",
+	);
+});
