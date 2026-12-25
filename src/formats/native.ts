@@ -98,7 +98,7 @@ export interface NativeReaderOptions {
 }
 
 /** Reads which columns leave out default values, for tuples also of their elements. */
-function readKinds(sparsity: ColumnSparsity, input: ByteReader): void {
+export function readKinds(sparsity: ColumnSparsity, input: ByteReader): void {
 	const kind = input.u8();
 	if (kind > 1) throw new DbError("CORRUPTED_DATA", `Unknown serialization kind ${kind}`);
 	sparsity.sparse = kind === 1;

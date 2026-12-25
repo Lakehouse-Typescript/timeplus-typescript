@@ -1,0 +1,112 @@
+import { ByteReader } from "../../common/bytes.ts";
+import type { Files, OpenFile } from "../files.ts";
+import { announcedSize, entrySize, type LogEntry, readEntry } from "./entry.ts";
+
+const EXTENSION = ".log";
+export const DELETED = ".deleted";
+/** Bytes that are read at once while looking for an entry. */
+const SCAN_SIZE = 256 << 10;
+const SMALLEST_READ = 4 << 10;
+
+/** One file of a log. Entries are only added to the last one. */
+export class LogSegment {
+	readonly id: number;
+	/** Number of the first entry, also while there is none. */
+	readonly baseSn: number;
+	readonly path: string;
+	readonly #files: Files;
+	#file: OpenFile | undefined;
+
+	constructor(files: Files, folder: string, id: number, baseSn: number) {
+		this.#files = files;
+		this.id = id;
+		this.baseSn = baseSn;
+		this.path = `${folder}/${String(id).padStart(8, "0")}-${String(baseSn).padStart(20, "0")}${EXTENSION}`;
+		if (!files.exists(this.path)) files.write(this.path, new Uint8Array(0));
+	}
+
+	/** The segment that a file name stands for. */
+	static ofFile(files: Files, folder: string, name: string): LogSegment | undefined {
+		const match = /^(\d+)-(\d+)\.log$/.exec(name);
+		return match ? new LogSegment(files, folder, Number(match[1]), Number(match[2])) : undefined;
+	}
+
+	get #open(): OpenFile {
+		this.#file ??= this.#files.open(this.path, "write");
+		return this.#file;
+	}
+
+	get size(): number {
+		return this.#open.size();
+	}
+
+	get modified(): number {
+		return this.#files.modified(this.path);
+	}
+
+	append(bytes: Uint8Array): void {
+		this.#open.append(bytes);
+	}
+
+	sync(): void {
+		this.#file?.sync();
+	}
+
+	truncate(size: number): void {
+		this.#open.truncate(size);
+		this.#open.sync();
+	}
+
+	close(): void {
+		this.#file?.close();
+		this.#file = undefined;
+	}
+
+	remove(): void {
+		this.close();
+		// The first step cannot stop halfway, so that nobody takes what is left for a segment.
+		this.#files.rename(this.path, this.path + DELETED);
+		this.#files.remove(this.path + DELETED);
+	}
+
+	/** Reads entries from `position` on until they have at least `mostBytes`. There is at least one unless the file ends. */
+	read(position: number, mostBytes: number): LogEntry[] {
+		const file = this.#open;
+		let input = new ByteReader(file.read(position, Math.max(mostBytes, SMALLEST_READ)));
+		const size = announcedSize(input);
+		if (size !== undefined && size > input.remaining) input = new ByteReader(file.read(position, size));
+		const entries: LogEntry[] = [];
+		while (entrySize(input) !== undefined) entries.push(readEntry(input));
+		return entries;
+	}
+
+	/** Place of the entry `sn`, looked for from the entry at `position` on. */
+	find(sn: number, position: number): number | undefined {
+		let place = position;
+		while (place < this.size) {
+			const entries = this.read(place, SCAN_SIZE);
+			if (entries.length === 0) return undefined;
+			for (const entry of entries) {
+				if (entry.sn === sn) return place;
+				place += entry.size;
+			}
+		}
+		return undefined;
+	}
+
+	/** Number of the entry that comes next and the place where whole entries end, looked for from an entry on. */
+	end(sn: number, position: number): { nextSn: number; size: number } {
+		let nextSn = sn;
+		let place = position;
+		while (place < this.size) {
+			const entries = this.read(place, SCAN_SIZE);
+			if (entries.length === 0) break;
+			for (const { sn: found, size } of entries) {
+				if (found !== nextSn) return { nextSn, size: place };
+				nextSn = found + 1;
+				place += size;
+			}
+		}
+		return { nextSn, size: place };
+	}
+}
