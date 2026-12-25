@@ -251,3 +251,21 @@ test("min and max of nothing but null", async () => {
 	assert.equal(await run("SELECT min_or_null(null) FROM numbers(2)"), `Code: 43. DB::Exception: ${error}. (ILLEGAL_TYPE_OF_ARGUMENT)`);
 	assert.equal(await run("SELECT any_or_null(null) FROM numbers(2)"), "\\N");
 });
+
+test("constant keys make a group of a chunk without rows", async () => {
+	const nothing = "(SELECT array_join(range(0)) AS x FROM numbers(1))";
+	const keys = "greatest(null, x)";
+	assert.equal(await run(`SELECT ${keys} AS k, count(), sum(x) FROM ${nothing} GROUP BY k`), "\\N\t0\t0");
+	assert.equal(await run(`SELECT ${keys} AS k, -1 AS b, count() FROM ${nothing} GROUP BY k, b WITH ROLLUP`), "\\N\t-1\t0\n\\N\t-1\t0");
+	assert.equal(await run(`SELECT ${keys} AS k, x, count() FROM ${nothing} GROUP BY GROUPING SETS ((k), (x), ())`), "\\N\t0\t0\n\\N\t0\t0");
+	assert.equal(await run(`SELECT ${keys} AS k, count() FROM ${nothing} GROUP BY k`, { optimize_group_by_constant_keys: "0" }), "");
+	assert.equal(await run(`SELECT DISTINCT ${keys} FROM ${nothing}`), "\\N");
+	assert.equal(await run(`SELECT DISTINCT ${keys} FROM ${nothing} WHERE x = 1`), "");
+});
+
+test("a column is constant behind a filter that asks for it, also after a join without rows", async () => {
+	const joined = `(SELECT number AS n, number % 2 = 0 AS b FROM numbers(12)) AS l
+		CROSS JOIN (SELECT 1 AS z FROM numbers(0)) AS r WHERE b`;
+	assert.equal(await run(`SELECT (b OR b) AS c, count() FROM ${joined} GROUP BY CUBE(c)`), "true\t0\nfalse\t0");
+	assert.equal(await run(`SELECT DISTINCT (b OR b) AS c FROM ${joined}`), "true");
+});

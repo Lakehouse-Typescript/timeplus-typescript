@@ -146,11 +146,12 @@ export class DistinctTransform extends StatefulTransform {
 			this.stop();
 			return undefined;
 		}
-		if (rows === 0) return chunk;
-		if (finder.empty) {
+		// Constants have a row to give also if the chunk has none.
+		if (finder.empty && (rows > 0 || columns.every((column) => column.isConst))) {
 			this.#only = true;
 			return chunk.slice(0, 1);
 		}
+		if (rows === 0) return chunk;
 		const fresh = finder.insert(columns, rows);
 		const enough = fresh.length > 0 && !checkSize(this.#limits, finder.size, finder.byteSize, "DISTINCT", "SET_SIZE_LIMIT_EXCEEDED");
 		if (fresh.length === rows && !enough) return chunk;

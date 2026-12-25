@@ -157,9 +157,9 @@ export class Aggregator {
 		});
 	}
 
-	/** Tells whether a chunk without rows makes a group: Proton takes constant keys for granted if there are no aggregate functions. */
+	/** Tells whether a chunk without rows makes a group: Proton takes the one row of constant keys then, whatever the number of rows. */
 	addsEmpty(columns: readonly Column[]): boolean {
-		if (!this.params.constantKeys || this.#functions.length > 0 || this.#keyPositions.length === 0) return false;
+		if (!this.params.constantKeys || this.params.emptyResultForEmptySet || this.#keyPositions.length === 0) return false;
 		return this.#keyPositions.every((position) => columns[position]!.isConst);
 	}
 
@@ -204,7 +204,7 @@ export class Aggregator {
 			return true;
 		}
 		const constant = this.#keyPositions.every((position) => columns[position]!.isConst);
-		if (rows === 0 && (!constant || this.#closed || this.#functions.length > 0)) return true;
+		if (rows === 0 && (!constant || this.#closed)) return true;
 		const keys = this.#keyPositions.map((position) => {
 			const column = columns[position]!;
 			return column instanceof ColumnConst && constant ? column.data : column.full();

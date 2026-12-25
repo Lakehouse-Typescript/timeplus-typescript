@@ -183,8 +183,8 @@ export class GroupingSetsTransform extends GeneratorOperator {
 		this.heldBytes = () => aggregators.reduce((sum, { heldBytes }) => sum + heldBytes, 0);
 		const open = new Set(aggregators);
 		for await (const { columns, rows } of this.chunks(this.#input)) {
-			if (rows === 0) continue;
 			for (const aggregator of open) {
+				if (rows === 0 && !aggregator.addsEmpty(columns)) continue;
 				if (!aggregator.add(columns, rows)) open.delete(aggregator);
 				await this.breathe();
 			}

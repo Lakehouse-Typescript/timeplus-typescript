@@ -28,7 +28,7 @@ abstract class JoiningOperator extends GeneratorOperator {
 		this.#side = side;
 		const { kind } = this.join;
 		const [left] = this.inputs;
-		if (side.empty && (kind === "inner" || kind === "right" || kind === "cross" || kind === "comma")) {
+		if (side.empty && (kind === "inner" || kind === "right")) {
 			// The first rows are read all the same, and can give an error.
 			for await (const _ of this.chunks(left!)) break;
 			return;

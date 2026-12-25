@@ -83,8 +83,8 @@ function pickedConstant(node: ActionNode, values: readonly (Column | undefined)[
 }
 
 /**
- * The result of a function that is a constant only when it runs: because the arguments have become constants with the input, as the
- * condition of a filter does, because an argument is `NULL`, or because `if` has no choice.
+ * The result of a function that is a constant only when it runs: because the arguments have become constants with the input or in its
+ * place, as the condition of a filter does, because an argument is `NULL`, or because `if` has no choice.
  */
 function followingConstant(node: ActionNode, constantOf: (node: ActionNode) => Column | undefined, context: FunctionContext) {
 	const { deterministicInQuery, ownNulls, name } = node.function!;
@@ -93,7 +93,9 @@ function followingConstant(node: ActionNode, constantOf: (node: ActionNode) => C
 	const values = node.children.map((child) => (child.constant && !isKnown(child) ? undefined : constantOf(child)));
 	try {
 		if (name === "if") return pickedConstant(node, values, context);
-		return node.children.some((child, i) => values[i] && !child.constant) ? constantResult(node, values, context) : undefined;
+		const isKnownNow = node.children.some((child, i) => values[i] && !child.constant);
+		const isReplaced = !values.includes(undefined) && isFoldable(node.function!, node.children);
+		return isKnownNow || isReplaced ? constantResult(node, values, context) : undefined;
 	} catch {
 		// Wrong values come up when the function runs.
 		return undefined;
