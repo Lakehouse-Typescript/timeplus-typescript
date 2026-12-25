@@ -3,14 +3,17 @@ import type { Block } from "../../common/block.ts";
 import { DbError } from "../../common/errors.ts";
 import { numberWords } from "../../processors/hash-table/packing.ts";
 import type { DictionaryArguments, Found } from "../dictionary.ts";
+import { makeKeyIndex } from "../key-index.ts";
 import { ArenaSize, addStrings, arraySize } from "../memory.ts";
 import { refuseRange } from "./checks.ts";
 import { registerSimpleLayout } from "./registry.ts";
 import { RowsDictionary } from "./rows.ts";
 
-/** Bytes of what Proton has for each attribute besides its values. */
-const ATTRIBUTE_BYTES = 136;
-const NULL_SET_BYTES = 256 * 8;
+/** Bytes of what Proton has for each attribute besides its values. The first part is counted for all of them at the beginning. */
+const ATTRIBUTE_BYTES = 384;
+const CONTAINER_BYTES = 280;
+/** Lists are kept in a vector, which grows as far as the next key needs, but at least to twice its size. */
+const LIST_BYTES = 24;
 
 /** The values lie in arrays at the place that the key says. Keys have to be small numbers. */
 class FlatDictionary extends RowsDictionary {
@@ -88,26 +91,47 @@ class FlatDictionary extends RowsDictionary {
 		return this.foundRows(places);
 	}
 
+	#listCapacity(): number {
+		const words = numberWords(this.keys[0]!);
+		let [size, capacity] = [this.#firstSize, this.#firstSize];
+		for (let i = 0; i < words.length; i += 2) {
+			size = Math.max(size, words[i]! + 1);
+			if (size > capacity) capacity = Math.max(2 * capacity, size);
+		}
+		return capacity;
+	}
+
 	/** Memory for the values of an attribute, by the size of one value. */
 	#arraySize(valueSize: number): { readonly capacity: number; readonly bytes: number } {
 		const count = this.#rows.length;
+		if (valueSize === LIST_BYTES) return { capacity: this.#listCapacity(), bytes: LIST_BYTES * Math.max(count, this.#firstSize) };
 		if (count > this.#firstSize) return arraySize(valueSize, count);
 		return { capacity: this.#firstSize, bytes: arraySize(valueSize, 0).bytes + this.#firstSize * valueSize };
 	}
 
 	override get loadFactor(): number {
-		return this.#count / this.#arraySize(this.valueSizes.at(-1) ?? 0).capacity;
+		const size = this.valueSizes.at(-1);
+		return this.#count / (size === undefined ? 0 : this.#arraySize(size).capacity);
 	}
 
+	/** Memory for the keys that have had a null. */
+	#nullBytes({ nulls }: ColumnNullable): number {
+		const keys = makeKeyIndex(true, "fast");
+		const count = nulls.reduce((sum, one) => sum + (one === 0 ? 0 : 1), 0);
+		keys.add([this.keys[0]!.filter(nulls, count)], count);
+		return 8 * keys.capacity;
+	}
+
+	/** Like Proton, this forgets what was counted so far at each attribute that can be null. */
 	get bytesAllocated(): number {
 		const arena = new ArenaSize();
 		const { size: rows } = this.keys[0]!;
 		for (const column of this.columns) addStrings([arena], new Uint8Array(rows), [column], 0, rows);
-		let bytes = 0;
+		let bytes = this.columns.length * ATTRIBUTE_BYTES;
 		for (const [i, size] of this.valueSizes.entries()) {
 			const column = this.columns[i]!;
-			bytes += ATTRIBUTE_BYTES + this.#arraySize(size).bytes;
-			if (column instanceof ColumnNullable) bytes = NULL_SET_BYTES;
+			bytes += CONTAINER_BYTES + this.#arraySize(size).bytes;
+			if (column instanceof ColumnNullable) bytes = this.#nullBytes(column);
 		}
 		return bytes + this.extraBytes + arena.bytes;
 	}

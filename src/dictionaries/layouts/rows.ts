@@ -5,7 +5,7 @@ import { serializeKeys } from "../../processors/hash-table/packing.ts";
 import { Dictionary, type DictionaryArguments, type Found } from "../dictionary.ts";
 import { HierarchyTree } from "../hierarchy.ts";
 import { makeKeyIndex } from "../key-index.ts";
-import { valueSize } from "../memory.ts";
+import { blockSize, valueSize } from "../memory.ts";
 
 /** Rows of a source that has a column with the time of the last change, as they were when it was asked last. */
 function mergeRows(saved: Block, updates: readonly Block[], keyCount: number, isSimple: boolean): Block {
@@ -175,7 +175,7 @@ export abstract class RowsDictionary extends Dictionary {
 
 	/** Bytes of the rows that are kept for updates and of the lists of children. */
 	protected get extraBytes(): number {
-		const saved = this.saved?.columns.reduce((sum, { column }) => sum + column.byteSize(), 0) ?? 0;
+		const saved = this.saved ? blockSize(this.saved.columns.map(({ column }) => column)) : 0;
 		return saved + this.hierarchicalIndexBytes;
 	}
 

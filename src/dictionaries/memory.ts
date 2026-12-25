@@ -102,6 +102,19 @@ export function columnSize(column: Column): number {
 	return sized(fixedWidth(column), column.size);
 }
 
+/** How many arrays a column consists of. */
+function arraysOf(column: Column): number {
+	if (column instanceof ColumnNullable) return arraysOf(column.nested) + 1;
+	if (column instanceof ColumnArray) return arraysOf(column.data) + 1;
+	if (column instanceof ColumnTuple) return column.elements.reduce((sum, part) => sum + arraysOf(part), 0);
+	return column instanceof ColumnString ? 2 : 1;
+}
+
+/** Bytes of a block, with what describes its columns and their arrays. */
+export function blockSize(columns: readonly Column[]): number {
+	return columns.reduce((sum, column) => sum + columnSize(column) + 24 * arraysOf(column) + 80, 96);
+}
+
 /** Bytes of a value of an attribute where it is kept. */
 export function valueSize(column: Column): number {
 	const plain = column instanceof ColumnNullable ? column.nested : column;

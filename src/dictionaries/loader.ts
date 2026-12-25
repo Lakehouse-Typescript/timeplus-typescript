@@ -64,21 +64,22 @@ export class DictionaryEntry {
 		return this.#nextUpdate !== never;
 	}
 
-	/** Loads the dictionary, or a new version of it. The promise never fails. */
-	load(): Promise<void> {
-		this.#loading ??= this.#load();
+	/** Loads the dictionary, or a new version of it, which may take over what the last one had. The promise never fails. */
+	load(fromStart = false): Promise<void> {
+		this.#loading ??= this.#load(fromStart);
 		return this.#loading;
 	}
 
-	async #load(): Promise<void> {
+	async #load(fromStart: boolean): Promise<void> {
 		this.loadingStart = Date.now();
 		// The loading is under way for everybody before it can come to its end.
 		await Promise.resolve();
 		const { config, dictionary: previous } = this;
 		const engine = this.#engine;
 		try {
-			const source = previous?.source.clone() ?? (await makeSource({ config, structure: config.structure, engine }));
-			const next = findLayout(config.layout).make({ table: this.table, config, source, engine, previous });
+			const base = fromStart ? undefined : previous;
+			const source = base?.source.clone() ?? (await makeSource({ config, structure: config.structure, engine }));
+			const next = findLayout(config.layout).make({ table: this.table, config, source, engine, previous: base });
 			await next.load();
 			this.dictionary = next;
 			previous?.close();
@@ -141,10 +142,10 @@ export class DictionaryEntry {
 		throw new NotReady(`Dictionary ${this.#name}`, this.load());
 	}
 
-	/** Loads it now, and throws if that fails. */
+	/** Loads all of it now, and throws if that fails. */
 	async reload(): Promise<void> {
 		await this.#loading;
-		await this.load();
+		await this.load(true);
 		if (this.error) throw copyOf(this.error);
 	}
 }

@@ -8,7 +8,7 @@ import { registerLayouts } from "./registry.ts";
 import { RowsDictionary } from "./rows.ts";
 
 /** Bytes of what Proton has for each attribute besides its values. */
-const ATTRIBUTE_BYTES = 80;
+const ATTRIBUTE_BYTES = 72;
 const ARRAY_BYTES = 24;
 
 /** One hash table for the keys, and an array for each attribute. */

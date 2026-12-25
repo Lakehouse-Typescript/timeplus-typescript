@@ -12,6 +12,7 @@ import { type LoadedBlock, RowsDictionary } from "./rows.ts";
 /** Bytes of what Proton has for each attribute besides its values, and for each of its tables. */
 const ATTRIBUTE_BYTES = 104;
 const TABLE_BYTES = 192;
+const SPARSE_TABLE_BYTES = { simple: 88, complex: 96 };
 
 /** Types whose values lie in tables without gaps in a sparse dictionary. */
 const packedTypes = new Set(
@@ -99,19 +100,21 @@ class HashedDictionary extends RowsDictionary {
 	#makeTables(attribute: number): AttributeTables {
 		const definition = this.structure.attributes[attribute];
 		if (!definition) {
-			const cellBytes = this.isSimple ? 8 : 24;
-			return { values: this.#index, nulls: undefined, bytes: this.#index.capacity * cellBytes, order: () => this.#index.order() };
+			const cellBytes = this.isSimple ? 8 : this.#isSparse ? 16 : 24;
+			const bytes = this.#index.capacity * cellBytes + this.#shards * TABLE_BYTES;
+			return { values: this.#index, nulls: undefined, bytes, order: () => this.#index.order() };
 		}
 		const valueSize = this.valueSizes[attribute]!;
 		const keySize = this.isSimple ? 8 : 16;
 		const column = this.columns[attribute]!;
 		const nullMask = column instanceof ColumnNullable ? column.nulls : undefined;
-		const isPacked = !this.#isSparse || packedTypes.has(removeNullable(definition.type).id);
+		const isPacked = !this.#isSparse || (this.isSimple && packedTypes.has(removeNullable(definition.type).id));
+		const tableBytes = isPacked ? TABLE_BYTES : SPARSE_TABLE_BYTES[this.isSimple ? "simple" : "complex"];
 		if (isPacked && !nullMask) {
 			return {
 				values: this.#index,
 				nulls: undefined,
-				bytes: this.#index.capacity * this.#cellBytes(valueSize),
+				bytes: this.#index.capacity * this.#cellBytes(valueSize) + this.#shards * tableBytes,
 				order: () => this.#index.order(),
 			};
 		}
@@ -124,7 +127,9 @@ class HashedDictionary extends RowsDictionary {
 		return {
 			values,
 			nulls,
-			bytes: isPacked ? values.capacity * this.#cellBytes(valueSize) : values.size * (keySize + Math.max(8, valueSize)),
+			bytes:
+				(isPacked ? values.capacity * this.#cellBytes(valueSize) : values.size * (keySize + Math.max(8, valueSize))) +
+				this.#shards * tableBytes,
 			order: () => (nulls ? joinOrders(values, nulls, nullMask!) : values.order()),
 		};
 	}
@@ -164,12 +169,11 @@ class HashedDictionary extends RowsDictionary {
 	}
 
 	get bytesAllocated(): number {
-		const shards = this.#shards;
 		const count = this.columns.length;
 		let bytes = count * ATTRIBUTE_BYTES;
 		for (let i = 0; i < Math.max(1, count); i++) {
 			const { bytes: tableBytes, nulls } = this.#tablesOf(i);
-			bytes += tableBytes + shards * TABLE_BYTES + (nulls ? nulls.capacity * (this.isSimple ? 8 : 16) : 0);
+			bytes += tableBytes + (nulls ? nulls.capacity * (this.isSimple ? 8 : 16) : 0);
 		}
 		return bytes + this.extraBytes + this.#stringBytes();
 	}
