@@ -11,10 +11,32 @@ export interface RequestLimits {
 	readonly fieldValueSize: number;
 }
 
-const CR = 13;
 const LF = 10;
 const MAX_METHOD_SIZE = 32;
 const MAX_VERSION_SIZE = 8;
+
+const isSpace = (byte: number): boolean => byte === 32 || (byte >= 9 && byte <= 13);
+
+/**
+ * Reads a word and the white space in front of it, wherever lines end. A word that is too long is an error at once, so that clients of
+ * other protocols do not wait for the end of a line.
+ */
+async function readWord(input: ByteInput, limit: number, tooLong: string): Promise<string> {
+	let word = "";
+	for (;;) {
+		if (!(await input.wait(1))) throw new BadRequest("Field is invalid");
+		const { bytes, position } = input.reader();
+		const end = position + input.available;
+		let from = position;
+		if (word === "") while (from < end && isSpace(bytes[from]!)) from++;
+		let to = from;
+		while (to < end && !isSpace(bytes[to]!)) to++;
+		word += Buffer.from(bytes.buffer, bytes.byteOffset + from, to - from).toString("latin1");
+		if (word.length > limit) throw new BadRequest(tooLong);
+		input.skip(to - position);
+		if (to < end && word !== "") return word;
+	}
+}
 
 /** Reads up to the end of a line, which is not part of the text. */
 async function readLine(input: ByteInput, limit: number, tooLong: string): Promise<string> {
@@ -158,16 +180,17 @@ export async function readRequest(
 	limits: RequestLimits,
 	from: { address: string; port: number },
 ): Promise<HttpRequest | undefined> {
-	// An empty line may stand in front of a request.
+	// White space may stand in front of a request.
 	for (;;) {
 		if (!(await input.wait(1))) return undefined;
-		if (input.peek() !== CR && input.peek() !== LF) break;
+		if (!isSpace(input.peek()!)) break;
 		input.skip(1);
 	}
-	const line = await readLine(input, limits.uriSize + MAX_METHOD_SIZE + MAX_VERSION_SIZE + 2, "HTTP request URI invalid or too long");
-	const [method = "", uri = "", version = ""] = line.trim().split(/\s+/);
-	if (method.length > MAX_METHOD_SIZE) throw new BadRequest("HTTP request method invalid or too long");
-	if (uri === "" || (version !== "HTTP/1.1" && version !== "HTTP/1.0")) throw new BadRequest(`Invalid HTTP version string: ${version}`);
+	const method = await readWord(input, MAX_METHOD_SIZE, "HTTP request method invalid or too long");
+	const uri = await readWord(input, limits.uriSize, "HTTP request URI invalid or too long");
+	const version = await readWord(input, MAX_VERSION_SIZE, "Invalid HTTP version string");
+	if (version !== "HTTP/1.1" && version !== "HTTP/1.0") throw new BadRequest(`Invalid HTTP version string: ${version}`);
+	await readLine(input, limits.uriSize, "HTTP request URI invalid or too long");
 	const headers = await readHeaders(input, limits);
 	const isChunked = headers.first("transfer-encoding").toLowerCase() === "chunked";
 	const length = headers.get("content-length");

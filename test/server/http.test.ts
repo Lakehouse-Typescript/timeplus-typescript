@@ -56,6 +56,14 @@ describe("HTTP interface", () => {
 		assert.equal(await total("select number from system.numbers limit 3"), 3);
 	});
 
+	it("refuses what is no request as soon as that is clear", async () => {
+		const refusal = "HTTP/1.1 400 Bad Request\r\nConnection: Close\r\n\r\n";
+		assert.equal(await talk(server.http, "\0\rproton client\x03\0\xa9\xa9\x03\x07default"), refusal);
+		assert.equal(await talk(server.http, "X".repeat(33)), refusal);
+		assert.equal(await talk(server.http, "HELLO\r\n\r\n"), "");
+		assert.match(await talk(server.http, "\r\nGET\r\n/proton/ping\r\nHTTP/1.1\r\nHost: x\r\n\r\n"), /^HTTP\/1.1 200 OK\r\n/);
+	});
+
 	it("tells errors with a status", async () => {
 		const unknown = await ask("select nope");
 		assert.equal(unknown.status, 404);
