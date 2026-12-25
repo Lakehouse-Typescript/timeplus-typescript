@@ -29,6 +29,7 @@ import { checkExecMode, keepStates } from "../resumable.ts";
 import { completePlan, startPlan } from "../run-query.ts";
 import { insertedColumns, TableWriter } from "../table-writer.ts";
 import { nothing, targetId } from "./common.ts";
+import { watch } from "./refused.ts";
 
 async function findTarget(query: InsertQuery, context: QueryContext): Promise<Table> {
 	const { tableFunction, select } = query;
@@ -259,7 +260,7 @@ async function openTarget(query: InsertQuery, context: QueryContext): Promise<{ 
 		context.insertTable = { id: table.id, columns };
 		context.engine.access?.checkInsert(table, columns, context);
 	}
-	if (query.watch) throw new DbError("NOT_IMPLEMENTED", "INSERT with WATCH is not supported");
+	if (query.watch) watch(query.watch, context);
 	return { table, given };
 }
 

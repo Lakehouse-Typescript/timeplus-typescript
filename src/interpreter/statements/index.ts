@@ -13,6 +13,7 @@ import "./kill.ts";
 import "./maintain.ts";
 import "./named-collection.ts";
 import "./python-packages.ts";
+import "./refused.ts";
 import "./rename.ts";
 import "./session.ts";
 import "./show.ts";

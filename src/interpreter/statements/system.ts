@@ -120,20 +120,17 @@ function showLoggers({ engine }: QueryContext): Block {
 /** Does what is asked for. A block that it gives is the result of the statement. */
 type Command = (query: SystemQuery, context: QueryContext) => unknown;
 
-const noJemalloc: Command = () => {
-	throw new DbError("NOT_IMPLEMENTED", "Jemalloc support is not enabled in this build");
-};
-/** The engine does not have such a cache. */
-const noCache: Command = () => {};
+/** For caches and an allocator of memory that the engine does not have. */
+const nothingToDo: Command = () => {};
 
 const commands: Record<string, Command> = {
-	"DROP MMAP CACHE": noCache,
-	"DROP COMPILED EXPRESSION CACHE": noCache,
-	"DROP FORMAT SCHEMA CACHE": noCache,
-	"JEMALLOC PURGE": noJemalloc,
-	"JEMALLOC ENABLE PROFILE": noJemalloc,
-	"JEMALLOC DISABLE PROFILE": noJemalloc,
-	"JEMALLOC FLUSH PROFILE": noJemalloc,
+	"DROP MMAP CACHE": nothingToDo,
+	"DROP COMPILED EXPRESSION CACHE": nothingToDo,
+	"DROP FORMAT SCHEMA CACHE": nothingToDo,
+	"JEMALLOC PURGE": nothingToDo,
+	"JEMALLOC ENABLE PROFILE": nothingToDo,
+	"JEMALLOC DISABLE PROFILE": nothingToDo,
+	"JEMALLOC FLUSH PROFILE": nothingToDo,
 	"RELOAD DICTIONARY": reloadDictionary,
 	"RELOAD DICTIONARIES": (_, { engine }) => engine.dictionaries.reloadAll(),
 	"STOP MERGES": (query, context) => switchMerges("merges", false, query, context),

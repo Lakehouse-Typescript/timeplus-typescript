@@ -1,7 +1,7 @@
 import type { QueryContext } from "../interpreter/context.ts";
 import { targetId } from "../interpreter/statements/common.ts";
 import { accessFlags } from "../parser/access-types.ts";
-import type { AlterCommand, CreateQuery, Identifier, SettingChange, Statement, SystemQuery } from "../parser/ast.ts";
+import type { AlterCommand, BackupQuery, CreateQuery, Identifier, SettingChange, Statement, SystemQuery } from "../parser/ast.ts";
 import { type RightsElement, rightFlags } from "./rights.ts";
 
 /** What the user of a statement must have. Reading, inserting and calling functions is checked where it is done. */
@@ -186,6 +186,21 @@ const showRights: Readonly<Record<string, string>> = {
 	filesystem_caches: "SHOW FILESYSTEM CACHES",
 };
 
+/** Each table that is saved must be readable, and each that comes back must take rows. */
+function* backupNeeds({ kind, elements }: BackupQuery, { catalog, currentDatabase }: QueryContext): Generator<Need> {
+	const rights = kind === "backup" ? "SELECT" : "INSERT";
+	for (const { type, name, newName } of elements) {
+		const { database, table } = (kind === "restore" ? newName : undefined) ?? name ?? {};
+		if (type === "table" || type === "dictionary") yield { rights, database: database ?? currentDatabase, table };
+		else if (type === "database" || type === "all_databases" || type === "everything") {
+			const all = Array.from(catalog.databases()).filter(({ name }) => (type === "database" ? name === database : name !== "system"));
+			for (const { name } of type === "database" ? [{ name: database! }] : all) yield { rights: "SHOW TABLES", database: name };
+			if (kind === "restore") yield { rights, database };
+			else for (const one of all) for (const table of one.tableNames()) yield { rights, database: one.name, table };
+		}
+	}
+}
+
 const tableOf = ({ parts }: Identifier): Target => (parts.length > 1 ? { database: parts[0]!, table: parts[1]! } : { table: parts[0]! });
 
 export function* needsOf(statement: Statement, context: QueryContext): Generator<Need> {
@@ -268,6 +283,10 @@ export function* needsOf(statement: Statement, context: QueryContext): Generator
 			break;
 		case "drop_object":
 			yield { rights: `DROP ${objectNames[statement.object]}` };
+			break;
+		case "backup":
+		case "restore":
+			yield* backupNeeds(statement, context);
 			break;
 		case "system":
 			yield* systemNeeds(statement, context);
