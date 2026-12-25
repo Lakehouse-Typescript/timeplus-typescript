@@ -129,3 +129,10 @@ test("the process ends with the query that was stopped", options, async () => {
 	assert.match(result, /^Code: 159\./);
 	assert.equal(await client.run(made("FUNCTION", "same(x int8)", "int8", "def same(xs):\n    return xs"), "SELECT same(5)"), "5");
 });
+
+test("only the query fails if the process cannot be started", async () => {
+	const client = new TestClient({ userFunctions: { python: () => "python3\0" } });
+	const create = "CREATE FUNCTION f(x int32) RETURNS int32 LANGUAGE PYTHON AS $$\ndef f(x):\n    return x\n$$";
+	assert.match(await client.run(create), /^Code: 2533\. DB::Exception: The process of Python has gone: .*without null bytes/);
+	assert.equal(await client.run("SELECT 1"), "1");
+});

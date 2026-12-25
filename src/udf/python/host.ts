@@ -51,6 +51,9 @@ class PythonProcess implements Channel {
 			} satisfies RelayData,
 			transferList: [port2],
 		});
+		this.#worker.on("error", (error) => {
+			this.ended ??= error instanceof Error ? error.message : String(error);
+		});
 		this.#worker.unref();
 		this.port.on("message", (message: RelayMessage) => {
 			if ("end" in message) this.ended = message.end;

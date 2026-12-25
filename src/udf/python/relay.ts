@@ -25,11 +25,7 @@ export function relay(): void {
 	const { workerData } = process.getBuiltinModule("node:worker_threads") as typeof Threads;
 	const { spawn } = process.getBuiltinModule("node:child_process") as typeof Processes;
 	const { port, signal, command, args, env } = workerData as RelayData;
-	// What the code prints goes where the messages of the server go.
-	const child = spawn(command, args, { stdio: ["pipe", 2, 2, "pipe", "pipe"], env: { ...process.env, ...env } });
-	const input = child.stdio[3] as import("node:net").Socket;
-	const output = child.stdio[4] as import("node:net").Socket;
-	Atomics.store(signal, 1, child.pid ?? 0);
+	let child: Processes.ChildProcess | undefined;
 	let hasEnded = false;
 
 	const send = (message: RelayMessage, buffers: ArrayBuffer[] = []): void => {
@@ -41,13 +37,25 @@ export function relay(): void {
 		if (!hasEnded) send({ end: reason });
 		hasEnded = true;
 	};
+	// If there is no memory for the process or for an answer, only this query fails and not the whole server.
+	process.on("uncaughtException", (error) => {
+		end(error.message);
+		child?.kill("SIGKILL");
+	});
+
+	// What the code prints goes where the messages of the server go.
+	child = spawn(command, args, { stdio: ["pipe", 2, 2, "pipe", "pipe"], env: { ...process.env, ...env } });
+	const stdin = child.stdin!;
+	const input = child.stdio[3] as import("node:net").Socket;
+	const output = child.stdio[4] as import("node:net").Socket;
+	Atomics.store(signal, 1, child.pid ?? 0);
 	child.on("error", (error) => end(error.message));
 	child.on("close", (code, killedBy) => end(killedBy ? `it was ended by ${killedBy}` : `it has ended with code ${code}`));
 	// The process has gone, and will say so.
-	for (const stream of [input, output, child.stdin!]) stream.on("error", () => {});
+	for (const stream of [input, output, stdin]) stream.on("error", () => {});
 
 	port.on("message", (message: Uint8Array | typeof interruption) => {
-		if (typeof message === "string") child.stdin!.write("!");
+		if (typeof message === "string") stdin.write("!");
 		else input.write(message);
 	});
 
