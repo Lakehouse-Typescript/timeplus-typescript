@@ -130,6 +130,8 @@ export interface EngineOptions {
 	readonly remotes?: RemoteDatabases;
 	/** Settings that every session starts with. */
 	readonly settings?: Readonly<Record<string, string | number | boolean>>;
+	/** Settings of the server, by the names in `system.server_settings`. */
+	readonly serverSettings?: ReadonlyMap<string, string>;
 	readonly timeZone?: string;
 	/** Knows users and what they may do. Without it everybody may do everything. */
 	readonly access?: AccessControl;
@@ -169,6 +171,7 @@ export class LocalEngine implements Engine {
 	readonly errors = new ErrorCounts();
 	readonly startTime = Date.now();
 	readonly macros: ReadonlyMap<string, string>;
+	readonly serverSettings: ReadonlyMap<string, string> | undefined;
 	readonly loggers: Loggers;
 	readonly log: Engine["log"];
 	readonly #partLog = new PartLog(this);
@@ -209,6 +212,7 @@ export class LocalEngine implements Engine {
 			this.settings.set(name, typeof value === "boolean" ? (value ? "1" : "0") : String(value));
 		}
 		this.macros = options.facts?.macros ?? new Map();
+		this.serverSettings = options.serverSettings;
 		this.services = {
 			server: { startTime: this.startTime, macros: this.macros, ...userFileFacts(this.userFiles), ...options.facts },
 			userFunctions: this.userFunctions,

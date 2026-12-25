@@ -1,6 +1,7 @@
 import { encodeUtf8 } from "../../common/bstr.ts";
 import { allSettings, type SettingInfo, type Settings, threadCount } from "../../common/settings.ts";
 import { settingAliases } from "../../common/settings-list.ts";
+import type { QueryContext } from "../../interpreter/context.ts";
 import { configurableStreamSettings, mergeTreeSettings, type SettingRow, streamSettings } from "../mergetree/settings-list.ts";
 import { serverSettings } from "./lists.ts";
 import { defineTable } from "./system-table.ts";
@@ -50,6 +51,12 @@ function* settings(): Generator<SettingItem, void> {
 		yield { name: info.name, aliasFor: "", info };
 		for (const alias of aliasesOf.get(info.name) ?? []) yield { name: alias, aliasFor: info.name, info };
 	}
+}
+
+/** What the configuration says, or else what that of Proton does. */
+function serverValue([name, type, , , usual]: (typeof serverSettings)[number], { engine }: QueryContext): string | undefined {
+	const value = engine.serverSettings?.get(name) ?? usual;
+	return type === "Bool" && value !== undefined ? String(Number(/^(true|yes|on|1)$/i.test(value))) : value;
 }
 
 /** Settings that count threads tell how many there are if nobody set them. */
@@ -105,9 +112,9 @@ export const settingTables = [
 		name: "server_settings",
 		columns: {
 			name: ["string", ([name]) => name],
-			value: ["string", ([, , byDefault, , value]) => value ?? byDefault],
+			value: ["string", (setting, context) => serverValue(setting, context) ?? setting[2]],
 			default: ["string", ([, , byDefault]) => byDefault],
-			changed: ["uint8", ([, , , , value]) => value !== undefined],
+			changed: ["uint8", (setting, context) => serverValue(setting, context) !== undefined],
 			description: ["string", ([, , , description]) => description],
 			type: ["string", ([, type]) => type],
 		},

@@ -11,6 +11,7 @@ import { NodeHost } from "../connectors/node-host.ts";
 import { type EngineOptions, LocalEngine } from "../engine.ts";
 import { DiskFiles } from "../storage/disk-files.ts";
 import { NodeScripts } from "../storage/node-scripts.ts";
+import { serverSettings } from "../storage/system/lists.ts";
 import { setServerTimeZone } from "../types/index.ts";
 import { loadConfig } from "./config/load.ts";
 import { Configuration } from "./config/node.ts";
@@ -44,6 +45,12 @@ function globalSettings(config: Configuration): Record<string, string> {
 		if (settingInfo(name)) settings[name] = encodeUtf8(config.string(`settings.global.${name}`));
 	}
 	return settings;
+}
+
+/** Settings of the server that the configuration has. */
+function readServerSettings(config: Configuration): ReadonlyMap<string, string> {
+	const names = [...serverSettings.map(([name]) => name), "max_stream_size_to_drop"];
+	return new Map(names.filter((name) => config.has(name)).map((name) => [name, encodeUtf8(config.string(name))]));
 }
 
 /** Reads who may do what from the file with the users. */
@@ -88,6 +95,7 @@ export function openDatabase({ config, configPath, displayName, ports, log, logL
 				enabled: { javascript: config.bool("enable_javascript_udf", true), python: config.bool("enable_python_udf", true) },
 			},
 			settings: globalSettings(config),
+			serverSettings: readServerSettings(config),
 			timeZone,
 			facts: {
 				hostName: encodeUtf8(hostname()),

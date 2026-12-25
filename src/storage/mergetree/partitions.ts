@@ -199,7 +199,7 @@ export class PartitionWork {
 
 	async #drop({ partition, detach = false }: CommandOf<"drop_partition">): Promise<Result[]> {
 		const store = this.#store;
-		const { id, maintenance, mutations } = this.#owner;
+		const { maintenance, mutations } = this.#owner;
 		let find: () => readonly DataPart[];
 		if (partition.kind === "part") {
 			const { name } = partition;
@@ -213,11 +213,7 @@ export class PartitionWork {
 			const partitionId = this.#idOf(partition);
 			find = () => this.#partsOf(partitionId);
 		}
-		checkDropSize(
-			id,
-			find().reduce((sum, { bytes }) => sum + bytes, 0),
-			this.#context,
-		);
+		this.#checkSize(find());
 		await this.#withoutMerges(() => {
 			const parts = find();
 			for (const part of detach ? parts : []) {
@@ -372,7 +368,14 @@ export class PartitionWork {
 		maintenance.trigger();
 	}
 
+	/** Throws if parts are so large that they are not removed by mistake. */
+	#checkSize(parts: readonly DataPart[]): void {
+		const bytes = parts.reduce((sum, part) => sum + part.bytes, 0);
+		checkDropSize(this.#owner.id, bytes, "partition", this.#context);
+	}
+
 	async #replace({ partition, from, replace }: CommandOf<"replace_partition">): Promise<Result[]> {
+		if (replace) this.#checkSize(this.#partsOf(this.#idOf(partition)));
 		const owner = this.#owner;
 		const store = this.#store;
 		const id = { database: from.database ?? this.#context.currentDatabase, name: from.table };
@@ -391,11 +394,6 @@ export class PartitionWork {
 			});
 			if (!replace && added.length === 0) return;
 			if (replace) {
-				checkDropSize(
-					owner.id,
-					old.reduce((sum, { bytes }) => sum + bytes, 0),
-					this.#context,
-				);
 				// Numbers of old parts that may still come are lower than those of the new ones.
 				store.nextBlock();
 			}

@@ -4,6 +4,7 @@ import type { Statement } from "../../parser/ast.ts";
 import { backQuote, parseStatement } from "../../parser/index.ts";
 import type { Database, DatabaseChanges } from "../../storage/catalog.ts";
 import { checkDropSize } from "../../storage/drop-limit.ts";
+import { mergeTreesOf } from "../../storage/system/catalog-items.ts";
 import { nameOf, nameWithUuid, type Table, type TableId } from "../../storage/table.ts";
 import type { QueryContext } from "../context.ts";
 import { executeStatement, type QueryResult, StaticRows } from "../execute.ts";
@@ -78,7 +79,8 @@ export function checkDependents(
 /** Throws if the rows of a table are needed by others, or are so many that they are not removed by mistake. */
 export function checkRemoval(table: Table, context: QueryContext): void {
 	checkDependents(table, context);
-	if (table.features.partitions) checkDropSize(table.id, table.totalBytes(context.settings) ?? 0, context);
+	if (!table.features.partitions) return;
+	for (const parts of mergeTreesOf(table)) checkDropSize(table.id, parts.totalBytes(), "stream", context);
 }
 
 /** Takes a table out of its database and removes its data. */

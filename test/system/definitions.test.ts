@@ -47,3 +47,23 @@ test("DETACH, TRUNCATE and ALTER take a view for a stream if its query never end
 		"Code: 48. DB::Exception: Truncate is not supported by storage Null. (NOT_IMPLEMENTED)",
 	);
 });
+
+test("Settings of the server limit what one statement may drop", async () => {
+	const limits = { max_table_size_to_drop: "100", max_partition_size_to_drop: "200" };
+	const client = new TestClient({ serverSettings: new Map(Object.entries(limits)) });
+	await client.run(
+		"CREATE STREAM t (a int32, b string) ENGINE = MergeTree ORDER BY a PARTITION BY a % 2",
+		"INSERT INTO t SELECT number, to_string(rand()) FROM numbers(1000)",
+	);
+	assert.match(
+		await client.run("DROP STREAM t"),
+		/^Code: 359\. DB::Exception: Stream or Partition in default\.t was not dropped\..*\(100\.00 B\)/s,
+	);
+	assert.match(await client.run("TRUNCATE STREAM t"), /^Code: 359\. /);
+	const partition = "ALTER STREAM t DROP PARTITION 0";
+	assert.match(await client.run(`${partition} SETTINGS force_drop_big_stream = 1`), /^Code: 359\. .*\(200\.00 B\)/s);
+	client.engine.files.write("flags/force_drop_table", new Uint8Array());
+	assert.equal(await client.run(partition), "");
+	assert.equal(client.engine.files.exists("flags/force_drop_table"), false);
+	assert.equal(await client.run("DROP STREAM t SETTINGS force_drop_big_stream = 1", "EXISTS STREAM t"), "0");
+});

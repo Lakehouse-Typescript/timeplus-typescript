@@ -95,6 +95,8 @@ export interface Engine {
 	/** Milliseconds since 1970. */
 	readonly startTime: number;
 	readonly macros: ReadonlyMap<string, string>;
+	/** What the configuration says about the server, by the names in `system.server_settings`. Absent if there is no configuration. */
+	readonly serverSettings?: ReadonlyMap<string, string> | undefined;
 	/** Hears of everything that happens to the parts of tables. */
 	partLog?: ((event: PartEvent) => void) | undefined;
 	/** Writes what the logs have collected into their tables. */
