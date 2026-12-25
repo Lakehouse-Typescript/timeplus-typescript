@@ -6,6 +6,7 @@ import type { QueryContext } from "../../interpreter/context.ts";
 import { backQuoteIfNeeded, parseExpression, parseStatement } from "../../parser/index.ts";
 import { parseType } from "../../types/index.ts";
 import { type ColumnDescription, ColumnsDescription, type DefaultKind } from "../columns.ts";
+import { isMaterializedView } from "../view-kinds.ts";
 import type { RemoteServers } from "./servers.ts";
 
 /** What other servers say about a table. */
@@ -71,7 +72,7 @@ export async function shardsOfRemote(servers: RemoteServers, target: RemoteTable
 	const statement = parseStatement(text);
 	if (statement.kind !== "create") return 1;
 	const { object, to, storage, storageSettings } = statement;
-	if (object === "materialized_view") {
+	if (isMaterializedView(object)) {
 		if (to) return shardsOfRemote(servers, { database: to.database ?? target.database, name: to.table }, context);
 		const setting = storageSettings?.find(({ name }) => name === "shards")?.value;
 		return setting && "value" in setting ? Number(setting.value) : 1;

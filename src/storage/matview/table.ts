@@ -196,8 +196,8 @@ export class MaterializedViewTable extends Table implements PipelineOwner {
 
 	override write(context: QueryContext, columns?: readonly string[]): Sink {
 		const start = `INSERT INTO materialized view ${nameOf(this.id)}`;
-		if (!this.inner) throw unsupported(`${start} with target stream is not supported`);
 		if (!context.settings.bool("allow_insert_into_materialized_view")) throw unsupported(`${start} is not supported`);
+		if (!this.inner) throw unsupported(`${start} with target stream is not supported`);
 		return this.inner.write(context, columns);
 	}
 

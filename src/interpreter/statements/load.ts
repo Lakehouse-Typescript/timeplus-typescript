@@ -3,6 +3,7 @@ import type { LocalCatalog } from "../../storage/local-catalog.ts";
 import { makeColumns } from "../../storage/make-columns.ts";
 import { withFolder } from "../../storage/remote-files.ts";
 import { nameWithUuid, type Table, type TableId } from "../../storage/table.ts";
+import { isMaterializedView } from "../../storage/view-kinds.ts";
 import type { QueryContext } from "../context.ts";
 import { fetchTables } from "../fetch-tables.ts";
 import { databaseOf } from "./common.ts";
@@ -33,7 +34,7 @@ export async function loadTable(definition: CreateQuery, catalog: LocalCatalog, 
 const rank = ({ object }: CreateQuery): number => {
 	if (object === "view") return 1;
 	if (object === "dictionary") return 2;
-	return object === "materialized_view" || object === "scheduled_materialized_view" ? 3 : 0;
+	return isMaterializedView(object) ? 3 : 0;
 };
 
 /**

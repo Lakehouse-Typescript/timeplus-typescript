@@ -5,6 +5,7 @@ import type { CreateQuery, Expression, StorageDefinition } from "../../parser/as
 import { type DataType, isArray, isLowCardinality, isNullable } from "../../types/index.ts";
 import type { ColumnsDescription } from "../columns.ts";
 import type { Table, TableId } from "../table.ts";
+import { isMaterializedView } from "../view-kinds.ts";
 
 /** What an engine is made with. */
 export interface EngineArguments {
@@ -119,6 +120,7 @@ function engineNameOf({ object, storage }: CreateQuery): string {
 		case "null_stream":
 			return "Null";
 		case "materialized_view":
+		case "scheduled_materialized_view":
 			return "MaterializedView";
 	}
 	const engine = storage?.engine;
@@ -140,15 +142,16 @@ function canBeStored(type: DataType): boolean {
 }
 
 /** What is no plain stream has an engine of its own, and what is written behind `ENGINE` does not matter. */
-const ownEngines = new Set<CreateQuery["object"]>(["view", "dictionary", "random_stream", "null_stream", "materialized_view"]);
+const ownEngines = new Set<CreateQuery["object"]>(["view", "dictionary", "random_stream", "null_stream"]);
 
 /** Makes the table that a `CREATE` or `ATTACH` describes. */
 export function createTable(args: Omit<EngineArguments, "engine" | "args" | "storage">): Table | Promise<Table> {
 	const { query, columns } = args;
 	const { storage, columns: definition } = query;
 	const name = engineNameOf(query);
-	const isPlain = !ownEngines.has(query.object);
-	if (isPlain || query.object === "materialized_view") {
+	const isView = isMaterializedView(query.object);
+	const isPlain = !isView && !ownEngines.has(query.object);
+	if (isPlain || isView) {
 		for (const { type } of columns) {
 			if (canBeStored(type)) continue;
 			throw new DbError("DATA_TYPE_CANNOT_BE_USED_IN_STREAMS", `Data type ${type.name} cannot be used in streams`);

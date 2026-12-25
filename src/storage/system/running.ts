@@ -12,11 +12,14 @@ import { defineTable } from "./system-table.ts";
 
 /** What goes on now: queries, merges and mutations. */
 
-const interfaces = { background: 0, tcp: 1, http: 2, postgres: 5, embedded: 6 } as const;
+const interfaces = { background: 1, tcp: 1, http: 2, postgres: 5, embedded: 6 } as const;
 const methods = { get: 1, post: 2 } as const;
 
 /** Addresses of version 4 are written as those of version 6. */
 const address6 = (address = "::"): string => (address.includes(":") ? address : `::ffff:${address}`);
+/** Work of the server itself, as that of views, has no client. */
+const isBackground = ({ session }: QueryContext): boolean => session.client.interface === "background";
+const addressOf = (query: QueryContext): string => (isBackground(query) ? address6("0.0.0.0") : address6(query.session.client.address));
 
 interface MergeItem {
 	readonly table: MergeTreeTable;
@@ -78,14 +81,14 @@ export const runningTables = [
 	defineTable<QueryContext>({
 		name: "processes",
 		columns: {
-			is_initial_query: ["uint8", () => true],
+			is_initial_query: ["uint8", (query) => !isBackground(query)],
 			user: ["string", (query) => query.currentUser],
 			query_id: ["string", (query) => query.queryId],
-			address: ["ipv6", (query) => address6(query.session.client.address)],
+			address: ["ipv6", addressOf],
 			port: ["uint16", (query) => query.session.client.port],
 			initial_user: ["string", (query) => query.currentUser],
-			initial_query_id: ["string", (query) => query.origin?.initialQueryId ?? query.queryId],
-			initial_address: ["ipv6", (query) => address6(query.session.client.address)],
+			initial_query_id: ["string", (query) => query.origin?.initialQueryId ?? (isBackground(query) ? "" : query.queryId)],
+			initial_address: ["ipv6", addressOf],
 			initial_port: ["uint16", (query) => query.session.client.port],
 			interface: ["uint8", (query) => interfaces[query.session.client.interface]],
 			os_user: ["string", (query) => query.session.client.osUser],

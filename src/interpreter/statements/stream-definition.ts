@@ -10,6 +10,7 @@ import type {
 } from "../../parser/ast.ts";
 import { parseCall, parseExpression } from "../../parser/index.ts";
 import { StorageSettings } from "../../storage/mergetree/settings.ts";
+import { isMaterializedView } from "../../storage/view-kinds.ts";
 import { parseTypeNode } from "../../types/index.ts";
 import { call, identifier } from "../tree.ts";
 
@@ -103,7 +104,7 @@ export function addReservedColumns(query: CreateQuery): void {
 	const { columns } = definition;
 	for (const column of columns) checkReserved(column);
 	const names = new Set(columns.map(({ name }) => name));
-	const isStored = query.object !== "materialized_view";
+	const isStored = !isMaterializedView(query.object);
 	const codec = (...codecs: string[]): { codec?: FunctionCall } =>
 		isStored ? { codec: call("CODEC", ...codecs.map((name) => engine(name))) } : {};
 	const indexes: IndexDeclaration[] = [];

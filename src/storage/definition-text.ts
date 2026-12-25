@@ -1,5 +1,6 @@
 import type { CreateQuery, Expression, KeyValuePair } from "../parser/ast.ts";
 import { cloneNode, formatNode } from "../parser/index.ts";
+import { isMaterializedView } from "./view-kinds.ts";
 
 const hidden: Expression = { kind: "literal", value: { type: "string", value: "[HIDDEN]" } };
 
@@ -33,7 +34,7 @@ export function savedText(definition: CreateQuery): string {
 	const saved: CreateQuery = { ...rest };
 	if (definition.object !== "dictionary") saved.attach = true;
 	// The query of a view belongs to it, that of a stream has only filled it.
-	if (select && (definition.object === "view" || definition.object === "materialized_view")) saved.select = select;
+	if (select && (definition.object === "view" || isMaterializedView(definition.object))) saved.select = select;
 	if (definition.uuid) {
 		if (definition.table !== undefined) saved.table = "_";
 		else saved.database = "_";

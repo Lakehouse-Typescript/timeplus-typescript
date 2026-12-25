@@ -17,6 +17,7 @@ import {
 	type TableId,
 	type TableMetadata,
 } from "../../storage/table.ts";
+import { isMaterializedView } from "../../storage/view-kinds.ts";
 import { type DataType, makeType, types } from "../../types/index.ts";
 import type { QueryContext } from "../context.ts";
 import { addDefaultDatabase } from "../default-database.ts";
@@ -343,7 +344,7 @@ function changedQuery(query: CreateQuery, metadata: TableMetadata, commands: rea
 			...((settings.length > 0 || storage.settings) && { settings: [...settings] }),
 		};
 	}
-	if (query.object === "materialized_view") {
+	if (isMaterializedView(query.object)) {
 		const { ttl, settings } = metadata;
 		if (query.storageSettings || commands.some(({ kind }) => kind === "modify_setting" || kind === "reset_setting")) {
 			changed.storageSettings = [...settings];

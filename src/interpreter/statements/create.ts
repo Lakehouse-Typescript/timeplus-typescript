@@ -11,6 +11,7 @@ import { findTableEngine, createTable as makeTable } from "../../storage/engines
 import { checkFlatDefaults, makeColumns } from "../../storage/make-columns.ts";
 import type { Table, TableId } from "../../storage/table.ts";
 import { normalPath, relativePath, relativeTo } from "../../storage/user-files.ts";
+import { isMaterializedView } from "../../storage/view-kinds.ts";
 import { type DataType, parseTypeNode } from "../../types/index.ts";
 import { hasDynamicSubcolumns } from "../../types/subcolumns.ts";
 import type { Engine, QueryContext } from "../context.ts";
@@ -38,8 +39,7 @@ const objectNames: Partial<Record<CreateQuery["object"], string>> = {
 	scheduled_materialized_view: "ScheduledMaterializedView",
 };
 
-const isAnyView = ({ object }: CreateQuery): boolean =>
-	object === "view" || object === "materialized_view" || object === "scheduled_materialized_view";
+const isAnyView = ({ object }: CreateQuery): boolean => object === "view" || isMaterializedView(object);
 const isExternal = ({ object }: CreateQuery): boolean => object === "external_stream" || object === "external_table";
 /** Columns as they stand in the definition of a table. */
 export function declarationsOf(columns: ColumnsDescription): ColumnDeclaration[] {
@@ -149,7 +149,7 @@ function checkStructure(query: CreateQuery, columns: ColumnsDescription, context
 		const message = `Cannot create table with column '_row_exists' for *${engine} engines because it is reserved for lightweight delete feature`;
 		throw new DbError("ILLEGAL_COLUMN", message);
 	}
-	if (query.attach || query.object === "materialized_view") return;
+	if (query.attach || isMaterializedView(query.object)) return;
 	for (const { type } of columns.physical) checkColumnType(type, context.settings);
 }
 
@@ -302,7 +302,7 @@ async function addTable(query: CreateQuery, columns: ColumnsDescription, context
 		await changes.bringBack(name);
 		return true;
 	}
-	if (query.object === "materialized_view" && !query.to && !query.attach && uuid) query.toInnerUuid ??= randomUuid();
+	if (isMaterializedView(query.object) && !query.to && !query.attach && uuid) query.toInnerUuid ??= randomUuid();
 	const id: TableId = { database: database.name, name, uuid };
 	const path = changes.dataPath(id);
 	// It would take the folder of the whole engine for its own, and remove it with everything in it.
@@ -373,7 +373,7 @@ async function createTable(statement: CreateQuery, context: QueryContext): Promi
 	const { currentDatabase } = context;
 	if (!query.attach) await completeStream(query, context);
 	if (isExternal(query)) addExternalEngine(query);
-	if (query.object === "materialized_view" || query.object === "random_stream") {
+	if (isMaterializedView(query.object) || query.object === "random_stream") {
 		await listColumns(query, context);
 		addReservedColumns(query);
 	}

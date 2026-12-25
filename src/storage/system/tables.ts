@@ -5,6 +5,7 @@ import type { Database } from "../catalog.ts";
 import { definitionText } from "../definition-text.ts";
 import { policyNameOf } from "../disks/users.ts";
 import type { KeyDescription, Table, TableId } from "../table.ts";
+import { isMaterializedView } from "../view-kinds.ts";
 import { fullPath, maySee } from "./catalog-items.ts";
 import { type Cell, defineTable } from "./system-table.ts";
 
@@ -17,12 +18,16 @@ interface TableItem {
 	totalRows?: number | undefined;
 }
 
+/** The rows of a view that writes into another table are only counted there. */
+const isFilling = ({ definition }: Table): boolean => isMaterializedView(definition?.object) && definition?.to !== undefined;
+
 /** Nobody has to be there for a list of tables, so errors do not matter. */
 async function countRows(items: readonly TableItem[], columns: ReadonlySet<string>, { settings }: QueryContext): Promise<void> {
 	if (!columns.has("total_rows")) return;
 	await Promise.all(
 		items.map(async (item) => {
-			if (item.database) item.totalRows = await item.table.countRows(settings).catch(() => undefined);
+			if (!item.database || isFilling(item.table)) return;
+			item.totalRows = await item.table.countRows(settings).catch(() => undefined);
 		}),
 	);
 }
@@ -34,8 +39,8 @@ const hasOwnData = (table: Table): boolean => table.dataPath !== undefined && !i
 
 /** Engines that count how often a table was changed. */
 const versioned: ReadonlySet<string> = new Set(["Stream", "MaterializedView"]);
-const viewKinds: ReadonlySet<string | undefined> = new Set<CreateQuery["object"]>(["view", "materialized_view"]);
-const isView = ({ definition, engine }: Table): boolean => viewKinds.has(definition?.object) || engine === "StorageAlert";
+const isViewKind = (object: CreateQuery["object"] | undefined): boolean => object === "view" || isMaterializedView(object);
+const isView = ({ definition, engine }: Table): boolean => isViewKind(definition?.object) || engine === "StorageAlert";
 
 const keyText = (key: KeyDescription | undefined): string =>
 	(key?.expressions ?? []).map((expression) => formatNode(expression)).join(", ");
@@ -56,7 +61,7 @@ function dependents({ table, database }: TableItem, { catalog }: QueryContext, k
 
 /** Text of `ENGINE = …` with all that belongs to it. */
 function engineText({ definition }: Table): string {
-	return definition?.storage && !viewKinds.has(definition.object) ? formatNode(definition.storage, { multiline: true }) : "";
+	return definition?.storage && !isViewKind(definition.object) ? formatNode(definition.storage, { multiline: true }) : "";
 }
 
 /** Reads the files only for tables that are kept in them. */
