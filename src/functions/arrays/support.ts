@@ -11,6 +11,7 @@ import {
 	concatColumns,
 } from "../../columns/index.ts";
 import { DbError } from "../../common/errors.ts";
+import { distinctTable } from "../../processors/hash-table/choose.ts";
 import { type ArrayType, type DataType, getLeastSupertype, getLeastSupertypeOrVariant, isArray } from "../../types/index.ts";
 import type { Argument, FunctionContext } from "../function.ts";
 
@@ -152,6 +153,14 @@ export function interleave(columns: readonly Column[], rows: number): Column {
 		start += plain[i]!.size;
 	}
 	return concatColumns(plain).gather(taken);
+}
+
+/** Gives rows of columns the same number if they hold the same bytes. */
+export function numberRows(columns: readonly Column[], types: readonly DataType[], rows: number): { groups: Uint32Array; count: number } {
+	const groups = new Uint32Array(rows);
+	const table = distinctTable(columns, types);
+	table.insert(columns, rows, groups);
+	return { groups, count: table.size };
 }
 
 /** The type that holds values of all types, as literals of arrays and maps choose it. */

@@ -1,20 +1,11 @@
-import { type Column, ColumnArray, ColumnNullable } from "../../columns/index.ts";
+import { ColumnArray, ColumnNullable } from "../../columns/index.ts";
 import { DbError } from "../../common/errors.ts";
-import { distinctTable } from "../../processors/hash-table/choose.ts";
-import { ArrayType, type DataType, isArray, removeNullable, types } from "../../types/index.ts";
+import { ArrayType, isArray, removeNullable, types } from "../../types/index.ts";
 import { register } from "../core/define.ts";
 import type { Argument, ArgumentInfo, FunctionDefinition } from "../function.ts";
-import { arraysOf, needArray, sameOffsets, u32Column } from "./support.ts";
+import { arraysOf, needArray, numberRows, sameOffsets, u32Column } from "./support.ts";
 
 /** Functions that number the elements of arrays, or find those that are the same. */
-
-/** Gives rows of columns the same number if they hold the same bytes. */
-function numberRows(columns: readonly Column[], types: readonly DataType[], rows: number): { groups: Uint32Array; count: number } {
-	const groups = new Uint32Array(rows);
-	const table = distinctTable(columns, types);
-	table.insert(columns, rows, groups);
-	return { groups, count: table.size };
-}
 
 const arrayEnumerate: FunctionDefinition = {
 	name: "array_enumerate",

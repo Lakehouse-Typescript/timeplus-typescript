@@ -6,6 +6,8 @@ import "./change.ts";
 import "./distinct.ts";
 import "./intersect.ts";
 import "./ranked.ts";
+import "./has-all.ts";
+import "./strings.ts";
 import "./range.ts";
 import "./predicates.ts";
 import "./aggregation.ts";
