@@ -17,7 +17,7 @@ import type { StoragePolicy } from "../disks/policy.ts";
 import { checkFlatDefaults } from "../make-columns.ts";
 import { checkPartitionCommands } from "../mergetree/partition-commands.ts";
 import type { StorageSettings } from "../mergetree/settings.ts";
-import type { MergeTreeTable } from "../mergetree/table.ts";
+import type { MergeTreeTable, PreparedAlter } from "../mergetree/table.ts";
 import { ROW_EXISTS } from "../mergetree/virtuals.ts";
 import {
 	alterTypeOf,
@@ -348,16 +348,21 @@ export class StreamTable extends Table {
 				throw failed(error);
 			}
 			await this.#changeAll(async () => {
-				let saves = save;
-				for (const storage of this.#storages) {
-					try {
-						await storage.alter({ commands, metadata: { ...metadata, version: 0 }, save: saves }, context);
-					} catch (error) {
-						throw failed(error);
+				const prepared: PreparedAlter[] = [];
+				try {
+					for (const storage of this.#storages) {
+						prepared.push(await storage.prepareAlter({ commands, metadata: { ...metadata, version: 0 } }, context));
 					}
-					saves = () => {};
+					await save();
+				} catch (error) {
+					for (const { cancel } of prepared) cancel();
+					throw failed(error);
 				}
-				if (this.#storages.length === 0) await save();
+				for (const { commit } of prepared) {
+					await commit().catch((error) => {
+						throw failed(error);
+					});
+				}
 				const renames = commands.flatMap((command) =>
 					command.kind === "rename_column" ? [{ from: alterName(command.name), to: alterName(command.to) }] : [],
 				);

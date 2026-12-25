@@ -34,7 +34,7 @@ import { InsertSink } from "./insert-sink.ts";
 import { Maintenance } from "./maintenance.ts";
 import { mutatePart } from "./mutate.ts";
 import { MutationPlan } from "./mutation-plan.ts";
-import { MutationQueue } from "./mutation-queue.ts";
+import { MutationQueue, type PreparedMutation } from "./mutation-queue.ts";
 import type { DataPart } from "./part.ts";
 import type { PartProgress } from "./part-log.ts";
 import { PartMoves } from "./part-moves.ts";
@@ -62,6 +62,13 @@ export interface MergeTreeTableOptions {
 	readonly keyed?: boolean | undefined;
 	/** The last record of the log that all rows are in parts for. */
 	readonly committedSequence?: (() => number) | undefined;
+}
+
+/** An `ALTER` that waits for the new definition to be saved. */
+export interface PreparedAlter {
+	commit(): Promise<void>;
+	/** The definition could not be saved. */
+	cancel(): void;
 }
 
 /** A table of the MergeTree family: rows in the order of a key, in parts that are merged in the background. */
@@ -249,7 +256,7 @@ export class MergeTreeTable extends Table {
 
 	override async mutate(commands: readonly MutationCommand[], context: QueryContext): Promise<void> {
 		await this.checkMutation(commands, context);
-		await this.#startMutation(commands, context, context.settings.number("mutations_sync") > 0);
+		await this.#startMutation(this.mutations.prepare(commands), context, context.settings.number("mutations_sync") > 0);
 	}
 
 	override checkAlter(commands: readonly AlterCommand[], context: QueryContext): Promise<void> {
@@ -267,7 +274,19 @@ export class MergeTreeTable extends Table {
 		});
 	}
 
-	override async alter({ commands, metadata, save }: TableChange, context: QueryContext): Promise<void> {
+	override async alter(change: TableChange, context: QueryContext): Promise<void> {
+		const prepared = await this.prepareAlter(change, context);
+		try {
+			await change.save();
+		} catch (error) {
+			prepared.cancel();
+			throw error;
+		}
+		await prepared.commit();
+	}
+
+	/** Does all of an `ALTER` that can fail, and what has to be on the disk before the new definition is. */
+	async prepareAlter({ commands, metadata }: Omit<TableChange, "save">, context: QueryContext): Promise<PreparedAlter> {
 		const { store, mutations, maintenance } = this;
 		const { settings: old } = store.schema;
 		const changes = commands.every(isSettingChange) ? [] : mutationsOf(commands, this.metadata, context);
@@ -280,17 +299,20 @@ export class MergeTreeTable extends Table {
 		settings.check(poolTasks(context.engine));
 		const policy = policyOf(settings, context.engine.disks);
 		if (policy !== store.places.policy) this.#checkPolicy(policy);
-		await save();
-		if (policy !== store.places.policy) this.#usePolicy(policy);
-		this.metadata = metadata;
-		store.schema = new PartSchema(metadata, settings);
-		if (changes.length > 0) await this.#startMutation(changes, context, context.settings.number("alter_sync") > 0);
-		const window = settings.number("non_replicated_deduplication_window");
-		if (window === old.number("non_replicated_deduplication_window")) return;
-		if (window !== 0 && store.dateColumn) {
-			throw new DbError("BAD_ARGUMENTS", "Deduplication for the current engine in old syntax is not supported");
-		}
-		store.deduplication.setWindow(window);
+		const mutation = changes.length > 0 ? mutations.prepare(changes, metadata) : undefined;
+		const commit = async (): Promise<void> => {
+			if (policy !== store.places.policy) this.#usePolicy(policy);
+			this.metadata = metadata;
+			store.schema = new PartSchema(metadata, settings);
+			if (mutation) await this.#startMutation(mutation, context, context.settings.number("alter_sync") > 0);
+			const window = settings.number("non_replicated_deduplication_window");
+			if (window === old.number("non_replicated_deduplication_window")) return;
+			if (window !== 0 && store.dateColumn) {
+				throw new DbError("BAD_ARGUMENTS", "Deduplication for the current engine in old syntax is not supported");
+			}
+			store.deduplication.setWindow(window);
+		};
+		return { commit, cancel: () => mutation && mutations.cancel(mutation) };
 	}
 
 	/** Throws if the table cannot go on with other disks. */
@@ -331,8 +353,8 @@ export class MergeTreeTable extends Table {
 		return results;
 	}
 
-	async #startMutation(commands: readonly AlterCommand[], context: QueryContext, waits: boolean): Promise<void> {
-		const { version } = await this.mutations.add(commands);
+	async #startMutation(prepared: PreparedMutation, context: QueryContext, waits: boolean): Promise<void> {
+		const { version } = await this.mutations.commit(prepared);
 		this.maintenance.trigger();
 		if (waits) await this.maintenance.waitForMutation(version, context);
 	}

@@ -1,8 +1,10 @@
 import { bytesToString, stringToBytes } from "../../common/bstr.ts";
 import { DbError } from "../../common/errors.ts";
+import { cityHash64 } from "../../common/hash/index.ts";
 import { TimeZone } from "../../common/time-zone.ts";
 import { type AlterCommand, formatNode, parseStatement } from "../../parser/index.ts";
 import { settled } from "../remote-files.ts";
+import type { TableMetadata } from "../table.ts";
 import type { DataPart } from "./part.ts";
 import type { PartStore } from "./part-store.ts";
 
@@ -43,6 +45,13 @@ export interface MutationStatus {
 	readonly failReason: string;
 }
 
+/** A mutation that is written down but does not count yet. */
+export interface PreparedMutation {
+	readonly commands: readonly AlterCommand[];
+	readonly created: number;
+	readonly path: string;
+}
+
 const prefix = "ALTER STREAM x ";
 
 export const formatCommands = (commands: readonly AlterCommand[]): string =>
@@ -62,6 +71,12 @@ export function parseCommands(text: string): readonly AlterCommand[] {
 
 const fileOf = (version: number): string => `mutation_${version}.txt`;
 
+/** The file of a mutation that belongs to a new definition of the table, until this definition is saved. */
+function fileFor({ columns, indexes = [] }: TableMetadata): string {
+	const lines = [...columns.all.map(({ name, type }) => `${name} ${type.name}`), "", ...indexes.map(({ name }) => name)];
+	return `tmp_mutation_for_${cityHash64(stringToBytes(lines.join("\n"))).toString(16)}.txt`;
+}
+
 const escapes: Record<string, string> = { "\b": "b", "\f": "f", "\n": "n", "\r": "r", "\t": "t", "\0": "0", "'": "'", "\\": "\\" };
 const escape = (text: string): string => text.replace(/[\b\f\n\r\t\0'\\]/g, (char) => `\\${escapes[char]}`);
 const unescape = (text: string): string =>
@@ -78,16 +93,27 @@ export class MutationQueue {
 		this.#store = store;
 		this.#zone = TimeZone.get(store.engine.timeZone);
 		const { files, folder } = store;
-		for (const name of files.list(folder)) {
-			if (name.startsWith("tmp_mutation_")) files.remove(`${folder}/${name}`);
-			else if (name.startsWith("mutation_")) this.#list.push(this.#read(name));
-		}
+		const names = files.list(folder);
+		for (const name of names) if (name.startsWith("mutation_")) this.#list.push(this.#read(name));
 		this.#list.sort((a, b) => a.version - b.version);
 		store.reserveBlocks(this.#list.at(-1)?.version ?? 0);
+		const expected = fileFor(store.schema.metadata);
+		for (const name of names) {
+			if (name === expected) this.#finish(name);
+			else if (name.startsWith("tmp_mutation_")) files.remove(`${folder}/${name}`);
+		}
 	}
 
 	get list(): readonly Mutation[] {
 		return this.#list;
+	}
+
+	/** The engine ended after it had saved a definition and before the mutation that belongs to it was in its place. */
+	#finish(temporary: string): void {
+		const { files, folder } = this.#store;
+		const name = fileOf(this.#store.nextBlock());
+		files.rename(`${folder}/${temporary}`, `${folder}/${name}`);
+		this.#list.push(this.#read(name));
 	}
 
 	#read(name: string): Mutation {
@@ -104,20 +130,35 @@ export class MutationQueue {
 		return { version, created, commands: parseCommands(unescape(found[7]!)), failure: undefined };
 	}
 
-	/** Writes a mutation down and gives it the next number. It counts at once, but the file is only safe when this is done. */
-	async add(commands: readonly AlterCommand[]): Promise<Mutation> {
-		const { files, folder } = this.#store;
+	/**
+	 * Writes a mutation down that counts with {@link commit}. If it belongs to a new definition of the table, it also counts for an engine that
+	 * starts and finds this definition: parts have to get the new names of columns, or their values are lost.
+	 */
+	prepare(commands: readonly AlterCommand[], definition?: TableMetadata): PreparedMutation {
+		const { files, folder, schema } = this.#store;
 		const created = Math.floor(Date.now() / 1000);
 		const local = new Date((created + this.#zone.offsetAt(created)) * 1000).toISOString().slice(0, 19).replace("T", " ");
 		const text = escape(formatCommands(commands.filter(({ kind }) => changesParts.has(kind))));
-		const temporary = `${folder}/tmp_mutation_${++this.#temporary}.txt`;
-		files.write(temporary, stringToBytes(`format version: 1\ncreate time: ${local}\ncommands: ${text}\n`), { sync: true });
+		const own = definition && fileFor(definition);
+		const isNew = own !== undefined && own !== fileFor(schema.metadata);
+		const path = `${folder}/${isNew ? own : `tmp_mutation_${++this.#temporary}.txt`}`;
+		files.write(path, stringToBytes(`format version: 1\ncreate time: ${local}\ncommands: ${text}\n`), { sync: true });
+		return { commands, created, path };
+	}
+
+	cancel({ path }: PreparedMutation): void {
+		this.#store.files.remove(path);
+	}
+
+	/** Gives a mutation the next number. It counts at once, but the file is only safe when this is done. */
+	async commit({ commands, created, path }: PreparedMutation): Promise<Mutation> {
+		const { files, folder } = this.#store;
 		const version = this.#store.nextBlock();
-		files.rename(temporary, `${folder}/${fileOf(version)}`);
+		files.rename(path, `${folder}/${fileOf(version)}`);
 		const mutation: Mutation = { version, created, commands, failure: undefined };
 		this.#list = [...this.#list, mutation];
 		this.#store.log("information", `Added mutation: ${fileOf(version)}`);
-		await settled([{ files, path: temporary }]);
+		await settled([{ files, path }]);
 		return mutation;
 	}
 
