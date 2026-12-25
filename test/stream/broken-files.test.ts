@@ -71,6 +71,21 @@ test("an UPDATE changes each row once, even if the server ends before it is note
 	await client.engine.stop();
 });
 
+test("rows of parts that an ALTER has changed do not come from the log again after a crash", async () => {
+	const client = await StreamClient.start();
+	await client.fill(
+		"a",
+		"create stream a (id int32, n int32)",
+		"insert into a (id, n) values (1, 0)",
+		"insert into a (id, n) values (2, 0)",
+	);
+	await client.run("alter stream a update n = 5 where id = 1 settings mutations_sync = 2", "alter stream a rename column n to m");
+	await client.restart((files) => files.remove(`store/${client.stream("a").id.uuid}/0/committed_sn.txt`));
+	await client.fill("a", "insert into a (id, m) values (3, 0)");
+	assert.equal(await client.run("select id, m from table(a) order by id"), "1\t5\n2\t0\n3\t0");
+	await client.engine.stop();
+});
+
 test("a broken definition keeps neither the other tables nor its own log away", async () => {
 	const client = await StreamClient.start();
 	await client.fill("a", "create stream a (id int32)", "insert into a (id) values (1)");

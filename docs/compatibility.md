@@ -43,8 +43,8 @@ of streams and tables are SQL in text files, which you can read: in
   with compression.
 - A materialized view with `LIMIT` stores exactly that many rows.
 - Row policies hold for new rows of a stream as they do for stored ones.
-- Live queries from the earliest record give each row once, also after `UPDATE`
-  and `RENAME COLUMN`.
+- After a crash the rows of a stream are there once, also if `UPDATE`, `DELETE` or
+  `RENAME COLUMN` came just before it.
 - An `enum` column that an insert leaves out gets the first value of the type,
   so the row can be read.
 - `DETACH DATABASE` works with views in the database.

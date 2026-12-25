@@ -87,11 +87,15 @@ export class ReadFromLogStep extends PlanStep {
 	}
 }
 
-/** The last record that has rows in the parts, or -1. */
+/**
+ * The last record that has rows in the parts, or -1. After a mutation Proton does not know any more which records a part has. A live query
+ * then reads them from the log as well, as they were at first. The numbers of blocks and mutations come from one counter, so a part with
+ * newer rows, too, has a higher one than its mutation.
+ */
 function lastSequence({ store }: MergeTreeTable): number {
 	let last = -1;
-	for (const { content } of store.parts.active) {
-		if (!content.sequences) continue;
+	for (const { name, content } of store.parts.active) {
+		if (!content.sequences || name.mutation > name.maxBlock) continue;
 		for (const { end } of parseSequenceInfo(bytesToString(content.sequences)).ranges) last = Math.max(last, end);
 	}
 	return last;
