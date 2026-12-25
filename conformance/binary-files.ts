@@ -94,7 +94,8 @@ for (const [name, sql] of Object.entries(all)) {
 /** The columns and the rows of a file. */
 async function read(format: string, bytes: Uint8Array): Promise<{ columns?: string; rows?: string }> {
 	const address = `http://127.0.0.1:${port}/${contents.push(bytes) - 1}`;
-	const end = "settings max_threads = 1, flatten_nested = 0";
+	const end =
+		"settings max_threads = 1, flatten_nested = 0, input_format_arrow_skip_columns_with_unsupported_types_in_schema_inference = 1";
 	if (format === "Avro") {
 		// Proton does not look for the columns itself.
 		const header = headerOfSchema(new AvroFileReader(new ByteReader(bytes)).schema);
@@ -126,7 +127,7 @@ for (const [format, changes] of Object.entries(variants)) {
 		}
 	}
 }
-const formats: Readonly<Record<string, string>> = { parquet: "Parquet", orc: "ORC", arrow: "Arrow", avro: "Avro" };
+const formats: Readonly<Record<string, string>> = { parquet: "Parquet", orc: "ORC", arrow: "Arrow", arrows: "ArrowStream", avro: "Avro" };
 for (const path of args.filter((arg) => !arg.startsWith("--"))) {
 	const bytes = new Uint8Array(readFileSync(path));
 	const [name, ending] = path

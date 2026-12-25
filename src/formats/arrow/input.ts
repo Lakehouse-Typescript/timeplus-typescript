@@ -111,6 +111,6 @@ export class ArrowSchemaReader implements SchemaReader {
 		const schema: ArrowSchema = this.#isStream
 			? withStatus(() => new ArrowStreamReader().open(input)!, openingFailed)
 			: openFile(input).schema;
-		return headerFromArrow(schema.fields, "Arrow", this.#settings.arrow.skipsUnsupported, this.#settings);
+		return headerFromArrow(schema.fields, this.#isStream ? "ArrowStream" : "Arrow", this.#settings.arrow.skipsUnsupported, this.#settings);
 	}
 }

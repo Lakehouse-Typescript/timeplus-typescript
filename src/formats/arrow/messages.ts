@@ -1,7 +1,7 @@
 import type { ByteString } from "../../common/bstr.ts";
 import { ArrowError, invalid } from "./errors.ts";
 import { BadMessage, FlatReader, FlatWriter, type Table, type TableDescription, table, type Written } from "./flatbuffers.ts";
-import { type ArrowField, type ArrowType, type TimeUnit, timeUnits } from "./types.ts";
+import { type ArrowField, type ArrowType, arrow, arrowField, type TimeUnit, timeUnits } from "./types.ts";
 
 /** The messages in which files and streams of Arrow describe their columns and the places of the data. */
 
@@ -33,6 +33,11 @@ const typeTables = {
 	LargeBinary: empty,
 	LargeUtf8: empty,
 	LargeList: empty,
+	RunEndEncoded: empty,
+	BinaryView: empty,
+	Utf8View: empty,
+	ListView: empty,
+	LargeListView: empty,
 } satisfies Record<string, TableDescription>;
 
 type TypeName = keyof typeof typeTables;
@@ -74,6 +79,7 @@ const recordBatch = table({
 	nodes: { structs: nodeStruct },
 	buffers: { structs: bufferStruct },
 	compression: { table: () => bodyCompression },
+	variadicBufferCounts: { numbers: "i64" },
 });
 const dictionaryBatch = table({ id: "i64", data: { table: () => recordBatch }, isDelta: "bool" });
 const messageTable = table({
@@ -114,6 +120,8 @@ export interface BatchPlaces {
 	readonly length: number;
 	readonly nodes: readonly FieldNode[] | undefined;
 	readonly buffers: readonly BufferPlace[] | undefined;
+	/** How many buffers with long texts each column of views has. */
+	readonly viewBuffers: readonly number[] | undefined;
 	readonly codec: BodyCodec;
 	/** Before version 5 of the layout unions have a map of nulls. */
 	readonly hasUnionNulls: boolean;
@@ -200,6 +208,7 @@ const placesOf = (batch: Table, message: Message): BatchPlaces => ({
 	length: batch.length,
 	nodes: batch.nodes,
 	buffers: batch.buffers,
+	viewBuffers: batch.variadicBufferCounts,
 	codec: codecOf(batch, message),
 	hasUnionNulls: message.version < newestVersion,
 });
@@ -311,6 +320,22 @@ function typeOf(name: TypeName | undefined, type: Table, children: readonly Arro
 			return { id: "list", item: onlyChild(name, children) };
 		case "LargeList":
 			return { id: "large_list", item: onlyChild(name, children) };
+		case "ListView":
+			return { id: "list_view", item: onlyChild(name, children) };
+		case "LargeListView":
+			return { id: "large_list_view", item: onlyChild(name, children) };
+		case "BinaryView":
+			return { id: "binary_view" };
+		case "Utf8View":
+			return { id: "utf8_view" };
+		case "RunEndEncoded": {
+			const [ends, values] = children;
+			if (!ends || !values || children.length > 2) throw invalid("RunEndEncoded must have exactly 2 child fields");
+			if (!/^int(16|32|64)$/.test(ends.type.id)) {
+				throw invalid("RunEndEncoded run_ends field must be typed as: int16, int32, or int64");
+			}
+			return { id: "run_end_encoded", fields: [arrowField("run_ends", ends.type, false), arrowField("values", values.type, true)] };
+		}
 		case "FixedSizeList":
 			return { id: "fixed_size_list", item: onlyChild(name, children), length: type.listSize };
 		case "Map": {
@@ -318,8 +343,13 @@ function typeOf(name: TypeName | undefined, type: Table, children: readonly Arro
 			if (item.nullable || item.type.id !== "struct" || item.type.fields.length !== 2) {
 				throw invalid("Map's key-item pairs must be non-nullable structs");
 			}
-			if (item.type.fields[0]!.nullable) throw invalid("Map's keys must be non-nullable");
-			return { id: "map", item, keysSorted: type.keysSorted !== 0 };
+			const [key, value] = item.type.fields;
+			if (key!.nullable) throw invalid("Map's keys must be non-nullable");
+			const entry = arrow.struct([
+				{ ...key!, name: "key" },
+				{ ...value!, name: "value" },
+			]);
+			return { id: "map", item: arrowField("entries", entry, false), keysSorted: type.keysSorted !== 0 };
 		}
 		case "Struct_":
 			return { id: "struct", fields: children };
@@ -335,7 +365,7 @@ function typeOf(name: TypeName | undefined, type: Table, children: readonly Arro
 			return { id: "fixed_size_binary", width: type.byteWidth };
 		default:
 			if (number === 0) throw invalid("Type metadata cannot be none");
-			throw invalid(`Unrecognized type:${number}`);
+			throw invalid(`Unrecognized type: ${number}`);
 	}
 }
 
@@ -390,12 +420,15 @@ export function partsOf(type: ArrowType): readonly ArrowField[] {
 	switch (type.id) {
 		case "list":
 		case "large_list":
+		case "list_view":
+		case "large_list_view":
 		case "fixed_size_list":
 		case "map":
 			return [type.item];
 		case "struct":
 		case "sparse_union":
 		case "dense_union":
+		case "run_end_encoded":
 			return type.fields;
 		case "dictionary":
 			return partsOf(type.value);

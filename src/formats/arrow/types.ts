@@ -26,6 +26,8 @@ export type SimpleId =
 	| "binary"
 	| "large_utf8"
 	| "large_binary"
+	| "binary_view"
+	| "utf8_view"
 	| "date32"
 	| "date64"
 	| "month_interval"
@@ -44,13 +46,15 @@ export type ArrowType =
 	| { readonly id: "timestamp"; readonly unit: TimeUnit; readonly timeZone: string }
 	| { readonly id: "time32" | "time64" | "duration"; readonly unit: TimeUnit }
 	| { readonly id: "decimal" | "decimal256"; readonly precision: number; readonly scale: number }
-	| { readonly id: "list" | "large_list"; readonly item: ArrowField }
+	| { readonly id: "list" | "large_list" | "list_view" | "large_list_view"; readonly item: ArrowField }
 	| { readonly id: "fixed_size_list"; readonly item: ArrowField; readonly length: number }
 	| { readonly id: "struct"; readonly fields: readonly ArrowField[] }
 	/** The entries are structs of a key and a value. */
 	| { readonly id: "map"; readonly item: ArrowField; readonly keysSorted?: boolean }
 	| { readonly id: "dictionary"; readonly index: ArrowType; readonly value: ArrowType; readonly ordered?: boolean }
-	| { readonly id: "sparse_union" | "dense_union"; readonly fields: readonly ArrowField[]; readonly codes: readonly number[] };
+	| { readonly id: "sparse_union" | "dense_union"; readonly fields: readonly ArrowField[]; readonly codes: readonly number[] }
+	/** The fields are the ends of runs and their values. */
+	| { readonly id: "run_end_encoded"; readonly fields: readonly ArrowField[] };
 
 export type ArrowId = ArrowType["id"];
 
@@ -122,6 +126,8 @@ export function describeArrow(type: ArrowType): string {
 			return "string";
 		case "large_utf8":
 			return "large_string";
+		case "utf8_view":
+			return "string_view";
 		case "date32":
 			return "date32[day]";
 		case "date64":
@@ -140,19 +146,22 @@ export function describeArrow(type: ArrowType): string {
 			return `decimal256(${type.precision}, ${type.scale})`;
 		case "list":
 		case "large_list":
+		case "list_view":
+		case "large_list_view":
 			return `${type.id}<${describeField(type.item)}>`;
 		case "fixed_size_list":
 			return `fixed_size_list<${describeField(type.item)}>[${type.length}]`;
+		case "run_end_encoded":
+			return `${type.id}<${type.fields.map((field) => `${field.name}: ${describeArrow(field.type)}`).join(", ")}>`;
 		case "struct":
 			return `struct<${type.fields.map(describeField).join(", ")}>`;
 		case "map": {
 			const [key, value] = (type.item.type as { fields: readonly ArrowField[] }).fields;
-			const written = (field: ArrowField | undefined, usual: string): string => {
-				if (!field) return "";
-				const name = field.name === usual ? "" : ` ('${field.name}')`;
-				return `${describeArrow(field.type)}${usual === "value" && !field.nullable ? " not null" : ""}${name}`;
-			};
-			return `map<${written(key, "key")}, ${written(value, "value")}${type.keysSorted ? ", keys_sorted" : ""}>`;
+			const nameOf = (field: ArrowField, usual: string): string => (field.name === usual ? "" : ` ('${field.name}')`);
+			const written = (field: ArrowField | undefined, usual: string): string =>
+				field ? `${describeArrow(field.type)}${nameOf(field, usual)}` : "";
+			const sorted = type.keysSorted ? ", keys_sorted" : "";
+			return `map<${written(key, "key")}, ${written(value, "value")}${sorted}${nameOf(type.item, "entries")}>`;
 		}
 		case "dictionary":
 			return `dictionary<values=${describeArrow(type.value)}, indices=${describeArrow(type.index)}, ordered=${type.ordered ? 1 : 0}>`;

@@ -179,6 +179,9 @@ class ArrowReader {
 			if (!element) return undefined;
 			elements.push(element);
 		}
+		if (elements.length === 0) {
+			throw new DbError("LOGICAL_ERROR", "This function cannot be used to construct empty tuple. It is a bug");
+		}
 		return {
 			type: new TupleType(
 				elements.map(({ type }) => type),

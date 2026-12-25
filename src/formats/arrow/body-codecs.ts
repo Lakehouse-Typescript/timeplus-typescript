@@ -2,6 +2,7 @@ import { lz4Bound, lz4CompressInto, lz4Decode, transformAll } from "../../common
 import { Lz4FrameDecompressor } from "../../common/compression/streams/lz4-frame.ts";
 import { zstdCompress, zstdDecompress } from "../../common/compression/zstd.ts";
 import { zstdBound } from "../../common/compression/zstd-encode.ts";
+import { ZstdError } from "../../common/compression/zstd-tables.ts";
 import { xxHash32 } from "../../common/hash/xx.ts";
 import { ArrowError } from "./errors.ts";
 import type { BodyCodec } from "./messages.ts";
@@ -48,26 +49,50 @@ function plainFrame(bytes: Uint8Array, size: number): Uint8Array | undefined {
 	return undefined;
 }
 
+/** Where the first frame ends, or -1 if it does not end. */
+function endOfFrame(bytes: Uint8Array): number {
+	const view = new DataView(bytes.buffer, bytes.byteOffset, bytes.length);
+	if (bytes.length < HEADER) return -1;
+	const flags = bytes[4]!;
+	const [hasBlockChecksum, hasSize, hasChecksum, hasDictionary] = [flags & 16, flags & 8, flags & 4, flags & 1];
+	let at = HEADER + (hasSize ? 8 : 0) + (hasDictionary ? 4 : 0);
+	while (at + 4 <= bytes.length) {
+		const word = view.getUint32(at, true);
+		at += 4;
+		if (word === 0) {
+			const end = at + (hasChecksum ? 4 : 0);
+			return end <= bytes.length ? end : -1;
+		}
+		at += (word % STORED) + (hasBlockChecksum ? 4 : 0);
+	}
+	return -1;
+}
+
 export function lz4FrameDecoded(bytes: Uint8Array, size: number): Uint8Array {
 	let decoded = size <= 256 * bytes.length ? plainFrame(bytes, size) : undefined;
 	if (decoded) return decoded;
+	const end = endOfFrame(bytes);
 	try {
-		decoded = transformAll(new Lz4FrameDecompressor(), bytes);
+		decoded = transformAll(new Lz4FrameDecompressor(), end < 0 ? bytes : bytes.subarray(0, end));
 	} catch (error) {
 		const name = /ERROR_\w+/.exec(error instanceof Error ? error.message : "")?.[0];
 		throw ioError(`LZ4 decompress failed: ${name ?? "ERROR_GENERIC"}`);
 	}
 	if (decoded.length > size) throw ioError("Lz4 decompression buffer too small");
+	if (end !== bytes.length) throw ioError(`Lz4 compressed input contains ${end < 0 ? "less" : "more"} than one frame`);
 	return decoded;
 }
 
 export function zstdDecoded(bytes: Uint8Array, size: number): Uint8Array {
+	const out = new Uint8Array(Math.min(size, 2 ** 32));
+	let end: number;
 	try {
-		const out = new Uint8Array(size);
-		return out.subarray(0, zstdDecompress(bytes, 0, bytes.length, out, 0, size));
-	} catch {
-		throw ioError("ZSTD decompression failed: Data corruption detected");
+		end = zstdDecompress(bytes, 0, bytes.length, out, 0, size);
+	} catch (error) {
+		throw ioError(`ZSTD decompression failed: ${error instanceof ZstdError ? error.message : "Data corruption detected"}`);
 	}
+	if (end !== size) throw ioError("Corrupt ZSTD compressed data.");
+	return out;
 }
 
 function writeLz4Frame(bytes: Uint8Array, out: Uint8Array, start: number): number {

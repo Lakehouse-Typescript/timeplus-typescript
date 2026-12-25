@@ -20,6 +20,8 @@ import {
 import type { ArrowBatch, ArrowType } from "./types.ts";
 
 const MOST_DEPTH = 64;
+/** The server does not get memory for more. */
+const MOST_BYTES = 2 ** 40;
 const ioError = (text: string): ArrowError => new ArrowError("IOError", text);
 
 /** Takes the arrays of a batch out of its bytes in the order in which they were written. */
@@ -28,6 +30,7 @@ class ArrayLoader {
 	readonly #body: Uint8Array;
 	#node = 0;
 	#buffer = 0;
+	#view = 0;
 
 	constructor(places: BatchPlaces, body: Uint8Array) {
 		this.#places = places;
@@ -45,7 +48,22 @@ class ArrayLoader {
 		if (offset < 0) throw invalid(`Negative offset for reading buffer ${number}`);
 		if (length < 0) throw invalid(`Negative length for reading buffer ${number}`);
 		if (offset % 8 !== 0) throw invalid(`Buffer ${number} did not start on 8-byte aligned offset: ${offset}`);
+		if (offset > this.#body.length) {
+			throw ioError(`Read out of bounds (offset = ${offset}, size = ${length}) in file of size ${this.#body.length}`);
+		}
 		return this.#body.subarray(offset, offset + length);
+	}
+
+	/** How many buffers with long texts the next column of views has. */
+	#viewBuffers(): number {
+		const { viewBuffers } = this.#places;
+		if (!viewBuffers) throw ioError("Unexpected null field RecordBatch.variadicBufferCounts in flatbuffer-encoded metadata");
+		const count = viewBuffers[this.#view++];
+		if (count === undefined) throw ioError("variadic_count_index out of range.");
+		if (count < 0 || count > 2 ** 31 - 1) {
+			throw ioError(`variadic_count must be representable as a positive int32_t, got ${count}.`);
+		}
+		return count;
 	}
 
 	load(type: ArrowType, depth = MOST_DEPTH): ArrayData {
@@ -73,6 +91,12 @@ class ArrayLoader {
 			} else buffers.push(isSkipped ? undefined : this.#bytes());
 			this.#buffer++;
 		}
+		if (type.id === "binary_view" || type.id === "utf8_view") {
+			for (let left = this.#viewBuffers(); left > 0; left--) {
+				buffers.push(this.#bytes());
+				this.#buffer++;
+			}
+		}
 		const children = type.id === "dictionary" ? [] : partsOf(type).map((part) => this.load(part.type, depth - 1));
 		return { type, length, nullCount, buffers, children };
 	}
@@ -80,7 +104,7 @@ class ArrayLoader {
 
 const hasOffsets = (type: ArrowType): boolean => {
 	const [, kind] = layoutOf(type);
-	return kind === "offsets" || kind === "long offsets" || type.id === "fixed_size_binary";
+	return kind === "offsets" || kind === "long offsets" || type.id === "fixed_size_binary" || type.id.endsWith("_view");
 };
 
 /** Turns numbers of the other byte order around. */
@@ -114,6 +138,8 @@ function decompressBuffers(data: ArrayData, decode: (bytes: Uint8Array, size: nu
 		const size = Number(new DataView(bytes.buffer, bytes.byteOffset, 8).getBigInt64(0, true));
 		// Later versions keep a buffer as it is if it does not become smaller, and say so with -1.
 		if (size === -1) return bytes.subarray(8);
+		if (size < 0) throw invalid("negative malloc size");
+		if (size > MOST_BYTES) throw new ArrowError("Out of memory", `malloc of size ${Math.ceil(size / 64) * 64} failed`);
 		const decoded = decode(bytes.subarray(8), size);
 		if (decoded.length !== size) {
 			throw invalid(`Failed to fully decompress buffer, expected ${size} bytes but decompressed ${decoded.length}`);

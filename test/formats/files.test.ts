@@ -31,9 +31,11 @@ const hex = (bytes: Uint8Array): string => Buffer.from(bytes).toString("hex");
 /** The marks between the blocks of a file of Avro are made by chance. */
 const withoutMarks = (format: string, text: string): string => (format === "Avro" ? text.replaceAll(text.slice(-32), "mark") : text);
 
+const settings = { input_format_arrow_skip_columns_with_unsupported_types_in_schema_inference: "1" };
+
 /** The columns and the rows of a file. Proton does not look for the columns in files of Avro, so that they have to be given. */
 async function read(format: string, bytes: Uint8Array, size: number, given = ""): Promise<[columns: string, rows: string]> {
-	const columns = format === "Avro" ? given : cleaned(await readLocally({ format }, bytes, "?", size));
+	const columns = format === "Avro" ? given : cleaned(await readLocally({ format, settings }, bytes, "?", size));
 	if (columns.startsWith("Code: ")) return [columns, columns];
 	return [columns, shortened(cleaned(await readLocally({ format, structure: structureOf(columns) }, bytes, "?", size)))];
 }

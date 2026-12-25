@@ -1,5 +1,6 @@
 /** The decompressor of Zstandard. */
 import { XxHash64 } from "../hash/xx.ts";
+import { type ByteTransform, OutputWindow, PendingInput } from "./transform.ts";
 import {
 	type CodeKind,
 	corrupted,
@@ -12,7 +13,6 @@ import {
 	ZSTD_MAGIC,
 	ZstdError,
 } from "./zstd-tables.ts";
-import { type ByteTransform, OutputWindow, PendingInput } from "./transform.ts";
 
 /** Bytes in front of and behind the data in the buffers below, so that whole words can be read and written at the ends. */
 const MARGIN = 32;
@@ -606,6 +606,8 @@ export function zstdDecompressInto(source: Uint8Array, start: number, end: numbe
 	let p = start;
 	let o = at;
 	while (p < end) {
+		// That is what the library says of garbage behind a frame.
+		if (p > start && !startsLikeFrame(source, p, end)) throw new ZstdError("Src size is incorrect");
 		const header = readZstdHeader(source, p, end);
 		if (!header) throw new ZstdError("Src size is incorrect");
 		p += header.size + (header.skip ?? 0);

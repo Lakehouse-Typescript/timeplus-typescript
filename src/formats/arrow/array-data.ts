@@ -60,6 +60,12 @@ const layouts = new Map<ArrowType["id"], readonly BufferKind[]>([
 	["large_list", ["nulls", "long offsets"]],
 	["fixed_size_list", ["nulls"]],
 	["struct", ["nulls"]],
+	// Behind these there are buffers with long texts, of which a batch tells the number.
+	["binary_view", ["nulls", { width: 16 }]],
+	["utf8_view", ["nulls", { width: 16 }]],
+	["list_view", ["nulls", { width: 4 }, { width: 4 }]],
+	["large_list_view", ["nulls", { width: 8 }, { width: 8 }]],
+	["run_end_encoded", []],
 	["sparse_union", ["nulls", { width: 1 }]],
 	["dense_union", ["nulls", { width: 1 }, { width: 4 }]],
 	...Object.entries(widths).map(([id, width]) => [id as ArrowType["id"], ["nulls", { width }]] as const),
