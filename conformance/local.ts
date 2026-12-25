@@ -4,7 +4,7 @@ import { AccessControl } from "../src/access/access-control.ts";
 import { Block, type Header } from "../src/common/block.ts";
 import { encodeUtf8 } from "../src/common/bstr.ts";
 import { Settings } from "../src/common/settings.ts";
-import { LocalEngine } from "../src/engine.ts";
+import { LocalEngine, type EngineOptions } from "../src/engine.ts";
 import { createOutput, formatSettingsFrom } from "../src/formats/index.ts";
 import { QueryContext, Session } from "../src/interpreter/context.ts";
 import { executeQuery } from "../src/interpreter/execute.ts";
@@ -14,9 +14,9 @@ import { loadConfig } from "../src/server/config/load.ts";
 import { Configuration } from "../src/server/config/node.ts";
 
 /** An engine with the users, rights and profiles of Proton's own configuration. */
-export function engineWithUsers(): LocalEngine {
+export function engineWithUsers(options: Omit<EngineOptions, "access"> = {}): LocalEngine {
 	const config = new Configuration(loadConfig("config.xml", embeddedConfig));
-	return new LocalEngine({ access: new AccessControl({ config }) });
+	return new LocalEngine({ ...options, access: new AccessControl({ config }) });
 }
 
 let session: Session | undefined;
