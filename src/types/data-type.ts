@@ -718,7 +718,7 @@ export class TupleType extends DataType {
 const keyTypes = new Set<TypeId>(["bool", "date", "date32", "datetime", "ipv4", "uuid", "enum8", "enum16", "interval", "nothing"]);
 
 /** True for types that can be the key of a map: strings and what is an integer inside. */
-function canBeKey(type: DataType): boolean {
+export function canBeMapKey(type: DataType): boolean {
 	const isString = (inner: DataType): boolean => inner.id === "string" || inner.id === "fixed_string";
 	if (type.id === "low_cardinality") return isString((type as LowCardinalityType).nested);
 	return isString(type) || type instanceof IntegerType || keyTypes.has(type.id);
@@ -735,7 +735,7 @@ export class MapType extends DataType {
 
 	constructor(key: DataType, value: DataType) {
 		super();
-		if (!canBeKey(key)) throw new DbError("BAD_ARGUMENTS", `Type map cannot have a key of type ${key.name}`);
+		if (!canBeMapKey(key)) throw new DbError("BAD_ARGUMENTS", `Type map cannot have a key of type ${key.name}`);
 		this.key = key;
 		this.value = value;
 		this.nested = new ArrayType(new TupleType([key, value], ["keys", "values"]));

@@ -1,4 +1,5 @@
 import type { AggregateFunctionType } from "../aggregates/aggregate-function.ts";
+import { setSharedValueCodec } from "../columns/index.ts";
 import {
 	type ArrayType,
 	type BoolType,
@@ -7,6 +8,7 @@ import {
 	type DateTimeType,
 	type DateType,
 	type DecimalType,
+	type DynamicType,
 	type EnumType,
 	type FixedStringType,
 	type FloatType,
@@ -20,9 +22,11 @@ import {
 	removeNullable,
 	type TupleType,
 	type UuidType,
+	type VariantType,
 } from "../types/index.ts";
 import { AggregateStateSerialization } from "./aggregate-state.ts";
 import type { BaseSerialization } from "./base.ts";
+import { DynamicSerialization, sharedValueCodec } from "./dynamic.ts";
 import { LowCardinalitySerialization } from "./low-cardinality.ts";
 import { ArraySerialization, MapSerialization, TupleSerialization } from "./nested.ts";
 import { NullableSerialization } from "./nullable.ts";
@@ -45,6 +49,7 @@ import {
 	NothingSerialization,
 	StringSerialization,
 } from "./simple.ts";
+import { VariantSerialization } from "./variant.ts";
 
 export * from "./format-settings.ts";
 export { readTextOrDefault, takeNull } from "./nullable.ts";
@@ -131,7 +136,13 @@ function make(type: DataType): BaseSerialization {
 			return new AggregateStateSerialization(type as AggregateFunctionType);
 		case "nothing":
 			return new NothingSerialization(type);
+		case "variant":
+			return new VariantSerialization(type as VariantType, (type as VariantType).variants.map(serializationOf));
+		case "dynamic":
+			return new DynamicSerialization(type as DynamicType, serializationOf);
 		default:
 			return new NoSerialization(type);
 	}
 }
+
+setSharedValueCodec(sharedValueCodec(serializationOf));

@@ -6,6 +6,12 @@ import type { FormatSettings } from "./format-settings.ts";
 type CsvSettings = FormatSettings["csv"];
 type JsonSettings = FormatSettings["json"];
 
+export interface PieceOfBytes {
+	readonly bytes: Uint8Array;
+	readonly start: number;
+	readonly end: number;
+}
+
 /** Bytes that were read, either a part of the input or, if there were escapes, of memory that the next read uses again. */
 export class Piece {
 	bytes: Uint8Array = new Uint8Array(0);

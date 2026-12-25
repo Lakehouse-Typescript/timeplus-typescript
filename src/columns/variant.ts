@@ -189,6 +189,11 @@ export class VariantBuilder implements ColumnBuilder {
 		return index;
 	}
 
+	/** The types with a place of their own and their numbers, sorted by name. */
+	ownTypes(): [type: string, index: number][] {
+		return [...this.#own].sort((a, b) => (a[0] < b[0] ? -1 : 1));
+	}
+
 	/** Collects the values of one type. Rows for them are added with {@link commit}. */
 	variant(index: number): ColumnBuilder {
 		return this.#variants[index]!;
