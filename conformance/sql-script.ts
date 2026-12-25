@@ -124,6 +124,9 @@ export interface ScriptOptions {
 	readonly onStart?: (context: QueryContext) => void;
 }
 
+/** A client sends the next statement only when it has the answer, and views use that time to read the rows of an insert. */
+const roundTrip = (): Promise<void> => new Promise((resolve) => setTimeout(resolve, 10));
+
 /** Runs a script, a byte string. Ends with the first error that no hint asks for, and gives it back. */
 export async function runScript(text: string, session: Session, { write, onStart }: ScriptOptions): Promise<ScriptFailure | undefined> {
 	let echo = false;
@@ -181,6 +184,7 @@ export async function runScript(text: string, session: Session, { write, onStart
 				const isNamed = infile === undefined || format;
 				await result.insert.read(isNamed ? result.insert.format : requireFormatOfFile(infile), data ? [data] : []);
 				await result.insert.finish();
+				await roundTrip();
 			} else await writeRows(result, context, write);
 		} catch (error) {
 			failure = error instanceof DbError ? error : toDbError(error);
