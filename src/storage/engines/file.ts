@@ -19,7 +19,7 @@ import { checkFormatName, type DataPlace, FormatReading, FormatSink, inferColumn
 import { checkPartitionName, PartitionedSink } from "../partitioned-sink.ts";
 import { readFromStorage } from "../rows-table.ts";
 import { isFormatSetting } from "../storage-settings.ts";
-import { nameOf, type ReadRequest, type Sink, Table, type TableFeatures, type TableId, type TableMetadata } from "../table.ts";
+import { nameOf, type ReadRequest, type Sink, streamsOf, Table, type TableFeatures, type TableId, type TableMetadata } from "../table.ts";
 import {
 	checkPlace,
 	findUserFiles,
@@ -161,7 +161,7 @@ export class FileTable extends Table {
 			const places = paths.map((path) => dataPlace(place, path, format.compression, context));
 			return reading.source(places, () => this.#startReading(settings));
 		};
-		const streams = Math.min(paths.length, request.singleStream ? 1 : settings.number("max_threads"));
+		const streams = Math.min(paths.length, streamsOf(request));
 		return readFromStorage(this.engine, reading.header, source, { processor: this.engine, streams });
 	}
 

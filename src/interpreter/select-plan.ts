@@ -510,6 +510,7 @@ class SelectPlanner {
 			maxThreads: settings.number("max_threads"),
 			memoryBoundMerging: settings.bool("enable_memory_bound_merging_of_aggregation_results"),
 			inOrderOfBuckets: this.#inOrderOfBuckets,
+			evenInput: this.#query.table?.features.evenReading,
 			...(order && { inputOrder: order, groupOrder: order }),
 		});
 	}

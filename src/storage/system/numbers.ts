@@ -13,7 +13,7 @@ import { filterOf } from "../filter-of.ts";
 import { IndexSets } from "../mergetree/filter-tree.ts";
 import { KeyCondition } from "../mergetree/key-condition.ts";
 import { metadataOf } from "../rows-table.ts";
-import { type ReadRequest, Table, type TableId } from "../table.ts";
+import { type ReadRequest, streamsOf, Table, type TableId } from "../table.ts";
 import { intersect, type NumberRange, plainRanges } from "./number-ranges.ts";
 
 const header: readonly NameAndType[] = [{ name: "number", type: types.uint64 }];
@@ -36,7 +36,7 @@ export class NumbersTable extends Table {
 	}
 
 	override get features() {
-		return { system: true };
+		return { system: true, evenReading: true };
 	}
 
 	override read(request: ReadRequest): ReadNumbersStep {
@@ -77,8 +77,8 @@ class ReadNumbersStep extends FilterableSource {
 
 	override async prepare(context: QueryContext): Promise<void> {
 		const { ranges: all, manyThreads } = this.#table;
-		const { singleStream, maxBlockSize, query, limitAfterFilter } = this.#request;
-		const threads = manyThreads && !singleStream ? Math.max(1, context.settings.number("max_threads")) : 1;
+		const { maxBlockSize, query, limitAfterFilter } = this.#request;
+		const threads = manyThreads ? streamsOf(this.#request) : 1;
 		this.#streams = threads;
 		let ranges = all;
 		const isFiltered = this.filters.length > 0;

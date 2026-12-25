@@ -6,7 +6,7 @@ import type { PlanStep } from "../../processors/plan.ts";
 import { types } from "../../types/index.ts";
 import { ColumnsDescription } from "../columns.ts";
 import { metadataOf, readFromStorage } from "../rows-table.ts";
-import { type ReadRequest, Table, type TableId } from "../table.ts";
+import { type ReadRequest, streamsOf, Table, type TableId } from "../table.ts";
 
 const header: readonly NameAndType[] = [{ name: "zero", type: types.uint8 }];
 
@@ -29,15 +29,16 @@ export class ZerosTable extends Table {
 	}
 
 	override get features() {
-		return { system: true };
+		return { system: true, evenReading: true };
 	}
 
-	override read({ maxBlockSize, context, singleStream }: ReadRequest): PlanStep {
+	override read(request: ReadRequest): PlanStep {
+		const { maxBlockSize } = request;
 		const limit = this.#limit;
-		const inOne = !this.#manyThreads || singleStream || (limit !== undefined && limit < maxBlockSize);
+		const inOne = !this.#manyThreads || (limit !== undefined && limit < maxBlockSize);
 		return readFromStorage(this.engine, header, () => new ChunksSource("Zeros", header, zeros(limit, maxBlockSize)), {
 			processor: "Zeros",
-			streams: inOne ? 1 : Math.max(1, context.settings.number("max_threads")),
+			streams: inOne ? 1 : streamsOf(request),
 		});
 	}
 }

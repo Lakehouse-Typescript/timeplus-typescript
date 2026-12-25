@@ -6,7 +6,7 @@ import type { Operator } from "../processors/operator.ts";
 import type { PlanStep } from "../processors/plan.ts";
 import { type PreparedSourceOptions, ReadFromPreparedSourceStep } from "../processors/steps/sources.ts";
 import { ColumnsDescription } from "./columns.ts";
-import { type ReadRequest, Table, type TableId, type TableMetadata } from "./table.ts";
+import { type ReadRequest, streamsOf, Table, type TableId, type TableMetadata } from "./table.ts";
 
 export const metadataOf = (columns: ColumnsDescription): TableMetadata => ({ columns, comment: "", settings: [], version: 0 });
 
@@ -23,7 +23,7 @@ export function readFromStorage(
 /** Like {@link readFromStorage}, for a table that Proton reads with `streams` sources, and spreads the rows over all threads after that. */
 export function readWithSources(
 	table: Table,
-	{ singleStream, context }: ReadRequest,
+	request: ReadRequest,
 	header: Header,
 	source: Parameters<typeof readFromStorage>[2],
 	{ streams = 1, ...options }: PreparedSourceOptions = {},
@@ -31,11 +31,10 @@ export function readWithSources(
 	if (streams === 0) {
 		return new ReadFromPreparedSourceStep(header, [], { processor: "NullSource", description: "Read from NullSource" });
 	}
-	const { settings } = context;
-	const threads = singleStream ? 1 : settings.number("max_threads");
+	const most = streamsOf(request);
 	return readFromStorage(table.engine, header, source, {
-		streams: Math.min(streams, threads),
-		resizedTo: settings.bool("parallelize_output_from_storages") ? threads : 0,
+		streams: Math.min(streams, most),
+		resizedTo: request.context.settings.bool("parallelize_output_from_storages") ? most : 0,
 		...options,
 	});
 }

@@ -226,6 +226,14 @@ export interface ReadRequest {
 	readonly streams?: number | undefined;
 }
 
+/** How many streams a table is asked to read with. There can be more of them than threads, so that no thread has to wait for work. */
+export function streamsOf({ singleStream, streams, context: { settings } }: ReadRequest): number {
+	if (singleStream) return 1;
+	if (streams !== undefined) return streams;
+	const threads = settings.number("max_threads");
+	return threads > 1 ? Math.max(1, Math.floor(threads * settings.number("max_streams_to_max_threads_ratio"))) : 1;
+}
+
 /** Takes the rows of an `INSERT`. */
 export interface Sink {
 	/** Columns that chunks must have. */
@@ -264,6 +272,8 @@ export interface TableFeatures {
 	readonly system?: boolean;
 	/** A column can be `AUTO_INCREMENT`. */
 	readonly autoIncrement?: boolean;
+	/** Streams of a reading get about the same number of rows. */
+	readonly evenReading?: boolean;
 	/** `DELETE FROM` removes the rows from the blocks. */
 	readonly deletes?: boolean;
 	/** `DELETE FROM` marks the rows in the column `_row_exists`. */

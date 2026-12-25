@@ -41,6 +41,8 @@ export interface AggregatingOptions {
 	readonly inOrderOfBuckets?: boolean;
 	/** Rows with the same key are in the same stream already. */
 	readonly shuffled?: boolean;
+	/** The streams of the input have about the same number of rows. */
+	readonly evenInput?: boolean | undefined;
 	/** For {@link AggregatingStep.applyOrder}. */
 	readonly inputOrder?: SortDescription;
 	readonly groupOrder?: SortDescription;
@@ -144,7 +146,7 @@ export class AggregatingStep extends TransformStep {
 			return model;
 		}
 		if (model.streams > 1) {
-			if (!this.#skipMerging && !this.options.shuffled) model.resize(model.streams, true, true);
+			if (!this.#skipMerging && !this.options.shuffled && !this.options.evenInput) model.resize(model.streams, true, true);
 			return model.simple("AggregatingTransform", plain).resize(this.options.inOrderOfBuckets ? 1 : maxThreads, true);
 		}
 		return model.simple("AggregatingTransform", plain).resize(this.options.inOrderOfBuckets ? 1 : maxThreads);

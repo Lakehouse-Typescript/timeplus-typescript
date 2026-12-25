@@ -8,7 +8,7 @@ import { PipelineModel } from "../../processors/pipeline-model.ts";
 import { type ExplainLines, FilterableSource, type InputOrder, type PlanOutput } from "../../processors/plan.ts";
 import { resolveSubcolumn } from "../../types/subcolumns.ts";
 import type { ColumnsDescription } from "../columns.ts";
-import type { ReadRequest } from "../table.ts";
+import { type ReadRequest, streamsOf } from "../table.ts";
 import type { MergingRules } from "./merging-rules.ts";
 import type { DataPart } from "./part.ts";
 import { headerAfter, type ReadFilter, type ReadPlan } from "./part-stream.ts";
@@ -144,12 +144,11 @@ export class ReadFromMergeTree extends FilterableSource {
 
 	/** How many streams Proton would read with. */
 	#streams({ settings }: QueryContext, inOrder: boolean): number {
-		let streams = this.#request.singleStream ? 1 : (this.#request.streams ?? Math.max(1, settings.number("max_threads")));
+		const streams = streamsOf(this.#request);
 		const most = settings.number("max_streams_for_merge_tree_reading");
 		if (most === 0) return streams;
 		const isAsync = settings.bool("allow_asynchronous_read_from_io_pool_for_merge_tree") && !inOrder;
-		streams = isAsync ? Math.max(streams, most) : Math.min(streams, most);
-		return streams;
+		return isAsync ? Math.max(streams, most) : Math.min(streams, most);
 	}
 
 	/** Streams for reading in any order. */
@@ -323,8 +322,8 @@ export class ReadFromMergeTree extends FilterableSource {
 			if (streams > 1) {
 				model.source(name, streams);
 				const most = context.settings.number("max_streams_for_merge_tree_reading");
-				const threads = this.#request.singleStream ? 1 : context.settings.number("max_threads");
-				if (most > 0 && Math.min(most, threads) < streams) model.resize(Math.min(most, threads));
+				const outputs = Math.min(most, streamsOf(this.#request));
+				if (most > 0 && outputs < streams) model.resize(outputs);
 			} else {
 				model.source(name, parts.length);
 				if (parts.length > 1) model.transform("Concat", 1);

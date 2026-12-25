@@ -67,7 +67,7 @@ export class MemoryTable extends Table {
 	}
 
 	override get features(): TableFeatures {
-		return { subcolumns: true, trivialCount: true, insertBlocks: "small", mutations: true, settings: true };
+		return { subcolumns: true, trivialCount: true, insertBlocks: "small", mutations: true, settings: true, evenReading: true };
 	}
 
 	override read(request: ReadRequest): PlanStep {

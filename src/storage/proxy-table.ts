@@ -108,8 +108,9 @@ export class ProxyTable extends Table {
 			indexForIn = false,
 			streaming = false,
 			trivialCount = true,
+			evenReading = false,
 		} = this.sourceTable?.features ?? {};
-		return { subcolumns, final, indexForIn, streaming, trivialCount };
+		return { subcolumns, final, indexForIn, streaming, trivialCount, evenReading };
 	}
 
 	override get virtuals(): readonly NameAndType[] {
