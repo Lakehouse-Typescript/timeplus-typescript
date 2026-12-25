@@ -1,6 +1,7 @@
 import { DbError } from "../common/errors.ts";
 import type { TypeNode } from "../types/type-text.ts";
-import type { Expression, SelectUnion, Statement } from "./ast.ts";
+import type { ColumnDeclaration, Expression, SelectUnion, Statement } from "./ast.ts";
+import { columnListRule } from "./columns.ts";
 import { typeRule } from "./data-type.ts";
 import { aliasedExpression } from "./identifiers.ts";
 import { Token } from "./lexer.ts";
@@ -73,6 +74,11 @@ export function parseExpression(sql: string, options: ParserOptions = {}): Expre
 /** Reads the text of a type. */
 export function parseDataType(text: string, options: ParserOptions = {}): TypeNode {
 	return parseAt(text, 0, typeRule, { description: "data type", ...options }, false).node;
+}
+
+/** Reads columns with their types, defaults and so on, such as `a int, b string default 'x'`. */
+export function parseColumns(text: string, options: ParserOptions = {}): ColumnDeclaration[] {
+	return parseAt(text, 0, columnListRule, { description: "columns declaration list", ...options }, false).node;
 }
 
 /** Reads `SELECT` queries with `UNION`, `EXCEPT` or `INTERSECT` between them. */

@@ -66,6 +66,12 @@ export abstract class PlanStep {
 		return this.output.streaming;
 	}
 
+	/**
+	 * Finds out what takes waiting, such as the parts of a table that have to be read. Called once for all steps of a plan when it is
+	 * complete, before {@link build} and before all kinds of `EXPLAIN` that tell about it.
+	 */
+	prepare?(context: QueryContext): void | Promise<void>;
+
 	/** Makes the operators of this step, given those of its inputs. */
 	abstract build(inputs: readonly Operator[], context: QueryContext): Operator;
 

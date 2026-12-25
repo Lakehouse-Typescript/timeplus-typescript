@@ -193,6 +193,8 @@ export interface ReadRequest {
 	readonly order?: { readonly columns: SortDescription; readonly limit: number } | undefined;
 	/** The query needs no more than this many rows, whichever they are; 0 means all. */
 	readonly limit: number;
+	/** The same, but only for rows that meet the condition of the query; for tables that can tell exactly which rows do. */
+	readonly limitAfterFilter: number;
 	readonly maxBlockSize: number;
 	/** How far the table has to compute the query; the same that {@link Table.stage} gave. */
 	readonly stage: Stage;

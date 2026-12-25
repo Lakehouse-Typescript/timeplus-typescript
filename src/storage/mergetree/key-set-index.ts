@@ -1,4 +1,4 @@
-import type { Column } from "../../columns/index.ts";
+import type { Column, Value } from "../../columns/index.ts";
 import { compareBounds, isValue, NEGATIVE, POSITIVE, type Range } from "./fields.ts";
 import { ANYTHING, CAN_BE_FALSE, CAN_BE_TRUE, type Outcome, outcome } from "./filter-tree.ts";
 import { applyChain, type FunctionStep } from "./function-chain.ts";
@@ -31,6 +31,12 @@ export class KeySetIndex {
 		this.size = columns[0]!.size;
 		const order = sortedRows(columns, this.size);
 		this.#columns = order ? columns.map((column) => column.gather(order)) : columns;
+	}
+
+	/** All values of one column of the key, in order. */
+	*values(position: number): Generator<Value> {
+		const column = this.#columns[position]!;
+		for (let row = 0; row < this.size; row++) yield column.get(row);
 	}
 
 	get hasSteps(): boolean {

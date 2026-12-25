@@ -197,16 +197,19 @@ class SelectPlanner {
 		let maxBlockSize = settings.number("max_block_size");
 		let singleStream = false;
 		let limit = 0;
+		let limitAfterFilter = 0;
+		const hasArrayJoin = select.from?.some(({ kind }) => kind === "array_join");
 		const isFiltered = select.prewhere || select.where || reading.rowFilter || reading.prewhere || additionalFilter;
 		const isGrouped = select.groupBy || select.having || this.#analyzer.hasAggregation || this.#analyzer.hasWindows;
 		const isPlain = !select.distinct && !select.limitWithTies && !select.orderBy && !select.limitBy && !this.#query.joinPlan;
 		const wanted = rowsWithin(this.#limits);
-		if (isPlain && !isFiltered && !isGrouped && this.#limits.limit > 0 && wanted !== undefined) {
-			if (wanted < maxBlockSize) {
+		if (isPlain && !isGrouped && this.#limits.limit > 0 && wanted !== undefined) {
+			if (!hasArrayJoin && !reading.rowFilter && !additionalFilter) limitAfterFilter = wanted;
+			if (!isFiltered && wanted < maxBlockSize) {
 				maxBlockSize = Math.max(1, wanted);
 				singleStream = true;
 			}
-			limit = wanted;
+			if (!isFiltered && !hasArrayJoin) limit = wanted;
 		}
 		if (maxBlockSize === 0) throw new DbError("PARAMETER_OUT_OF_BOUND", "Setting 'max_block_size' cannot be zero");
 
@@ -230,6 +233,7 @@ class SelectPlanner {
 				sample: sample && { size: ratio(sample), offset: sampleOffset ? ratio(sampleOffset) : 0 },
 				prewhere: reading.prewhere,
 				limit,
+				limitAfterFilter,
 				maxBlockSize,
 				stage: this.#from,
 				singleStream,

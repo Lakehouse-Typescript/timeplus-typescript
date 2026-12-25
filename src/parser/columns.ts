@@ -184,6 +184,9 @@ const tablePropertyRule: Rule<TableProperty> = rule("table property (column, ind
 });
 const tableProperties = list(tablePropertyRule, undefined, false);
 
+/** Columns alone, as in the structure that table functions take. */
+export const columnListRule: Rule<ColumnDeclaration[]> = list(tableColumn, undefined, false);
+
 /** What stands in the brackets behind the name of a stream. */
 export const columnsDefinitionRule: Rule<ColumnsDefinition> = rule("columns or indices declaration list", (parser) => {
 	const properties = tableProperties(parser);
