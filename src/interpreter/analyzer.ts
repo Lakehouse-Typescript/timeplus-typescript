@@ -1,9 +1,11 @@
 import { LibcxxMap } from "../aggregates/hash-map-order.ts";
+import { ColumnConst } from "../columns/index.ts";
 import type { Header, NameAndType } from "../common/block.ts";
 import { DbError } from "../common/errors.ts";
 import { cloneNode, type Expression, type FunctionCall, type SelectQuery } from "../parser/ast.ts";
 import { aliasOrColumnName, columnName } from "../parser/index.ts";
 import type { AggregateDescription, WindowDescription } from "../processors/descriptions.ts";
+import { constantCondition } from "../processors/filter.ts";
 import { ColumnSet } from "../processors/sets.ts";
 import { GROUPING_SET_COLUMN, type GroupingSet } from "../processors/steps/index.ts";
 import { type DataType, isDecimal, isLowCardinality, isNullable, types } from "../types/index.ts";
@@ -360,7 +362,7 @@ export class QueryAnalyzer {
 		if (actions.nodes.some((node) => node.function?.foldable === false)) return undefined;
 		const constant = actions.constantOf(column, input);
 		if (!constant || constant instanceof ColumnSet) return undefined;
-		return Boolean(constant.get(0));
+		return constantCondition(new ColumnConst(constant, 1));
 	}
 
 	#appendFilter(step: ExpressionChainStep, node: Expression, clause: "PREWHERE" | "WHERE" | "HAVING", input: Header = []): FilterAnalysis {
