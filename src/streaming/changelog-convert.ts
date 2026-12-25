@@ -93,6 +93,7 @@ export class ChangelogConvertTransform extends QueueOperator {
 		this.#kept = this.#positions.map((position) => input.header[position]!);
 		this.#keys = keys.map((name) => names.indexOf(name));
 		this.#version = version === undefined ? -1 : names.indexOf(version);
+		this.heldBytes = () => this.#latest.byteSize + (this.#table?.byteSize ?? 0);
 	}
 
 	protected take(chunk: Chunk): void {

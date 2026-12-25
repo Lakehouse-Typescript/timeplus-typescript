@@ -5,6 +5,7 @@ interface Block {
 	readonly columns: readonly Column[];
 	/** The key of each row, by number. */
 	readonly groups: Uint32Array;
+	readonly bytes: number;
 	/** How many of the rows are the latest of their keys. */
 	alive: number;
 }
@@ -29,10 +30,16 @@ export class LatestRows {
 	#total = 0;
 	#alive = 0;
 	#small = 0;
+	#bytes = 0;
 
 	/** Number of keys. */
 	get size(): number {
 		return this.#alive;
+	}
+
+	/** Bytes of all rows that are kept, and of the places of the keys. */
+	get byteSize(): number {
+		return this.#bytes + this.#block.byteLength + this.#row.byteLength;
 	}
 
 	/**
@@ -50,7 +57,7 @@ export class LatestRows {
 			this.#block = blocks;
 			this.#row = rows;
 		}
-		return this.#put({ columns, groups, alive: 0 });
+		return this.#put(columns, groups, 0);
 	}
 
 	/** The block with the row of a key, or -1. */
@@ -98,6 +105,7 @@ export class LatestRows {
 			this.#blocks[number] = undefined;
 			this.#free.push(number);
 			this.#total -= block.groups.length;
+			this.#bytes -= block.bytes;
 			if (block.groups.length < smallBlock) this.#small--;
 			if (block.alive === 0) continue;
 			const rows = new Uint32Array(block.alive);
@@ -112,16 +120,19 @@ export class LatestRows {
 		}
 		if (parts.length === 0) return;
 		const columns = parts[0]!.map((_, i) => concatColumns(parts.map((part) => part[i]!)));
-		const number = this.#put({ columns, groups: Uint32Array.from(groups), alive: groups.length });
+		const number = this.#put(columns, Uint32Array.from(groups), groups.length);
 		for (let row = 0; row < groups.length; row++) {
 			this.#block[groups[row]!] = number;
 			this.#row[groups[row]!] = row;
 		}
 	}
 
-	#put(block: Block): number {
-		const rows = block.groups.length;
+	#put(columns: readonly Column[], groups: Uint32Array, alive: number): number {
+		const rows = groups.length;
+		const bytes = columns.reduce((total, column) => total + column.byteSize(), groups.byteLength);
+		const block = { columns, groups, bytes, alive };
 		this.#total += rows;
+		this.#bytes += bytes;
 		if (rows < smallBlock) this.#small++;
 		const number = this.#free.pop();
 		if (number === undefined) return this.#blocks.push(block) - 1;

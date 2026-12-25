@@ -62,6 +62,8 @@ export function rawKeys(columns: readonly Column[], types: readonly DataType[], 
 
 /** A map cannot have more than 2^24 entries. */
 const mapLimit = 1 << 23;
+/** What an entry of a map takes besides the text of its key. */
+const entryBytes = 48;
 
 /** Keys that were seen, the oldest first. */
 export class RecentKeys {
@@ -72,6 +74,8 @@ export class RecentKeys {
 	readonly #clock: Clock;
 	/** When each key came, in maps that are filled one after the other. */
 	#maps: Map<RawKey, number>[] = [new Map()];
+	/** Bytes of the keys that are strings. */
+	#chars = 0;
 
 	constructor(timeout: number, limit: number, clock: Clock) {
 		this.#timeout = timeout;
@@ -81,6 +85,11 @@ export class RecentKeys {
 
 	get size(): number {
 		return this.#maps.reduce((total, { size }) => total + size, 0);
+	}
+
+	/** Bytes that the keys take, approximately. */
+	get byteSize(): number {
+		return this.size * entryBytes + this.#chars;
 	}
 
 	/** Forgets keys that are too old or too many. */
@@ -93,6 +102,7 @@ export class RecentKeys {
 			for (const [key, time] of map) {
 				if (extra <= 0 && time >= oldest) return;
 				map.delete(key);
+				if (typeof key === "string") this.#chars -= key.length;
 				extra--;
 			}
 			if (this.#maps.length === 1) return;
@@ -110,6 +120,7 @@ export class RecentKeys {
 			if (this.#maps.length === 1 ? last.has(key) : this.#maps.some((map) => map.has(key))) continue;
 			if (last.size === mapLimit) this.#maps.push((last = new Map()));
 			last.set(key, time);
+			if (typeof key === "string") this.#chars += key.length;
 			mask[row] = 1;
 			count++;
 		}
@@ -132,11 +143,13 @@ export class RecentKeys {
 	load(input: ByteReader): void {
 		const now = this.#clock();
 		this.#maps = [new Map()];
+		this.#chars = 0;
 		for (let left = input.varUInt(); left > 0; left--) {
 			const time = now - input.f64();
 			const key = input.u8() === 0 ? input.f64() : input.string();
 			if (this.#maps[this.#maps.length - 1]!.size === mapLimit) this.#maps.push(new Map());
 			this.#maps[this.#maps.length - 1]!.set(key, time);
+			if (typeof key === "string") this.#chars += key.length;
 		}
 	}
 }

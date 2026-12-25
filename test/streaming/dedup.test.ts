@@ -1,8 +1,8 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { QueryContext, Session } from "../../src/interpreter/context.ts";
-import { ActionsDag } from "../../src/interpreter/actions.ts";
 import { LocalEngine } from "../../src/engine.ts";
+import { ActionsDag } from "../../src/interpreter/actions.ts";
+import { QueryContext, Session } from "../../src/interpreter/context.ts";
 import { DedupTransform } from "../../src/streaming/dedup.ts";
 import { run } from "../processors/support.ts";
 import { StreamClient } from "../stream/client.ts";
@@ -84,4 +84,13 @@ test("dedup of a stream without an end", async () => {
 	for (const a of [1, 1, 2, 1, 2, 3]) await client.run(`insert into s (a) values (${a})`);
 	assert.equal(await live, "1\n2\n3");
 	await client.engine.stop();
+});
+
+test("the keys that dedup keeps count for max_memory_usage", async () => {
+	const query = (call: string) =>
+		run(`with t as (select number as x, to_string(number) as s from numbers(2000000)) select count() from ${call}`, {
+			max_memory_usage: "50000000",
+		});
+	assert.match(await query("dedup(t, s, 0s, 0)"), /^Code: 241\./);
+	assert.equal(await query("dedup(t, s, 0s, 1000)"), "2000000");
 });

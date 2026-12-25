@@ -69,6 +69,7 @@ export class DedupTransform extends Transform {
 		this.#keys = keys.map((name) => computed.indexOf(name));
 		this.#positions = header.map(({ name }) => (given.includes(name) ? given.indexOf(name) : given.length + computed.indexOf(name)));
 		this.#recent = new RecentKeys(timeout * 1000, hybrid ? 0 : limit, clock);
+		this.heldBytes = () => this.#recent.byteSize;
 	}
 
 	/** The rows with new keys. */
