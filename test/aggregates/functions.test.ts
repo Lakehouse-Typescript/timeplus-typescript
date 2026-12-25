@@ -3,8 +3,17 @@ import assert from "node:assert/strict";
 import { test } from "node:test";
 import { run, runOtherwise, type Sample } from "./samples.ts";
 
-/** "whole" marks functions whose answer is another one when the rows come one by one or in parts. */
-type Expected = readonly [sample: Sample, type: string, value: string, state?: string, parts?: "whole"];
+/**
+ * "whole" marks functions whose answer is another one when the rows come one by one or in parts.
+ * `merged` is the answer if it only differs when states are merged into a group that has none yet.
+ */
+type Expected = readonly [
+	sample: Sample,
+	type: string,
+	value: string,
+	state?: string | undefined,
+	parts?: "whole" | { readonly merged: string },
+];
 
 const sections: readonly (readonly [title: string, rows: readonly Expected[]])[] = [
 	[
@@ -57,6 +66,9 @@ const sections: readonly (readonly [title: string, rows: readonly Expected[]])[]
 			[["max", ["string"], ["b", "ba", "a"]], "string", "ba", "03000000626100"],
 			[["max", ["nullable(string)"], [null, "x"]], "nullable(string)", "x", "01020000007800"],
 			[["min", ["float64"], [Number.NaN, 1, -2]], "float64", "nan", "01000000000000F87F"],
+			[["max", ["float64"], [Number.NaN, 5]], "float64", "nan", "01000000000000F87F"],
+			[["any", ["float64"], [Number.NaN, 5]], "float64", "nan", "01000000000000F87F"],
+			[["any_last", ["float64"], [5, Number.NaN]], "float64", "nan", "01000000000000F87F"],
 			[["max", ["array(int32)"], [[1, 2], [3], []]], "array(int32)", "[3]", "010103000000"],
 			[["min", ["date"], [18262, 100]], "date", "1970-04-11", "016400"],
 			[["any", ["fixed_string(2)"], ["ab", "cd"]], "fixed_string(2)", "ab", "016162"],
@@ -534,7 +546,7 @@ const sections: readonly (readonly [title: string, rows: readonly Expected[]])[]
 	[
 		"frequent values, maps and pictures",
 		[
-			[["top_k(3)", ["uint8"], [0, 1, 2, 3, 4, 0, 1, 2, 3, 4, 0, 1, 2]], "array(uint8)", "[0,1,2]"],
+			[["top_k(3)", ["uint8"], [0, 1, 2, 3, 4, 0, 1, 2, 3, 4, 0, 1, 2]], "array(uint8)", "[0,1,2]", undefined, { merged: "[1,0,2]" }],
 			[
 				["approx_top_k(3, 2)", ["uint64"], [0, 1, 2, 3, 4]],
 				"array(tuple(uint64, uint64, uint64))",
@@ -669,7 +681,8 @@ for (const [title, rows] of sections) {
 			const all = run(sample);
 			assert.deepEqual([all.type, all.value], [type, value], name);
 			if (state !== undefined) assert.equal(all.state, state, `state of ${name}`);
-			if (parts !== "whole") assert.deepEqual(runOtherwise(sample), [value, value, value], `${name} in other ways`);
+			if (parts === "whole") continue;
+			assert.deepEqual(runOtherwise(sample), [value, value, value, parts?.merged ?? value], `${name} in other ways`);
 		}
 	});
 }

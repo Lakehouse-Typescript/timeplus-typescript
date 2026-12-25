@@ -58,7 +58,7 @@ export function run(sample: Sample): { type: string; value: string; state: strin
 	return { type: aggregate.resultType.name, value: textOf(aggregate.resultType, states.results(new Uint32Array(1))), state };
 }
 
-/** The value after rows were added one by one, in groups, and in two parts that are merged as bytes. */
+/** The value after rows were added one by one, in groups, and in two parts that are merged as bytes, alone and in groups. */
 export function runOtherwise(sample: Sample): string[] {
 	const aggregate = functionOf(sample);
 	const [, , ...values] = sample;
@@ -77,11 +77,14 @@ export function runOtherwise(sample: Sample): string[] {
 	groups.add(new Uint32Array(rows).fill(2), columns, 0, rows);
 	const parts = [aggregate.create(), aggregate.create()] as const;
 	for (let row = 0; row < rows; row++) aggregate.add(parts[row * 2 < rows ? 0 : 1], columns, row);
-	const [first, second] = parts.map((part) => {
+	const copyOf = (part: unknown): unknown => {
 		const output = new ByteWriter();
 		aggregate.serialize(part, output);
 		return aggregate.deserialize(new ByteReader(output.view()));
-	});
-	aggregate.merge(first, second);
-	return [resultOf(single), textOf(resultType, groups.results(Uint32Array.of(2))), resultOf(first)];
+	};
+	for (const part of parts) groups.merge(1, copyOf(part));
+	const both = copyOf(parts[0]);
+	aggregate.merge(both, copyOf(parts[1]));
+	const [merged, whole] = [1, 2].map((group) => textOf(resultType, groups.results(Uint32Array.of(group))));
+	return [resultOf(single), whole!, resultOf(both), merged!];
 }
