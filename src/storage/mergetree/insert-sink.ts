@@ -6,7 +6,6 @@ import type { Sink } from "../table.ts";
 import { blockIdOf } from "./dedup-log.ts";
 import { splitByPartition, writeNewPart } from "./insert.ts";
 import type { DataPart } from "./part.ts";
-import { PartName } from "./part-name.ts";
 import type { PartStore } from "./part-store.ts";
 import type { PartSchema } from "./schema.ts";
 
@@ -17,6 +16,34 @@ interface WrittenPart {
 }
 
 let temporaryNumber = 0;
+
+/** Writes the rows of a block, with all physical columns, into parts that nobody sees until they are committed: one for each partition. */
+export function writeParts(
+	store: PartStore,
+	block: Block,
+	context: QueryContext,
+	/** Content of `sn.txt` for the part at `index` of `count`: which records of a log the rows are from. */
+	sequences?: (index: number, count: number) => Uint8Array,
+	schema: PartSchema = store.schema,
+): DataPart[] {
+	const partitions = splitByPartition(block, schema, context.settings.number("max_partitions_per_insert_block"));
+	const parts = partitions.map((rows, index) =>
+		writeNewPart(rows, {
+			files: store.files,
+			folder: store.folder,
+			schema,
+			context,
+			rules: store.rules,
+			blockNumber: ++temporaryNumber,
+			dateColumn: store.dateColumn,
+			uuid: schema.settings.bool("assign_part_uuids") ? randomUuid() : undefined,
+			sequences: sequences?.(index, partitions.length),
+		}),
+	);
+	const written = parts.filter((part) => part !== undefined);
+	for (const part of written) store.temporary.add(part.path.slice(part.path.lastIndexOf("/") + 1));
+	return written;
+}
 
 /** Writes the rows of an `INSERT` as new parts, one for each partition of each block. */
 export class InsertSink implements Sink {
@@ -39,30 +66,15 @@ export class InsertSink implements Sink {
 
 	write({ columns, rows }: Chunk): void {
 		if (rows === 0) return;
-		const { settings } = this.#context;
-		const store = this.#store;
-		const schema = this.#schema;
 		const block = new Block(
 			this.header.map(({ name, type }, i) => ({ name, type, column: columns[i]!.full() })),
 			rows,
 		);
-		const token = settings.string("insert_deduplication_token");
-		const written: WrittenPart[] = [];
-		for (const partitioned of splitByPartition(block, schema, settings.number("max_partitions_per_insert_block"))) {
-			const part = writeNewPart(partitioned, {
-				files: store.files,
-				folder: store.folder,
-				schema,
-				context: this.#context,
-				rules: store.rules,
-				blockNumber: ++temporaryNumber,
-				dateColumn: store.dateColumn,
-				uuid: schema.settings.bool("assign_part_uuids") ? randomUuid() : undefined,
-			});
-			if (!part) continue;
-			store.temporary.add(part.path.slice(part.path.lastIndexOf("/") + 1));
-			written.push({ part, token: token ? `${token}_${this.#blocks++}` : "" });
-		}
+		const token = this.#context.settings.string("insert_deduplication_token");
+		const written = writeParts(this.#store, block, this.#context, undefined, this.#schema).map((part) => ({
+			part,
+			token: token ? `${token}_${this.#blocks++}` : "",
+		}));
 		this.#commit();
 		this.#waiting = written;
 	}
@@ -71,8 +83,7 @@ export class InsertSink implements Sink {
 		const store = this.#store;
 		const added: DataPart[] = [];
 		for (const { part, token } of this.#waiting) {
-			const block = store.nextBlock();
-			part.name = new PartName(part.name.partition, block, block, 0, 0, part.name.days);
+			store.assignBlock(part);
 			const known = store.deduplication.isOn ? store.deduplication.add(blockIdOf(part, token), part.name) : undefined;
 			if (known) {
 				store.log("information", `Block already exists as part ${known}; ignoring it`);

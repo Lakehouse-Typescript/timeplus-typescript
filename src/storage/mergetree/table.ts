@@ -1,11 +1,15 @@
 import type { NameAndType } from "../../common/block.ts";
+import { DbError } from "../../common/errors.ts";
 import type { QueryContext } from "../../interpreter/context.ts";
 import type { PlanStep } from "../../processors/plan.ts";
-import { type ColumnSize, type ReadRequest, type Sink, Table, type TableFeatures, type TableId } from "../table.ts";
+import { type ColumnSize, type OptimizeRequest, type ReadRequest, type Sink, Table, type TableFeatures, type TableId } from "../table.ts";
 import type { MergeTreeDefinition } from "./definition.ts";
 import { InsertSink } from "./insert-sink.ts";
+import { Maintenance } from "./maintenance.ts";
+import { MutationQueue } from "./mutation-queue.ts";
 import type { DataPart } from "./part.ts";
 import { PartStore } from "./part-store.ts";
+import { partitionIdOf } from "./partition-commands.ts";
 import { ReadFromMergeTree } from "./read-step.ts";
 import { PartSchema } from "./schema.ts";
 import { virtualColumns } from "./virtuals.ts";
@@ -19,13 +23,12 @@ export interface MergeTreeTableOptions {
 	readonly restore?: boolean | undefined;
 }
 
-/** How many merges and mutations can run at once. */
-export const poolTasks = 32;
-
 /** A table of the MergeTree family: rows in the order of a key, in parts that are merged in the background. */
 export class MergeTreeTable extends Table {
 	readonly engine: string;
 	readonly store: PartStore;
+	readonly mutations: MutationQueue;
+	readonly maintenance: Maintenance;
 	readonly #sizes = new WeakMap<readonly DataPart[], ReadonlyMap<string, ColumnSize>>();
 
 	constructor(id: TableId, { metadata, settings, rules, dateColumn }: MergeTreeDefinition, options: MergeTreeTableOptions) {
@@ -41,6 +44,12 @@ export class MergeTreeTable extends Table {
 			name: () => `${this.id.database}.${this.id.name}`,
 			attach,
 			restore,
+		});
+		this.mutations = new MutationQueue(this.store);
+		this.maintenance = new Maintenance({
+			store: this.store,
+			mutations: this.mutations,
+			mutate: () => Promise.reject(new DbError("NOT_IMPLEMENTED", "Mutations")),
 		});
 	}
 
@@ -78,7 +87,7 @@ export class MergeTreeTable extends Table {
 
 	override async write(context: QueryContext): Promise<Sink> {
 		await this.store.checkPartCount(context);
-		return new InsertSink(this.store, context, () => {});
+		return new InsertSink(this.store, context, () => this.maintenance.trigger());
 	}
 
 	override totalRows(): number {
@@ -89,14 +98,51 @@ export class MergeTreeTable extends Table {
 		return this.store.parts.bytes;
 	}
 
-	override truncate(): void {
-		const { store } = this;
-		store.dropParts(store.parts.active);
+	override async truncate(): Promise<void> {
+		const { store, maintenance } = this;
+		const release = await maintenance.stopMergesAndWait();
+		try {
+			store.dropParts(store.parts.active);
+		} finally {
+			release();
+		}
+		this.mutations.clearDone(0);
 		store.clearOldParts();
-		store.clearEmptyParts(() => false);
+		store.clearEmptyParts(maintenance.isBusy);
 	}
 
-	override shutdown(): void {
+	override async optimize(request: OptimizeRequest, context: QueryContext): Promise<boolean> {
+		const { partition, final, deduplicate, deduplicateBy } = request;
+		const { store, maintenance } = this;
+		const { settings } = context;
+		const order = {
+			final,
+			aggressive: true,
+			deduplicateBy: deduplicate ? deduplicateBy : undefined,
+			skipsMerged: settings.bool("optimize_skip_merged_partitions"),
+			context,
+		};
+		let partitions: (string | undefined)[] = [partition && partitionIdOf(partition, store, context)];
+		if (!partition && final) partitions = [...store.parts.byPartition().keys()];
+		for (const one of partitions) {
+			const reason = await maintenance.merge({ ...order, partition: one });
+			if (reason === undefined) continue;
+			store.log("information", `Cannot OPTIMIZE table: ${reason}`);
+			if (settings.bool("optimize_throw_if_noop")) throw new DbError("CANNOT_ASSIGN_OPTIMIZE", `Cannot OPTIMIZE table: ${reason}`);
+			return false;
+		}
+		return true;
+	}
+
+	override startup(): void {
+		const { store, maintenance } = this;
+		store.clearEmptyParts(() => false);
+		store.clearTemporary(0, ["tmp_", "delete_tmp_", "tmp-fetch_"]);
+		maintenance.start();
+	}
+
+	override async shutdown(): Promise<void> {
+		await this.maintenance.stop();
 		this.store.deduplication.close();
 	}
 

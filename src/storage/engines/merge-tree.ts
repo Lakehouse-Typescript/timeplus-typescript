@@ -1,6 +1,7 @@
 import { checkDefinition } from "../mergetree/check-definition.ts";
 import { defineMergeTree, mergeTreeEngines } from "../mergetree/definition.ts";
-import { MergeTreeTable, poolTasks } from "../mergetree/table.ts";
+import { poolTasks } from "../mergetree/maintenance.ts";
+import { MergeTreeTable } from "../mergetree/table.ts";
 import { registerTableEngine } from "./registry.ts";
 
 for (const name of Object.keys(mergeTreeEngines)) {

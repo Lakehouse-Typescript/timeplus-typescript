@@ -12,7 +12,8 @@ import { buildPlan, type PlanStep } from "./plan.ts";
 /** Milliseconds that a query may work before other work has its turn. */
 const TURN = 10;
 
-const nextTurn: () => Promise<void> =
+/** Lets other work have its turn. */
+export const nextTurn: () => Promise<void> =
 	typeof setImmediate === "function"
 		? () => new Promise((resolve) => setImmediate(resolve))
 		: () =>

@@ -61,6 +61,11 @@ export class PartName {
 		return this.mutation || this.minBlock;
 	}
 
+	/** The name after a mutation. */
+	withMutation(version: number): PartName {
+		return new PartName(this.partition, this.minBlock, this.maxBlock, this.level, version, this.days);
+	}
+
 	/** True if this part has the rows of `other`, by way of merges or mutations. */
 	contains(other: PartName): boolean {
 		return (

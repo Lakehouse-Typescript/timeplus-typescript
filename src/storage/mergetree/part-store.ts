@@ -240,7 +240,13 @@ export class PartStore {
 		return this.schema.metadata.columns.physical.map(({ name, type }) => ({ name, type }));
 	}
 
-	/** Gives a part that was written its final name, and puts it in the place of those that it covers. */
+	/** Gives a part that is new the next block number. */
+	assignBlock(part: DataPart): void {
+		const block = this.nextBlock();
+		part.name = new PartName(part.name.partition, block, block, 0, 0, part.name.days);
+	}
+
+	/** Moves a part that was written to the folder of its final name, and puts it in the place of those that it covers. */
 	commit(part: DataPart): readonly DataPart[] {
 		const { files, folder, parts } = this;
 		const path = `${folder}/${part.name}`;
