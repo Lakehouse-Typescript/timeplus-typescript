@@ -59,7 +59,9 @@ export class SqlTestRun {
 		});
 		if (!folder) throw new Error("Which folder has the tests?");
 		const list = this.options.get("list");
-		const names = (list ? readFileSync(list, "utf8").split("\n") : readdirSync(folder)).filter((name) => name.endsWith(".sql"));
+		const all = (list ? readFileSync(list, "utf8").split("\n") : readdirSync(folder)).filter((name) => name !== "");
+		// Proton's own runner makes `.gen.sql` of a template.
+		const names = [...new Set(all.map((name) => name.replace(/\.sql\.j2$/, ".gen.sql")))].filter((name) => name.endsWith(".sql"));
 		const only = this.options.get("only") && new RegExp(this.options.get("only")!);
 		const tests = names.flatMap((file): SqlTest[] => {
 			const path = join(folder, file);
@@ -68,6 +70,10 @@ export class SqlTestRun {
 			if (!reference || !existsSync(path) || (only && !only.test(file))) return [];
 			return [{ file, path, text: () => readBytes(path), expected: () => readBytes(reference) }];
 		});
+		if (list && !only && tests.length < names.length) {
+			const known = new Set(tests.map(({ file }) => file));
+			console.log(`not run, a file is missing: ${names.filter((name) => !known.has(name)).join(" ")}`);
+		}
 		const [part, parts] = (this.options.get("part") ?? "1/1").split("/").map(Number) as [number, number];
 		this.tests = tests.filter((_, i) => i % parts === part - 1);
 	}
