@@ -12,6 +12,9 @@ import { fillSet } from "./mergetree/filter-tree.ts";
 
 const callOf = (node: ActionNode): string | undefined => (node.kind === "function" ? node.function!.name : undefined);
 
+/** Calls such as `rand()` give each row its own value, so one for a whole part says nothing about its rows. */
+const isOfRow = ({ function: call }: ActionNode): boolean => call?.deterministicInQuery === false || call?.stateful === true;
+
 /** The conditions that all have to be met: those of `and`, and what `index_hint` says. */
 function conjuncts(node: ActionNode): readonly ActionNode[] {
 	if (callOf(node) === "and") return node.children;
@@ -25,7 +28,8 @@ export function splitFilter(filter: ActionsDag, allowed: ReadonlySet<string>): A
 	const canCompute = (node: ActionNode): boolean => {
 		let answer = known.get(node);
 		if (answer === undefined) {
-			answer = node.kind === "input" ? allowed.has(node.name) : node.kind !== "array_join" && node.children.every(canCompute);
+			answer =
+				node.kind === "input" ? allowed.has(node.name) : node.kind !== "array_join" && !isOfRow(node) && node.children.every(canCompute);
 			known.set(node, answer);
 		}
 		return answer;
