@@ -11,7 +11,7 @@ types, the same column names and the same errors.
 | Proton's SQL tests | 1,771 of 1,773 give the same output |
 | The same tests in Chromium | 1,764 of 1,773, see [In the browser](#in-the-browser) |
 | Proton's tests with shell scripts | 256 of 257, run with the real `proton client` |
-| Proton's streaming tests | 820 of 828: the same rows, rows in another order where the order is free, or the rows that the test expects |
+| Proton's streaming tests | 827 of 828: the same rows, rows in another order where the order is free, or the rows that the test expects. The last one reads a stream three times in one query, and which reader is first changes from run to run in Proton too |
 | Examples in the documentation of Timeplus | 1,285 of 1,291, not counting what differs by nature: random values, times, paths |
 | Files | 40 streams, tables and logs, written by one and read by the other, in both directions |
 | Crashes | Killed over 250 times in the middle of inserts, merges and views: every row of a stream or table whose insert was answered is there, once. Views go on from their last checkpoint and write what came after it again, as in Proton |
