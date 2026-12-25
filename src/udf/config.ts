@@ -77,7 +77,8 @@ const initSettings: ReadonlySet<string> = new Set(["init_function_name", "init_f
 /** `SETTINGS` of a Python function. */
 function initConfig(settings: readonly SettingChange[]): Record<string, string> {
 	const config: Record<string, string> = {};
-	for (const { name, value } of settings) {
+	const rank = ({ name, isDefault }: SettingChange): number => (isDefault ? 0 : name.startsWith("param_") ? 1 : 2);
+	for (const { name, value } of settings.toSorted((a, b) => rank(a) - rank(b))) {
 		if (!initSettings.has(name)) {
 			const known = [...initSettings].join(", ");
 			throw new DbError("BAD_ARGUMENTS", `Unknown setting '${name}' for CREATE FUNCTION, supported settings: ${known}`);

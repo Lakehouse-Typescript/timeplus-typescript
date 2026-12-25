@@ -17,7 +17,6 @@ import type {
 	Literal,
 	SettingChange,
 } from "./ast.ts";
-import { badGet } from "./syntax-error.ts";
 import { typeRule } from "./data-type.ts";
 import { pairRule } from "./dictionaries.ts";
 import { formatOneLine } from "./format.ts";
@@ -28,6 +27,7 @@ import { type Keyword, keyword, list, namedKeyword, noSeparator, type Parser, pa
 import { selectRule } from "./select.ts";
 import { parseSettingChange, settingsListRule } from "./settings.ts";
 import { callRule, intervalRule, lambdaRule } from "./simple-expressions.ts";
+import { badGet } from "./syntax-error.ts";
 
 /** Functions, alerts, tasks, disks, policies, format schemas and named collections. */
 
@@ -175,7 +175,11 @@ function parseUserCode(parser: Parser, node: CreateFunctionQuery, isRemote: bool
 	if (parser.keyword(SETTINGS)) {
 		const settings = settingsListRule(parser);
 		if (!settings) return false;
-		node.settings = settings.changes;
+		const parameters = (settings.parameters ?? []).map(({ name, value }) => ({
+			name: `param_${name}`,
+			value: { type: "string" as const, value },
+		}));
+		node.settings = [...settings.changes, ...parameters];
 	}
 	return true;
 }

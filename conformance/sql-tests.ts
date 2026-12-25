@@ -10,6 +10,7 @@ import { bytesToString, decodeUtf8 } from "../src/common/bstr.ts";
 import { toDbError } from "../src/common/errors.ts";
 import { Session } from "../src/interpreter/context.ts";
 import { databaseDefinition } from "../src/storage/catalog.ts";
+import { programPath } from "../src/storage/node-scripts.ts";
 import { engineWithUsers } from "./local.ts";
 import { runScript, type ScriptFailure } from "./sql-script.ts";
 
@@ -28,7 +29,7 @@ interface Result extends Outcome {
 
 /** One test in an engine of its own. */
 async function runTest(path: string): Promise<Outcome> {
-	const engine = engineWithUsers({ web: { fetch, streamsBodies: true } });
+	const engine = engineWithUsers({ web: { fetch, streamsBodies: true }, userFunctions: { python: () => programPath("python3") } });
 	const database = "test_conformance";
 	engine.catalog.createDatabase(databaseDefinition(database));
 	const session = new Session(engine, "proton");

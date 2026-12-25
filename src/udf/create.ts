@@ -143,6 +143,7 @@ function codePayload(config: FunctionConfig, language: CodeFunction["language"],
 	if (parameters && collection) {
 		throw invalid("'init_function_parameters' and 'named_collection' are mutually exclusive, configure only one parameter source");
 	}
+	if (collection) context.engine.access?.checkNamedCollection(collection, context);
 	if (collection && !context.engine.namedCollections.find(collection)) throw invalid(`Named collection '${collection}' does not exist`);
 	const init = { name, ...(parameters && { parameters }), ...(collection && { collection }) };
 	return { ...common, usesNumpy: config.flag("numpy_optimize_enable"), ...(name && { init }) };
