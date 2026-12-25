@@ -32,6 +32,8 @@ const SPECIAL = 2;
 const inHost = new Uint8Array(256);
 for (const char of " \t<>%{}|\\^~[];=&") inHost[char.charCodeAt(0)] = FORBIDDEN;
 for (const char of ".:/?#@") inHost[char.charCodeAt(0)] = SPECIAL;
+/** Bytes that a host goes on with. */
+const isHostByte = Uint8Array.from(inHost, (kind, byte) => (kind === ORDINARY || byte === DOT ? 1 : 0));
 const isAlphanumeric = Uint8Array.from({ length: 256 }, (_, byte) => (/[0-9A-Za-z]/.test(String.fromCharCode(byte)) ? 1 : 0));
 const inScheme = isAlphanumeric.slice();
 for (const char of ".-+") inScheme[char.charCodeAt(0)] = 1;
@@ -63,20 +65,19 @@ function setHost(chars: Uint8Array, start: number, end: number, dot: number, par
 }
 
 const findHost: Finder = (chars, start, end, part) => {
-	let at = skipScheme(chars, start, end);
-	if (at < 0) return;
-	let host = at;
-	let dot = -1;
-	for (; at < end; at++) {
-		const byte = chars[at]!;
-		const kind = inHost[byte];
-		if (kind === ORDINARY) continue;
-		if (kind === FORBIDDEN) return;
-		if (byte === DOT) dot = at;
-		else if (byte === AT) host = at + 1;
-		else break;
+	const first = skipScheme(chars, start, end);
+	if (first < 0) return;
+	let host = first;
+	let at = first;
+	for (;;) {
+		while (at < end && isHostByte[chars[at]!] === 1) at++;
+		if (at === end || chars[at] !== AT) break;
+		host = ++at;
 	}
-	setHost(chars, host, at, dot, part);
+	if (at < end && inHost[chars[at]!] === FORBIDDEN) return;
+	let dot = at - 1;
+	while (dot >= first && chars[dot] !== DOT) dot--;
+	setHost(chars, host, at, dot < first ? -1 : dot, part);
 };
 
 /** Follows RFC 3986 a bit closer: a name and a password may stand before the host. */
