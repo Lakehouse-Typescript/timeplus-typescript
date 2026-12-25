@@ -107,7 +107,7 @@ function codecParts(codec: Expression): { name: string; args: readonly Expressio
 	}
 	return codec.args.map((part) => {
 		if (part.kind === "identifier") return { name: part.parts.join("."), args: undefined };
-		if (part.kind === "function") return { name: part.name, args: part.noBrackets ? undefined : part.args };
+		if (part.kind === "function") return { name: part.name, args: part.args.length > 0 || part.emptyBrackets ? part.args : undefined };
 		return fail("UNEXPECTED_AST_STRUCTURE", "Unexpected AST element for compression codec");
 	});
 }
