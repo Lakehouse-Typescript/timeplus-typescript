@@ -187,8 +187,12 @@ async function takenBy(engine: LocalEngine, creates: readonly string[], queries:
 const isHistory = flag("history");
 /** The rows are the same whatever comes first, if those are left out that have been taken back. */
 const isOrdered = (sql: string): boolean => / (latest|asof|any|anti) /.test(sql) && !sql.includes(" full ");
-const isFixed = (sql: string, takesBack: boolean): boolean =>
-	isOrdered(sql) || (takesBack ? / inner .* emit changelog/.test(sql) : sql.includes(" emit changelog") || sql.includes(" inner "));
+const isFixed = (sql: string, takesBack: boolean): boolean => {
+	if (/ limit | on update( settings |$)/.test(sql)) return false;
+	const givesChanges = / emit changelog( settings |$)/.test(sql);
+	if (sql.includes("changelog(") || sql.includes(" on update) as ")) return givesChanges && / inner join /.test(sql);
+	return isOrdered(sql) || (takesBack ? givesChanges && sql.includes(" inner ") : givesChanges || sql.includes(" inner "));
+};
 
 async function round(seed: number, engine: LocalEngine): Promise<void> {
 	const random = new Random(seed);
@@ -196,18 +200,20 @@ async function round(seed: number, engine: LocalEngine): Promise<void> {
 	const type = random.pick(keyTypes);
 	const feeds = [new Feed(random, "l", first, type), new Feed(random, "r", second, type)];
 	const only = new RegExp(option("only", ""));
-	let queries = queriesOf(random);
-	if (isHistory) {
-		const takesBack = [first, second].some((mode) => mode === "changelog" || mode === "changelog_kv");
-		queries = queries
+	const takesBack = [first, second].some((mode) => mode === "changelog" || mode === "changelog_kv");
+	/** Those that can be compared, from the first row on if the history is asked for. */
+	const chosen = (list: readonly string[]): string[] => {
+		if (!isHistory) return [...list];
+		return list
 			.filter((sql) => isFixed(sql, takesBack))
 			.map((sql) => `${sql}${sql.includes(" settings ") ? "," : " settings"} seek_to='earliest'`);
-	}
+	};
+	const queries = chosen(queriesOf(random));
 	const steps = Array.from({ length: Number(option("steps", "25")) }, (_, i) => random.pick(feeds).next(i * 2)).flat();
 	const creates = feeds.map(({ create }) => create);
-	const most = isHistory ? 0 : Number(option("more", "40"));
+	const most = Number(option("more", "40"));
 	if (most > 0) {
-		const others = new Set(Array.from({ length: most * 6 }, () => anyJoin(random)));
+		const others = new Set(chosen(Array.from({ length: most * (isHistory ? 30 : 6) }, () => anyJoin(random))));
 		queries.push(...(await takenBy(engine, creates, [...others])).slice(0, most));
 	}
 	const script = {
