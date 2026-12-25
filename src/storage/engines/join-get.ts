@@ -35,6 +35,7 @@ function findJoin(text: string, context: FunctionContext): JoinTable {
 function defineJoinGet(name: string, orNull: boolean): FunctionDefinition {
 	return {
 		name,
+		anyCase: true,
 		category: "Other",
 		ownNulls: true,
 		ownLowCardinality: true,

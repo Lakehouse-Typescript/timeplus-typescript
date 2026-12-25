@@ -106,13 +106,13 @@ export const accessTables = [
 	defineTable<(typeof accessRights)[number]>({
 		name: "privileges",
 		columns: {
-			privilege: [accessType, ([name, target, parent, otherNames]) => name],
-			aliases: ["array(string)", ([name, target, parent, otherNames]) => (otherNames ? list(otherNames) : [])],
+			privilege: [accessType, ([name]) => name],
+			aliases: ["array(string)", ([, , , otherNames]) => (otherNames ? list(otherNames) : [])],
 			level: [
 				"nullable(enum8('GLOBAL' = 0, 'DATABASE' = 1, 'TABLE' = 2, 'DICTIONARY' = 3, 'VIEW' = 4, 'COLUMN' = 5, 'NAMED_COLLECTION' = 6, 'USER_NAME' = 7, 'TABLE_ENGINE' = 8))",
-				([name, target, parent, otherNames]) => (target === "group" ? null : target.toUpperCase()),
+				([, target]) => (target === "group" ? null : target.toUpperCase()),
 			],
-			parent_group: [`nullable(${accessType})`, ([name, target, parent, otherNames]) => (parent === "NONE" ? null : parent)],
+			parent_group: [`nullable(${accessType})`, ([, , parent]) => (parent === "NONE" ? null : parent)],
 		},
 		items: () => accessRights,
 	}),

@@ -135,6 +135,7 @@ const scalarOf = (name: string, context: object): Block["columns"][number] => {
 
 registerFunctions({
 	name: "__get_scalar",
+	anyCase: true,
 	arity: 1,
 	ownConstants: true,
 	ownNulls: true,

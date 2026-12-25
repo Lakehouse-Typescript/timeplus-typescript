@@ -131,12 +131,12 @@ const constants: Record<string, readonly [type: DataType, value: (facts: ServerF
 	shard_count: [types.uint32, (_, { origin }) => origin?.shardCount ?? 0],
 	tid: [types.uint64, () => 1n],
 	has_thread_fuzzer: [types.uint8, () => 0],
+	"server_uuid node_uuid": [types.uuid, (facts) => parseValue(facts.uuid ?? NO_UUID, types.uuid)],
 };
 
 /** Names that have to be written in small letters. */
 const exactConstants: typeof constants = {
 	display_name: [types.string, (facts) => facts.displayName ?? fullHostName(facts)],
-	"server_uuid node_uuid": [types.uuid, (facts) => parseValue(facts.uuid ?? NO_UUID, types.uuid)],
 	connection_id: [types.uint64, (_, { origin }) => BigInt(origin?.connectionId ?? 0)],
 };
 
@@ -152,6 +152,7 @@ for (const [table, anyCase] of [
 			name,
 			aliases,
 			anyCase,
+			exactNames: ["node_uuid"],
 			arity: 0,
 			...changing,
 			returnType: () => type,
@@ -160,16 +161,17 @@ for (const [table, anyCase] of [
 	}
 }
 
-register({
-	name: "fqdn",
-	foldable: false,
-	aliases: ["full_host_name"],
-	anyCase: false,
-	arity: 0,
-	...changing,
-	returnType: () => types.string,
-	execute: (_args, type, rows, context) => type.constant(fullHostName(factsOf(context)), rows).full(),
-});
+for (const name of ["fqdn", "full_host_name"]) {
+	register({
+		name,
+		foldable: false,
+		anyCase: name !== "fqdn",
+		arity: 0,
+		...changing,
+		returnType: () => types.string,
+		execute: (_args, type, rows, context) => type.constant(fullHostName(factsOf(context)), rows).full(),
+	});
+}
 
 /** The text of an argument that has to be a constant, for functions that take the name of something. */
 function nameArgument(name: string, { type, constant }: ArgumentInfo): string {

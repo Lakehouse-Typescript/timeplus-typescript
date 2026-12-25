@@ -19,18 +19,27 @@ interface FunctionItem {
 	readonly aliasOf: string;
 }
 
+const special: readonly FunctionItem[] = [
+	// An alias that is a function of its own here, because it keeps its name in the names of columns.
+	{ name: "flatten", isAggregate: false, anyCase: false, aliasOf: "array_flatten" },
+	// These are parts of queries.
+	{ name: "array_join", isAggregate: false, anyCase: true, aliasOf: "" },
+	{ name: "emit_version", isAggregate: false, anyCase: true, aliasOf: "" },
+];
+
 /** Names that start with two underscores are for the engine only. */
 const isPublic = (name: string): boolean => !name.startsWith("__");
 
 function functions(): FunctionItem[] {
-	const list: FunctionItem[] = [];
+	const list: FunctionItem[] = [...special];
 	for (const name of functionNames()) {
+		if (special.some((item) => item.name === name)) continue;
 		const { name: main, anyCase = false, exactNames } = findFunction(name)!;
 		list.push({ name, isAggregate: false, anyCase: anyCase && !exactNames?.includes(name), aliasOf: main === name ? "" : main });
 	}
 	for (const name of aggregateFunctionNames()) {
 		const { name: main, anyCase = false } = findAggregateFamily(name)!;
-		if (isPublic(name)) list.push({ name, isAggregate: true, anyCase, aliasOf: main === name ? "" : main });
+		list.push({ name, isAggregate: true, anyCase, aliasOf: main === name ? "" : main });
 	}
 	return list.sort((a, b) => (a.name < b.name ? -1 : 1));
 }
@@ -113,9 +122,9 @@ export const nameTables = [
 		name: "data_type_families",
 		engine: "SystemTableDataTypeFamilies",
 		columns: {
-			name: ["string", ([name, anyCase, aliasOf]) => name],
-			case_insensitive: ["uint8", ([name, anyCase, aliasOf]) => anyCase],
-			alias_to: ["string", ([name, anyCase, aliasOf]) => aliasOf],
+			name: ["string", ([name]) => name],
+			case_insensitive: ["uint8", ([, anyCase]) => anyCase],
+			alias_to: ["string", ([, , aliasOf]) => aliasOf],
 		},
 		items: () => typeFamilies,
 	}),
@@ -137,9 +146,9 @@ export const nameTables = [
 	defineTable<(typeof licenses)[number]>({
 		name: "licenses",
 		columns: {
-			library_name: ["string", ([library, type, path]) => library],
-			license_type: ["string", ([library, type, path]) => type],
-			license_path: ["string", ([library, type, path]) => path],
+			library_name: ["string", ([library]) => library],
+			license_type: ["string", ([, type]) => type],
+			license_path: ["string", ([, , path]) => path],
 			license_text: ["string"],
 		},
 		items: () => licenses,

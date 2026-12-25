@@ -128,7 +128,8 @@ function checkRows(rows: bigint, { settings }: QueryContext): void {
 	for (const suffix of ["", "_leaf"]) {
 		const limits = sizeLimits(settings, `max_rows_to_read${suffix}`, "max_bytes_to_read", `read_overflow_mode${suffix}`);
 		if (limits.overflow === "break") continue;
-		checkSize({ ...limits, maxBytes: 0 }, Number(rows), 0, `rows (controlled by 'max_rows_to_read${suffix}' setting)`, "TOO_MANY_ROWS");
+		// All numbers there are count as none, since Proton takes 64 bits of their count.
+		checkSize({ ...limits, maxBytes: 0 }, Number(BigInt.asUintN(64, rows)), 0, `rows (controlled by 'max_rows_to_read${suffix}' setting)`, "TOO_MANY_ROWS");
 	}
 }
 

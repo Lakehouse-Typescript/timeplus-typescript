@@ -20,7 +20,15 @@ const ownFunctions = new Map(
 		const deterministic = name === "grouping";
 		return [
 			name,
-			{ name, foldable: false, deterministic, deterministicInQuery: deterministic, returnType: notOrdinary, execute: notOrdinary },
+			{
+				name,
+				anyCase: true,
+				foldable: false,
+				deterministic,
+				deterministicInQuery: deterministic,
+				returnType: notOrdinary,
+				execute: notOrdinary,
+			},
 		];
 	}),
 );
@@ -49,7 +57,7 @@ export class QueryRewriteContext implements RewriteContext {
 	}
 
 	findFunction(name: string): FunctionDefinition | undefined {
-		return this.#userFunctions?.find(name, this.#context) ?? findFunction(name) ?? ownFunctions.get(name);
+		return this.#userFunctions?.find(name, this.#context) ?? findFunction(name) ?? ownFunctions.get(name.toLowerCase());
 	}
 
 	findAggregateFunction(name: string): AggregateTraits | undefined {

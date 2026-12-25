@@ -5,14 +5,17 @@ import {
 	type GroupedStates,
 	getAggregateFunction,
 } from "../../aggregates/index.ts";
-import { type AggregateStateValue, type Column, ColumnArray, type ColumnTuple } from "../../columns/index.ts";
+import { floatReader } from "../../aggregates/numbers.ts";
+import { RegressionFunction } from "../../aggregates/regression.ts";
+import { type AggregateStateValue, type Column, ColumnArray, type ColumnTuple, ColumnVector } from "../../columns/index.ts";
 import { DbError } from "../../common/errors.ts";
 import { aggregateParameters } from "../../interpreter/aggregate-calls.ts";
 import { parseExpressions } from "../../parser/index.ts";
-import { ArrayType, type DataType, isArray, isInteger, isTuple } from "../../types/index.ts";
+import { ArrayType, type DataType, isArray, isInteger, isTuple, types } from "../../types/index.ts";
 import { isAggregateState } from "../core/aggregate-states.ts";
 import { register } from "../core/define.ts";
 import type { Argument, ArgumentInfo, FunctionContext, FunctionDefinition } from "../function.ts";
+import { isNativeNumber } from "../text/texts.ts";
 import { arraysOf, integerReader, sameOffsets } from "./support.ts";
 
 /** Functions that run aggregate functions over arrays or make, finish and add up their states. */
@@ -242,6 +245,37 @@ const finalizeAggregation: FunctionDefinition = {
 	},
 };
 
+const evalMlMethod: FunctionDefinition = {
+	name: "eval_ml_method",
+	returnType(args) {
+		if (args.length === 0) throw new DbError("BAD_ARGUMENTS", "Function eval_ml_method requires at least one argument");
+		const { type } = args[0]!;
+		if (!isAggregateState(type)) {
+			return wrongType("Argument for function eval_ml_method must have type AggregateFunction - state of aggregate function.");
+		}
+		if (type.function instanceof RegressionFunction) return types.float64;
+		throw new DbError("NOT_IMPLEMENTED", `Prediction is not supported for ${type.function.name}`);
+	},
+	execute([models, ...features], _type, rows) {
+		const model = (models!.type as AggregateFunctionType).function as RegressionFunction;
+		const count = model.argumentTypes.length;
+		if (features.length !== count - 1) {
+			throw new DbError(
+				"NUMBER_OF_ARGUMENTS_DOESNT_MATCH",
+				`Predict got incorrect number of arguments. Got: ${features.length + 1}. Required: ${count}`,
+			);
+		}
+		if (!features.every(({ type }) => isNativeNumber(type))) {
+			throw new DbError("BAD_ARGUMENTS", "Prediction arguments must have numeric type");
+		}
+		const readers = features.map(({ type, column }) => floatReader(type, column.full()));
+		const values = Float64Array.from({ length: rows }, (_, row) => {
+			return model.predict(stateAt(models!.column, row) as Parameters<RegressionFunction["predict"]>[0], readers, row);
+		});
+		return new ColumnVector("f64", values);
+	},
+};
+
 const runningAccumulate: FunctionDefinition = {
 	name: "running_accumulate",
 	stateful: true,
@@ -276,4 +310,4 @@ const runningAccumulate: FunctionDefinition = {
 	},
 };
 
-register(arrayReduce, arrayReduceInRanges, initializeAggregation, finalizeAggregation, runningAccumulate);
+register(arrayReduce, arrayReduceInRanges, initializeAggregation, finalizeAggregation, evalMlMethod, runningAccumulate);

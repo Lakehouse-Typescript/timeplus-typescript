@@ -60,8 +60,8 @@ export const otherTables = [
 	defineTable<readonly [name: string, value: string]>({
 		name: "macros",
 		columns: {
-			macro: ["string", ([name, value]) => name],
-			substitution: ["string", ([name, value]) => value],
+			macro: ["string", ([name]) => name],
+			substitution: ["string", ([, value]) => value],
 		},
 		items: ({ engine }) => engine.macros,
 	}),

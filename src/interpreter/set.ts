@@ -264,6 +264,7 @@ export function setOf(column: Column | undefined): PreparedSet | undefined {
 function defineIn(name: string, negative: boolean, skipsNulls: boolean): FunctionDefinition {
 	return {
 		name,
+		anyCase: true,
 		arity: 2,
 		ownNulls: !skipsNulls,
 		category: "Other",
@@ -292,6 +293,7 @@ function defineIn(name: string, negative: boolean, skipsNulls: boolean): Functio
 function defineIgnoreSet(name: string, skipsNulls: boolean): FunctionDefinition {
 	return {
 		name: `${name}_ignore_set`,
+		anyCase: true,
 		arity: 2,
 		ownNulls: !skipsNulls,
 		ownConstants: true,

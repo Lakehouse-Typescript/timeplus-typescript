@@ -4,17 +4,13 @@ import { demangle } from "../../common/demangle/index.ts";
 import { DbError } from "../../common/errors.ts";
 import { types } from "../../types/index.ts";
 import { register } from "../core/define.ts";
+import { checkIntrospection } from "../misc/introspection.ts";
 import { TextWriter, textsOf } from "./texts.ts";
 
 register({
 	name: "demangle",
-	returnType(args, { settings, currentUser }) {
-		if (!settings.bool("allow_introspection_functions")) {
-			throw new DbError(
-				"FUNCTION_NOT_ALLOWED",
-				`${currentUser}: Introspection functions are disabled, because setting 'allow_introspection_functions' is set to 0.`,
-			);
-		}
+	returnType(args, context) {
+		checkIntrospection(context);
 		if (args.length !== 1) {
 			throw new DbError(
 				"NUMBER_OF_ARGUMENTS_DOESNT_MATCH",

@@ -98,17 +98,14 @@ const methods: Readonly<Record<string, Method>> = {
 	},
 };
 
-/** Adds the gradient of a row for some weights to the sums of a model. */
-type Learn = (
-	gradient: Float64Array,
-	weights: Float64Array,
-	bias: number,
-	regularization: number,
-	target: number,
-	row: Float64Array,
-) => void;
+interface Kind {
+	/** Adds the gradient of a row for some weights to the sums of a model. */
+	learn(gradient: Float64Array, weights: Float64Array, bias: number, regularization: number, target: number, row: Float64Array): void;
+	/** The answer for a row whose weighted sum is known. */
+	answer(sum: number): number;
+}
 
-const learnLinear: Learn = (gradient, weights, bias, regularization, target, row) => {
+const learnLinear: Kind["learn"] = (gradient, weights, bias, regularization, target, row) => {
 	let error = target - bias;
 	for (let i = 0; i < weights.length; i++) error -= weights[i]! * row[i]!;
 	error *= 2;
@@ -116,7 +113,7 @@ const learnLinear: Learn = (gradient, weights, bias, regularization, target, row
 	for (let i = 0; i < weights.length; i++) gradient[i]! += error * row[i]! - 2 * regularization * weights[i]!;
 };
 
-const learnLogistic: Learn = (gradient, weights, bias, regularization, target, row) => {
+const learnLogistic: Kind["learn"] = (gradient, weights, bias, regularization, target, row) => {
 	let sum = bias;
 	for (let i = 0; i < weights.length; i++) sum += weights[i]! * row[i]!;
 	const divisor = exp(sum * target) + 1;
@@ -128,9 +125,12 @@ function mix(own: Float64Array, share: number, other: Float64Array): void {
 	for (let i = 0; i < own.length; i++) own[i] = own[i]! * share + (other[i] ?? 0) * (1 - share);
 }
 
-class RegressionFunction extends BoundAggregate<Model> {
+const linear: Kind = { learn: learnLinear, answer: (sum) => sum };
+const logistic: Kind = { learn: learnLogistic, answer: (sum) => 1 / (1 + exp(-sum)) };
+
+export class RegressionFunction extends BoundAggregate<Model> {
 	readonly resultType = new ArrayType(types.float64);
-	readonly #learn: Learn;
+	readonly #kind: Kind;
 	readonly #rate: number;
 	readonly #regularization: number;
 	readonly #batch: number;
@@ -139,7 +139,7 @@ class RegressionFunction extends BoundAggregate<Model> {
 	readonly #row: Float64Array;
 	readonly #ahead: Float64Array;
 
-	constructor({ name, types: argumentTypes, parameters }: Call, learn: Learn) {
+	constructor({ name, types: argumentTypes, parameters }: Call, kind: Kind) {
 		super(name, argumentTypes, parameters);
 		if (parameters.length > 4) {
 			wrongCount(
@@ -161,7 +161,7 @@ class RegressionFunction extends BoundAggregate<Model> {
 			illegalType("Invalid parameter for weights updater. The only supported are 'SGD', 'Momentum' and 'Nesterov'");
 		}
 		this.#method = methods[methodName]!;
-		this.#learn = learn;
+		this.#kind = kind;
 		this.#width = argumentTypes.length - 1;
 		this.#row = new Float64Array(this.#width);
 		this.#ahead = new Float64Array(this.#width);
@@ -202,7 +202,7 @@ class RegressionFunction extends BoundAggregate<Model> {
 				bias += model.momentum[weights.length]! * NESTEROV_ALPHA;
 				weights = ahead;
 			}
-			this.#learn(gradient, weights, bias, this.#regularization, target(row), values);
+			this.#kind.learn(gradient, weights, bias, this.#regularization, target(row), values);
 			if (++model.rows === this.#batch) this.#step(model);
 		};
 	}
@@ -214,6 +214,13 @@ class RegressionFunction extends BoundAggregate<Model> {
 		model.rows = 0;
 		model.steps++;
 		model.gradient.fill(0);
+	}
+
+	/** What a model says about a row. */
+	predict({ weights, bias }: Model, features: readonly ((row: number) => number)[], row: number): number {
+		let sum = bias;
+		for (let i = 0; i < features.length; i++) sum += weights[i]! * features[i]!(row);
+		return this.#kind.answer(sum);
 	}
 
 	merge(model: Model, other: Model): void {
@@ -285,6 +292,6 @@ function readFloats(input: ByteReader, length = 0): Float64Array {
 }
 
 export function registerRegression(): void {
-	defineAggregate("stochastic_linear_regression", (call) => new RegressionFunction(call, learnLinear));
-	defineAggregate("stochastic_logistic_regression", (call) => new RegressionFunction(call, learnLogistic));
+	defineAggregate("stochastic_linear_regression", (call) => new RegressionFunction(call, linear));
+	defineAggregate("stochastic_logistic_regression", (call) => new RegressionFunction(call, logistic));
 }
