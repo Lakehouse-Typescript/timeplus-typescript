@@ -177,7 +177,7 @@ function settingValue(name: string, { settings }: FunctionContext): { type: Data
 		case "Bool":
 			return { type: types.bool, value: settings.bool(name) ? 1 : 0 };
 		case "MaxThreads":
-			return integer("uint64", BigInt(settings.number(name) || threadCount()));
+			return integer("uint64", BigInt(settings.number(name)));
 		case "UInt64":
 		case "Seconds":
 		case "Milliseconds":
@@ -189,11 +189,6 @@ function settingValue(name: string, { settings }: FunctionContext): { type: Data
 		default:
 			return { type: types.string, value: text };
 	}
-}
-
-function threadCount(): number {
-	const { navigator } = globalThis as { navigator?: { hardwareConcurrency?: number } };
-	return navigator?.hardwareConcurrency ?? 1;
 }
 
 register(

@@ -50,6 +50,12 @@ function normalize(info: SettingInfo, text: string): string {
 	return text;
 }
 
+/** How many threads the machine runs at once: the meaning of `max_threads = auto`. */
+export function threadCount(): number {
+	const { navigator } = globalThis as { navigator?: { hardwareConcurrency?: number } };
+	return navigator?.hardwareConcurrency ?? 1;
+}
+
 /** Values of settings: those that were changed, on top of the defaults. */
 export class Settings {
 	readonly #changed: Map<string, string>;
@@ -83,7 +89,8 @@ export class Settings {
 	}
 
 	number(name: string): number {
-		return Number(this.string(name));
+		const value = Number(this.string(name));
+		return value || known.get(name)?.type !== "MaxThreads" ? value : threadCount();
 	}
 
 	bool(name: string): boolean {
