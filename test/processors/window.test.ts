@@ -19,6 +19,25 @@ test("numbers of rows and places in the order", async () => {
 	);
 });
 
+test("counting rows gives the same with and without frames", async () => {
+	const keys = "FROM (SELECT number, int_div(number, 37) % 5 AS p, int_div(number, 3) % 7 AS o FROM numbers(500))";
+	for (const window of [
+		"PARTITION BY p ORDER BY o",
+		"PARTITION BY p",
+		"ORDER BY o",
+		"PARTITION BY p ORDER BY o ROWS UNBOUNDED PRECEDING",
+		"",
+	]) {
+		const counts = `row_number() OVER (${window}) AS a, rank() OVER (${window}) AS b, dense_rank() OVER (${window}) AS c`;
+		// another function in the window, for which each row gets a frame
+		const query = (rest: string) => `SELECT p, o, number, a, b, c FROM (SELECT p, o, number, ${counts}${rest} ${keys}) ORDER BY number`;
+		const settings = { max_block_size: "64" };
+		const expected = await run(query(`, count() OVER (${window}) AS d`), settings);
+		assert.equal(expected.split("\n").length, 500);
+		assert.equal(await run(query(""), settings), expected, window);
+	}
+});
+
 test("frames of rows", async () => {
 	assert.equal(
 		await run(

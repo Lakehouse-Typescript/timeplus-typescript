@@ -31,6 +31,9 @@ export interface WindowBlock {
 	readonly columns: readonly Column[];
 }
 
+/** What functions such as `row_number` count. */
+export type Count = "rowNumber" | "rank" | "denseRank";
+
 /** Computes the values of one call. `args` are positions of columns. */
 export type WindowEvaluator = (view: WindowView, args: readonly number[], output: ColumnBuilder) => void;
 
@@ -42,6 +45,8 @@ export class WindowFunction implements AggregateFunction<never> {
 	readonly resultType: DataType;
 	/** Makes an evaluator for one run of a query. */
 	readonly open: () => WindowEvaluator;
+	/** The function does nothing but count rows. */
+	readonly counts: Count | undefined;
 
 	constructor(
 		name: string,
@@ -49,12 +54,14 @@ export class WindowFunction implements AggregateFunction<never> {
 		parameters: readonly Value[],
 		resultType: DataType,
 		open: () => WindowEvaluator,
+		counts?: Count,
 	) {
 		this.name = name;
 		this.argumentTypes = argumentTypes;
 		this.parameters = parameters;
 		this.resultType = resultType;
 		this.open = open;
+		this.counts = counts;
 	}
 
 	#fail(): never {
@@ -97,9 +104,9 @@ function bad(message: string): never {
 type Make = (name: string, types: readonly DataType[], parameters: readonly Value[]) => WindowFunction;
 
 /** Functions that count rows. */
-function counter(count: (view: WindowView) => number): Make {
-	const evaluate: WindowEvaluator = (view, _args, output) => output.append(BigInt(count(view)));
-	return (name, argumentTypes, parameters) => new WindowFunction(name, argumentTypes, parameters, types.uint64, () => evaluate);
+function counter(counts: Count): Make {
+	const evaluate: WindowEvaluator = (view, _args, output) => output.append(BigInt(view[counts]));
+	return (name, argumentTypes, parameters) => new WindowFunction(name, argumentTypes, parameters, types.uint64, () => evaluate, counts);
 }
 
 function checkOffsetType(type: DataType): void {
@@ -215,21 +222,9 @@ function family(name: string, create: Make, anyCase = false): AggregateFunctionF
 }
 
 registerAggregateFunctions(
-	family(
-		"rank",
-		counter(({ rank }) => rank),
-		true,
-	),
-	family(
-		"dense_rank",
-		counter(({ denseRank }) => denseRank),
-		true,
-	),
-	family(
-		"row_number",
-		counter(({ rowNumber }) => rowNumber),
-		true,
-	),
+	family("rank", counter("rank"), true),
+	family("dense_rank", counter("denseRank"), true),
+	family("row_number", counter("rowNumber"), true),
 	family("lag_in_frame", neighbor(-1), true),
 	family("lead_in_frame", neighbor(1), true),
 	family("nth_value", nthValue, true),
