@@ -4,9 +4,11 @@ import { stringToBytes } from "../src/common/bstr.ts";
 import { ErrorCodes } from "../src/common/error-codes.ts";
 import { DbError, toDbError } from "../src/common/errors.ts";
 import { createOutput, formatSettingsFrom } from "../src/formats/index.ts";
+import { requireFormatOfFile } from "../src/formats/registry.ts";
 import { findValuesEnd } from "../src/formats/values-input.ts";
 import { QueryContext, type Session } from "../src/interpreter/context.ts";
 import { executeStatement, type QueryResult } from "../src/interpreter/execute.ts";
+import type { InsertQuery } from "../src/parser/ast.ts";
 import type { Statement } from "../src/parser/index.ts";
 import { parseNextStatement } from "../src/parser/parse.ts";
 import type { Chunk } from "../src/processors/chunk.ts";
@@ -175,7 +177,9 @@ export async function runScript(text: string, session: Session, { write, onStart
 		try {
 			const result = await executeStatement(statement, context);
 			if (result.insert) {
-				await result.insert.read(result.insert.format, data ? [data] : []);
+				const { infile, format } = statement as InsertQuery;
+				const isNamed = infile === undefined || format;
+				await result.insert.read(isNamed ? result.insert.format : requireFormatOfFile(infile), data ? [data] : []);
 				await result.insert.finish();
 			} else await writeRows(result, context, write);
 		} catch (error) {
