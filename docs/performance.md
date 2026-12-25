@@ -1,7 +1,8 @@
 # Performance
 
 How long usual queries take here and on Proton 3.0.33, both asked over HTTP on
-the same machine. Times are milliseconds, medians of five runs.
+the same machine. Times are milliseconds, medians of five runs. These are
+numbers of a quiet machine.
 
 | Times as long as Proton | Clock: 1 thread | default | Processor: 1 thread | default |
 |---|---:|---:|---:|---:|
