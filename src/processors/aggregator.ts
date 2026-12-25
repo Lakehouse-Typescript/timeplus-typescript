@@ -159,9 +159,8 @@ export class Aggregator {
 
 	/** Tells whether a chunk without rows makes a group: Proton takes constant keys for granted if there are no aggregate functions. */
 	addsEmpty(columns: readonly Column[]): boolean {
-		return (
-			this.#functions.length === 0 && this.#keyPositions.length > 0 && this.#keyPositions.every((position) => columns[position]!.isConst)
-		);
+		if (!this.params.constantKeys || this.#functions.length > 0 || this.#keyPositions.length === 0) return false;
+		return this.#keyPositions.every((position) => columns[position]!.isConst);
 	}
 
 	/** Takes states in, which are in the columns that have the names of the results. */
