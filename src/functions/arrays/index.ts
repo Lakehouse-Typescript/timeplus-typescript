@@ -9,6 +9,8 @@ import "./ranked.ts";
 import "./has-all.ts";
 import "./strings.ts";
 import "./numbers.ts";
+import "./reduce.ts";
+import "./fold.ts";
 import "./range.ts";
 import "./predicates.ts";
 import "./aggregation.ts";
