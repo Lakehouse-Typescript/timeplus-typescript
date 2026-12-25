@@ -360,8 +360,9 @@ export class StatementMaker {
 			const row = (n: number): string => `(${chosen.map((column) => cell(column, String(n))).join(", ")})`;
 			return `INSERT INTO ${name} (${names}) VALUES ${Array.from({ length: 1 + random.below(3) }, (_, i) => row(from + i)).join(", ")}`;
 		}
-		if (random.once(5)) {
-			const other = this.#table(({ engine }) => /MergeTree|Memory|Stream/.test(engine));
+		const other = random.once(5) ? this.#table(({ engine }) => /MergeTree|Memory|Stream/.test(engine)) : undefined;
+		// Proton cannot read these while it writes to them.
+		if (other && other.engine !== "Join") {
 			const list = chosen.map((wanted) => {
 				// Both servers have given their own times to the rows.
 				const fits = ({ name, type }: TableColumn): boolean =>
