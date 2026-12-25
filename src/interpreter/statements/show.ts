@@ -51,9 +51,6 @@ registerStatement("show_create", async (query, context) => {
 		return rowsOf(showVersions(query, { database, name, uuid }, context));
 	}
 	const text = definitionText({ ...definition, attach: false }, settings.bool("show_uuid"), { hidePasswords: true });
-	if (settings.bool("verbose") && query.object === "stream") {
-		return oneRow(["statement", types.string, text], ["placements", types.string, ""]);
-	}
 	return oneRow(["statement", types.string, text]);
 });
 

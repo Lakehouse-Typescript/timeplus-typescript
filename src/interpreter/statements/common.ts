@@ -49,6 +49,11 @@ export async function isStreaming(table: Table, context: QueryContext): Promise<
 	return table.engine === "View" ? (await table.facts(context)).streaming : (table.features.streaming ?? false);
 }
 
+/** Throws if a table is on disks whose files stay as they were written. */
+export function checkWritable({ storagePolicy }: Table): void {
+	if (storagePolicy?.disks.every(({ isFixed }) => isFixed)) throw new DbError("STREAM_IS_READ_ONLY", "Stream is read-only");
+}
+
 /** Finds the table that a statement names. Temporary ones come first if there is no database. */
 export function targetId({ database, table }: { database?: string; table?: string }, { session, currentDatabase }: QueryContext): TableId {
 	const name = table!;

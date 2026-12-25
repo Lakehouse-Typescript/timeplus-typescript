@@ -1,5 +1,7 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
+import { Disk } from "../../src/storage/disks/disk.ts";
+import { registerDiskType } from "../../src/storage/disks/types.ts";
 import { TestClient } from "./support.ts";
 
 const gone = (name: string) => `Code: 390. DB::Exception: Stream \`${name}\` doesn't exist. (CANNOT_GET_CREATE_STREAM_QUERY)`;
@@ -87,4 +89,20 @@ test("Settings of the server limit what one statement may drop", async () => {
 	assert.equal(await client.run(partition), "");
 	assert.equal(client.engine.files.exists("flags/force_drop_table"), false);
 	assert.equal(await client.run("DROP STREAM t SETTINGS force_drop_big_stream = 1", "EXISTS STREAM t"), "0");
+});
+
+test("Tables on disks whose files stay as they are can only be read and dropped", async () => {
+	registerDiskType(
+		"fixed",
+		(name, _config, { files }) => new Disk({ name, files, path: "", kind: { type: "ObjectStorage", writeOnce: true } }),
+	);
+	const client = new TestClient();
+	const settings = "SETTINGS disk = disk(type = 'fixed')";
+	assert.equal(await client.run(`CREATE STREAM t (a int32) ENGINE = MergeTree ORDER BY a ${settings}`), "");
+	const readOnly = "Code: 242. DB::Exception: Stream is read-only. (STREAM_IS_READ_ONLY)";
+	assert.equal(await client.run("TRUNCATE STREAM t"), readOnly);
+	assert.equal(await client.run("ALTER STREAM t ADD COLUMN b int32"), readOnly);
+	assert.equal(await client.run("DELETE FROM t WHERE a = 1"), readOnly);
+	assert.equal(await client.run("SELECT count() FROM t"), "0");
+	assert.equal(await client.run("DROP STREAM t"), "");
 });

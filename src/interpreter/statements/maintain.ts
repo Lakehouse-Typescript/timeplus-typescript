@@ -10,7 +10,7 @@ import { executeStatement, registerStatement } from "../execute.ts";
 import { getTable } from "../find-table.ts";
 import { collectRequiredColumns } from "../rewrite/index.ts";
 import { columnNames } from "../table-writer.ts";
-import { nameOf, nothing, rowsOf, targetId } from "./common.ts";
+import { checkWritable, nameOf, nothing, rowsOf, targetId } from "./common.ts";
 
 /** Statements that look after the data of a table: `OPTIMIZE`, `CHECK` and `DELETE`. */
 
@@ -99,6 +99,7 @@ async function lightweightDelete(table: Table, where: Expression, context: Query
 
 registerStatement("delete", async (query, context) => {
 	const table = getTable(targetId(query, context), context);
+	checkWritable(table);
 	const { features } = table;
 	if (features.deletes) await table.mutate([{ kind: "delete", where: query.where }], context);
 	else if (features.lightweightDelete) await lightweightDelete(table, query.where, context);

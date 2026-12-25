@@ -23,7 +23,7 @@ import { addDefaultDatabase } from "../default-database.ts";
 import { registerStatement } from "../execute.ts";
 import { applyWithSubquery, collectRequiredColumns, normalizeFunctionNames } from "../rewrite/index.ts";
 import { QueryRewriteContext } from "../rewrite-context.ts";
-import { databaseOf, isStreaming, nameOf, nothing, rowsOf } from "./common.ts";
+import { checkWritable, databaseOf, isStreaming, nameOf, nothing, rowsOf } from "./common.ts";
 import { declarationsOf } from "./create.ts";
 import { dependenciesOf } from "./dependencies.ts";
 
@@ -409,6 +409,7 @@ registerStatement("alter", async (query, context) => {
 	if (object === "input") throw new DbError("NOT_IMPLEMENTED", "ALTER INPUT is not supported yet");
 	const id: TableId = { database: query.database ?? currentDatabase, name: query.table! };
 	const table = catalog.get(id);
+	checkWritable(table);
 	if (object === "view" && !table.engine.endsWith("View")) {
 		throw new DbError("INCORRECT_QUERY", `It ${nameOf(table.id)} is not a View`);
 	}
