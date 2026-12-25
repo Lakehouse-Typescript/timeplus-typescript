@@ -134,7 +134,9 @@ function readExpected(bytes: Uint8Array): Expected[] {
 }
 
 function decodeError(answer: string): { code: number; message: string } {
-	const match = /^Code: (\d+)\. DB::\w*Exception: ([\s\S]*?)\.? \((\w+)\) \(version/.exec(answer);
+	const match =
+		/^Code: (\d+)\. DB::\w*Exception: ([\s\S]*?)\.? \((\w+)\) \(version/.exec(answer) ??
+		/^(?=std::exception\. Code: (\d+))([\s\S]*) \(version/.exec(answer);
 	return match ? { code: Number(match[1]), message: match[2]!.replace(/\.?: While executing \w+$/, "") } : { code: -1, message: answer };
 }
 
@@ -244,7 +246,7 @@ async function run(one: Case): Promise<void> {
 		// Proton cannot read the name that it gives to states of `_resample`
 		if (theirs.code === 63) return;
 		if (theirs.code !== 0 || refusal) {
-			check("reading of the state", refusal, theirs.code ? Object.values(decodeError(theirs.text)).join(" ") : "none");
+			check("reading of the state", refusal || errorOf(() => parseType(typeName)), theirs.code ? errorText(theirs.text) : "none");
 			return;
 		}
 		// Proton copies the state by a merge into an empty one before it gives the result

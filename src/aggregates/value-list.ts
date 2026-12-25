@@ -96,7 +96,7 @@ export class NumberList {
 		for (let row = start; row < end; row++) {
 			const value = data[row] as number;
 			own[size] = value;
-			if (value === value) size++;
+			if (!Number.isNaN(value)) size++;
 		}
 		this.size = size;
 	}
@@ -170,6 +170,11 @@ export class NumberList {
 			this.size = size;
 		}
 		return this;
+	}
+
+	/** Reads one more value. */
+	readNext(input: ByteReader): void {
+		this.push(readNumber(this.kind, input));
 	}
 
 	/** Writes one of the values. */

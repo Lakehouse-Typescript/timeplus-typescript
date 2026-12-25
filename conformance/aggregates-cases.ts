@@ -516,6 +516,162 @@ function* crossTabs(): Generator<Case> {
 	yield { name, args: [b] };
 }
 
+function* eventSequences(): Generator<Case> {
+	const times: [string, string][] = [
+		["uint8", "100"],
+		["uint16", "1000"],
+		["uint32", "50"],
+		["uint64", "300"],
+		["uint128", "300"],
+		["uint256", "30"],
+		["date", "100"],
+		["datetime", "300"],
+	];
+	const time = ([type, range]: [string, string], salt = 70) => {
+		const small = `${hash(salt)} % ${range}`;
+		const value =
+			type === "date"
+				? `to_date(cast(${small}, 'uint16'))`
+				: type === "datetime"
+					? `to_datetime(cast(${small}, 'uint32'), 'UTC')`
+					: `cast(${small}, '${type}')`;
+		return named(value, `${type} below ${range}`);
+	};
+	const [a, b, c, d] = [2, 3, 4, 5].map((part, i) => named(`${hash(80 + i)} % ${part} = 0`, `1 of ${part}`)) as [
+		string,
+		string,
+		string,
+		string,
+	];
+	const wide = { rows: 600 };
+	for (const at of times) {
+		yield { name: "window_funnel", parameters: "20", args: [time(at), a, b, c, d] };
+		yield { name: "window_funnel", parameters: "20, 'strict_order'", args: [time(at), a, b, c] };
+		yield { name: "sequence_match", parameters: "'(?1)(?2)(?3)(?4)'", args: [time(at), a, b, c, d], ...wide };
+		yield { name: "sequence_count", parameters: "'(?1)(?t<=1)(?2)'", args: [time(at), a, b, c], ...wide };
+	}
+	for (const other of ["int32", "float64", "date32", "datetime64", "string"]) {
+		yield { name: "window_funnel", parameters: "20", args: [v(other), a, b] };
+		yield { name: "sequence_match", parameters: "'(?1)'", args: [v(other), a, b] };
+	}
+	const at = time(["uint32", "400"]);
+	const second = time(["uint64", "400"]);
+	const options = ["strict_deduplication", "strict_order", "strict_increase"].map((option) => `'${option}'`);
+	for (const window of ["0", "1", "5", "50", "1000", "18446744073709551615"]) {
+		for (let set = 0; set < 8; set++) {
+			const parameters = [window, ...options.filter((_, i) => (set >> i) & 1)].join(", ");
+			for (const rows of [3, 12, 200]) {
+				yield { name: "window_funnel", parameters, args: [at, a, b, c, d], rows };
+				yield { name: "window_funnel", parameters, args: [second, d, c, b], rows };
+				yield { name: "window_funnel", parameters, args: [at, a], rows };
+			}
+		}
+	}
+	yield { name: "window_funnel", parameters: "10", args: [at, a, b], rows: 0 };
+	yield { name: "window_funnel", parameters: "10", args: [nullable(at), nullable(a, 9), b] };
+	yield { name: "window_funnel_if", parameters: "10", args: [at, a, b, c, condition] };
+	for (const parameters of ["-1", "1.5", "1, 'strict'", "1, 'a'", "1, 1"]) yield { name: "window_funnel", parameters, args: [at, a, b] };
+	yield { name: "window_funnel", parameters: "1", args: [at] };
+	yield { name: "window_funnel", parameters: "1", args: [at, v("int8")] };
+	const patterns = [
+		"",
+		"(?1)",
+		"(?1)(?2)",
+		"(?1).(?2)",
+		"(?1).*(?2)(?3).*(?4)",
+		".",
+		"..",
+		".*",
+		"(?4)(?4)(?4)(?4)",
+		"(?1)(?2)(?3)(?4)(?1)(?2)",
+		"(?1)(?t<=1)(?2)",
+		"(?1)(?t<1)(?2)",
+		"(?1)(?t>=5)(?2)",
+		"(?1)(?t>5)(?2)",
+		"(?1)(?t==3)(?2)",
+		"(?1)(?t<=3)(?2)(?t>2)(?3)(?t==1).(?4)",
+		"(?1).*(?t>=10)(?2).*(?t<=10)(?3)",
+		"(?t<=1)(?2)",
+		"(?1)(?t<=1)",
+		"(?1)(?t>=0)",
+		"(?1)(?t>=1)",
+		"(?1)(?t<=18446744073709551615)(?2)",
+		"(?1)(?t<=)(?2)",
+		"(?1)(?t<=-1)",
+		"(?1)(?t<=+1)(?2)",
+		"(?1)(?t<=99999999999999999999)",
+		"(?1)(?t<=1)(?t<=2)",
+		"(?5)",
+		"(?0)",
+		"(?1)x",
+		"(?t1)",
+		"(?1",
+	];
+	for (const pattern of patterns) {
+		for (const name of ["sequence_match", "sequence_count"]) {
+			for (const rows of [5, 40, 1000]) yield { name, parameters: `'${pattern}'`, args: [at, a, b, c, d], rows };
+			yield { name, parameters: `'${pattern}'`, args: [second, a, b, c, d], rows: 100 };
+		}
+	}
+	for (const name of ["sequence_match", "sequence_count"]) {
+		yield { name, parameters: "'(?1)'", args: [at, a, b], rows: 0 };
+		yield { name, parameters: "''", args: [at, a, b], rows: 0 };
+		yield { name, parameters: "'(?1)(?2)'", args: [nullable(at), nullable(a, 9), b] };
+		yield { name: `${name}_if`, parameters: "'(?1)(?2)'", args: [at, a, b, condition] };
+		yield { name, parameters: "'(?1)'", args: [at, a] };
+		yield { name, parameters: "'(?1)'", args: [at, a, v("int8")] };
+		yield { name, parameters: "'(?1)', 1", args: [at, a, b] };
+		yield { name, parameters: "1", args: [at, a, b] };
+	}
+	for (const rows of [0, 1, 2, 5, 200]) {
+		yield { name: "retention", args: [a, b, c, d], rows };
+		yield { name: "retention", args: [d, v("small"), c, a, b], rows };
+	}
+	yield { name: "retention", args: [nullable(a), nullable(b)] };
+	yield { name: "retention_if", args: [a, b, condition] };
+	yield { name: "retention", args: [a] };
+	yield { name: "retention", args: [a, v("int8")] };
+	yield { name: "retention", args: Array.from({ length: 32 }, (_, i) => named(`${hash(100 + i)} % 20 = 0`, `event ${i}`)), rows: 40 };
+	const settings = { allow_experimental_funnel_functions: "1" };
+	const name = "sequence_next_node";
+	for (const parameters of [
+		"'forward', 'head'",
+		"'backward', 'tail'",
+		"'forward', 'first_match'",
+		"'backward', 'first_match'",
+		"'forward', 'last_match'",
+		"'backward', 'last_match'",
+	]) {
+		for (const rows of [0, 1, 2, 3, 5, 12, 60, 200]) {
+			yield { name, parameters, args: [at, v("string"), a], rows, settings };
+			yield { name, parameters, args: [at, v("string"), a, b], rows, settings };
+			yield { name, parameters, args: [second, v("string"), a, a, b, a], rows, settings };
+		}
+		for (const type of times) yield { name, parameters, args: [time(type), v("string"), a, b], settings };
+		yield { name, parameters, args: [nullable(at), nullable(v("string"), 9), a, b], settings };
+		yield { name: `${name}_if`, parameters, args: [at, v("string"), a, b, condition], settings };
+	}
+	yield { name, parameters: "'forward', 'head'", args: [at, v("string"), a] };
+	for (const parameters of [
+		"",
+		"'forward'",
+		"'a', 'head'",
+		"'forward', 'a'",
+		"'forward', 'tail'",
+		"'backward', 'head'",
+		"1, 2",
+		"'forward', 'head', 3",
+	]) {
+		yield { name, parameters, args: [at, v("string"), a], settings };
+	}
+	const parameters = "'forward', 'head'";
+	yield { name, parameters, args: [at, v("string")], settings };
+	yield { name, parameters, args: [at, v("int8"), a], settings };
+	yield { name, parameters, args: [v("int8"), v("string"), a], settings };
+	yield { name, parameters, args: [at, v("string"), v("int8")], settings };
+	yield { name, parameters, args: [at, v("string"), a, v("int8")], settings };
+}
+
 /** The order of values in tables of uuids shows whether their two halves are hashed in the order of Proton. */
 function* uuids(): Generator<Case> {
 	const key = "reinterpret_as_uuid(sip_hash128(number % 300, 9))";
@@ -572,6 +728,7 @@ export function* cases(): Generator<Case> {
 	yield* moments();
 	yield* statisticalTests();
 	yield* crossTabs();
+	yield* eventSequences();
 	yield* quantiles();
 	yield* uuids();
 	yield* unique();

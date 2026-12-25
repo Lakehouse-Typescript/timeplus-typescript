@@ -6,8 +6,10 @@ import { registerOtherGroupArrays } from "./group-array-others.ts";
 import { registerUniqueArrays } from "./group-array-unique.ts";
 import { registerCrossTab } from "./cross-tab.ts";
 import { registerBitmaps } from "./group-bitmap.ts";
+import { registerEventSequences } from "./event-sequences.ts";
 import { registerMoments } from "./moments.ts";
 import { registerQuantiles } from "./quantiles.ts";
+import { registerSequenceNextNode } from "./sequence-next-node.ts";
 import { registerStatisticalTests } from "./statistical-tests.ts";
 import { registerSums } from "./sums.ts";
 import { registerUnique } from "./unique.ts";
@@ -25,6 +27,8 @@ registerQuantiles();
 registerMoments();
 registerStatisticalTests();
 registerCrossTab();
+registerEventSequences();
+registerSequenceNextNode();
 
 export * from "./aggregate-function.ts";
 export {
