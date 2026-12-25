@@ -79,6 +79,9 @@ interface SmokeTest {
 	readonly expected: readonly { readonly query_id: string | number; readonly expected_results: Expected }[];
 }
 
+/** Space in GB that has to be free on the disk of the real server. A stream takes 24 MB there until five minutes after its end. */
+const FREE_SPACE = 15;
+
 const sleep = (seconds: number): Promise<void> => new Promise((resolve) => setTimeout(resolve, seconds * 1000));
 const listOf = (names: string | number | undefined): string[] =>
 	names === undefined ? [] : `${names}`.split(",").map((name) => name.trim());
@@ -141,7 +144,7 @@ function createStream({ name, columns, event_time_column: time }: TableSchema): 
 	return `create stream if not exists ${name} (${list.join(", ")})${time ? ` settings event_time_column = '${time.replaceAll("'", "\\'")}'` : ""}`;
 }
 
-/** Under this name are the statements that failed. */
+/** Under this name are the messages of errors. */
 const FAILED = "failed";
 
 /** The rows by the ids of queries. */
@@ -239,7 +242,6 @@ class TestRun {
 		await this.#before(statement, isPreparation);
 		const answer = this.#server.run(sql, id === undefined ? undefined : this.#ownId(`${id}_${this.#done.size}`));
 		const text = await Promise.race([answer, sleep(20).then(() => "no end")]);
-		if (text.startsWith("error_code")) (this.#results[FAILED] ??= []).push(`${text} ${sql}`);
 		if (id !== undefined) {
 			this.#results[`${id}`] = text ? text.split("\n") : [];
 			this.#done.add(`${id}`);
@@ -286,6 +288,7 @@ class TestRun {
 		await Promise.race([Promise.all(this.#starting), sleep(2)]);
 		for (const { id, query } of this.#live) this.#results[id] ??= query.lines;
 		for (const name of this.#functions) await this.#server.run(`drop function if exists ${this.#database}_${name}`);
+		this.#results[FAILED] = this.#server.failures.filter((line) => !line.startsWith("Code: 394."));
 		// The end of a query that was stopped is no error.
 		for (const [id, lines] of Object.entries(this.#results)) this.#results[id] = lines.filter((line) => line !== "error_code:394");
 		return this.#results;
@@ -349,7 +352,8 @@ function compare(test: SmokeTest, own: Results, real: Results | undefined): Verd
 
 function show(test: SmokeTest, own: Results, real: Results | undefined): void {
 	const indented = (lines: readonly string[]): string => lines.map((line) => `      ${line}`).join("\n");
-	const failed = [own, real ?? {}].map((results) => (results[FAILED] ?? []).map((line) => line.replaceAll(/s2_smoke_\d+_\d+/g, "…")));
+	const plain = (line: string): string => line.replaceAll(/s2_smoke_\d+_\d+/g, "…").replace(/ \(version .*?\)/, "");
+	const failed = [own, real ?? {}].map((results) => (results[FAILED] ?? []).map(plain));
 	if (failed[0]!.join() !== failed[1]!.join()) {
 		if (failed[0]!.length > 0) console.log(`  failed in own:\n${indented(failed[0]!)}`);
 		if (failed[1]!.length > 0) console.log(`  failed in real:\n${indented(failed[1]!)}`);
@@ -384,9 +388,13 @@ async function main(): Promise<void> {
 	await engine.start();
 	const counts: Record<Verdict, string[]> = { same: [], order: [], expected: [], different: [] };
 
+	const waitForSpace = async (): Promise<void> => {
+		while (Number(await admin.run("select min(free_space) from system.disks")) < FREE_SPACE * 1e9) await sleep(2);
+	};
 	const runReal = async (test: SmokeTest, database: string): Promise<Results> => {
 		const path = cache && join(cache, `${createHash("sha1").update(JSON.stringify(test)).digest("hex")}.json`);
 		if (path && existsSync(path)) return JSON.parse(readFileSync(path, "utf8"));
+		await waitForSpace();
 		await admin.run(`create database ${database}`);
 		try {
 			const results = await new TestRun(test, new RealServer(database), database).run();

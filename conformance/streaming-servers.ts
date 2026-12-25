@@ -18,6 +18,8 @@ export interface LiveQuery {
 }
 
 export interface StreamingServer {
+	/** The messages of errors, with the statements. */
+	readonly failures: string[];
 	/** Runs a statement to its end. Gives the rows as `TabSeparated`, or `error_code:…`. */
 	run(sql: string, queryId?: string): Promise<string>;
 	start(sql: string, queryId?: string): LiveQuery;
@@ -58,6 +60,7 @@ const password = process.env.PROTON_PASSWORD ?? "proton@t+";
 /** Statements run in a database of their own, so that names cannot clash. */
 export class RealServer implements StreamingServer {
 	readonly #database: string;
+	readonly failures: string[] = [];
 
 	constructor(database: string) {
 		this.#database = database;
@@ -81,6 +84,7 @@ export class RealServer implements StreamingServer {
 		const response = await this.#request(sql, queryId);
 		const text = await response.text();
 		const code = response.headers.get("x-timeplus-exception-code");
+		if (code) this.failures.push(`${text.trim()} <- ${sql}`);
 		return code ? errorLine(code) : text.trimEnd();
 	}
 
@@ -91,7 +95,7 @@ export class RealServer implements StreamingServer {
 			const response = await this.#request(sql, queryId, abort.signal);
 			const code = response.headers.get("x-timeplus-exception-code");
 			if (code) {
-				await response.text();
+				this.failures.push(`${(await response.text()).trim()} <- ${sql}`);
 				collector.say(errorLine(code));
 				return;
 			}
@@ -117,6 +121,7 @@ export class RealServer implements StreamingServer {
 /** The engine of this project. All statements run in the same database. */
 export class OwnServer implements StreamingServer {
 	readonly #session: Session;
+	readonly failures: string[] = [];
 	readonly #prepared: Promise<unknown>;
 	readonly #running = new Set<string>();
 
@@ -152,6 +157,7 @@ export class OwnServer implements StreamingServer {
 		} catch (error) {
 			if (!(error instanceof DbError)) collector.say(`${error instanceof Error ? error.stack : error}`);
 			else collector.say(errorLine(error.code));
+			this.failures.push(`${error instanceof DbError ? error.display() : error} <- ${sql}`);
 			if (process.env.SHOW_ERRORS) console.error(error);
 		}
 	}
