@@ -6,6 +6,7 @@ import { checkTreeLimits, parseQueryPipe, parseStatement } from "../parser/index
 import { Chunk } from "../processors/chunk.ts";
 import { PlanRun } from "../processors/run.ts";
 import type { QueryContext } from "./context.ts";
+import { fetchTables } from "./fetch-tables.ts";
 import { isParameterizedView, parseParameter } from "./parameters.ts";
 import { interpretQuery } from "./query.ts";
 import { QueryLife } from "./query-life.ts";
@@ -168,6 +169,7 @@ async function run(statement: Statement, context: QueryContext, life: QueryLife 
 		if (!isRead) quota?.start(statement.kind);
 	}
 	access?.checkStatement(statement, context);
+	await fetchTables(statement, context);
 	const runner = runners.get(statement.kind);
 	if (!runner) throw new DbError("NOT_IMPLEMENTED", `Statement ${statement.kind} is not supported`);
 	counters.add("Query");

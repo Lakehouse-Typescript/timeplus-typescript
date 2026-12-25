@@ -357,9 +357,9 @@ async function alterDefinition(table: Table, commands: readonly AlterCommand[], 
 		throw new DbError("NOT_IMPLEMENTED", message);
 	}
 	const metadata = applyCommands(table.metadata, commands, context);
-	const save = (): void => {
+	const save = async (): Promise<void> => {
 		if (table.definition) table.definition = changedQuery(table.definition, metadata, commands);
-		databaseOf(context.catalog.getDatabase(table.id.database)).save(table, context.session.user);
+		await databaseOf(context.catalog.getDatabase(table.id.database)).save(table, context.session.user);
 		if (table.definition) context.catalog.dependencies.set(table.id, dependenciesOf(table.definition, context));
 	};
 	await table.alter({ commands, metadata, save }, context);

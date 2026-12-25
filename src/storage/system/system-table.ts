@@ -3,6 +3,7 @@ import { Block, type NameAndType } from "../../common/block.ts";
 import { randomUuid } from "../../common/uuid.ts";
 import type { QueryContext } from "../../interpreter/context.ts";
 import { parseValue } from "../../interpreter/convert-value.ts";
+import { fetchDatabases } from "../../interpreter/fetch-tables.ts";
 import type { CreateQuery } from "../../parser/ast.ts";
 import { backQuote, parseExpression, parseStatement } from "../../parser/index.ts";
 import { Chunk } from "../../processors/chunk.ts";
@@ -40,6 +41,8 @@ export interface SystemTableDefinition<Item> {
 	readonly virtuals?: SystemColumns<Item>;
 	/** Cheap columns. Rows that do not meet the conditions on them are left out before the other columns are worked out. */
 	readonly filterBy?: readonly string[];
+	/** The items are tables or parts of them, so databases of other servers have to be asked. The table has a column `database`. */
+	readonly listsTables?: boolean;
 	/** Name of the step or of the processor if it has one of its own. */
 	readonly step?: string;
 	readonly processor?: string;
@@ -159,20 +162,37 @@ class ReadSystemTableStep<Item> extends FilterableSource {
 		return { header: this.#header, streaming: false, singleStream: true };
 	}
 
+	/** The things that meet the conditions on some columns. `blockOf` gives the columns that are asked for. */
+	async #matching<T>(
+		items: readonly T[],
+		by: readonly string[],
+		blockOf: (names: readonly string[]) => Block,
+		context: QueryContext,
+	): Promise<readonly T[]> {
+		const filter = by.length > 0 ? filterOf(this.filters, context) : undefined;
+		const cheap = filter && splitFilter(filter, new Set(by));
+		if (!cheap) return items;
+		const keys = blockOf(cheap.inputs.map(({ name }) => name));
+		const places = { name: "", type: types.uint32, column: types.uint32.columnOf(items.keys()) };
+		const { rows, columns } = await filterBlock(new Block([...keys.columns, places], items.length), cheap, context);
+		const { column } = columns.at(-1)!;
+		return Array.from({ length: rows }, (_, row) => items[column.get(row) as number]!);
+	}
+
+	/** Has the databases of other servers find out which tables they have, if the query wants to know. */
+	async #fetchTables(context: QueryContext): Promise<void> {
+		const names = [...context.catalog.remote.keys()];
+		if (names.length === 0) return;
+		const column = { name: "database", type: types.string, column: types.string.columnOf(names) };
+		await fetchDatabases(await this.#matching(names, ["database"], () => new Block([column], names.length), context), context);
+	}
+
 	override async prepare(context: QueryContext): Promise<void> {
 		const table = this.#table;
-		const { filterBy = [] } = table.table;
-		let items = [...(await table.table.items(context))];
-		const filter = filterBy.length > 0 ? filterOf(this.filters, context) : undefined;
-		const cheap = filter && splitFilter(filter, new Set(filterBy));
-		if (cheap) {
-			const names = cheap.inputs.map(({ name }) => name);
-			const keys = table.blockOf(pickColumns(table, names), items, context);
-			const places = { name: "", type: types.uint32, column: types.uint32.columnOf(items.keys()) };
-			const { rows, columns } = await filterBlock(new Block([...keys.columns, places], items.length), cheap, context);
-			const { column } = columns.at(-1)!;
-			items = Array.from({ length: rows }, (_, row) => items[column.get(row) as number]!);
-		}
+		const { filterBy = [], listsTables } = table.table;
+		if (listsTables) await this.#fetchTables(context);
+		const all = [...(await table.table.items(context))];
+		const items = await this.#matching(all, filterBy, (names) => table.blockOf(pickColumns(table, names), all, context), context);
 		await table.table.prepare?.(items, new Set(this.#header.map(({ name }) => name)), context);
 		this.#block = table.blockOf(this.#header, items, context);
 	}

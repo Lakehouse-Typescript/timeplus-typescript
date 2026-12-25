@@ -4,6 +4,7 @@ import type { SelectQuery, SelectUnion } from "../parser/ast.ts";
 import type { PlanStep } from "../processors/plan.ts";
 import type { StreamFacts } from "../storage/table.ts";
 import type { QueryContext } from "./context.ts";
+import { fetchTables } from "./fetch-tables.ts";
 import { SelectInterpreter } from "./select.ts";
 import { IntersectInterpreter, UnionInterpreter } from "./union.ts";
 
@@ -88,6 +89,7 @@ export async function interpretQuery(
 	required: readonly string[] = [],
 ): Promise<QueryInterpreter> {
 	const all = { ...defaultOptions, ...options };
+	await fetchTables(query, context);
 	return untilReady(async () => {
 		if (query.kind === "select") return SelectInterpreter.create(query, context, all, { required });
 		if (isIntersect(query)) return IntersectInterpreter.create(query, context, all);

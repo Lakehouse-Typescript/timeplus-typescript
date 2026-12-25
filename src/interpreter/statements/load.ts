@@ -3,6 +3,7 @@ import type { LocalCatalog } from "../../storage/local-catalog.ts";
 import { makeColumns } from "../../storage/make-columns.ts";
 import type { Table } from "../../storage/table.ts";
 import type { QueryContext } from "../context.ts";
+import { fetchTables } from "../fetch-tables.ts";
 import { databaseOf } from "./common.ts";
 import { buildTable, inheritedColumns } from "./create.ts";
 import { dependenciesOf } from "./dependencies.ts";
@@ -11,6 +12,7 @@ import { dependenciesOf } from "./dependencies.ts";
 
 async function loadTable(definition: CreateQuery, catalog: LocalCatalog, context: QueryContext): Promise<Table> {
 	const { uuid } = definition;
+	await fetchTables(definition, context);
 	const id = { database: definition.database!, name: definition.table!, ...(uuid && { uuid }) };
 	const list = definition.columns?.columns;
 	const columns = list

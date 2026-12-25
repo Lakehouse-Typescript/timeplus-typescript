@@ -82,7 +82,11 @@ async function completeStream(query: CreateQuery, context: QueryContext): Promis
 	const { engine } = query.storage ?? {};
 	if (isAnyView(query) || query.object === "dictionary" || query.object === "random_stream" || query.object === "null_stream") return;
 	if (isExternal(query) || (engine && engine.name !== "Stream")) return;
-	if (!engine) addStreamEngine(query, context.engine.streamSettings);
+	if (!engine) {
+		const { catalog, currentDatabase } = context;
+		if (catalog.database(query.database ?? currentDatabase)?.changes?.configure?.(query)) return;
+		addStreamEngine(query, context.engine.streamSettings);
+	}
 	await listColumns(query, context);
 	addReservedColumns(query);
 	addStreamKeys(query);
@@ -300,13 +304,13 @@ async function addTable(query: CreateQuery, columns: ColumnsDescription, context
 			throw new DbError("NOT_IMPLEMENTED", `ATTACH ... FROM ... query is not supported for ${table.engine} engine, ${reason}`);
 		}
 		checkTable(table);
-		changes.add(table, context.session.user);
+		await changes.add(table, context.session.user);
 		isAdded = true;
 		await table.startup();
 	} catch (error) {
 		// The definition that a detached table was attached from stays.
-		if (isAdded && query.attachShort) changes.detach(name, false);
-		else if (isAdded) changes.remove(name);
+		if (isAdded && query.attachShort) await changes.detach(name, false);
+		else if (isAdded) await changes.remove(name);
 		if (bringsData) files.rename(path, attachFrom);
 		else if (!query.attach) await table?.drop();
 		throw error;

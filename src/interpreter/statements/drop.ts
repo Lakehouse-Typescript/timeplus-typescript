@@ -51,10 +51,10 @@ async function detach(table: Table, permanently: boolean, context: QueryContext)
 	if (isDictionary(table)) throw new DbError("NOT_IMPLEMENTED", "DETACH DICTIONARY");
 	checkRight(table, context);
 	const { database, name } = table.id;
-	const changes = databaseOf(context.catalog.getDatabase(database));
+	const changes = databaseOf(context.catalog.getDatabase(database), permanently ? "DETACH TABLE PERMANENTLY" : "DETACH TABLE");
 	await table.shutdown();
 	if (permanently) context.catalog.dependencies.remove(table.id);
-	changes.detach(name, permanently);
+	await changes.detach(name, permanently);
 }
 
 async function truncate(table: Table, context: QueryContext): Promise<void> {
@@ -111,7 +111,8 @@ async function changeDatabase({ action, database: name, ifExists, cascade, perma
 	if (!database) return;
 	if (action === "truncate") throw new DbError("SYNTAX_ERROR", "Unable to truncate database");
 	context.engine.access?.check(context, { rights: "DROP DATABASE", database: name });
-	const names = [...database.tableNames()];
+	// The tables of another server stay where they are.
+	const names = database.fetch ? [] : [...database.tableNames()];
 	if (action === "drop" && !cascade && database.engine === "Atomic" && names.length > 0) {
 		const message = "Cannot DROP non-empty database. Add CASCADE parameter to also drop all associated streams";
 		throw new DbError("DATABASE_NOT_EMPTY", message);
@@ -130,6 +131,7 @@ async function changeDatabase({ action, database: name, ifExists, cascade, perma
 		}
 	}
 	catalog.removeDatabase(name!, action === "detach");
+	await database.shutdown?.();
 }
 
 registerStatement("drop", async (query, context) => {

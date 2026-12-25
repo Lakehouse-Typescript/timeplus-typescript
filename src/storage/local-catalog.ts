@@ -228,6 +228,7 @@ export class LocalCatalog implements Catalog {
 	readonly histories: DefinitionHistories;
 	readonly #files: Files;
 	readonly #databases = new Map<string, Database>();
+	readonly #remote = new Map<string, Database>();
 	readonly #makers: DatabaseMakers;
 
 	/** `makers` are for engines of databases whose tables are made somewhere else. */
@@ -240,6 +241,11 @@ export class LocalCatalog implements Catalog {
 	/** Adds a database that is not kept in files. */
 	add(database: Database): void {
 		this.#databases.set(database.name, database);
+		if (database.fetch) this.#remote.set(database.name, database);
+	}
+
+	get remote(): ReadonlyMap<string, Database> {
+		return this.#remote;
 	}
 
 	database(name: string): Database | undefined {
@@ -259,6 +265,7 @@ export class LocalCatalog implements Catalog {
 	/** Ends the work of all tables. */
 	async shutdown(): Promise<void> {
 		for (const table of this.loaded()) await table.shutdown();
+		for (const database of this.#remote.values()) await database.shutdown?.();
 	}
 
 	getDatabase(name: string): Database {
@@ -286,7 +293,7 @@ export class LocalCatalog implements Catalog {
 	load(): void {
 		for (const file of this.#files.list("metadata")) {
 			if (!file.endsWith(".sql")) continue;
-			this.add(this.#make(this.savedDatabase(unescapeFileName(file.slice(0, -4)))!));
+			this.add(this.make(this.savedDatabase(unescapeFileName(file.slice(0, -4)))!));
 		}
 	}
 
@@ -326,16 +333,22 @@ export class LocalCatalog implements Catalog {
 		if (database instanceof LocalDatabase) for (const [name, make] of tables) database.addBuiltIn(name, make);
 	}
 
-	#make(definition: CreateQuery): Database {
+	/** Makes a database that nobody sees yet. */
+	make(definition: CreateQuery): Database {
 		const make = this.#makers[definition.storage!.engine!.name];
 		return make?.(definition) ?? new LocalDatabase(this.#files, this.histories, definition);
 	}
 
 	createDatabase(definition: CreateQuery, isKept = true): Database {
-		const database = this.#make(cloneNode(definition));
+		const database = this.make(cloneNode(definition));
+		this.keep(database, isKept);
+		return database;
+	}
+
+	/** Adds a database, and writes it into a file unless it says otherwise. */
+	keep(database: Database, isKept = true): void {
 		if (isKept) this.#save(database);
 		this.add(database);
-		return database;
 	}
 
 	#save({ name, definition }: Database): void {
@@ -346,6 +359,7 @@ export class LocalCatalog implements Catalog {
 		const database = this.#databases.get(name);
 		if (!database) return;
 		this.#databases.delete(name);
+		this.#remote.delete(name);
 		if (isDetached) return;
 		this.#files.remove(this.pathOf(name));
 		if (database.engine === "Atomic") this.#files.remove(`store/${database.uuid}`);

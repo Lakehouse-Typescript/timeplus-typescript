@@ -1,4 +1,5 @@
 import { randomUuid } from "../common/uuid.ts";
+import type { QueryContext } from "../interpreter/context.ts";
 import type { CreateQuery } from "../parser/ast.ts";
 import type { DefinitionHistories } from "./definition-history.ts";
 import type { Table, TableId } from "./table.ts";
@@ -18,12 +19,23 @@ export interface Database {
 	tableNames(): Iterable<string>;
 	/** Absent for databases whose tables are made somewhere else. */
 	readonly changes?: DatabaseChanges;
+	/**
+	 * Only there if another server has the tables: asks it for some of them, or for all if there are no names. `table` and `tableNames`
+	 * tell what it found. This runs before each statement that names tables of the database, and whenever a view is started.
+	 */
+	fetch?(names: ReadonlySet<string> | undefined, context: QueryContext): Promise<void>;
+	/** Gets a database of this kind to work. If it is a new one, an error keeps it from being made. */
+	open?(context: QueryContext, isNew: boolean): Promise<void>;
+	/** Closes the connections. */
+	shutdown?(): Promise<void>;
 }
 
 /** What `CREATE`, `DROP` and so on do with the tables of a database. */
 export interface DatabaseChanges {
 	/** Each table has a uuid, which is also the name of the folder with its data. */
 	readonly hasUuids: boolean;
+	/** Gives a new stream the engine that all of the database have; false if they have none. */
+	configure?(query: CreateQuery): boolean;
 	/** Folder for the data of a table, without a slash at the end. */
 	dataPath(id: TableId): string;
 	/** File with the definition of a table; empty if there is none. */
@@ -31,14 +43,14 @@ export interface DatabaseChanges {
 	/** The definition of a table, also if it is detached. */
 	savedDefinition(name: string): CreateQuery | undefined;
 	/** Adds a table and keeps its definition. The user is the one who asks for it. */
-	add(table: Table, user?: string): void;
+	add(table: Table, user?: string): void | Promise<void>;
 	/** Takes a table out; the definition stays, so that it can come back. */
-	detach(name: string, permanently: boolean): void;
+	detach(name: string, permanently: boolean): void | Promise<void>;
 	/** Takes a table and its definition out. The data are up to the table. */
-	remove(name: string): void;
-	rename(table: Table, name: string, user?: string): void;
+	remove(name: string): void | Promise<void>;
+	rename(table: Table, name: string, user?: string): void | Promise<void>;
 	/** Keeps the changed definition of a table. */
-	save(table: Table, user?: string): void;
+	save(table: Table, user?: string): void | Promise<void>;
 	/** Throws if there cannot be a new table with the name, which may belong to one that is detached. */
 	checkName(name: string): void;
 }
@@ -47,6 +59,8 @@ export interface DatabaseChanges {
 export interface Catalog {
 	database(name: string): Database | undefined;
 	databases(): Iterable<Database>;
+	/** Those with tables that another server has. */
+	readonly remote: ReadonlyMap<string, Database>;
 	/** Finds a database or throws `UNKNOWN_DATABASE`. */
 	getDatabase(name: string): Database;
 	/** Finds a table; undefined if there is none. */

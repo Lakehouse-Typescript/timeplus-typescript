@@ -93,6 +93,7 @@ function indexSize({ table, index: { name } }: IndexItem, what: keyof StoredSize
 export const columnTables = [
 	defineTable<ColumnItem>({
 		name: "columns",
+		listsTables: true,
 		processor: "Columns",
 		columns: {
 			database: ["string", ({ database }) => database],

@@ -6,7 +6,7 @@ import { checkDependents, databaseOf, nameOf, nothing } from "./common.ts";
 
 type Element = RenameQuery["elements"][number];
 
-function renameTable({ from, to, ifExists }: Element, isDictionary: boolean, context: QueryContext): void {
+async function renameTable({ from, to, ifExists }: Element, isDictionary: boolean, context: QueryContext): Promise<void> {
 	const { catalog, currentDatabase } = context;
 	const id = { database: from.database ?? currentDatabase, name: from.table };
 	const table = ifExists ? catalog.find(id) : undefined;
@@ -25,7 +25,7 @@ function renameTable({ from, to, ifExists }: Element, isDictionary: boolean, con
 	}
 	const needs = catalog.dependencies.needs(found.id);
 	catalog.dependencies.remove(found.id);
-	databaseOf(catalog.getDatabase(id.database), "RENAME").rename(found, to.table, context.session.user);
+	await databaseOf(catalog.getDatabase(id.database), "RENAME").rename(found, to.table, context.session.user);
 	catalog.dependencies.set(found.id, needs);
 }
 
@@ -51,6 +51,6 @@ registerStatement("rename", async ({ object, elements, exchange }, context) => {
 		throw new DbError("NOT_IMPLEMENTED", "Rename stream between different databases is not supported");
 	}
 	if (exchange) throw new DbError("NOT_IMPLEMENTED", "RENAME EXCHANGE is not supported");
-	for (const element of elements) renameTable(element, object === "dictionary", context);
+	for (const element of elements) await renameTable(element, object === "dictionary", context);
 	return nothing;
 });

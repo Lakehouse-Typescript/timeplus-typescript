@@ -91,6 +91,7 @@ function* tables(context: QueryContext): Generator<TableItem, void> {
 export const tableTables = [
 	defineTable<TableItem>({
 		name: "tables",
+		listsTables: true,
 		step: "ReadFromSystemTables",
 		columns: {
 			database: ["string", ({ database }) => database?.name],

@@ -34,7 +34,7 @@ export interface PipelineOwner {
 	/** The table that takes the rows. Throws if it is not there. */
 	target(): Table;
 	/** Throws if something that the query reads from is not there yet. */
-	checkSources(): void;
+	checkSources(context: QueryContext): Promise<void>;
 }
 
 /** Milliseconds that `SYSTEM PAUSE …` and `ALTER` wait for a last checkpoint. */
@@ -303,7 +303,7 @@ export class ViewPipeline {
 	async #waitForSources(): Promise<void> {
 		for (let wait = FIRST_CHECK; ; wait = Math.min(wait * 2, LONGEST_CHECK)) {
 			try {
-				this.#owner.checkSources();
+				await this.#owner.checkSources(this.#newContext());
 				return;
 			} catch (error) {
 				if (this.#validation) throw error;

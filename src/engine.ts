@@ -16,6 +16,7 @@ import "./interpreter/statements/index.ts";
 import "./storage/engines/buffer.ts";
 import "./storage/engines/distributed.ts";
 import "./storage/engines/executable.ts";
+import "./storage/engines/external-database.ts";
 import "./storage/engines/external-stream.ts";
 import "./storage/engines/external-table.ts";
 import "./storage/engines/file.ts";
@@ -60,6 +61,7 @@ import { databaseDefinition } from "./storage/catalog.ts";
 import { type DiskAccess, Disks } from "./storage/disks/disks.ts";
 import { FolderFiles } from "./storage/disks/folder-files.ts";
 import { tablesOfPolicy } from "./storage/disks/users.ts";
+import { databaseMakers } from "./storage/external/database.ts";
 import type { Files } from "./storage/files.ts";
 import { MemoryFiles } from "./storage/files.ts";
 import { newFormatServices } from "./storage/format-services.ts";
@@ -266,7 +268,10 @@ export class LocalEngine implements Engine {
 		this.checkpoints = new CheckpointCoordinator(this, { files: options.checkpointFiles, limits: options.checkpointLimits });
 		this.tasks = new Tasks(this);
 		this.alerts = new Alerts(this);
-		this.catalog = new LocalCatalog(this.files, { Dictionary: (definition) => new DictionaryDatabase(definition, this.dictionaries) });
+		this.catalog = new LocalCatalog(this.files, {
+			Dictionary: (definition) => new DictionaryDatabase(definition, this.dictionaries),
+			...databaseMakers(this),
+		});
 		this.catalog.load();
 		this.catalog.addBuiltIn(databaseDefinition("system"), [...systemTables, ...storedTables(this)]);
 		for (const name of ["INFORMATION_SCHEMA", "information_schema"] as const) {
@@ -279,7 +284,11 @@ export class LocalEngine implements Engine {
 	/** Loads the tables that are in the files. */
 	async start(): Promise<void> {
 		await this.disks.load();
-		this.logs.start(await loadTables(this.catalog, new QueryContext(new Session(this), { internal: true })));
+		const context = new QueryContext(new Session(this), { internal: true });
+		for (const database of this.catalog.remote.values()) {
+			await database.open?.(context, false).catch((error) => this.log("error", database.name, String(error)));
+		}
+		this.logs.start(await loadTables(this.catalog, context));
 		this.checkpoints.start();
 		this.alerts.start();
 		this.tasks.start();

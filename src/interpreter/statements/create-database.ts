@@ -1,6 +1,7 @@
 import { DbError } from "../../common/errors.ts";
 import { randomUuid } from "../../common/uuid.ts";
 import type { CreateQuery, FunctionCall, StorageDefinition } from "../../parser/ast.ts";
+import { cloneNode } from "../../parser/index.ts";
 import type { LocalCatalog } from "../../storage/local-catalog.ts";
 import { QueryContext, Session } from "../context.ts";
 import { loadTables } from "./load.ts";
@@ -12,6 +13,7 @@ const engines: Readonly<Record<string, { arguments?: boolean; settings?: boolean
 	Memory: {},
 	Lazy: { arguments: true },
 	Dictionary: {},
+	Filesystem: { arguments: true },
 	MySQL: { arguments: true, settings: true },
 	PostgreSQL: { arguments: true },
 	Iceberg: { arguments: true, settings: true },
@@ -111,14 +113,20 @@ export async function createDatabase(query: CreateQuery, context: QueryContext):
 	const { attach, ifNotExists, ...definition } = query;
 	if (attach) await attachDatabase(definition, !saved, context);
 	else if (saved) throw new DbError("ATOMIC_RENAME_FAIL", fileExists(catalog.pathOf(name)));
-	else catalog.createDatabase(definition);
+	else {
+		const database = catalog.make(cloneNode(definition));
+		await database.open?.(context, true);
+		catalog.keep(database);
+	}
 }
 
 /** Brings back a database whose files are there. */
 async function attachDatabase(definition: CreateQuery, isKept: boolean, context: QueryContext): Promise<void> {
 	const catalog = context.engine.catalog as LocalCatalog;
-	const { name } = catalog.createDatabase(definition, isKept);
+	const database = catalog.createDatabase(definition, isKept);
+	const { name } = database;
 	try {
+		await database.open?.(context, false);
 		await loadTables(catalog, new QueryContext(new Session(context.engine), { internal: true }), name);
 	} catch (error) {
 		catalog.removeDatabase(name, true);

@@ -78,7 +78,7 @@ export function checkDependents(
 		throw new DbError("HAVE_DEPENDENT_OBJECTS", `Cannot ${verb} '${nameWithUuid(id)}', because some views depend on it: ${names}`);
 	}
 	const names = dependents.map((dependent) => nameOf(dependent)).join(", ");
-	throw new DbError("HAVE_DEPENDENT_OBJECTS", `Cannot drop or rename ${nameOf(id)}, because some tables depend on it: ${names}`);
+	throw new DbError("HAVE_DEPENDENT_OBJECTS", `Cannot drop or rename ${nameWithUuid(id)}, because some tables depend on it: ${names}`);
 }
 
 /** Throws if the rows of a table are needed by others, or are so many that they are not removed by mistake. */
@@ -98,6 +98,6 @@ export async function dropTable(table: Table, context: QueryContext, wholeDataba
 	const changes = databaseOf(catalog.getDatabase(table.id.database), "DROP TABLE");
 	await table.shutdown(true);
 	catalog.dependencies.remove(table.id);
-	changes.remove(table.id.name);
+	await changes.remove(table.id.name);
 	await table.drop();
 }

@@ -1,6 +1,7 @@
 import type { NameAndType } from "../../common/block.ts";
 import { DbError, toDbError } from "../../common/errors.ts";
 import type { QueryContext } from "../../interpreter/context.ts";
+import { fetchTables } from "../../interpreter/fetch-tables.ts";
 import type { Stage } from "../../interpreter/query.ts";
 import type { PreparedSets } from "../../interpreter/set.ts";
 import type { AlterCommand, SelectQuery, SelectUnion, TableExpression } from "../../parser/ast.ts";
@@ -89,8 +90,10 @@ export class MaterializedViewTable extends Table implements PipelineOwner {
 		throw new DbError("RESOURCE_NOT_INITED", `The target stream of '${nameOf(id)}' is not ready`);
 	}
 
-	checkSources(): void {
-		const { catalog } = this.#context.engine;
+	async checkSources(context: QueryContext): Promise<void> {
+		const { catalog } = context;
+		const [target, database] = [this.#targetName?.name, this.#targetName?.database];
+		await fetchTables([this.select, { table: target, database }], context);
 		const missing = new Set<string>();
 		walk(this.select, (node) => {
 			if (node.kind !== "table_expression") return undefined;
