@@ -2,6 +2,7 @@ import { type Column, type ColumnLowCardinality, ColumnNullable, type ColumnTupl
 import type { NullableType, TupleType } from "../../types/index.ts";
 import { type Compare, dictionaryRanks, keyCompare, type SortKey, usedDictionary } from "./compare.ts";
 import { radixKeys, radixSort } from "./radix.ts";
+import { firstRows } from "./top.ts";
 import { partialSort, trySort, unstableSort } from "./unstable.ts";
 
 /** Columns of numbers from this size on are sorted digit by digit. */
@@ -175,6 +176,8 @@ function sortOne(key: SortKey, rows: number, limit: number): Uint32Array {
 export function sortPermutation(keys: readonly SortKey[], rows: number, limit = 0, count = keys.length): Uint32Array | undefined {
 	const list = keys.filter(({ column }) => !column.isConst);
 	if (list.length === 0) return undefined;
+	const first = limit > 0 ? firstRows(list, rows, limit) : undefined;
+	if (first) return first;
 	let order: Uint32Array;
 	if (count === 1) order = sortOne(list[0]!, rows, limit);
 	else {

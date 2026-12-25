@@ -121,12 +121,30 @@ function compareVector({ kind, data }: ColumnVector, direction: number, nullsDir
 	return direction > 0 ? (a, b) => numbers[a]! - numbers[b]! : (a, b) => numbers[b]! - numbers[a]!;
 }
 
-/** Compares the first four bytes at once and then byte by byte. */
-function compareStrings({ offsets, chars }: ColumnString, direction: number): Compare {
+/** How many bytes all texts have in common at their start. */
+function commonPrefix({ offsets, chars }: ColumnString): number {
 	const rows = offsets.length - 1;
+	if (rows === 0) return 0;
+	const first = offsets[0]!;
+	let prefix = offsets[1]! - first;
+	for (let row = 1; row < rows && prefix > 0; row++) {
+		const start = offsets[row]!;
+		const most = Math.min(prefix, offsets[row + 1]! - start);
+		let same = 0;
+		while (same < most && chars[start + same] === chars[first + same]) same++;
+		prefix = same;
+	}
+	return prefix;
+}
+
+/** Leaves out what all texts start with, compares the next four bytes at once and then byte by byte. */
+function compareStrings(column: ColumnString, direction: number): Compare {
+	const { offsets, chars } = column;
+	const rows = offsets.length - 1;
+	const prefix = commonPrefix(column);
 	const heads = new Uint32Array(rows);
 	for (let row = 0; row < rows; row++) {
-		const start = offsets[row]!;
+		const start = offsets[row]! + prefix;
 		const size = offsets[row + 1]! - start;
 		let head = 0;
 		for (let i = 0; i < 4; i++) head = (head << 8) | (i < size ? chars[start + i]! : 0);
@@ -136,8 +154,8 @@ function compareStrings({ offsets, chars }: ColumnString, direction: number): Co
 		const x = heads[a]!;
 		const y = heads[b]!;
 		if (x !== y) return x < y ? -direction : direction;
-		let i = offsets[a]!;
-		let j = offsets[b]!;
+		let i = offsets[a]! + prefix;
+		let j = offsets[b]! + prefix;
 		const left = offsets[a + 1]! - i;
 		const right = offsets[b + 1]! - j;
 		const end = i + Math.min(left, right);
