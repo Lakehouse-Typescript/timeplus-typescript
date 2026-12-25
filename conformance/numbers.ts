@@ -1,7 +1,7 @@
 /** Compares the functions of numbers with a running Proton: `node conformance/numbers.ts [group…]`. */
 import "../src/functions/core/index.ts";
 import "../src/functions/numbers/index.ts";
-import { constant, FunctionComparer, type Input, randomColumn } from "./functions.ts";
+import { type CompareOptions, column, constant, FunctionComparer, type Input, randomColumn } from "./functions.ts";
 import { random } from "./random-values.ts";
 
 const comparer = new FunctionComparer();
@@ -27,11 +27,14 @@ const strange = [
 const wrapped = ["nullable(int32)", "low_cardinality(int32)", "low_cardinality(nullable(float64))", "nullable(decimal(9, 2))"];
 
 /** One call for each type that there is, and one with constants. */
-async function everyType(name: string, more: readonly Input[] = []): Promise<void> {
-	for (const type of [...numbers, ...decimals, ...wrapped]) await compare(name, [randomColumn(type, rows), ...more]);
-	for (const type of strange) await compare(name, [randomColumn(type, 1), ...more]);
-	for (const sql of ["7", "-7", "2.5", "null", "nan", "(1, 'a')", "interval 3 day", "'x'"]) await compare(name, [constant(sql), ...more]);
+async function everyType(name: string, more: readonly Input[] = [], options: CompareOptions = {}): Promise<void> {
+	for (const type of [...numbers, ...decimals, ...wrapped]) await compare(name, [randomColumn(type, rows), ...more], options);
+	for (const type of strange) await compare(name, [randomColumn(type, 1), ...more], options);
+	for (const sql of ["7", "-7", "2.5", "null", "nan", "(1, 'a')", "interval 3 day", "'x'"])
+		await compare(name, [constant(sql), ...more], options);
 }
+
+const small = () => Array.from({ length: rows }, () => String(Math.fround((Math.random() * 2 - 1) * 10 ** (random(5) - 2))));
 
 const groups: Record<string, () => Promise<void>> = {
 	async unary() {
@@ -85,6 +88,46 @@ const groups: Record<string, () => Promise<void>> = {
 			await compare(name, [constant("1.55"), randomColumn("int8", 1)]);
 			await compare(name, []);
 			await compare(name, [constant("1"), constant("1"), constant("1")]);
+		}
+	},
+
+	async math() {
+		const tolerance = { tolerance: 1e-9 };
+		const names = [
+			"sqrt",
+			"cbrt",
+			"exp",
+			"exp2",
+			"exp10",
+			"log",
+			"ln",
+			"log2",
+			"log10",
+			"log1p",
+			"sigmoid",
+			"sin",
+			"cos",
+			"tan",
+			"asin",
+			"acos",
+		];
+		names.push("atan", "sinh", "cosh", "tanh", "asinh", "acosh", "atanh", "degrees", "radians");
+		for (const name of names) {
+			await everyType(name, [], tolerance);
+			await compare(name, [column("float64", small())], tolerance);
+			await compare(name, [column("float32", small())], { tolerance: 1e-5 });
+			await compare(name, []);
+		}
+		for (const name of ["pow", "power", "atan2", "hypot"]) {
+			await everyType(name, [constant("2")], tolerance);
+			await everyType(name, [randomColumn("float32", rows)], tolerance);
+			for (const type of [...numbers, ...decimals]) await compare(name, [column("float64", small()), randomColumn(type, rows)], tolerance);
+			await compare(name, [column("float64", small()), column("float64", small())], tolerance);
+			await compare(name, [constant("2")]);
+		}
+		for (const name of ["pi", "e"]) {
+			await compare(name, []);
+			await compare(name, [constant("1")]);
 		}
 	},
 
