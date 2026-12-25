@@ -8,7 +8,7 @@ import type { DataPart } from "../mergetree/part.ts";
 import type { MergeTreeTable } from "../mergetree/table.ts";
 import type { Table } from "../table.ts";
 import { fullPath, mergeTrees } from "./catalog-items.ts";
-import { defineTable } from "./system-table.ts";
+import { defineTable, type SystemTableDefinition } from "./system-table.ts";
 
 /** What goes on now: queries, merges and mutations. */
 
@@ -77,32 +77,37 @@ function* threads({ engine }: QueryContext): Generator<ThreadItem, void> {
 	for (const thread of others) yield { ...thread, query: "" };
 }
 
+/** Who has asked for a query. */
+export const clientColumns = {
+	is_initial_query: ["uint8", (query) => !isBackground(query)],
+	user: ["string", (query) => query.currentUser],
+	query_id: ["string", (query) => query.queryId],
+	address: ["ipv6", addressOf],
+	port: ["uint16", (query) => query.session.client.port],
+	initial_user: ["string", (query) => query.currentUser],
+	initial_query_id: ["string", (query) => query.origin?.initialQueryId ?? (isBackground(query) ? "" : query.queryId)],
+	initial_address: ["ipv6", addressOf],
+	initial_port: ["uint16", (query) => query.session.client.port],
+	interface: ["uint8", (query) => interfaces[query.session.client.interface]],
+	os_user: ["string", (query) => query.session.client.osUser],
+	client_hostname: ["string", (query) => query.session.client.hostName],
+	client_name: ["string", (query) => query.session.client.clientName],
+	client_revision: ["uint64", (query) => query.session.client.revision],
+	client_version_major: ["uint64", (query) => query.session.client.version?.[0]],
+	client_version_minor: ["uint64", (query) => query.session.client.version?.[1]],
+	client_version_patch: ["uint64", (query) => query.session.client.version?.[2]],
+	http_method: ["uint8", (query) => query.session.client.httpMethod && methods[query.session.client.httpMethod]],
+	http_user_agent: ["string", (query) => query.session.client.httpUserAgent],
+	http_referer: ["string", (query) => query.session.client.httpReferer],
+	forwarded_for: ["string", (query) => query.session.client.forwardedFor],
+	quota_key: ["string", (query) => query.session.client.quotaKey],
+} satisfies SystemTableDefinition<QueryContext>["columns"];
+
 export const runningTables = [
 	defineTable<QueryContext>({
 		name: "processes",
 		columns: {
-			is_initial_query: ["uint8", (query) => !isBackground(query)],
-			user: ["string", (query) => query.currentUser],
-			query_id: ["string", (query) => query.queryId],
-			address: ["ipv6", addressOf],
-			port: ["uint16", (query) => query.session.client.port],
-			initial_user: ["string", (query) => query.currentUser],
-			initial_query_id: ["string", (query) => query.origin?.initialQueryId ?? (isBackground(query) ? "" : query.queryId)],
-			initial_address: ["ipv6", addressOf],
-			initial_port: ["uint16", (query) => query.session.client.port],
-			interface: ["uint8", (query) => interfaces[query.session.client.interface]],
-			os_user: ["string", (query) => query.session.client.osUser],
-			client_hostname: ["string", (query) => query.session.client.hostName],
-			client_name: ["string", (query) => query.session.client.clientName],
-			client_revision: ["uint64", (query) => query.session.client.revision],
-			client_version_major: ["uint64", (query) => query.session.client.version?.[0]],
-			client_version_minor: ["uint64", (query) => query.session.client.version?.[1]],
-			client_version_patch: ["uint64", (query) => query.session.client.version?.[2]],
-			http_method: ["uint8", (query) => query.session.client.httpMethod && methods[query.session.client.httpMethod]],
-			http_user_agent: ["string", (query) => query.session.client.httpUserAgent],
-			http_referer: ["string", (query) => query.session.client.httpReferer],
-			forwarded_for: ["string", (query) => query.session.client.forwardedFor],
-			quota_key: ["string", (query) => query.session.client.quotaKey],
+			...clientColumns,
 			elapsed: ["float64", (query) => Number(now() - query.queryStart) / 1e9],
 			is_cancelled: ["uint8", (query) => query.cancelled],
 			read_rows: ["uint64", (query) => query.progress.readRows],
@@ -112,10 +117,10 @@ export const runningTables = [
 			written_bytes: ["uint64", (query) => query.progress.writtenBytes],
 			memory_usage: ["int64"],
 			peak_memory_usage: ["int64"],
-			query: ["string", (query) => query.text],
+			query: ["string", (query) => query.loggedText || query.text],
 			thread_ids: ["array(uint64)"],
 			ProfileEvents: ["map(string, uint64)", (query) => new Map([...query.counters])],
-			Settings: ["map(string, string)", (query) => query.settings.changes()],
+			Settings: ["map(string, string)", (query) => query.settings.orderedChanges()],
 			current_database: ["string", (query) => query.currentDatabase],
 		},
 		aliases: {

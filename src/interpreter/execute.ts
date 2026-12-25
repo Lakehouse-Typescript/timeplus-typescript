@@ -1,4 +1,3 @@
-import type { QueryQuota } from "../access/access-control.ts";
 import type { Block, Header } from "../common/block.ts";
 import { DbError } from "../common/errors.ts";
 import type { SelectUnion, SettingChange, Statement, SubscriptionQuery } from "../parser/ast.ts";
@@ -54,9 +53,15 @@ export class StaticRows implements AsyncIterable<Chunk> {
 		);
 	}
 
-	/** Counts the rows for the quota of the user. */
-	countFor(quota: QueryQuota | undefined): void {
-		for (const chunk of quota ? this.#chunks : []) quota!.useResult(chunk);
+	/** Counts the rows for the query, as read and as its result, and for the quota of the user. */
+	countFor({ progress, quota }: QueryContext): void {
+		for (const chunk of this.#chunks) {
+			progress.readRows += chunk.rows;
+			progress.readBytes += chunk.byteSize;
+			progress.resultRows += chunk.rows;
+			progress.resultBytes += chunk.byteSize;
+			quota?.useResult(chunk);
+		}
 	}
 
 	totals(): undefined {
@@ -180,15 +185,16 @@ async function run(statement: Statement, context: QueryContext, life: QueryLife 
 
 /** Runs a statement that was parsed already. The tree is changed. */
 export async function executeStatement(statement: Statement, context: QueryContext): Promise<QueryResult> {
-	const life = context.internal || context.depth > 0 ? undefined : new QueryLife(context);
+	const life = context.internal || context.depth > 0 ? undefined : new QueryLife(context, statement);
 	// It is a part of another query, which ends later.
 	if (!life && context.hasBegun) return run(statement, context, undefined);
 	context.begin();
 	const end = (error?: unknown): void => (life ? life.end(error) : context.finish(error));
 	try {
 		const result = await run(statement, context, life);
+		life?.started();
 		const { rows, insert } = result;
-		if (life && rows instanceof StaticRows) rows.countFor(context.quota);
+		if (life && rows instanceof StaticRows) rows.countFor(context);
 		if (rows instanceof PlanRun) rows.onEnd = end;
 		else if (insert) insert.onEnd = end;
 		else end();

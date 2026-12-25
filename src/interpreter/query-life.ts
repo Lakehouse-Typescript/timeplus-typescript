@@ -2,6 +2,7 @@ import type { AccessControl } from "../access/access-control.ts";
 import { DbError, toDbError } from "../common/errors.ts";
 import type { Statement } from "../parser/ast.ts";
 import { now, type QueryContext } from "./context.ts";
+import { loggedText } from "./logged-text.ts";
 
 /** Whether a query may run however many there are already: one that shows what runs, or that ends it. */
 function isUnlimited(statement: Statement): boolean {
@@ -98,10 +99,15 @@ export class QueryLife {
 	readonly #context: QueryContext;
 	#kind: Statement["kind"] | undefined;
 	#hasEnded = false;
+	/** It has its place in the list, which not all statements want. */
+	#isListed = false;
 
-	constructor(context: QueryContext) {
+	/** Without a statement if the text of the query is wrong. */
+	constructor(context: QueryContext, statement?: Statement) {
 		this.#context = context;
 		context.begin();
+		context.loggedText = statement ? loggedText(statement, context) : context.text;
+		if (statement) context.record = context.engine.queryLog?.follow(statement, context);
 	}
 
 	/** Puts the query into the list. */
@@ -109,8 +115,14 @@ export class QueryLife {
 		this.#kind = statement.kind;
 		if (statement.kind === "insert" || (statement.kind === "show" && statement.what === "processlist")) return;
 		await checkPlace(statement, this.#context);
+		this.#isListed = true;
 		this.#context.engine.queries.set(this.#context.queryId, this.#context);
 		if (statement.kind === "union") reading.add(this.#context);
+	}
+
+	/** The query is planned, and gives rows from now on if it has any. */
+	started(): void {
+		this.#context.record?.start();
 	}
 
 	/** Only the first call counts. */
@@ -127,6 +139,7 @@ export class QueryLife {
 		const microseconds = Math.round(Number(now() - queryStart) / 1000);
 		counters.add("QueryTimeMicroseconds", microseconds);
 		if (this.#kind === "union") counters.add("SelectQueryTimeMicroseconds", microseconds);
+		this.#context.record?.end(error, this.#isListed);
 		if (error === undefined) return;
 		const known = toDbError(error);
 		engine.errors.add(known);

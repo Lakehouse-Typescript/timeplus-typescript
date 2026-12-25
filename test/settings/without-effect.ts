@@ -51,7 +51,7 @@ export const querySettings: NamesByReason = {
 		use_hedged_requests
 	`),
 	"a look inside the server: profiles, traces, counters of the processor": words(`
-		calculate_text_stack_trace enable_filesystem_cache_log enable_filesystem_read_prefetches_log enable_job_stack_trace
+		enable_filesystem_cache_log enable_filesystem_read_prefetches_log enable_job_stack_trace
 		enable_s3_requests_logging log_processors_profiles log_query_threads memory_profiler_sample_max_allocation_size
 		memory_profiler_sample_min_allocation_size memory_profiler_sample_probability memory_profiler_step
 		memory_tracker_fault_probability metrics_perf_events_enabled metrics_perf_events_list opentelemetry_start_trace_probability
@@ -127,10 +127,6 @@ export const querySettings: NamesByReason = {
 	`),
 	"BACKUP, which is being built": words(`
 		max_backup_bandwidth max_backup_threads
-	`),
-	"system.query_log, which is being built": words(`
-		log_comment log_formatted_queries log_insert_query log_profile_events log_queries log_queries_cut_to_length
-		log_queries_min_query_duration_ms log_queries_min_type log_queries_probability log_query_settings
 	`),
 };
 

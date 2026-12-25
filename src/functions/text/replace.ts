@@ -1,6 +1,6 @@
 /** `replace_all`, `replace_one` and the same with regular expressions. */
 import type { Column } from "../../columns/index.ts";
-import { bytesToString } from "../../common/bstr.ts";
+import { bytesToString, stringToBytes } from "../../common/bstr.ts";
 import { DbError } from "../../common/errors.ts";
 import { Regex, RegexError } from "../../common/regex/index.ts";
 import { Finder } from "../../common/search.ts";
@@ -82,31 +82,43 @@ function parsePattern(pattern: Uint8Array): Regex {
 	}
 }
 
-const replaceMatches: Replace = ({ chars, offsets }, rows, needle, replacement, once) => {
+type ReplaceMatches = (texts: Texts, rows: number, once: boolean) => Column;
+
+function matchReplacer(needle: Uint8Array, replacement: Uint8Array): ReplaceMatches {
 	const regex = parsePattern(needle);
 	const parts = parseReplacement(replacement, Math.min(regex.groups, 9));
 	const highest = parts.reduce<number>((most, part) => (typeof part === "number" ? Math.max(most, part) : most), 0);
 	const slots = new Int32Array(2 * highest + 2);
-	const writer = new TextWriter(rows, offsets[rows]! - offsets[0]!);
-	for (let row = 0; row < rows; row++) {
-		const start = offsets[row]!;
-		const end = offsets[row + 1]!;
-		let copied = start;
-		for (let from = start; from < end && regex.find(chars, start, end, from, slots); ) {
-			writer.add(chars, copied, slots[0]!);
-			copied = slots[1]!;
-			for (const part of parts) {
-				if (typeof part !== "number") writer.add(part);
-				else if (slots[2 * part]! >= 0) writer.add(chars, slots[2 * part]!, slots[2 * part + 1]!);
+	return ({ chars, offsets }, rows, once) => {
+		const writer = new TextWriter(rows, offsets[rows]! - offsets[0]!);
+		for (let row = 0; row < rows; row++) {
+			const start = offsets[row]!;
+			const end = offsets[row + 1]!;
+			let copied = start;
+			for (let from = start; from < end && regex.find(chars, start, end, from, slots); ) {
+				writer.add(chars, copied, slots[0]!);
+				copied = slots[1]!;
+				for (const part of parts) {
+					if (typeof part !== "number") writer.add(part);
+					else if (slots[2 * part]! >= 0) writer.add(chars, slots[2 * part]!, slots[2 * part + 1]!);
+				}
+				if (once) break;
+				from = slots[0] === copied ? copied + 1 : copied;
 			}
-			if (once) break;
-			from = slots[0] === copied ? copied + 1 : copied;
+			writer.add(chars, copied, end);
+			writer.endRow();
 		}
-		writer.add(chars, copied, end);
-		writer.endRow();
-	}
-	return writer.finish();
-};
+		return writer.finish();
+	};
+}
+
+const replaceMatches: Replace = (texts, rows, needle, replacement, once) => matchReplacer(needle, replacement)(texts, rows, once);
+
+/** `replace_regexp_all` for single texts. */
+export function textReplacer(pattern: string, replacement: string): (text: string) => string {
+	const replace = matchReplacer(stringToBytes(pattern), stringToBytes(replacement));
+	return (text) => replace(textsOf(types.string.columnOf([text])), 1, false).get(0) as string;
+}
 
 function replaceFunction(name: string, replace: Replace, once: boolean, aliases: readonly string[] = []): FunctionDefinition {
 	return {

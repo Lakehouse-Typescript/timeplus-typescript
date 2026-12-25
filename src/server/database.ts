@@ -5,6 +5,7 @@ import { AccessControl } from "../access/access-control.ts";
 import { NativeRemotes } from "../client/remotes.ts";
 import { encodeUtf8 } from "../common/bstr.ts";
 import type { LogLevel } from "../common/loggers.ts";
+import { setMasks } from "../common/masks.ts";
 import { settingInfo } from "../common/settings.ts";
 import { randomUuid } from "../common/uuid.ts";
 import { NodeHost } from "../connectors/node-host.ts";
@@ -22,6 +23,7 @@ import { ConfiguredDictionaries } from "./config/dictionaries.ts";
 import type { LiveConfig } from "./config/live.ts";
 import { loadConfig } from "./config/load.ts";
 import { Configuration } from "./config/node.ts";
+import { readMasks, readQueryLog } from "./config/query-log.ts";
 import { configuredFetch, outgoingTls } from "./config/tls.ts";
 import { nodeNetwork } from "./network.ts";
 
@@ -137,6 +139,8 @@ export function openDatabase({ config, live, configPath, displayName, ports, log
 	const checkpointFiles = folder("query_state_checkpoint.path");
 	const schemaFiles = folder("format_schema_path");
 	const usersPath = usersFile(config, configPath);
+	const queryLog = readQueryLog(config);
+	setMasks(readMasks(config));
 	const tcpPort = ports.get("tcp.port") ?? ports.get("tcp_secure.port");
 	try {
 		return new LocalEngine({
@@ -175,6 +179,7 @@ export function openDatabase({ config, live, configPath, displayName, ports, log
 			checkpointLimits: readCheckpointLimits(config),
 			...(checkpointFiles && { checkpointFiles }),
 			...(schemaFiles && { schemaFiles }),
+			...(queryLog && { queryLog }),
 			streamSettings: readStreamSettings(config, log),
 			settings: Object.fromEntries(settingsIn(config, "settings.global", settingInfo, log)),
 			serverSettings: live.serverSettings,

@@ -29,7 +29,8 @@ function columnsOf({ columns }: CreateQuery): ColumnsDescription {
 	);
 }
 
-function makeStored(text: string, engine: Engine): Table {
+/** Makes the table of a `CREATE` statement. */
+export function makeStored(text: string, engine: Engine): Table {
 	const query = parseStatement(text, { maxDepth: 0 }) as CreateQuery;
 	const { database = "", table: name = "", storage } = query;
 	const context = new QueryContext(new Session(engine), { internal: true });

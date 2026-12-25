@@ -322,10 +322,14 @@ registerStatement("insert", async (query, context) => {
 	}
 	const { table, given } = await openTarget(query, context);
 	let insert: RunningInsert;
-	if (!select) insert = new TableInsert(table, await TableWriter.open(table, given, context, { partitionBy }), format, context);
-	else {
+	if (!select) {
+		insert = new TableInsert(table, await TableWriter.open(table, given, context, { partitionBy }), format, context);
+		context.record?.start();
+	} else {
 		if (input) input.rows = new ChunkQueue();
-		const running = insertFrom(await openSelect(select, table, given, context, partitionBy));
+		const opened = await openSelect(select, table, given, context, partitionBy);
+		context.record?.start();
+		const running = insertFrom(opened);
 		if (!input) {
 			await running;
 			return nothing;

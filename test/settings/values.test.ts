@@ -63,3 +63,19 @@ test("maps of texts", () => {
 	]);
 	fails("additional_table_filters", "x", "CANNOT_PARSE_INPUT_ASSERTION_FAILED", /expected '\{' before: 'x'/);
 });
+
+test("a user changes only what gets another value, and the last value of a name counts", () => {
+	const settings = new Settings([["max_threads", "3"]]);
+	settings.change([
+		["join_use_nulls", "0"],
+		["max_threads", "3"],
+		["log_queries_probability", "0.999999999"],
+		["extremes", "1"],
+		["extremes", "false"],
+		["max_query_size", "30000"],
+		["log_comment", "x"],
+	]);
+	assert.deepEqual([...settings.changes().keys()], ["max_threads", "max_query_size", "log_comment"]);
+	settings.set("max_block_size", "1");
+	assert.deepEqual([...settings.orderedChanges().keys()], ["max_threads", "max_query_size", "log_comment", "max_block_size"]);
+});

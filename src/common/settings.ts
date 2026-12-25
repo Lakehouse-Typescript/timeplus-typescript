@@ -15,6 +15,8 @@ const known = new Map<string, SettingInfo>(
 	settingsList.map(([name, type, value, description]) => [name, { name, type, value, description }]),
 );
 
+const positions = new Map([...known.keys()].map((name, i) => [name, i]));
+
 for (const [alias, name] of Object.entries(settingAliases)) known.set(alias, known.get(name)!);
 
 export function settingInfo(name: string): SettingInfo | undefined {
@@ -86,11 +88,18 @@ export class Settings {
 		this.#changed.set(name, value);
 	}
 
-	/** Sets values that a user gives as text, if the user may do that. */
+	/**
+	 * Sets values that a user gives as text, if the user may do that. The last value of a name counts, and none that the settings
+	 * have already.
+	 */
 	change(values: Iterable<readonly [name: string, value: string]>): void {
 		const { rules } = this;
-		if (rules) for (const [name, value] of values) rules.check(this, name, (settings) => settings.set(name, value));
-		for (const [name, value] of values) {
+		const changes = [...new Map(values)].filter(([name, value]) => {
+			const type = known.get(name)?.type;
+			return type === undefined || valueFromText(type, value) !== this.string(name);
+		});
+		if (rules) for (const [name, value] of changes) rules.check(this, name, (settings) => settings.set(name, value));
+		for (const [name, value] of changes) {
 			if (rules && name === "profile") rules.useProfile(this, value);
 			else this.set(name, value);
 		}
@@ -139,6 +148,12 @@ export class Settings {
 	/** Names and values that were set. */
 	changes(): ReadonlyMap<string, string> {
 		return this.#changed;
+	}
+
+	/** What {@link changes} has, in the order of the list of all settings. Those that only the user knows come last. */
+	orderedChanges(): ReadonlyMap<string, string> {
+		const position = (name: string): number => positions.get(name) ?? positions.size;
+		return new Map([...this.#changed].sort(([a], [b]) => position(a) - position(b)));
 	}
 
 	clone(): Settings {

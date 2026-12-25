@@ -61,8 +61,9 @@ interface ResultFormat {
 }
 
 /** The format that writes the rows of a result. */
-export function formatOf(result: QueryResult, { settings }: QueryContext, defaultFormat: string): ResultFormat {
+export function formatOf(result: QueryResult, { settings, root }: QueryContext, defaultFormat: string): ResultFormat {
 	const name = result.format ?? defaultFormat;
+	root.record?.useFormat(name);
 	try {
 		const output = createOutput(name, result.header, formatSettingsFrom(settings));
 		return { name, output, step: stepOf(name, output, settings) };

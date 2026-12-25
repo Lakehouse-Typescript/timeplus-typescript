@@ -6,6 +6,7 @@ import { createGzip } from "node:zlib";
 import { decodeUtf8, encodeUtf8 } from "../common/bstr.ts";
 import { DbError } from "../common/errors.ts";
 import { isShown, type LogLevel, type LogOutputs, logLevels } from "../common/loggers.ts";
+import { maskText } from "../common/masks.ts";
 import type { EngineOptions } from "../engine.ts";
 import { makeFolder } from "../storage/folder-lock.ts";
 import type { Configuration } from "./config/node.ts";
@@ -159,7 +160,7 @@ export class Logs implements LogOutputs {
 	readonly write: NonNullable<EngineOptions["log"]> = (level, source, message) => {
 		const time = new Date().toISOString().replace("T", " ").replace("Z", "000").replaceAll("-", ".");
 		const kind = level[0]!.toUpperCase() + level.slice(1);
-		const line = `${time} [ ${process.pid} ] {} <${kind}> ${decodeUtf8(source)}: ${decodeUtf8(message)}\n`;
+		const line = `${time} [ ${process.pid} ] {} <${kind}> ${decodeUtf8(source)}: ${decodeUtf8(maskText(message))}\n`;
 		for (const [place, least] of this.#places) if (isShown(level, least)) this.#writers[place]?.(line);
 	};
 }

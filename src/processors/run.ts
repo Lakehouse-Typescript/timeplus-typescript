@@ -220,6 +220,8 @@ export class PlanRun implements AsyncIterable<Chunk> {
 	readonly #limits: SizeLimits | undefined;
 	/** Counts the result for the quota of the user. */
 	readonly #quota: QueryContext["quota"];
+	/** Counts the result for the log of queries. */
+	readonly #progress: QueryContext["progress"] | undefined;
 	#countedTime = now();
 	#rows = 0;
 	#bytes = 0;
@@ -238,6 +240,7 @@ export class PlanRun implements AsyncIterable<Chunk> {
 			setPipelineCounts(context, () => this.counts);
 			this.#limits = sizeLimits(context.settings, "max_result_rows", "max_result_bytes", "result_overflow_mode");
 			this.#quota = context.root.quota;
+			if (context.root.record) this.#progress = context.root.progress;
 		}
 		this.#counters = context.counters;
 		this.#root = buildPlan(step, context);
@@ -391,6 +394,10 @@ export class PlanRun implements AsyncIterable<Chunk> {
 		if (limits.maxBytes > 0) this.#bytes += chunk.byteSize;
 		this.#isFull = !checkSize(limits, this.#rows, this.#bytes, "result", "TOO_MANY_ROWS_OR_BYTES");
 		if (this.#isFull) this.#counters.add("OverflowBreak");
+		if (this.#progress) {
+			this.#progress.resultRows += chunk.rows;
+			this.#progress.resultBytes += chunk.byteSize;
+		}
 		if (!this.#quota) return;
 		const time = now();
 		this.#quota.useResult(chunk, Number(time - this.#countedTime) / 1e9);

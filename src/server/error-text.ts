@@ -1,4 +1,5 @@
 import { type DbError, ForeignError, isTextError } from "../common/errors.ts";
+import { maskText } from "../common/masks.ts";
 import { NetError } from "../common/remote-errors.ts";
 import { VERSION } from "../common/version.ts";
 
@@ -16,13 +17,13 @@ export function errorClass(error: DbError): string {
 
 /** The message of an error without its number and name. */
 export function errorMessage(error: DbError): string {
-	if (error instanceof ForeignError) return error.message.replace(/^.*?displayText\(\) = /, "");
-	return error.message + (error.place ?? "");
+	if (error instanceof ForeignError) return maskText(error.message).replace(/^.*?displayText\(\) = /, "");
+	return maskText(error.message) + (error.place ?? "");
 }
 
 /** The text of an error in answers over HTTP. */
 export function errorText(error: DbError): string {
-	if (error instanceof ForeignError) return `${error.display()} (version ${VERSION})`;
+	if (error instanceof ForeignError) return `${maskText(error.display())} (version ${VERSION})`;
 	const text = errorMessage(error);
 	const stop = /[.!?]$/.test(text) ? "" : ".";
 	return `Code: ${error.code}. ${errorClass(error)}: ${text}${stop} (${error.codeName}) (version ${VERSION})`;

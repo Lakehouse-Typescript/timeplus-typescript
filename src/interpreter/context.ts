@@ -12,7 +12,7 @@ import type { DictionaryLoader } from "../dictionaries/loader.ts";
 import type { RemoteDatabases } from "../dictionaries/sources/remote.ts";
 import type { FunctionContext, FunctionServices } from "../functions/function.ts";
 import type { QueryOrigin } from "../functions/misc/server.ts";
-import type { SettingChange } from "../parser/ast.ts";
+import type { SettingChange, Statement } from "../parser/ast.ts";
 import type { Catalog } from "../storage/catalog.ts";
 import type { Disks } from "../storage/disks/disks.ts";
 import type { Files } from "../storage/files.ts";
@@ -53,6 +53,17 @@ export interface Background {
 
 /** Logs in the database `system` that any part of the engine can add rows to. */
 export type SystemLogName = "mat_view_dlq" | "introspection_state_log" | "stream_metric_log";
+
+/** Hears what a query does, for the log of queries. */
+export interface QueryRecord {
+	/** The query reads columns of a table. */
+	read(table: TableId, columns: readonly string[]): void;
+	/** Its result goes out in this format. */
+	useFormat(name: string): void;
+	/** It is planned and begins to run. Only the first call counts. */
+	start(): void;
+	end(error: unknown, isListed: boolean): void;
+}
 
 /** What one database server, or one embedded database, shares among all of its sessions. */
 export interface Engine {
@@ -124,6 +135,8 @@ export interface Engine {
 	readonly tasks: Tasks;
 	/** What `CREATE ALERT` has made. */
 	readonly alerts: Alerts;
+	/** Absent if nobody wants to know what queries have done. */
+	readonly queryLog?: { follow(statement: Statement, context: QueryContext): QueryRecord } | undefined;
 	/** Takes a row for a log in the database `system`, by the names of its columns. */
 	addToLog?(name: SystemLogName, row: Readonly<Record<string, Value>>): void;
 	/** Which messages {@link log} passes on. */
@@ -231,6 +244,10 @@ export class QueryContext implements FunctionContext {
 	origin: QueryOrigin | undefined;
 	/** Counts what the query does for the quota of the user, if there is one. Only the context of the whole query has it. */
 	quota: QueryQuota | undefined;
+	/** The text as logs and lists of queries show it. */
+	loggedText = "";
+	/** Notes what the query does for the log of queries, if there is one. Only the context of the whole query has it. */
+	record: QueryRecord | undefined;
 	/** Milliseconds that functions like `sleep` want the query to rest. */
 	restTime = 0;
 	/** Makes the query rest once the running block is done. */

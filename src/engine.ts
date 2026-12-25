@@ -77,6 +77,7 @@ import { SchemaCache } from "./storage/schema-cache.ts";
 import type { Scripts } from "./storage/scripts.ts";
 import { systemTables } from "./storage/system/index.ts";
 import { countPart, PartLog } from "./storage/system/part-log.ts";
+import { QueryLog, type QueryLogOptions } from "./storage/system/query-log.ts";
 import { schemaViews, storedTables } from "./storage/system/stored.ts";
 import { type LogRow, SystemLog } from "./storage/system/system-log.ts";
 import { TemporaryStorage, type TemporaryStorageOptions } from "./storage/temporary-data.ts";
@@ -159,6 +160,8 @@ export interface EngineOptions {
 	readonly serverSettings?: ReadonlyMap<string, string>;
 	/** What queries and merges may take; all if it is left out. */
 	readonly memoryLimits?: MemoryLimits;
+	/** Writes down what queries have done. Without it there is no `system.query_log`. */
+	readonly queryLog?: QueryLogOptions;
 	/** Settings that all streams and tables with parts start with. */
 	readonly streamSettings?: readonly SettingChange[];
 	/** The database in which sessions begin. It is made if it is not there. */
@@ -212,13 +215,14 @@ export class LocalEngine implements Engine {
 	readonly streamSettings: readonly SettingChange[] | undefined;
 	readonly loggers: Loggers;
 	readonly log: Engine["log"];
+	readonly queryLog: QueryLog | undefined;
 	readonly #partLog = new PartLog(this);
 	readonly #logs: Readonly<Record<SystemLogName, SystemLog>> = {
 		mat_view_dlq: new SystemLog(this, "mat_view_dlq", 5000),
 		introspection_state_log: new SystemLog(this, "introspection_state_log", 5000),
 		stream_metric_log: new SystemLog(this, "stream_metric_log", 5000),
 	};
-	readonly #systemLogs = [this.#partLog, ...Object.values(this.#logs)];
+	readonly #systemLogs: SystemLog[] = [this.#partLog, ...Object.values(this.#logs)];
 
 	constructor(options: EngineOptions = {}) {
 		this.files = options.files ?? new MemoryFiles();
@@ -292,7 +296,13 @@ export class LocalEngine implements Engine {
 			...databaseMakers(this),
 		});
 		this.catalog.load();
-		this.catalog.addBuiltIn(databaseDefinition("system"), [...systemTables, ...storedTables(this)]);
+		const builtIn = [...systemTables, ...storedTables(this)];
+		if (options.queryLog) {
+			this.queryLog = new QueryLog(this, options.queryLog);
+			this.#systemLogs.push(this.queryLog);
+			builtIn.push(this.queryLog.maker);
+		}
+		this.catalog.addBuiltIn(databaseDefinition("system"), builtIn);
 		for (const name of ["INFORMATION_SCHEMA", "information_schema"] as const) {
 			this.catalog.addBuiltIn(databaseDefinition(name, "Memory"), schemaViews(this, name));
 		}

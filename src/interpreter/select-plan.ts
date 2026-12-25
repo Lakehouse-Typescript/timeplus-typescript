@@ -252,6 +252,7 @@ class SelectPlanner {
 			const { sample, sampleOffset } = left ?? {};
 			const ratio = (part: NonNullable<typeof sample>): number => Number(part.numerator) / Number(part.denominator);
 			const names = reading.columns.map(({ name }) => name);
+			context.root.record?.read(table.id, names);
 			const replay = settings.number("replay_speed") > 0 ? replayOptions(table, settings) : undefined;
 			this.#step = await table.read({
 				columns: replay ? [...new Set([...names, replay.timeColumn, sequenceColumn])] : names,
