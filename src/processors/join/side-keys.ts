@@ -7,8 +7,8 @@ import type { SortKey } from "../sort/compare.ts";
 import { SortKeys } from "../sort/merge-runs.ts";
 import { sortPermutation } from "../sort/permutation.ts";
 import { type Compare, comparison } from "./compare.ts";
-import { positionOf } from "./join.ts";
 import { plainBytes } from "./counted-size.ts";
+import { positionOf } from "./join.ts";
 import { failedRows } from "./keys.ts";
 
 /** Compares keys of two sides. A null is greater than everything else and the same as another null only where `nullsMatch` says so. */

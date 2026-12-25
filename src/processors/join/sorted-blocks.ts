@@ -6,9 +6,9 @@ import type { SizeLimits } from "../descriptions.ts";
 import { mergeByHeap } from "../external/heap-merge.ts";
 import { mergeSortedRuns, type RowOrder, runInMemory, type SortedRows, type SortedRun } from "../external/sorted-runs.ts";
 import { fits } from "../limits.ts";
-import type { StoredRows } from "./right-rows.ts";
 import { concatRows, mergeRuns, mergeRunsUnordered } from "../sort/merge-runs.ts";
 import { blocksOf } from "../sort/merged-blocks.ts";
+import type { StoredRows } from "./right-rows.ts";
 
 export interface SortedBlocksOptions {
 	/** The first of the sizes at which the rows go to disk. */

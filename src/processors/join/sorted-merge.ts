@@ -4,8 +4,8 @@ import type { JoinDescription } from "../descriptions.ts";
 import type { Compare } from "./compare.ts";
 import { joinedHeader, positionOf } from "./join.ts";
 import { Joiner, type Pairs } from "./joiner.ts";
-import { compareSides, SideKeys, sameKeys } from "./side-keys.ts";
 import { NumberList, type RightRows } from "./right-rows.ts";
+import { compareSides, SideKeys, sameKeys } from "./side-keys.ts";
 
 /** The rows of one side that come sorted by its keys, and where its chunks end. */
 export interface SortedInput {
