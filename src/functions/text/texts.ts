@@ -42,6 +42,47 @@ export function copyBytes(source: Uint8Array, start: number, end: number, target
 	else for (let i = start; i < end; i++) target[at++] = source[i]!;
 }
 
+/** Builds a column of texts that are put together from pieces. */
+export class TextWriter {
+	chars: Uint8Array;
+	length = 0;
+	readonly #offsets: Uint32Array;
+	#row = 0;
+
+	/** `bytes` is a guess. */
+	constructor(rows: number, bytes: number) {
+		this.chars = new Uint8Array(Math.max(bytes, 32));
+		this.#offsets = new Uint32Array(rows + 1);
+	}
+
+	/** Makes room for `bytes` more. Those who write to `chars` then add to `length` themselves. */
+	reserve(bytes: number): void {
+		if (this.length + bytes <= this.chars.length) return;
+		const grown = new Uint8Array(Math.max(this.length + bytes, this.chars.length * 2));
+		grown.set(this.chars.subarray(0, this.length));
+		this.chars = grown;
+	}
+
+	add(source: Uint8Array, start = 0, end: number = source.length): void {
+		this.reserve(end - start);
+		copyBytes(source, start, end, this.chars, this.length);
+		this.length += end - start;
+	}
+
+	addByte(byte: number): void {
+		if (this.length === this.chars.length) this.reserve(1);
+		this.chars[this.length++] = byte;
+	}
+
+	endRow(): void {
+		this.#offsets[++this.#row] = this.length;
+	}
+
+	finish(): ColumnString {
+		return new ColumnString(this.#offsets, this.chars.subarray(0, this.length));
+	}
+}
+
 /** Numbers for all rows; a constant has step 0. */
 export interface Numbers {
 	readonly data: ArrayLike<number>;

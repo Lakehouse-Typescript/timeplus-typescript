@@ -126,7 +126,8 @@ const decodeFunction = (
 };
 
 const hexDigits = stringToBytes("0123456789ABCDEF");
-const hexValues = new Uint8Array(256).fill(255);
+/** The values of hexadecimal digits by their codes, 255 for other bytes. */
+export const hexValues = new Uint8Array(256).fill(255);
 for (const [value, digit] of hexDigits.entries()) {
 	hexValues[digit] = value;
 	hexValues[digit | 0x20] = value;

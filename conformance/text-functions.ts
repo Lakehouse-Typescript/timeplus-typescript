@@ -163,6 +163,276 @@ const groups: Record<string, () => string[]> = {
 	],
 };
 
+Object.assign(groups, {
+	position() {
+		const haystacks = [...texts, "'abcabcabcAbC'", "'ÄäÄ straSSe ß k K'", "to_fixed_string('abcab', 6)"];
+		const needles = [
+			"''",
+			"'a'",
+			"'b'",
+			"'abc'",
+			"'ABC'",
+			"'МИР'",
+			"'ä'",
+			"'Ä s'",
+			"'k'",
+			"'€'",
+			"'\\0'",
+			"unhex('82')",
+			"unhex('ff')",
+			"'the QUICK'",
+		];
+		// Proton does not come to an end for starts near 2^64, and for tokens without letters in columns.
+		const starts = ["0", "1", "2", "4", "7", "13", "100"];
+		return ["position", "position_utf8", "position_case_insensitive", "position_case_insensitive_utf8"].flatMap((name) => [
+			...choices(haystacks, needles).flatMap((args) => calls(name, args)),
+			...choices(haystacks.slice(-5), needles.slice(0, 9), starts).flatMap((args) => calls(name, args)),
+			...kinds.flatMap((kind) => [...calls(name, [kind, "'a'"]), ...calls(name, ["'a'", kind]), ...calls(name, ["'a'", "'a'", kind])]),
+			`SELECT ${name}('a')`,
+			`SELECT ${name}('a', 'a', 1, 2)`,
+			`SELECT ${name}(to_string(number), '1') FROM numbers(23)`,
+			`SELECT ${name}('0123456789', to_string(number)) FROM numbers(23)`,
+			`SELECT ${name}('0123456789', '4', number) FROM numbers(13)`,
+		]);
+	},
+	count() {
+		const haystacks = [...texts, "'abcabcabcAbC'", "'aaaaaa'", "'ÄäÄ straSSe ß k K'", "to_fixed_string('abcab', 6)"];
+		const needles = ["'a'", "'b'", "'aa'", "'ABC'", "'МИР'", "'ä'", "'Ä s'", "'k'", "'€'", "'\\0'", "unhex('82')"];
+		const starts = ["0", "1", "2", "4", "7", "13", "100"];
+		return ["count_substrings", "count_substrings_case_insensitive", "count_substrings_case_insensitive_utf8"].flatMap((name) => [
+			...choices(haystacks, needles).flatMap((args) => calls(name, args)),
+			...choices(haystacks.slice(-5), needles.slice(0, 7), starts).flatMap((args) => calls(name, args)),
+			`SELECT ${name}('abc', '')`,
+			...kinds.flatMap((kind) => [...calls(name, [kind, "'a'"]), ...calls(name, ["'a'", "'a'", kind])]),
+			// Columns of low cardinality have an empty text too, and then Proton does not come to an end.
+			...kinds.filter((kind) => !kind.includes("low_cardinality")).flatMap((kind) => calls(name, ["'a'", kind])),
+		]);
+	},
+	token: () =>
+		["has_token", "has_token_case_insensitive"].flatMap((name) => [
+			...choices([...texts, "'a-b_c abc1 é'"], ["'a'", "'the'", "'THE'", "'b'", "'c'", "'é'", "'a b'", "'привет'", "'МИР'"]).flatMap(
+				(args) => calls(name, args),
+			),
+			...kinds.flatMap((kind) => [...calls(name, [kind, "'a'"]), ...calls(name, ["'a'", kind])]),
+		]),
+	like() {
+		const haystacks = [...texts, "'a%b_c'", "'a\\\\b'", "'line\nend'", "to_fixed_string('abc', 4)"];
+		const patterns = [
+			"''",
+			"'%'",
+			"'%%'",
+			"'a'",
+			"'%a%'",
+			"'%A%'",
+			"'a%'",
+			"'%c'",
+			"'_'",
+			"'___'",
+			"'%и_%'",
+			"'%МИР'",
+			"'%миР%'",
+			"'%Л%о%'",
+			"'a\\\\%b%'",
+			"'%\\\\_%'",
+			"'a\\\\\\\\b'",
+			"'%a\\\\b%'",
+			"'a\\\\'",
+			"'%\\\\'",
+			"'%(%'",
+			"'%quick%fox%'",
+			"'_\\0b%'",
+			"'%ß%'",
+			"'%K%'",
+			"unhex('25ff25')",
+			"unhex('ff25')",
+			"'%e_d'",
+			"'a?b'",
+			"'[a]%'",
+		];
+		return ["like", "not_like", "ilike", "not_ilike"].flatMap((name) => [
+			...choices(haystacks, patterns).flatMap((args) => calls(name, args)),
+			...kinds.flatMap((kind) => [...calls(name, [kind, "'a'"]), ...calls(name, ["'a'", kind])]),
+			`SELECT ${name}(to_string(number), '%1%') FROM numbers(23)`,
+			`SELECT ${name}(to_string(number), concat('%', to_string(number % 3), '%')) FROM numbers(23)`,
+		]);
+	},
+	match() {
+		const haystacks = [...texts, "'abc\nabd'", "'http://www.example.com/'", "to_fixed_string('abc', 4)"];
+		const patterns = [
+			"''",
+			"'a'",
+			"'^a'",
+			"'c$'",
+			"'a.*c'",
+			"'b\n'",
+			"'(b)|(c)'",
+			"'[a-c]+'",
+			"'ab?c'",
+			"'(ab)?c'",
+			"'abc|x'",
+			"'a\\\\'",
+			"'a)'",
+			"'a\\0b'",
+			"'(?i)HELLO'",
+			"'(?i:hello), W'",
+			"'http://.*com'",
+			"'(www)'",
+			"'hello'",
+			"'((ab)c)'",
+			"'(ab|bc)c'",
+			"'[[:alpha:]]{3}'",
+			"'пр.вет'",
+			"'é?b'",
+			"'abc{0}'",
+			"'(abc){0}'",
+			"'(?P<n>abc)'",
+			"'(?<n>abc)'",
+			"'x*'",
+			"'('",
+			"'['",
+			"'*'",
+			"'(?'",
+			"'a**'",
+			"'\\\\'",
+			"'\\\\q'",
+			"unhex('ff')",
+			"unhex('28ff')",
+			"'a}b]c'",
+			"'(a'",
+			"'\\\\bw'",
+			"'(?-s)c.a'",
+		];
+		return [
+			...choices(haystacks, patterns).flatMap((args) => calls("match", args)),
+			...kinds.flatMap((kind) => [...calls("match", [kind, "'a'"]), ...calls("match", ["'a'", kind])]),
+			"SELECT match(to_string(number), '1|3') FROM numbers(23)",
+			"SELECT match(to_string(number), concat('^', to_string(number % 3))) FROM numbers(23)",
+			"SELECT match(to_string(number), '(') FROM numbers(0)",
+		];
+	},
+	replace() {
+		const haystacks = [...texts, "'aaaa'", "'a.b.c'", "to_fixed_string('abcab', 6)"];
+		const needles = ["''", "'a'", "'aa'", "'abc'", "'.'", "'и'", "'€'", "'\\0'", "unhex('82')", "'the quick'"];
+		const patterns = [
+			"''",
+			"'a'",
+			"'^'",
+			"'$'",
+			"'^a'",
+			"'.'",
+			"'(a)|(b)'",
+			"'\\\\b'",
+			"'x*'",
+			"'[а-я]+'",
+			"'(.)(.)'",
+			"'a.*'",
+			"'(a'",
+			"'(((((((((((a)))))))))))'",
+			"'\\\\s+'",
+		];
+		const replacements = ["''", "'<\\\\0>'", "'\\\\1-\\\\2'", "'\\\\\\\\1'", "'x\\\\'", "'\\\\9'", "'\\\\q'"];
+		const plain = ["''", "'b'", "'long text'"];
+		return [
+			...["replace_all", "replace_one"].flatMap((name) => choices(haystacks, needles, plain).flatMap((args) => calls(name, args))),
+			...["replace_regexp_all", "replace_regexp_one"].flatMap((name) =>
+				choices(haystacks, patterns, replacements).map((args) => `SELECT ${name}(materialize(${args[0]}), ${args[1]}, ${args[2]}) AS x`),
+			),
+			...["replace_all", "replace_one", "replace_regexp_all", "replace_regexp_one"].flatMap((name) => [
+				...kinds.flatMap((kind) => [
+					...calls(name, [kind, "'a'", "'b'"]),
+					...calls(name, ["'a'", kind, "'b'"]),
+					...calls(name, ["'a'", "'a'", kind]),
+				]),
+				`SELECT ${name}(to_string(number), '1', 'one') FROM numbers(23)`,
+				`SELECT ${name}('a', 'a')`,
+				`SELECT ${name}(to_string(number), '(', '') FROM numbers(0)`,
+			]),
+		];
+	},
+	split() {
+		const haystacks = [...texts, "',a,,b, c,'", "' a  b\tc '", "'a1b22c333'", "'--x--'"];
+		const separators = ["''", "','", "'--'", "' '", "'а'", "'\\\\d+'", "'(,| )+'", "'^a'", "'x*'", "'('", "'.'", "'€'"];
+		const limits = ["0", "1", "2", "3", "-1", "100"];
+		const rest = " SETTINGS splitby_max_substrings_includes_remaining_string = 1";
+		return [
+			...["split_by_char", "split_by_string", "split_by_regexp"].flatMap((name) => [
+				...choices(separators, haystacks).flatMap(([a, b]) => [
+					`SELECT ${name}(${a}, ${b}) AS x`,
+					`SELECT ${name}(${a}, materialize(${b})) AS x`,
+				]),
+				...choices(separators, haystacks, limits).flatMap(([a, b, c]) => [
+					`SELECT ${name}(${a}, materialize(${b}), ${c}) AS x`,
+					`SELECT ${name}(${a}, materialize(${b}), ${c}) AS x${rest}`,
+				]),
+				...kinds.flatMap((kind) => [...calls(name, [kind, "'a'"]), ...calls(name, ["'a'", kind]), ...calls(name, ["'a'", "'a'", kind])]),
+				`SELECT ${name}('1', to_string(number)) FROM numbers(23)`,
+				`SELECT ${name}('a')`,
+				`SELECT ${name}('a', 'b', 1, 2)`,
+			]),
+			...["split_by_whitespace", "split_by_non_alpha", "alpha_tokens"].flatMap((name) => [
+				...haystacks.flatMap((text) => calls(name, [text])),
+				...choices(haystacks, limits).flatMap(([a, b]) => [
+					`SELECT ${name}(materialize(${a}), ${b}) AS x`,
+					`SELECT ${name}(materialize(${a}), ${b}) AS x${rest}`,
+				]),
+				...kinds.flatMap((kind) => [...calls(name, [kind]), ...calls(name, ["'a'", kind])]),
+				`SELECT ${name}()`,
+				`SELECT ${name}('a', 1, 2)`,
+			]),
+		];
+	},
+	extract() {
+		const haystacks = [...texts, "'abc=111, def=222, ghi=333'", "'aXbXc'", "'line\\nend'", "to_fixed_string('abcab', 6)"];
+		const patterns = [
+			"''",
+			"'a'",
+			"'(a)'",
+			"'(\\\\w+)=(\\\\d+)'",
+			"'(\\\\w+)|(,)'",
+			"'.'",
+			"'(.)'",
+			"'(x)*'",
+			"'^.'",
+			"'(^.)'",
+			"'a(X)?'",
+			"'[а-я]+'",
+			"'()a'",
+			"'('",
+			"'(?:a)b'",
+			"'(?i)([A-C])'",
+			"'((a)|(b))(c)?'",
+		];
+		return [
+			...[
+				"extract",
+				"extract_all",
+				"extract_groups",
+				"extract_all_groups_vertical",
+				"extract_all_groups_horizontal",
+				"regexp_extract",
+				"count_matches",
+				"count_matches_case_insensitive",
+			].flatMap((name) => [
+				...choices(haystacks, patterns).flatMap((args) => calls(name, args)),
+				...kinds.flatMap((kind) => [...calls(name, [kind, "'(a)'"]), ...calls(name, ["'a'", kind])]),
+				`SELECT ${name}(to_string(number), '(1)|(2)') FROM numbers(23)`,
+				`SELECT ${name}(to_string(number), '(') FROM numbers(0)`,
+				`SELECT ${name}('a')`,
+			]),
+			...choices(haystacks, patterns, ["-1", "0", "1", "2", "3"]).flatMap((args) => calls("regexp_extract", args)),
+			...kinds.flatMap((kind) => calls("regexp_extract", ["'a'", "'(a)'", kind])),
+			"SELECT regexp_extract('a-b', '(a)-(b)', number) FROM numbers(3)",
+			"SELECT regexp_extract('a-b', '(a)-(b)', number) FROM numbers(4)",
+			"SELECT regexp_extract(to_string(number), '(a)', 5) FROM numbers(0)",
+			"SELECT regexp_extract('a', '(a)', number + 5) FROM numbers(0)",
+			"SELECT extract_all_groups_horizontal('aaaa', '(a)') SETTINGS regexp_max_matches_per_row = 3",
+			"SELECT extract_all_groups_vertical('aaaa', '(a)') SETTINGS regexp_max_matches_per_row = 3",
+			`SELECT extract_all_groups_vertical('a', '${"(a)".repeat(128)}')`,
+			...[...haystacks, ...kinds, "'\\0a|b(c)[d]{e}^$.?*+:-\\\\'"].flatMap((text) => calls("regexp_quote_meta", [text])),
+		];
+	},
+} satisfies typeof groups);
+
 const chosen = process.argv.slice(2);
 for (const [name, make] of Object.entries(groups)) {
 	if (chosen.length === 0 || chosen.includes(name)) await compareQueries(name, make());

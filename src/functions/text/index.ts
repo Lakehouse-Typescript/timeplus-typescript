@@ -1,8 +1,20 @@
 /** Registers the functions of texts. */
+import "./base.ts";
 import "./binary.ts";
 import "./case.ts";
 import "./concat.ts";
 import "./cut.ts";
 import "./ends.ts";
+import "./extract.ts";
+import "./grok.ts";
+import "./key-values.ts";
+import "./markup.ts";
+import "./match.ts";
 import "./measure.ts";
+import "./multi.ts";
+import "./position.ts";
+import "./queries.ts";
+import "./replace.ts";
+import "./similarity.ts";
+import "./split.ts";
 import "./substring.ts";
