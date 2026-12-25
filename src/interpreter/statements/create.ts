@@ -7,7 +7,8 @@ import type { Database, DatabaseChanges } from "../../storage/catalog.ts";
 import { checkColumnType } from "../../storage/check-types.ts";
 import { ColumnsDescription } from "../../storage/columns.ts";
 import { findTableEngine, createTable as makeTable } from "../../storage/engines/registry.ts";
-import { makeColumns } from "../../storage/make-columns.ts";
+import { checkDefaults, makeColumns } from "../../storage/make-columns.ts";
+import { nestedName } from "../../storage/mergetree/streams.ts";
 import type { Table, TableId } from "../../storage/table.ts";
 import { normalPath, relativePath, relativeTo } from "../../storage/user-files.ts";
 import { type DataType, parseTypeNode } from "../../types/index.ts";
@@ -254,6 +255,21 @@ function attachedFolder(path: string, { files, userFiles }: Engine): string {
 	return files.root === undefined ? relativePath(userFiles, full) : relativeTo(normalPath(files.root), full);
 }
 
+/** Streams are made once more from their final columns, where defaults no longer find a nested column as a whole. */
+async function checkFlatDefaults({ database, name, uuid }: TableId, columns: ColumnsDescription, context: QueryContext): Promise<void> {
+	const all = [...columns];
+	if (!all.some(({ name }) => nestedName(name) !== name)) return;
+	const defaults = all.flatMap(({ name, type, defaultExpression }) =>
+		defaultExpression ? [{ name, type, expression: defaultExpression }] : [],
+	);
+	try {
+		await checkDefaults(defaults, all, context);
+	} catch (error) {
+		const what = `Failed to create stream: {ns=${database} name=${name} id=${uuid}}.`;
+		throw new DbError(toDbError(error).codeName, `Failed to create stream '${database}.${name}', error=${what}`);
+	}
+}
+
 /** Gives false if there was a table already and that is fine. */
 async function addTable(query: CreateQuery, columns: ColumnsDescription, context: QueryContext): Promise<boolean> {
 	const name = query.table!;
@@ -312,6 +328,7 @@ async function addTable(query: CreateQuery, columns: ColumnsDescription, context
 			throw new DbError("NOT_IMPLEMENTED", `ATTACH ... FROM ... query is not supported for ${table.engine} engine, ${reason}`);
 		}
 		checkTable(table);
+		if (!query.attach && table.engine === "Stream") await checkFlatDefaults(id, columns, context);
 		await changes.add(table, context.session.user);
 		isAdded = true;
 		await table.startup();

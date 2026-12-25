@@ -1,7 +1,6 @@
-import { ColumnConst } from "../columns/index.ts";
 import type { Header } from "../common/block.ts";
 import { encodeUtf8 } from "../common/bstr.ts";
-import { dumpStructure } from "../functions/core/structure.ts";
+import { describeColumn } from "../functions/core/structure.ts";
 import type { QueryContext } from "../interpreter/context.ts";
 import { ARROW, JsonMap, jsonText } from "./json-text.ts";
 import type { PipelineModel, ProcessorModel } from "./pipeline-model.ts";
@@ -99,16 +98,11 @@ const times = encodeUtf8(" × ");
 export const sameHeader = (a: Header, b: Header): boolean =>
 	a.length === b.length && a.every(({ name, type }, i) => name === b[i]!.name && type.equals(b[i]!.type));
 
-/** Name, type and kind of a column. */
-export function columnText({ name, type, constant }: Header[number]): string {
-	return `${name} ${type.name} ${dumpStructure(constant ? new ColumnConst(constant, 0) : type.createColumn(), type)}`;
-}
-
 function headerLines(header: Header, count: number): string[] {
 	const label = `Header${count > 1 ? `${times}${count} ` : ""}: `;
 	if (header.length === 0) return [`${label} empty`];
 	return header.map((column, i) => {
-		return `${i === 0 ? label : " ".repeat(label.length)}${column.name} ${column.type.name}: ${columnText(column)}`;
+		return `${i === 0 ? label : " ".repeat(label.length)}${column.name} ${column.type.name}: ${describeColumn(column)}`;
 	});
 }
 

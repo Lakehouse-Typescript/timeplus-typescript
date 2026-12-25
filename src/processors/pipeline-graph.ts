@@ -1,7 +1,8 @@
 import type { Header } from "../common/block.ts";
 import { encodeUtf8 } from "../common/bstr.ts";
+import { describeColumn } from "../functions/core/structure.ts";
 import type { QueryContext } from "../interpreter/context.ts";
-import { columnText, sameHeader } from "./explain.ts";
+import { sameHeader } from "./explain.ts";
 import { PipelineModel, type ProcessorModel } from "./pipeline-model.ts";
 import type { PlanStep } from "./plan.ts";
 import { JoinStep } from "./steps/join.ts";
@@ -146,7 +147,7 @@ export class PipelineGraph {
 				else arrows.push({ to, header: edge.header, count: 1 });
 			}
 			for (const { to, header, count } of arrows) {
-				const columns = withHeader ? header.map((column) => `\n${columnText(column)}`) : [];
+				const columns = withHeader ? header.map((column) => `\n${describeColumn(column)}`) : [];
 				lines.push(...`  n${box.id} -> n${to.id} [label="${count > 1 ? times + count : ""}${columns.join("")}"];`.split("\n"));
 			}
 		}

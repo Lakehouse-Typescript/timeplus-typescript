@@ -9,6 +9,7 @@ import {
 	type ColumnVariant,
 	type VectorKind,
 } from "../../columns/index.ts";
+import type { NameAndType } from "../../common/block.ts";
 import {
 	type DataType,
 	isArray,
@@ -44,6 +45,11 @@ export function columnTypeName(type: DataType): string {
 }
 
 const sized = (name: string, size: number, ...parts: readonly string[]) => `${name}(${[`size = ${size}`, ...parts].join(", ")})`;
+
+/** Name, type and kind of a column of a block, as errors and plans show it. */
+export function describeColumn({ name, type, constant }: NameAndType): string {
+	return `${name} ${type.name} ${dumpStructure(constant ? new ColumnConst(constant, 0) : type.createColumn(), type)}`;
+}
 
 /** The kinds and sizes of a column and of all columns inside it. */
 export function dumpStructure(column: Column, type: DataType): string {

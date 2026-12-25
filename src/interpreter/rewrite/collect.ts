@@ -1,5 +1,5 @@
 import { LibcxxMap } from "../../aggregates/hash-map-order.ts";
-import type { Header } from "../../common/block.ts";
+import type { Header, NameAndType } from "../../common/block.ts";
 import { DbError } from "../../common/errors.ts";
 import { formatNames } from "../../common/hints.ts";
 import {
@@ -7,12 +7,14 @@ import {
 	columnName,
 	type Expression,
 	type FunctionCall,
+	formatExpressions,
 	type Identifier,
 	type OrderByElement,
 	type SelectQuery,
 	type WindowDefinition,
 } from "../../parser/index.ts";
 import type { ColumnsDescription } from "../../storage/columns.ts";
+import { resolveSubcolumn } from "../../types/subcolumns.ts";
 import type { Aliases } from "../tables.ts";
 import { replaceInOrderBy } from "../tree.ts";
 import { lambdaParameterNames } from "./aliases.ts";
@@ -470,4 +472,20 @@ export function missingColumns(
 		if (hints.length > 0) message += `, maybe you meant: ${formatNames(hints)}`;
 	} else message += hasColumns ? quoted(required) : ", no source columns";
 	return new DbError("UNKNOWN_IDENTIFIER", message);
+}
+
+/** The columns, and parts of columns, that expressions need. Throws if there is no such column. */
+export function columnsFor(expressions: readonly Expression[], columns: readonly NameAndType[]): NameAndType[] {
+	const byName = new Map(columns.map((column) => [column.name, column]));
+	const names = expressions.flatMap((expression) => [...collectRequiredColumns(expression).names]);
+	const found = new Map<string, NameAndType>();
+	for (const name of names) {
+		const type = (byName.get(name) ?? resolveSubcolumn(byName, name)?.part)?.type;
+		if (type) found.set(name, { name, type });
+	}
+	const isMissing = (name: string): boolean => !found.has(name);
+	if (names.some(isMissing)) {
+		throw missingColumns(orderForErrors(names, isMissing), formatExpressions(expressions), undefined, columns.length > 0);
+	}
+	return [...found.values()];
 }

@@ -7,7 +7,7 @@ import type { DataType } from "../types/index.ts";
 import { evaluateSync } from "./constant.ts";
 import type { QueryContext } from "./context.ts";
 import { buildExpressions } from "./expression.ts";
-import { type AggregateTraits, type Constant, type Counters, newCounters, type RewriteContext } from "./rewrite/index.ts";
+import { type AggregateTraits, type Constant, type Counters, columnsFor, newCounters, type RewriteContext } from "./rewrite/index.ts";
 
 const countersKey = "rewrite counters";
 
@@ -73,7 +73,6 @@ export class QueryRewriteContext implements RewriteContext {
 	}
 
 	typeOf(expression: Expression, columns: Iterable<NameAndType>): DataType {
-		const list = [...columns];
-		return buildExpressions([expression], list, this.#context, { project: true }).outputs[0]!.type;
+		return buildExpressions([expression], columnsFor([expression], [...columns]), this.#context, { project: true }).outputs[0]!.type;
 	}
 }

@@ -2,12 +2,13 @@ import { type Column, ColumnArray } from "../columns/index.ts";
 import { Block, type Header, type NameAndType } from "../common/block.ts";
 import { DbError } from "../common/errors.ts";
 import type { MissingValues } from "../formats/missing-values.ts";
+import { describeColumn } from "../functions/core/structure.ts";
 import { clockColumn } from "../functions/dates/now.ts";
 import { type ActionsDag, CompiledActions } from "../interpreter/actions.ts";
 import type { QueryContext } from "../interpreter/context.ts";
 import { buildExpressions } from "../interpreter/expression.ts";
 import { valueToLiteral } from "../interpreter/literal.ts";
-import { collectRequiredColumns, normalizeQuery } from "../interpreter/rewrite/index.ts";
+import { collectRequiredColumns, columnsFor, normalizeQuery } from "../interpreter/rewrite/index.ts";
 import { QueryRewriteContext } from "../interpreter/rewrite-context.ts";
 import { PreparedSets } from "../interpreter/set.ts";
 import { call } from "../interpreter/tree.ts";
@@ -143,7 +144,15 @@ export class DefaultsFiller {
 	#build(made: ReadonlyMap<string, Expression>, input: Header, context: QueryContext): ActionsDag {
 		const others = input.filter(({ name }) => !made.has(name)).map(({ name }) => column(name));
 		const select: SelectQuery = { kind: "select", select: [...others, ...made.values()] };
-		const { query } = normalizeQuery(select, new Set(input.map(({ name }) => name)), new QueryRewriteContext(context));
+		const names = new Set(input.map(({ name }) => name));
+		const { query } = normalizeQuery(select, names, new QueryRewriteContext(context));
+		const expressions = query.select.slice(others.length);
+		// Proton knows parts of columns, but has no way to compute with them here.
+		const part = columnsFor(expressions, input).find(({ name }) => !names.has(name));
+		if (part) {
+			const message = `Not found column ${part.name}:  in block ${this.#available.map(describeColumn).join(", ")}`;
+			throw new DbError("NOT_FOUND_COLUMN_IN_BLOCK", message);
+		}
 		return buildExpressions(query.select, input, context, { sets: new PreparedSets(), aliases: true, project: true });
 	}
 

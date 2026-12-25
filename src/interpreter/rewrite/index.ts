@@ -23,6 +23,7 @@ export {
 	collectArrayJoin,
 	collectRequiredColumns,
 	collectWindowFunctions,
+	columnsFor,
 	inHashOrder,
 	markAfterWindow,
 	missingColumns,

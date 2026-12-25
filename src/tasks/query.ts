@@ -1,7 +1,6 @@
-import { ColumnConst } from "../columns/index.ts";
 import type { Header, NameAndType } from "../common/block.ts";
 import { DbError, toDbError } from "../common/errors.ts";
-import { dumpStructure } from "../functions/core/structure.ts";
+import { describeColumn } from "../functions/core/structure.ts";
 import { castColumn } from "../interpreter/cast.ts";
 import type { QueryContext } from "../interpreter/context.ts";
 import { addDefaultDatabase } from "../interpreter/default-database.ts";
@@ -53,12 +52,7 @@ function matchTarget(columns: Header, target: Table): Match {
 
 const display = (error: unknown): string => `DB::Exception: ${toDbError(error).message}`;
 
-function structureOf(header: Header): string {
-	const describe = ({ name, type, constant }: NameAndType): string => {
-		return `${name} ${type.name} ${dumpStructure(constant ? new ColumnConst(constant, 0) : type.createColumn(), type)}`;
-	};
-	return header.map(describe).join(", ");
-}
+const structureOf = (header: Header): string => header.map(describeColumn).join(", ");
 
 /** Throws unless the values of the query can become those of the table. */
 function checkTypes({ from, to }: Match, target: Table, context: QueryContext): void {

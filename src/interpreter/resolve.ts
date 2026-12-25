@@ -376,10 +376,7 @@ export async function resolveExpressions(
 	collector.collect(whole, undefined, undefined, {
 		text: () => options.text ?? formatExpressions(expressions),
 	});
-	const needed = new Set(collector.columns.map(({ name }) => name));
-	const extra = [...needed].filter((name) => !names.has(name));
-	const virtuals = (options.table?.virtuals ?? []).filter(({ name }) => extra.includes(name));
-	const required = [...available, ...virtuals].filter(({ name }) => needed.has(name));
+	const required = collector.columns;
 	const { sets = new PreparedSets(), noSubqueries = false, parameterizedView = false, aliases = false, project = false } = options;
 	// Nothing fills the sets of these subqueries, so that computing `IN` with one of them is an error, as in Proton.
 	if (!noSubqueries && !parameterizedView) await prepareSets(whole, sets, context, 0);

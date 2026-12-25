@@ -281,3 +281,41 @@ test("keys of dictionaries that are bool, and types that attributes cannot have"
 		["SELECT numeric_precision FROM system.columns WHERE database = 'system' AND type = 'bool' LIMIT 1", "8"],
 	]);
 });
+
+test("defaults that need a nested column as a whole", async () => {
+	const missing = (text: string, names: string) =>
+		`Code: 47. DB::Exception: Missing columns: 'c' while processing query: '${text}', required columns: ${names} ${names}. (UNKNOWN_IDENTIFIER)`;
+	await follow([
+		[
+			"CREATE STREAM t (a int, c array(tuple(x int8, y string)), d int DEFAULT length(c), e int DEFAULT 3, f int DEFAULT e + a) ENGINE = Memory",
+		],
+		[
+			"INSERT INTO t (a) VALUES (1)",
+			missing("_cast(length(c), 'int32') AS d, _cast(3, 'int32') AS e, _cast(e + a, 'int32') AS f", "'c' 'a'"),
+		],
+		["INSERT INTO t (a, d) VALUES (1, 2)"],
+		["SELECT a, d, e, f FROM t", "1\t2\t3\t4"],
+		["CREATE STREAM u (a int, c array(tuple(x int8, y string)), d int ALIAS length(c)) ENGINE = Memory"],
+		["SELECT d FROM u", missing("length(c)", "'c'")],
+		[
+			"CREATE STREAM s (a int, c array(tuple(x int8, y string)), d int DEFAULT length(c))",
+			"Code: 47. DB::Exception: Failed to create stream 'default.s', error=Failed to create stream: {ns=default name=s id=<uuid>}. (UNKNOWN_IDENTIFIER)",
+		],
+	]);
+});
+
+test("ALIAS and DEFAULT over parts of columns", async () => {
+	await follow([
+		[
+			"CREATE STREAM t (a int, c tuple(x int, y int), j json, d int8 ALIAS c.x, e int ALIAS d + 1, f int ALIAS j.k::int) ENGINE = MergeTree ORDER BY a",
+		],
+		["INSERT INTO t (a, c, j) VALUES (1, (2, 3), '{\"k\": 5}')"],
+		["SELECT d, e, f FROM t WHERE f = 5", "2\t3\t5"],
+		["CREATE STREAM u (a int, c tuple(x int, y int), d int DEFAULT c.x) ENGINE = Memory"],
+		[
+			"INSERT INTO u (a, c) VALUES (1, (2, 3))",
+			"Code: 10. DB::Exception: Not found column c.x:  in block a int32 int32(size = 0), " +
+				"c tuple(x int32, y int32) tuple(size = 0, int32(size = 0), int32(size = 0)). (NOT_FOUND_COLUMN_IN_BLOCK)",
+		],
+	]);
+});
