@@ -432,13 +432,19 @@ export function replaceAliasColumns(
 }
 
 /** Names of {@link RequiredColumns} in the order in which errors list them, and those of them that are missing, which have another order. */
-export function orderForErrors(names: Iterable<string>, isMissing: (name: string) => boolean): { required: string[]; missing: string[] } {
+export function orderForErrors(
+	names: Iterable<string>,
+	isMissing: (name: string) => boolean,
+	added: Iterable<string> = [],
+): { required: string[]; missing: string[] } {
 	const collect = (list: Iterable<string>): LibcxxMap<true> => {
 		const map = new LibcxxMap<true>();
 		for (const name of list) if (!map.get(name)) map.add(name, true);
 		return map;
 	};
 	const namesOf = (map: LibcxxMap<true>): string[] => Array.from(map.entries(), ([name]) => name as string);
-	const required = collect(namesOf(collect(names)));
-	return { required: namesOf(required), missing: namesOf(required.copy()).filter(isMissing) };
+	const all = collect(namesOf(collect(names)));
+	const required = namesOf(all);
+	for (const name of added) if (!all.get(name)) all.add(name, true);
+	return { required, missing: namesOf(all.copy()).filter(isMissing) };
 }

@@ -44,7 +44,7 @@ export {
 } from "./normalize.ts";
 export { optimizeQuery, type QueryTables } from "./optimize.ts";
 export { type ParseValue, queryParameters, replaceQueryParameters } from "./parameters.ts";
-export { type PushDownOptions, type PushedDown, pushPredicatesDown } from "./predicates.ts";
+export { otherQueries, type PushDownOptions, type PushedDown, pushPredicatesDown } from "./predicates.ts";
 export { moveToPrewhere, type PrewhereOptions, repeatPrewhere } from "./prewhere.ts";
 export { addEventTimeCondition, collectSeekPoints, parseSeekTo, parseTimePoint, type SeekPoint } from "./seek.ts";
 export {

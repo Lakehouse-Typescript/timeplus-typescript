@@ -131,7 +131,7 @@ function conditionsByTable(select: SelectQuery, tables: readonly TableColumns[],
 
 export interface PushDownOptions {
 	readonly tables: readonly TableColumns[];
-	/** Names of the columns that a query gives. The query must not be changed. */
+	/** Names of the columns that one of the {@link otherQueries} gives. The query must not be changed. */
 	resultNames(query: SelectQuery): readonly string[];
 	/** A copy of the query of the view that an argument of a table function names; nothing if it is not a view. */
 	viewQuery?(table: Expression): SelectUnion | undefined;
@@ -142,6 +142,38 @@ export interface PushedDown {
 	readonly changed: boolean;
 	/** The query or view inside of the table function that is the first table, with the conditions in it. */
 	readonly proxyQuery?: SelectUnion | undefined;
+}
+
+/** A copy in which every expression has an alias, so that conditions can name it. */
+function withAliases(select: SelectQuery): SelectQuery {
+	const copy = cloneNode(select);
+	let count = 0;
+	for (const node of copy.select) {
+		if (["asterisk", "qualified_asterisk", "columns", "identifier"].includes(node.kind) || aliasOf(node)) continue;
+		node.alias = `--predicate_optimizer_${count++}`;
+	}
+	return copy;
+}
+
+/**
+ * The queries of unions in `FROM` whose columns may have other names than the union has, which takes those of its first query.
+ * {@link pushPredicatesDown} asks for the names of their columns.
+ */
+export function otherQueries(select: SelectQuery, options: Pick<PushDownOptions, "viewQuery">): SelectQuery[] {
+	const found: SelectQuery[] = [];
+	const visit = ({ queries }: SelectUnion): void => {
+		queries.forEach((query, i) => {
+			if (query.kind === "union") visit(query);
+			else if (i > 0) found.push(withAliases(query));
+		});
+	};
+	for (const element of select.from ?? []) {
+		if (element.kind !== "table") continue;
+		const { subquery, func } = element.table;
+		const inner = subquery?.query ?? (func && takesQuery(func.name) ? proxyQueryOf(func, options) : undefined);
+		if (inner) visit(inner);
+	}
+	return found;
 }
 
 /** Puts conditions on one table into its subquery. */
@@ -173,12 +205,7 @@ class PushDown {
 
 	/** The columns of all queries but the first can have other names. */
 	#intoOther(select: SelectQuery): void {
-		const copy = cloneNode(select);
-		let count = 0;
-		for (const node of copy.select) {
-			if (["asterisk", "qualified_asterisk", "columns", "identifier"].includes(node.kind) || aliasOf(node)) continue;
-			node.alias = `--predicate_optimizer_${count++}`;
-		}
+		const copy = withAliases(select);
 		if (!this.#into(copy, this.#options.resultNames(copy))) return;
 		this.changed = true;
 		select.select = copy.select;
@@ -222,7 +249,7 @@ class PushDown {
 }
 
 /** The query that a table function such as `tumble` reads, or that of a view. */
-function proxyQueryOf(func: FunctionCall, options: PushDownOptions): SelectUnion | undefined {
+function proxyQueryOf(func: FunctionCall, options: Pick<PushDownOptions, "viewQuery">): SelectUnion | undefined {
 	for (let node: Expression | undefined = func.args[0]; node; node = node.args[0]) {
 		if (node.kind === "subquery") return node.query;
 		if (node.kind !== "function") return options.viewQuery?.(node);

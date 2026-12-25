@@ -93,13 +93,15 @@ async function analyzeArguments(
 	{ columns, source, inner }: Described,
 	context: QueryContext,
 	added: (results: Header) => Header,
+	/** What errors show as the arguments. */
+	shown: readonly Expression[] = args,
 ): Promise<ProxyArguments> {
 	const table = inner ?? (source instanceof Table ? source : undefined);
 	const { actions, required } = await resolveExpressions(args.map(cloneNode), [...columns], context, new QueryRewriteContext(context), {
 		table,
 		aliases: true,
 		project: true,
-		text: args.map((node) => formatNode(node)).join(", "),
+		text: shown.map((node) => formatNode(node)).join(", "),
 	});
 	const results = actions.outputs.map(({ name, type }): NameAndType => ({ name, type }));
 	return { actions, columns: results, inputs: required.map(({ name }) => name), added: added(results) };
@@ -129,6 +131,8 @@ interface WindowArguments {
 	readonly sizes: WindowSizes;
 	/** Conditions of `session`. */
 	readonly conditions: readonly Expression[];
+	/** All that stands behind the time. */
+	readonly shown: readonly Expression[];
 }
 
 const truth = (value: boolean): Expression => ({ kind: "literal", value: { type: "bool", value } });
@@ -136,39 +140,35 @@ const truth = (value: boolean): Expression => ({ kind: "literal", value: { type:
 function windowArguments(call: FunctionCall): WindowArguments {
 	if (call.name === "tumble") {
 		const { table, time, size, timeZone } = tumbleArguments(call);
-		return { table, time, sizes: { kind: "tumble", size, timeZone }, conditions: [] };
+		return { table, time, sizes: { kind: "tumble", size, timeZone }, conditions: [], shown: [size, ...(timeZone ? [timeZone] : [])] };
 	}
 	if (call.name === "hop") {
 		const { table, time, step, size, timeZone } = hopArguments(call);
 		const [slide, length] = [intervalOf(step), intervalOf(size)];
-		const sizes: WindowSizes = { kind: "hop", slide: withUnitOf(step, slide, length), size: withUnitOf(size, length, slide), timeZone };
-		return { table, time, sizes, conditions: [] };
+		const sizes = { kind: "hop", slide: withUnitOf(step, slide, length), size: withUnitOf(size, length, slide), timeZone } as const;
+		return { table, time, sizes, conditions: [], shown: [sizes.slide, sizes.size, ...(timeZone ? [timeZone] : [])] };
 	}
 	const { table, time, timeout, maxSize, range } = sessionArguments(call);
 	const pause = intervalOf(timeout);
 	const longest = maxSize ?? intervalCall(pause.count * longestSession, pause.unit);
 	const size = intervalOf(longest);
-	return {
-		table,
-		time,
-		sizes: {
-			kind: "session",
-			timeout: withUnitOf(timeout, pause, size),
-			longest: withUnitOf(longest, size, pause),
-			includeStart: range?.includeStart ?? true,
-			includeEnd: range?.includeEnd ?? true,
-		},
-		conditions: [
-			{ ...cloneNode(range?.start ?? truth(true)), alias: sessionStart } as Expression,
-			{ ...cloneNode(range?.end ?? truth(false)), alias: sessionEnd } as Expression,
-		],
-	};
+	const sizes = {
+		kind: "session",
+		timeout: withUnitOf(timeout, pause, size),
+		longest: withUnitOf(longest, size, pause),
+		includeStart: range?.includeStart ?? true,
+		includeEnd: range?.includeEnd ?? true,
+	} as const;
+	const start = { ...cloneNode(range?.start ?? truth(true)), alias: sessionStart } as Expression;
+	const end = { ...cloneNode(range?.end ?? truth(false)), alias: sessionEnd } as Expression;
+	const shown = [sizes.timeout, sizes.longest, start, truth(sizes.includeStart), end, truth(sizes.includeEnd)];
+	return { table, time, sizes, conditions: [start, end], shown };
 }
 
 const windowFunction = (func: "tumble" | "hop" | "session"): TableFunction => ({
 	name: func,
 	async execute(call, context) {
-		const { table, time, sizes, conditions } = windowArguments(call);
+		const { table, time, sizes, conditions, shown } = windowArguments(call);
 		const found = await findSource(table, context);
 		let described = await describeSource(func, found, context);
 		let expression = time;
@@ -184,11 +184,12 @@ const windowFunction = (func: "tumble" | "hop" | "session"): TableFunction => ({
 			described = { ...described, columns: add(described.columns, [{ name: timestampColumn, type }]) };
 		}
 		const timeColumn = timestamp ? identifier(timestampColumn) : (expression ?? identifier(eventTime));
-		const args = await analyzeArguments([timeColumn, ...conditions], described, context, ([first, start, end]) => [
+		const added = ([first, start, end]: Header): Header => [
 			{ name: windowStart, type: first!.type },
 			{ name: windowEnd, type: first!.type },
 			...(start && end ? [start, end] : []),
-		]);
+		];
+		const args = await analyzeArguments([timeColumn, ...conditions], described, context, added, [timeColumn, ...shown]);
 		const { id, ...options } = described;
 		return new ProxyTable(id, { ...options, func, columns: add(options.columns, args.added), args, time: timestamp, window: sizes });
 	},

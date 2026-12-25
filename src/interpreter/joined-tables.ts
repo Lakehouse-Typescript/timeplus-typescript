@@ -1,6 +1,6 @@
 import type { Header, NameAndType } from "../common/block.ts";
 import { DbError } from "../common/errors.ts";
-import type { SelectQuery, SelectUnion, TableExpression } from "../parser/ast.ts";
+import type { FunctionCall, SelectQuery, SelectUnion, TableExpression } from "../parser/ast.ts";
 import { formatNode } from "../parser/index.ts";
 import type { Table, TableId } from "../storage/table.ts";
 import { subcolumnsOf } from "../types/subcolumns.ts";
@@ -72,8 +72,15 @@ export class JoinedTables {
 	/** The first table, `system.one` if the query has no `FROM`; nothing if it is a subquery. */
 	async leftTable(): Promise<Table | undefined> {
 		if (this.leftSubquery) return undefined;
-		if (this.left?.func) return runTableFunction(this.left.func, this.#context);
+		if (this.left?.func) return this.#runFunction(this.left.func);
 		return getTable(this.leftId, this.#context);
+	}
+
+	/** Functions that stand around a query, as in `table((SELECT …))`, only work if the query comes from `WITH` and has a name. */
+	async #runFunction(func: FunctionCall): Promise<Table> {
+		const table = await runTableFunction(func, this.#context);
+		if (table.id.name === "") throw new DbError("UNKNOWN_STREAM", "Both stram name and UUID are empty");
+		return table;
 	}
 
 	/** Finds out the columns of all tables. Returns false if there are none. */
@@ -101,9 +108,10 @@ export class JoinedTables {
 			const options = { isSubquery: true, parameterizedView: this.#options.parameterizedView };
 			const { header, facts } = await describeQuery(subquery.query, formatNode(subquery.query), this.#context, options);
 			const columns = unique(header);
-			return { table: { ...noAlias, alias }, columns, hidden: withSubcolumns(columns), alias: [], materialized: [], facts };
+			const named = subquery.cteName ? { database: this.#context.currentDatabase, table: subquery.cteName } : {};
+			return { table: { ...noAlias, ...named, alias }, columns, hidden: withSubcolumns(columns), alias: [], materialized: [], facts };
 		}
-		const source = table ? getTable(resolveTableId(table, this.#context), this.#context) : await runTableFunction(func!, this.#context);
+		const source = table ? getTable(resolveTableId(table, this.#context), this.#context) : await this.#runFunction(func!);
 		const description = source.queryMetadata.columns;
 		const materialized = plain(description.materialized);
 		const aliases = plain(description.aliases);

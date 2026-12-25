@@ -30,6 +30,8 @@ import {
 	optimizeCounts,
 	optimizeLogicalExpressions,
 	optimizeQuery,
+	orderForErrors,
+	otherQueries,
 	type PushedDown,
 	pushPredicatesDown,
 	type Rewritable,
@@ -45,6 +47,7 @@ import {
 import { deltaColumn } from "./rewrite/walk.ts";
 import { replaceScalarSubqueries } from "./scalars.ts";
 import type { TableJoin } from "./table-join.ts";
+import { call } from "./tree.ts";
 import { type Aliases, type TableColumns, tablePrefix } from "./tables.ts";
 
 /** Finds out what the names in a query mean, and which columns have to be read. */
@@ -99,9 +102,10 @@ function sourceColumns({ columns, table }: Source, withSpecial: boolean): NameAn
 }
 
 /** The column that is read if only the number of rows is of interest. */
-function cheapestColumn(columns: Header, table: Table | undefined): string | undefined {
+function cheapestColumn(columns: Header, { table, columns: own }: Source): string | undefined {
 	if (table?.preferredColumn) return table.preferredColumn;
-	const isWhole = ({ name }: NameAndType): boolean => !name.includes(".") || (table?.queryMetadata.columns.has(name) ?? true);
+	const isWhole = ({ name }: NameAndType): boolean =>
+		!name.includes(".") || (table?.queryMetadata.columns.has(name) ?? own.some((column) => column.name === name));
 	const known: ReadonlyMap<string, ColumnSize> = table?.columnSizes() ?? new Map();
 	let best: { name: string; size: readonly number[] } | undefined;
 	for (const { name, type } of columns) {
@@ -120,6 +124,7 @@ const quoted = (names: Iterable<string>): string => Array.from(names, (name) => 
 class ColumnCollector {
 	readonly #available: readonly NameAndType[];
 	readonly #ordinary: readonly NameAndType[];
+	readonly #source: Source;
 	readonly #table: Table | undefined;
 	columns: readonly NameAndType[] = [];
 	onlyCounts = false;
@@ -127,6 +132,7 @@ class ColumnCollector {
 
 	constructor(available: readonly NameAndType[], source: Source) {
 		this.#available = available;
+		this.#source = source;
 		this.#table = source.table;
 		this.#ordinary = source.table ? [...source.table.queryMetadata.columns.ordinary] : available;
 	}
@@ -155,7 +161,7 @@ class ColumnCollector {
 		this.namesColumns = required.size > 0;
 		if (isSelect && required.size === 0) {
 			this.onlyCounts = true;
-			const cheapest = cheapestColumn(this.#available, this.#table);
+			const cheapest = cheapestColumn(this.#available, this.#source);
 			if (cheapest) required.add(cheapest);
 		} else if (isSelect && !found.hasArrayJoin) {
 			const partition = this.#table?.queryMetadata.partitionKey?.actions.requiredNames;
@@ -170,7 +176,12 @@ class ColumnCollector {
 			if (column || (deltaIsMade && name === deltaColumn)) unknown.delete(name);
 		}
 		if (unknown.size > 0)
-			this.#fail(unknown, found.names, text ?? formatNode(query, { multiline: true }), found.hasJoin ? join : undefined, arrays);
+			this.#fail(
+				orderForErrors(found.names, (name) => unknown.has(name), required),
+				text ?? formatNode(query, { multiline: true }),
+				found.hasJoin ? join : undefined,
+				arrays,
+			);
 		this.columns = columns;
 	}
 
@@ -183,15 +194,14 @@ class ColumnCollector {
 	}
 
 	#fail(
-		unknown: Iterable<string>,
-		required: ReadonlySet<string>,
+		{ missing, required }: { readonly missing: readonly string[]; readonly required: readonly string[] },
 		text: string,
 		join: TableJoin | undefined,
 		arrays: ReadonlySet<string>,
 	): never {
-		let message = `Missing columns:${quoted(unknown)} while processing query: '${text}', required columns:${quoted(required)}`;
+		let message = `Missing columns:${quoted(missing)} while processing query: '${text}', required columns:${quoted(required)}`;
 		if (this.#table) {
-			const hints = [...required].flatMap((name) => this.#table!.columnHints(name));
+			const hints = required.flatMap((name) => this.#table!.columnHints(name));
 			if (hints.length > 0) message += `, maybe you meant: ${formatNames(hints)}`;
 		} else message += this.#available.length > 0 ? quoted(required) : ", no source columns";
 		if (join) message += `, joined columns:${quoted(join.joinedColumns.map(({ name }) => name))}`;
@@ -216,7 +226,7 @@ export async function resolveSelect(
 	const names = new Set(available.map(({ name }) => name));
 
 	join?.reset();
-	if (options.streaming) rewritePartitionBy(select, rewriteContext);
+	rewritePartitionBy(select, rewriteContext);
 	if (options.removeDuplicates) renameDuplicatedColumns(select);
 	if (settings.bool("optimize_normalize_count_variants")) optimizeCounts(select);
 	if (join) {
@@ -237,15 +247,22 @@ export async function resolveSelect(
 	removeUnneededColumns(select, options.required, options.removeDuplicates, rewriteContext);
 	await replaceScalarSubqueries(select, context, options);
 	if (settings.bool("legacy_column_name_of_tuple_literal")) markLegacyTuples(select);
-	const resultNames = await namesOfUnions(select, context, options);
-	const pushDownOptions = {
-		tables,
-		resultNames: (query: SelectQuery) => resultNames.get(query) ?? [],
-		viewQuery: (node: Expression) => {
-			const view = node.kind === "identifier" ? findTable(resolveTableId(node, context), context)?.inlineQuery : undefined;
-			return view && cloneNode(view);
-		},
+	const viewQuery = (node: Expression): SelectUnion | undefined => {
+		const view = node.kind === "identifier" ? findTable(resolveTableId(node, context), context)?.inlineQuery : undefined;
+		return view && cloneNode(view);
 	};
+	const resultNames = new Map<string, readonly string[]>();
+	if (select.where || select.prewhere || select.having) {
+		for (const query of otherQueries(select, { viewQuery })) {
+			const text = formatNode(query);
+			const { header } = await describeQuery(query, text, context, { parameterizedView: options.parameterizedView });
+			resultNames.set(
+				text,
+				header.map(({ name }) => name),
+			);
+		}
+	}
+	const pushDownOptions = { tables, resultNames: (query: SelectQuery) => resultNames.get(formatNode(query)) ?? [], viewQuery };
 	const pushed = pushPredicatesDown(select, pushDownOptions, rewriteContext);
 	optimizeConditions(select, aliases, rewriteContext);
 	if (!options.ignoreOptimizations) {
@@ -307,27 +324,6 @@ export async function resolveSelect(
 	return { columns: collector.columns, columnsWithAliases, aliases, arrayJoin, ...calls, onlyCounts, namesColumns, pushedDown: pushed };
 }
 
-/** Names of the columns of all but the first queries of unions in `FROM`, for which conditions have to be renamed. */
-async function namesOfUnions(select: SelectQuery, context: QueryContext, options: SelectOptions): Promise<Map<SelectQuery, string[]>> {
-	const names = new Map<SelectQuery, string[]>();
-	if (!select.where && !select.prewhere && !select.having) return names;
-	const visit = async (union: SelectUnion): Promise<void> => {
-		for (const [i, query] of union.queries.entries()) {
-			if (query.kind === "union") await visit(query);
-			else if (i > 0) {
-				const described = await describeQuery(query, formatNode(query), context, { parameterizedView: options.parameterizedView });
-				names.set(
-					query,
-					described.header.map(({ name }) => name),
-				);
-			}
-		}
-	};
-	for (const element of select.from ?? [])
-		if (element.kind === "table" && element.table.subquery) await visit(element.table.subquery.query);
-	return names;
-}
-
 function tryEvaluate(node: Expression, context: QueryContext): { type: DataType; value: unknown } | undefined {
 	try {
 		return evaluateSync(node, context);
@@ -363,7 +359,6 @@ export async function resolveExpressions(
 	const source = { columns, table: options.table };
 	const available = sourceColumns(source, false);
 	const names = new Set(available.map(({ name }) => name));
-	const needed = new Set<string>();
 	const expressions: Expression[] = [];
 	for (const node of list) {
 		const normalized = normalizeQuery(node, names, rewriteContext, {
@@ -378,11 +373,13 @@ export async function resolveExpressions(
 		if (settings.bool("legacy_column_name_of_tuple_literal")) markLegacyTuples(expression);
 		expression = optimizeConditions(expression, normalized.aliases, rewriteContext) as Expression;
 		if (!options.allowAggregates) assertNoAggregates(expression, "in wrong place", rewriteContext);
-		const collector = new ColumnCollector(available, source);
-		collector.collect(expression, undefined, undefined, { text: options.text });
-		for (const { name } of collector.columns) needed.add(name);
 		expressions.push(expression);
 	}
+	const collector = new ColumnCollector(available, source);
+	collector.collect(expressions.length === 1 ? expressions[0]! : call("tuple", ...expressions), undefined, undefined, {
+		text: options.text,
+	});
+	const needed = new Set(collector.columns.map(({ name }) => name));
 	const extra = [...needed].filter((name) => !names.has(name));
 	const virtuals = (options.table?.virtuals ?? []).filter(({ name }) => extra.includes(name));
 	const required = [...available, ...virtuals].filter(({ name }) => needed.has(name));
