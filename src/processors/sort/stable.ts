@@ -109,6 +109,48 @@ function* stepsOf(key: SortKey, nulls?: Uint8Array): Generator<Omit<Step, "key">
 	}
 }
 
+/** The least number and the bits that the others need on top of it. */
+function rangeOf(numbers: Uint32Array): { readonly least: number; readonly bits: number } {
+	let least = numbers[0]!;
+	let most = least;
+	for (let row = 1; row < numbers.length; row++) {
+		const value = numbers[row]!;
+		if (value < least) least = value;
+		else if (value > most) most = value;
+	}
+	return { least, bits: 32 - Math.clz32(most - least) };
+}
+
+/** Numbers of steps in a row that need few bits become one number, so that all of them are sorted at the same time. */
+function packed(steps: readonly Step[]): Step[] {
+	const result: Step[] = [];
+	for (let i = 0; i < steps.length; ) {
+		const first = steps[i]!;
+		const parts: { readonly numbers: Uint32Array; readonly least: number; readonly bits: number }[] = [];
+		let left = 32;
+		for (; i < steps.length; i++) {
+			const { by, nulls } = steps[i]!;
+			if (!("numbers" in by) || nulls || by.numbers.high) break;
+			const range = rangeOf(by.numbers.low);
+			if (range.bits > left) break;
+			left -= range.bits;
+			parts.push({ numbers: by.numbers.low, ...range });
+		}
+		if (parts.length < 2) {
+			result.push(first);
+			if (parts.length === 0) i++;
+			continue;
+		}
+		const low = new Uint32Array(parts[0]!.numbers.length);
+		for (const { numbers, least, bits } of parts) {
+			// Nothing is there yet if a number needs all bits, since shifts by 32 do nothing.
+			for (let row = 0; row < low.length; row++) low[row] = (low[row]! << bits) | (numbers[row]! - least);
+		}
+		result.push({ key: first.key, by: { numbers: { low, high: undefined } }, nulls: undefined });
+	}
+	return result;
+}
+
 /** Goes through the rows as they are and marks those that are equal to the one before. Nothing if one of them comes too early. */
 function marks({ by, nulls }: Step, rows: number, before: Uint8Array | undefined): { equal: Uint8Array; count: number } | undefined {
 	const equal = new Uint8Array(rows);
@@ -315,7 +357,7 @@ function orderOf(keys: readonly SortKey[], rows: number, isStrict: boolean): Ord
 	if (isSorted) return { order: undefined, hasTies: rows > 1 };
 	const order = new Uint32Array(rows);
 	for (let row = 0; row < rows; row++) order[row] = row;
-	const sort = new StableSort(list, steps, order, isStrict);
+	const sort = new StableSort(list, packed(steps), order, isStrict);
 	sort.sort(0, rows, 0);
 	return { order, hasTies: sort.hasTies };
 }
