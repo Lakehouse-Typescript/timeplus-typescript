@@ -139,15 +139,16 @@ function canBeStored(type: DataType): boolean {
 	return !["nothing", "interval", "function", "set"].includes(type.id);
 }
 
-const withoutChecks = new Set(["View", "Dictionary", "Random", "Null", "MaterializedView"]);
+/** What is no plain stream has an engine of its own, and what is written behind `ENGINE` does not matter. */
+const ownEngines = new Set<CreateQuery["object"]>(["view", "dictionary", "random_stream", "null_stream", "materialized_view"]);
 
 /** Makes the table that a `CREATE` or `ATTACH` describes. */
 export function createTable(args: Omit<EngineArguments, "engine" | "args" | "storage">): Table | Promise<Table> {
 	const { query, columns } = args;
 	const { storage, columns: definition } = query;
 	const name = engineNameOf(query);
-	const isPlain = !withoutChecks.has(name) || storage?.engine?.name === name;
-	if (isPlain || name === "MaterializedView") {
+	const isPlain = !ownEngines.has(query.object);
+	if (isPlain || query.object === "materialized_view") {
 		for (const { type } of columns) {
 			if (canBeStored(type)) continue;
 			throw new DbError("DATA_TYPE_CANNOT_BE_USED_IN_STREAMS", `Data type ${type.name} cannot be used in streams`);
@@ -167,5 +168,5 @@ export function createTable(args: Omit<EngineArguments, "engine" | "args" | "sto
 		if (definition?.indices?.length) checkFeature(engine, "skippingIndices", "skipping indices");
 		if (definition?.projections?.length) checkFeature(engine, "projections", "projections");
 	}
-	return engine.create({ ...args, engine: name, args: storage?.engine?.args ?? [], storage });
+	return engine.create({ ...args, engine: name, args: (isPlain && storage?.engine?.args) || [], storage });
 }
