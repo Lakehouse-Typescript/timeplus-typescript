@@ -133,6 +133,8 @@ export interface JoinDescription {
 	readonly leftKeysFromRight?: readonly { readonly leftName: string; readonly name: string }[];
 	readonly limits: SizeLimits;
 	readonly maxBlockSize: number;
+	/** How many rows without a partner come in one chunk. */
+	readonly unmatchedBlockSize: number;
 	/** Rows of the right side replace earlier rows with the same key, for the engine `Join` with `join_any_take_last_row`. */
 	readonly anyTakesLast?: boolean;
 }

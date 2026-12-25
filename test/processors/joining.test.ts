@@ -391,3 +391,11 @@ test("a chunk of which a join leaves nothing still has its constants", async () 
 		"",
 	);
 });
+
+test("rows without a partner come in blocks of their own size", async () => {
+	const query =
+		"SELECT b FROM (SELECT 9 AS k, null::nullable(string) AS n FROM numbers(2)) AS l RIGHT JOIN (SELECT number % 3 AS k, number AS b FROM numbers(30)) AS r USING (k) ORDER BY n";
+	const expected = (await run(query)).replaceAll("\n", " ");
+	assert.equal(expected, "0 5 27 3 6 9 12 15 24 21 1 25 28 4 7 10 13 16 19 22 2 26 29 23 8 11 14 17 20 18");
+	assert.equal((await run(query, { max_joined_block_size_rows: "3" })).replaceAll("\n", " "), expected);
+});

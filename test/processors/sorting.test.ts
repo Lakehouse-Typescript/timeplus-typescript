@@ -207,3 +207,8 @@ test("a key that is constant only when it runs", async () => {
 	assert.equal(await first("multi_if(number >= 0, 5, 7)"), "6\n7\n8");
 	assert.equal(await first("multi_if(number >= 0, 'a', number > 3, 'b', 'c')"), "6\n7\n8");
 });
+
+test("equal rows of a remainder that is always zero", async () => {
+	const rows = (await run("SELECT number FROM numbers(200) ORDER BY number % 1")).split("\n");
+	assert.deepEqual(rows.slice(0, 5), ["100", "151", "51", "52", "4"]);
+});

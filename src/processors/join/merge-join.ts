@@ -289,7 +289,7 @@ class PartialMergeProbe implements JoinProbe {
 		const used = this.#used;
 		if (!used) return;
 		const rows = this.#side.sorted.order.filter((row) => used[row] === 0);
-		const size = this.#join.maxBlockSize || rows.length;
+		const size = this.#join.unmatchedBlockSize;
 		for (let at = 0; at < rows.length; at += size) yield this.#joiner.alone(rows.subarray(at, at + size));
 	}
 }

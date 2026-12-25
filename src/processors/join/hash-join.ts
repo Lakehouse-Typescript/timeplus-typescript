@@ -385,7 +385,7 @@ class HashProbe implements JoinProbe {
 
 	*unmatched(): Iterable<Chunk> {
 		if (!givesUnmatched(this.#join)) return;
-		const size = this.#join.maxBlockSize || 65409;
+		const size = this.#join.unmatchedBlockSize;
 		const rows = this.#several ? this.#unusedRows() : this.#unusedOfGroups();
 		for (let at = 0; at < rows.length; at += size) yield this.#joiner.alone(rows.subarray(at, at + size));
 	}

@@ -23,6 +23,7 @@ const describe = (change: Partial<JoinDescription> = {}): JoinDescription => ({
 	asofInequality: "greater_or_equals",
 	limits: { maxRows: 0, maxBytes: 0, overflow: "throw" },
 	maxBlockSize: 0,
+	unmatchedBlockSize: 65409,
 	...change,
 });
 

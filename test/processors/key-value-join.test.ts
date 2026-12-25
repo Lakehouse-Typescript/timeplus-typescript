@@ -54,6 +54,7 @@ async function join(kind: JoinDescription["kind"], strictness: JoinDescription["
 		rightKeysFromLeft: [],
 		limits: { maxRows: 0, maxBytes: 0, overflow: "throw" },
 		maxBlockSize: 0,
+		unmatchedBlockSize: 65409,
 	};
 	assert.ok(canAskForKeys(description, source.keys));
 	const ids = [0, 1, 2, 3, 4, 5];

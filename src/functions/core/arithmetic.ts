@@ -573,7 +573,8 @@ function fastRemainder(operation: Operation): Column | undefined {
 	const { a, b, left, right, result, rows } = operation;
 	const divisor = BigInt(b.get(0) as number | bigint);
 	const [least, most] = integerLimits(left.kind);
-	if (divisor === 1n || divisor === -1n) return new ColumnConst(ColumnVector.of(result.kind as VectorKind, [isBig(result) ? 0n : 0]), rows);
+	if (divisor === 1n || divisor === -1n)
+		return new ColumnConst(ColumnVector.of(result.kind as VectorKind, [isBig(result) ? 0n : 0]), rows).full();
 	if (divisor > most || (left.signed && divisor < least)) return convertIntegers(a, result.kind);
 	if (divisor !== 0n && right.signed && divisor === integerLimits(right.kind)[0]) {
 		throw new DbError("ILLEGAL_DIVISION", "Division by the most negative number");

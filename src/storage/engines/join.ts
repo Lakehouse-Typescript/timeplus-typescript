@@ -300,6 +300,7 @@ function readArguments({ args, storage, columns, context }: EngineArguments): { 
 			overflow: settings.string("join_overflow_mode") === "break" ? "break" : "throw",
 		},
 		maxBlockSize: 0,
+		unmatchedBlockSize: settings.number("max_block_size"),
 		anyTakesLast: settings.bool("join_any_take_last_row"),
 	};
 	return { join, place, persistent };

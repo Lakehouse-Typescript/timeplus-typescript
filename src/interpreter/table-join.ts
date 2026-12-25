@@ -107,6 +107,7 @@ export class TableJoin {
 	readonly useNulls: boolean;
 	readonly limits: SizeLimits;
 	readonly maxBlockSize: number;
+	readonly unmatchedBlockSize: number;
 
 	readonly #leftKeys: Expression[] = [];
 	readonly #rightKeys: Expression[] = [];
@@ -122,6 +123,7 @@ export class TableJoin {
 		this.algorithms = joinAlgorithms(settings);
 		this.useNulls = settings.bool("join_use_nulls");
 		this.maxBlockSize = settings.number("max_joined_block_size_rows");
+		this.unmatchedBlockSize = settings.number("max_block_size");
 		this.limits = {
 			maxRows: settings.number("max_rows_in_join"),
 			maxBytes: settings.number("max_bytes_in_join"),
@@ -431,6 +433,7 @@ export class TableJoin {
 			...(this.using && { leftKeysFromRight: Array.from(fromRight, ([leftName, name]) => ({ leftName, name })) }),
 			limits: this.limits,
 			maxBlockSize: this.maxBlockSize,
+			unmatchedBlockSize: this.unmatchedBlockSize,
 		};
 	}
 }
