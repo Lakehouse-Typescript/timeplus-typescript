@@ -163,7 +163,7 @@ test("keys from the environment, files and the machine", async () => {
 	const web = searchIn(role, { "/token": "jwt" }, { [`POST ${sts}`]: `<Credentials>${xml.join("")}</Credentials>` });
 	assert.deepEqual(await web.keys()(), found);
 	const form = "Action=AssumeRoleWithWebIdentity&RoleSessionName=me&RoleArn=arn%3Ar&WebIdentityToken=jwt&Version=2011-06-15";
-	assert.deepEqual(web.asked, [`POST ${sts} ${form}`]);
+	assert.deepEqual(web.asked, [`POST ${sts} content-type=application/x-www-form-urlencoded;charset=UTF-8 ${form}`]);
 });
 
 test("tokens of Google", async () => {

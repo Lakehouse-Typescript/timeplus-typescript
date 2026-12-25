@@ -37,6 +37,8 @@ The list of tables is in `metadata` as `.sql` files, which you can read.
 - `DETACH DATABASE` works with views in the database.
 - Aggregate functions in Python get their rows for every key of `GROUP BY`. In
   Proton they get none if the key has 8 bits, as `bool` or `number % 3` have.
+- `role_arn` works for tables and disks in S3 and for databases of Iceberg. In
+  Proton only `python_requirements` takes it.
 - The library runs in browsers, on data in memory.
 
 ## Numbers

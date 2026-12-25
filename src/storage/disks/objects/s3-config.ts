@@ -3,8 +3,8 @@ import { DbError } from "../../../common/errors.ts";
 import { digest, md5 } from "../../../common/hash/digest.ts";
 import { formatReadableSize } from "../../../common/readable.ts";
 import { S3Client, S3Error, type S3Headers, type S3Options } from "../../../connectors/s3/client.ts";
-import { awsCredentials } from "../../../connectors/s3/credentials.ts";
-import { parseS3Url } from "../../../connectors/s3/location.ts";
+import { awsCredentials, roleCredentials, usualWindow } from "../../../connectors/s3/credentials.ts";
+import { parseS3Url, regionOf } from "../../../connectors/s3/location.ts";
 import type { UploadOptions } from "../../../connectors/s3/upload.ts";
 import type { PlaceConfig } from "../config.ts";
 import type { DiskPlace } from "../types.ts";
@@ -134,13 +134,26 @@ function checkKeys(name: string, config: PlaceConfig): void {
 	throw fail("Feature 'storage_metadata_write_full_object_key' has to be enabled in order to use setting 'key_template'.");
 }
 
-/** Keys of the configuration, or else those that the environment, the machine or a file of the user has. */
-function readCredentials(config: PlaceConfig, { web, host, log }: DiskPlace): S3Options["credentials"] {
+/**
+ * Keys of the configuration, or else those that the environment, the machine or a file of the user has. If the configuration names a role,
+ * they are only good for getting the keys of that.
+ */
+export function readCredentials(
+	config: PlaceConfig,
+	{ web, host, log }: Pick<DiskPlace, "web" | "host"> & { readonly log: (message: string) => void },
+	{ endpoint, usesEnvironment = false }: { readonly endpoint: string; readonly usesEnvironment?: boolean },
+): S3Options["credentials"] {
 	if (config.bool("no_sign_request")) return undefined;
+	const options = { fetch: web!.fetch, host, log, window: config.size("expiration_window_seconds", usualWindow) };
 	const [accessKey, secretKey] = [config.string("access_key_id"), config.string("secret_access_key")];
-	if (accessKey !== "" || secretKey !== "") return { accessKey, secretKey };
-	const usesEnvironment = config.bool("use_environment_credentials");
-	return awsCredentials({ fetch: web!.fetch, host, usesEnvironment, log: (message) => log("warning", message) });
+	const role = config.string("role_arn");
+	const own =
+		accessKey !== "" || secretKey !== ""
+			? { accessKey, secretKey, token: config.string("session_token") || undefined }
+			: awsCredentials({ ...options, usesEnvironment: role !== "" || config.bool("use_environment_credentials", usesEnvironment) });
+	if (role === "") return own;
+	const region = config.string("region") || regionOf(endpoint);
+	return roleCredentials(own, { name: role, session: config.string("role_session_name"), region }, options);
 }
 
 export function readS3(name: string, config: PlaceConfig, place: DiskPlace): S3Storage {
@@ -157,7 +170,7 @@ export function readS3(name: string, config: PlaceConfig, place: DiskPlace): S3S
 		fetch: failsFast(place.web.fetch),
 		location,
 		region: config.string("region"),
-		credentials: readCredentials(config, place),
+		credentials: readCredentials(config, { ...place, log: (message) => place.log("warning", message) }, location),
 		headers: readHeaders(config),
 		headersForNew: readHeadersForNew(config),
 		retries: config.size("retry_attempts", config.size("s3_retry_attempts", 10)),

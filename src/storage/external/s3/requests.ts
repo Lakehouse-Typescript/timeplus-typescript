@@ -1,8 +1,8 @@
 import { DbError } from "../../../common/errors.ts";
 import type { Settings } from "../../../common/settings.ts";
 import { S3Client, S3Error, type S3Options } from "../../../connectors/s3/client.ts";
-import { awsCredentials, googleAuthorization } from "../../../connectors/s3/credentials.ts";
-import { parseS3Url, type S3Location } from "../../../connectors/s3/location.ts";
+import { awsCredentials, googleAuthorization, roleCredentials } from "../../../connectors/s3/credentials.ts";
+import { parseS3Url, regionOf, type S3Location } from "../../../connectors/s3/location.ts";
 import type { UploadOptions } from "../../../connectors/s3/upload.ts";
 import type { Engine } from "../../../interpreter/context.ts";
 import type { DataPlace } from "../../formatted-rows.ts";
@@ -14,22 +14,21 @@ import type { ExternalSettings } from "../settings.ts";
 /** What a table knows of its place, whoever asks. */
 export type S3Access = Pick<S3Options, "fetch" | "region" | "credentials" | "authorization"> & { readonly location: S3Location };
 
-/** Finds out who asks: the keys in the settings, those of the machine, or a machine at Google. */
+/** Finds out who asks: the keys in the settings, those of the machine, a role that one of them takes on, or a machine at Google. */
 export function s3Access(url: string, settings: ExternalSettings, { web, host }: Engine, log: (message: string) => void): S3Access {
 	const location = parseS3Url(url);
 	const { fetch } = checkUrl(web, url.replace(/^(s3|gc?s|oss):/, "https:"));
 	const text = (name: string): string => settings.string(name);
 	const [accessKey, secretKey, token] = [text("access_key_id"), text("secret_access_key"), text("session_token") || undefined];
-	const usesEnvironment = settings.bool("use_environment_credentials");
+	const [role, region] = [text("role_arn"), text("region")];
+	const usesEnvironment = role !== "" || settings.bool("use_environment_credentials");
 	const google = { fetch, account: text("service_account"), service: text("metadata_service"), path: text("request_token_path") };
-	return {
-		fetch,
-		location,
-		region: text("region"),
-		...(text("http_client") === "gcp_oauth"
-			? { authorization: googleAuthorization(google) }
-			: { credentials: accessKey || secretKey ? { accessKey, secretKey, token } : awsCredentials({ fetch, host, usesEnvironment, log }) }),
-	};
+	const access = { fetch, location, region };
+	if (text("http_client") === "gcp_oauth") return { ...access, authorization: googleAuthorization(google) };
+	const own = accessKey || secretKey ? { accessKey, secretKey, token } : awsCredentials({ fetch, host, usesEnvironment, log });
+	if (role === "") return { ...access, credentials: own };
+	const name = { name: role, session: text("role_session_name"), region: region || regionOf(location.endpoint) };
+	return { ...access, credentials: roleCredentials(own, name, { fetch, host, log }) };
 }
 
 /** Views do not give up unless they are told to. */

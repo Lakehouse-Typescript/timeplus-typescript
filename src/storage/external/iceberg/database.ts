@@ -1,7 +1,7 @@
 import type { ByteString } from "../../../common/bstr.ts";
 import { DbError, toDbError } from "../../../common/errors.ts";
 import { valueFromConstant, valueFromText } from "../../../common/setting-values.ts";
-import { awsCredentials, googleAuthorization } from "../../../connectors/s3/credentials.ts";
+import { awsCredentials, googleAuthorization, roleCredentials } from "../../../connectors/s3/credentials.ts";
 import { parseS3Url } from "../../../connectors/s3/location.ts";
 import { evaluateLiteral } from "../../../interpreter/constant.ts";
 import type { Engine, QueryContext } from "../../../interpreter/context.ts";
@@ -33,6 +33,8 @@ const defaults = {
 	catalog_type: "rest",
 	catalog_credential: "",
 	use_environment_credentials: "1",
+	role_arn: "",
+	role_session_name: "",
 	auth_scope: "PRINCIPAL_ROLE:ALL",
 	oauth_server_uri: "",
 	warehouse: "",
@@ -115,7 +117,10 @@ function openCatalog(url: string, settings: DatabaseSettings, engine: Engine): P
 	const log = (message: string): void => engine.log("error", "RestCatalog", message);
 	const { fetch } = isGoogle(settings) || settings.rest_catalog_sigv4_enabled === "1" ? checkUrl(web, url) : { fetch: globalThis.fetch };
 	const keys = keysOf(settings.catalog_credential || settings.credential);
-	const usesEnvironment = settings.use_environment_credentials === "1";
+	const usesEnvironment = settings.role_arn !== "" || settings.use_environment_credentials === "1";
+	const own = keys ? async () => keys : awsCredentials({ fetch, host, usesEnvironment, log });
+	const region = settings.rest_catalog_signing_region;
+	const role = { name: settings.role_arn, session: settings.role_session_name, region };
 	return RestCatalog.open({
 		web,
 		settings: engine.settings,
@@ -124,8 +129,8 @@ function openCatalog(url: string, settings: DatabaseSettings, engine: Engine): P
 		authHeader: settings.auth_header,
 		...(settings.rest_catalog_sigv4_enabled === "1" && {
 			signing: {
-				credentials: keys ? async () => keys : awsCredentials({ fetch, host, usesEnvironment, log }),
-				region: settings.rest_catalog_signing_region,
+				credentials: role.name === "" ? own : roleCredentials(own, role, { fetch, host, log }),
+				region,
 				service: settings.rest_catalog_signing_name,
 			},
 		}),
@@ -251,6 +256,8 @@ class IcebergDatabase extends RemoteDatabase {
 						text("request_token_path", settings.auth_request_token_path),
 					]
 				: []),
+			text("role_arn", settings.role_arn),
+			text("role_session_name", settings.role_session_name),
 			{ name: "use_environment_credentials", value: { type: "bool", value: settings.use_environment_credentials === "1" } },
 		];
 	}

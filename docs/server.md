@@ -118,6 +118,27 @@ and `proton` with the password `proton@t+` for administration from the same
 machine. `CREATE USER`, `GRANT`, `CREATE ROLE`, `CREATE ROW POLICY`,
 `CREATE QUOTA` and `CREATE SETTINGS PROFILE` add to them.
 
+### Keys for S3
+
+External tables and disks in S3 take their keys from `access_key_id` and
+`secret_access_key`. With `use_environment_credentials = true` they are those of
+the environment (`AWS_ACCESS_KEY_ID`, …), of the container or of the machine;
+`~/.aws/credentials` comes last.
+
+With `role_arn` these keys are used to take on a role:
+
+```sql ignore
+CREATE EXTERNAL TABLE logs (line string)
+SETTINGS type = 's3', region = 'eu-west-1', bucket = 'logs', read_from = '*.txt',
+         data_format = 'LineAsString', role_arn = 'arn:aws:iam::123456789012:role/reader'
+```
+
+The service STS of the region gives the keys of the role. All queries share them,
+and the server renews them two minutes before they end. `role_session_name` says
+how the role is called in the logs of Amazon, and the variable
+`AWS_ENDPOINT_URL_STS` names another address for STS. Databases of Iceberg, disks
+and `python_requirements` take the same two values.
+
 ## The client
 
 ```sh

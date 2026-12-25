@@ -15,7 +15,13 @@ const skipsUnknown = "input_format_skip_unknown_fields";
 
 type Known = ReadonlyMap<string, { readonly type: string; readonly value: string }>;
 
-const known = (rows: typeof externalStreamSettings): Known => new Map(rows.map(([name, type, value]) => [name, { type, value }]));
+/** The role that whoever asks S3 takes on first. Proton knows these two only in its configuration. */
+const more: typeof externalStreamSettings = [
+	["role_arn", "String", ""],
+	["role_session_name", "String", ""],
+];
+const known = (rows: typeof externalStreamSettings): Known =>
+	new Map([...rows, ...more].map(([name, type, value]) => [name, { type, value }]));
 const ownSettings: Readonly<Record<"stream" | "table", Known>> = {
 	stream: known(externalStreamSettings),
 	table: known(externalTableSettings),

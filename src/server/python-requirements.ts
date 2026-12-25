@@ -1,11 +1,10 @@
 import { encodeUtf8 } from "../common/bstr.ts";
 import { DbError } from "../common/errors.ts";
-import { S3Client, type S3Options } from "../connectors/s3/client.ts";
-import { awsCredentials } from "../connectors/s3/credentials.ts";
+import { S3Client } from "../connectors/s3/client.ts";
 import { parseS3Url } from "../connectors/s3/location.ts";
 import type { LocalEngine } from "../engine.ts";
 import { PlaceConfig } from "../storage/disks/config.ts";
-import { readHeaders } from "../storage/disks/objects/s3-config.ts";
+import { readCredentials, readHeaders } from "../storage/disks/objects/s3-config.ts";
 import { asking } from "../storage/external/s3/requests.ts";
 import { PythonRequirements } from "../udf/python/requirements.ts";
 import type { Configuration } from "./config/node.ts";
@@ -20,15 +19,6 @@ function readPause(config: Configuration): number {
 	const text = config.string("poll_interval_sec", String(USUAL_PAUSE));
 	if (!/^\d+$/.test(text)) throw new DbError("POCO_EXCEPTION", `Syntax error: Not a valid unsigned integer: ${text}`);
 	return text === "0" ? 0 : Math.max(Number(text), SHORTEST_PAUSE);
-}
-
-/** Without keys in the configuration, those of the environment or the machine are taken. */
-function readCredentials(config: Configuration, { web, host, log }: LocalEngine): S3Options["credentials"] {
-	if (config.bool("no_sign_request")) return undefined;
-	const [accessKey, secretKey] = [config.string("access_key_id"), config.string("secret_access_key")];
-	if (accessKey !== "" || secretKey !== "") return { accessKey, secretKey, token: config.string("session_token") || undefined };
-	const usesEnvironment = config.bool("use_environment_credentials", true);
-	return awsCredentials({ fetch: web!.fetch, host, usesEnvironment, log: (message) => log("debug", "AWSClient", message) });
 }
 
 /** The first bytes of an object: all if it has at most `most`, or else a few more. */
@@ -54,7 +44,9 @@ export function pythonRequirements(whole: Configuration, engine: LocalEngine): P
 	const config = whole.section("python_requirements");
 	const url = config?.string("url") ?? "";
 	if (!config || url === "") return undefined;
-	const { web, userFunctions } = engine;
+	const { web, host, userFunctions } = engine;
+	const place = new PlaceConfig(config.root);
+	const log = (message: string): void => engine.log("debug", "AWSClient", message);
 	let client: S3Client | undefined;
 	const read = async (most: number, signal: AbortSignal): Promise<Uint8Array> => {
 		const location = parseS3Url(url);
@@ -63,8 +55,9 @@ export function pythonRequirements(whole: Configuration, engine: LocalEngine): P
 			fetch: web!.fetch,
 			location,
 			region: config.string("region"),
-			credentials: readCredentials(config, engine),
-			headers: readHeaders(new PlaceConfig(config.root)),
+			// Without keys in the configuration, those of the environment or the machine are taken.
+			credentials: readCredentials(place, { web, host, log }, { ...location, usesEnvironment: true }),
+			headers: readHeaders(place),
 			retries: 2,
 			timeout: 30_000,
 		}));

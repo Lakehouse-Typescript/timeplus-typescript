@@ -1,9 +1,9 @@
-import { bytesToString } from "../../common/bstr.ts";
+import { bytesToString, stringToBytes } from "../../common/bstr.ts";
 import { DbError } from "../../common/errors.ts";
 import type { Host } from "../host.ts";
 import { within } from "../timing.ts";
 import { textOf } from "./answers.ts";
-import type { AwsCredentials } from "./signature.ts";
+import { type AwsCredentials, hashBody, signHeaders } from "./signature.ts";
 
 /** Finds the keys for services of Amazon that nobody has written down in a query: in the environment, in files, or from the machine. */
 
@@ -13,10 +13,22 @@ export interface CredentialsOptions {
 	readonly host: Pick<Host, "environment" | "files" | "fullPath"> | undefined;
 	/** Looks at the environment and asks the machine. Otherwise only the file of the user counts. */
 	readonly usesEnvironment: boolean;
+	/** Keys are renewed so many seconds before they end; {@link usualWindow} if it is left out. */
+	readonly window?: number | undefined;
 	readonly log?: ((message: string) => void) | undefined;
 }
 
 export type CredentialsSource = () => Promise<AwsCredentials | undefined>;
+
+/** A role that somebody takes on who has keys of his own. */
+export interface AwsRole {
+	/** Its whole name, `arn:aws:iam::…:role/…`. */
+	readonly name: string;
+	/** What Amazon calls this use of the role in its logs; `ProtonSession` if it is empty. */
+	readonly session?: string | undefined;
+	/** The region whose service gives the keys. Without it, it is the one for all regions. */
+	readonly region?: string | undefined;
+}
 
 interface Found {
 	readonly credentials: AwsCredentials;
@@ -24,8 +36,8 @@ interface Found {
 	readonly until: number;
 }
 
-/** Keys are renewed so long before they end. */
-const margin = 120_000;
+/** Seconds. */
+export const usualWindow = 120;
 /** So long keys count that do not say when they end. */
 const usualTime = 300_000;
 /** Services on the machine itself answer at once, or there are none. */
@@ -37,18 +49,24 @@ interface Answer {
 	readonly text: string;
 }
 
-const lifetime = (expiration: string | undefined): number => (Date.parse(expiration ?? "") || Date.now() + usualTime + margin) - margin;
+/** Keys, and when they end; without the keys there is nothing. */
+function foundKeys(accessKey = "", secretKey = "", token = "", expiration = "", window = usualWindow): Found | undefined {
+	if (!accessKey || !secretKey) return undefined;
+	const end = Date.parse(expiration);
+	return {
+		credentials: { accessKey, secretKey, token: token || undefined },
+		until: Number.isNaN(end) ? Date.now() + usualTime : end - window * 1000,
+	};
+}
 
-function fromJson(text: string): Found | undefined {
+function fromJson(text: string, window: number | undefined): Found | undefined {
 	let answer: Partial<Record<string, string>>;
 	try {
 		answer = JSON.parse(text);
 	} catch {
 		return undefined;
 	}
-	const { AccessKeyId: accessKey, SecretAccessKey: secretKey, Token: token, Expiration: expiration } = answer;
-	if (!accessKey || !secretKey) return undefined;
-	return { credentials: { accessKey, secretKey, token: token || undefined }, until: lifetime(expiration) };
+	return foundKeys(answer.AccessKeyId, answer.SecretAccessKey, answer.Token, answer.Expiration, window);
 }
 
 /** The sections of a file such as `~/.aws/credentials`. */
@@ -135,31 +153,47 @@ class Search {
 		}
 		const token = role && this.#file(tokenFile);
 		if (!token) return undefined;
+		return this.#askForRole(region || "us-east-1", {
+			Action: "AssumeRoleWithWebIdentity",
+			RoleSessionName: session || crypto.randomUUID(),
+			RoleArn: role,
+			WebIdentityToken: token,
+		});
+	}
+
+	/** The keys of a role, for somebody who has the keys `own`. */
+	async fromRole({ name, session, region = "" }: AwsRole, own: AwsCredentials): Promise<Found | undefined> {
+		return this.#askForRole(region, { Action: "AssumeRole", RoleArn: name, RoleSessionName: session || "ProtonSession" }, own);
+	}
+
+	/** Asks the service that gives keys for some time (STS). `signer` has the keys for the signature, if there is to be one. */
+	async #askForRole(region: string, parameters: Record<string, string>, signer?: AwsCredentials): Promise<Found | undefined> {
 		const domain = region.startsWith("cn-") ? "amazonaws.com.cn" : "amazonaws.com";
-		const answer = await this.#ask(
-			`https://sts.${region || "us-east-1"}.${domain}/`,
-			{
-				method: "POST",
-				body: new URLSearchParams({
-					Action: "AssumeRoleWithWebIdentity",
-					RoleSessionName: session || crypto.randomUUID(),
-					RoleArn: role,
-					WebIdentityToken: token,
-					Version: "2011-06-15",
-				}),
-			},
-			remoteTimeout,
-		);
-		const [accessKey, secretKey] = ["AccessKeyId", "SecretAccessKey"].map((name) => textOf(answer?.text ?? "", name));
-		if (!answer || !accessKey || !secretKey) return undefined;
-		const credentials = { accessKey, secretKey, token: textOf(answer.text, "SessionToken") || undefined };
-		return { credentials, until: lifetime(textOf(answer.text, "Expiration")) };
+		const url = new URL(this.#variable("AWS_ENDPOINT_URL_STS") || `https://sts.${region ? `${region}.` : ""}${domain}/`);
+		const body = new URLSearchParams({ ...parameters, Version: "2011-06-15" }).toString();
+		const headers: [string, string][] = [["content-type", "application/x-www-form-urlencoded;charset=UTF-8"]];
+		if (signer) {
+			const request = { method: "POST", host: url.host, path: url.pathname, query: [] };
+			const hash = await hashBody(stringToBytes(body));
+			headers.push(...signHeaders(request, headers, hash, signer, { region: region || "us-east-1", service: "sts" }));
+		}
+		const answer = await this.#ask(url.href, { method: "POST", headers, body }, remoteTimeout);
+		if (!answer) return undefined;
+		const [accessKey, secretKey, token, expiration, message] = [
+			"AccessKeyId",
+			"SecretAccessKey",
+			"SessionToken",
+			"Expiration",
+			"Message",
+		].map((name) => textOf(answer.text, name));
+		const keys = foundKeys(accessKey, secretKey, token, expiration, this.#options.window);
+		if (!keys) this.#options.log?.(`Failed to get credentials using ${parameters.Action}. Error: ${message ?? `HTTP ${answer.status}`}`);
+		return keys;
 	}
 
 	#fromVariables(): Found | undefined {
-		const [accessKey, secretKey] = [this.#variable("AWS_ACCESS_KEY_ID"), this.#variable("AWS_SECRET_ACCESS_KEY")];
-		if (!accessKey || !secretKey) return undefined;
-		return { credentials: { accessKey, secretKey, token: this.#variable("AWS_SESSION_TOKEN") || undefined }, until: lifetime(undefined) };
+		const names = ["AWS_ACCESS_KEY_ID", "AWS_SECRET_ACCESS_KEY", "AWS_SESSION_TOKEN"];
+		return foundKeys(...names.map((name) => this.#variable(name)));
 	}
 
 	async #fromMachine(): Promise<Found | undefined> {
@@ -176,7 +210,7 @@ class Search {
 
 	async #fromContainer(url: string, token: string): Promise<Found | undefined> {
 		const answer = await this.#ask(url, token ? { headers: { authorization: token } } : {});
-		return answer?.status === 200 ? fromJson(answer.text) : undefined;
+		return answer?.status === 200 ? fromJson(answer.text, this.#options.window) : undefined;
 	}
 
 	/** A virtual machine knows the role that it has. */
@@ -196,14 +230,13 @@ class Search {
 		const role = roles?.status === 200 ? roles.text.trim().split("\n")[0] : undefined;
 		if (!role) return undefined;
 		const answer = await this.#ask(`${place}/${role}`, init);
-		return answer?.status === 200 ? fromJson(answer.text) : undefined;
+		return answer?.status === 200 ? fromJson(answer.text, this.#options.window) : undefined;
 	}
 
 	#fromFile(): Found | undefined {
 		const profile = this.#profile("AWS_SHARED_CREDENTIALS_FILE", "credentials");
-		const [accessKey, secretKey] = [profile.get("aws_access_key_id"), profile.get("aws_secret_access_key")];
-		if (!accessKey || !secretKey) return undefined;
-		return { credentials: { accessKey, secretKey, token: profile.get("aws_session_token") || undefined }, until: lifetime(undefined) };
+		const names = ["aws_access_key_id", "aws_secret_access_key", "aws_session_token"];
+		return foundKeys(...names.map((name) => profile.get(name)));
 	}
 }
 
@@ -225,13 +258,53 @@ export function remembered<Value>(ask: () => Promise<{ readonly value: Value; re
 	};
 }
 
-/** Keys from wherever there are some. Without any, it is soon tried again. */
-export function awsCredentials(options: CredentialsOptions): CredentialsSource {
-	const search = new Search(options);
-	return remembered(async () => {
-		const found = await search.run();
+/** Without any keys, it is soon tried again. */
+const sourceOf = (search: () => Promise<Found | undefined>): CredentialsSource =>
+	remembered(async () => {
+		const found = await search();
 		return { value: found?.credentials, until: found?.until ?? Date.now() + 5000 };
 	});
+
+/** Keys from wherever there are some. */
+export function awsCredentials(options: CredentialsOptions): CredentialsSource {
+	const search = new Search(options);
+	return sourceOf(() => search.run());
+}
+
+/** Who has taken on which role, for all that ask in the same way. The one that was not used for the longest time comes first. */
+const roles = new WeakMap<typeof fetch, Map<string, CredentialsSource>>();
+const MOST_ROLES = 100;
+
+/**
+ * The keys that somebody with the keys `own` gets for a role. They count for as long as Amazon says, usually an hour, and all that use the
+ * role with the same keys share them.
+ */
+export function roleCredentials(
+	own: AwsCredentials | CredentialsSource,
+	role: AwsRole,
+	options: Omit<CredentialsOptions, "usesEnvironment">,
+): CredentialsSource {
+	const search = new Search({ ...options, usesEnvironment: true });
+	const ownNow = typeof own === "function" ? own : async () => own;
+	const ask = async (): Promise<Found | undefined> => {
+		const keys = await ownNow();
+		if (keys) return search.fromRole(role, keys);
+		options.log?.(`There are no keys to take on the role ${role.name} with`);
+		return undefined;
+	};
+	let source: CredentialsSource | undefined;
+	return async () => {
+		if (!source) {
+			const all = roles.get(options.fetch) ?? new Map<string, CredentialsSource>();
+			roles.set(options.fetch, all);
+			const key = JSON.stringify([role.name, role.session, role.region, await ownNow()]);
+			source = all.get(key) ?? sourceOf(ask);
+			all.delete(key);
+			all.set(key, source);
+			for (const old of all.keys()) if (all.size > MOST_ROLES) all.delete(old);
+		}
+		return source();
+	};
 }
 
 export interface GoogleOptions {
