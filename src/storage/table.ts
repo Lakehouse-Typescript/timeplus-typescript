@@ -389,6 +389,11 @@ export abstract class Table {
 		return [];
 	}
 
+	/** What {@link virtuals} are for `table(…)`, which reads the rows that are there and ends. */
+	get historicalVirtuals(): readonly NameAndType[] {
+		return this.virtuals;
+	}
+
 	get semantic(): StorageSemantic {
 		return "append";
 	}

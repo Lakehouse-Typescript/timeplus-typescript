@@ -1,7 +1,7 @@
 import type { Column } from "../../columns/index.ts";
 import { Block, type Header, type NamedColumn } from "../../common/block.ts";
 import { ByteReader, ByteWriter } from "../../common/bytes.ts";
-import { compressBlock, DEFAULT_BLOCK_SIZE, blockSize, decompressBlock } from "../../common/compression/blocks.ts";
+import { blockSize, compressBlock, DEFAULT_BLOCK_SIZE, decompressBlock } from "../../common/compression/blocks.ts";
 import type { CompressionCodec } from "../../common/compression/codec.ts";
 import { DbError } from "../../common/errors.ts";
 import { Settings } from "../../common/settings.ts";

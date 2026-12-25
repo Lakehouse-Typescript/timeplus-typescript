@@ -51,6 +51,11 @@ class RecentEntries {
 		}
 	}
 
+	clear(): void {
+		this.#entries.length = 0;
+		this.#bytes = 0;
+	}
+
 	get first(): number | undefined {
 		return this.#entries[0]?.sn;
 	}
@@ -238,6 +243,19 @@ export class StreamLog {
 		this.#times!.add(this.#largestTime.time, this.#largestTime.sn);
 		this.#active.close();
 		this.#segments.push(new LogSegment(this.#files, this.folder, id + 1, sn));
+	}
+
+	/** Throws away what the log has and goes on with the entry `sn`, for a stream that has more rows than its log knows of. */
+	restartAt(sn: number): void {
+		const last = this.#segments.at(-1);
+		for (const segment of this.#segments) segment.remove();
+		this.#places?.trimHead(sn);
+		this.#times?.trimHead(sn, "values");
+		this.#segments.length = 0;
+		if (last) this.#segments.push(new LogSegment(this.#files, this.folder, last.id + 1, sn));
+		this.#recent.clear();
+		this.#startSn = sn;
+		this.#nextSn = sn;
 	}
 
 	/** Puts a number in the place of those that stand for the start and the end. */

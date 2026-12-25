@@ -1,10 +1,9 @@
+import { DbError } from "../common/errors.ts";
 import type { QueryContext } from "../interpreter/context.ts";
 import { defaultOptions } from "../interpreter/query.ts";
 import { SelectInterpreter } from "../interpreter/select.ts";
-import { cloneNode } from "../parser/index.ts";
-import { DbError } from "../common/errors.ts";
-import { backQuoteIfNeeded } from "../parser/index.ts";
-import type { Table } from "./table.ts";
+import { backQuoteIfNeeded, cloneNode } from "../parser/index.ts";
+import { nameWithUuid, type Table } from "./table.ts";
 
 /** Names of the materialized views that read a column of a table. */
 async function viewsOfColumn({ id }: Table, column: string, context: QueryContext): Promise<string[]> {
@@ -19,6 +18,14 @@ async function viewsOfColumn({ id }: Table, column: string, context: QueryContex
 		}
 	}
 	return views;
+}
+
+/** Throws if a column cannot get another name because of tables and views that are made from the table. */
+export function checkNoDependents({ id }: Table, { catalog, settings }: QueryContext): void {
+	if (!settings.bool("enable_dependency_check")) return;
+	const names = catalog.dependencies.dependents(id).map((dependent) => nameWithUuid(catalog.find(dependent)?.id ?? dependent));
+	if (names.length === 0) return;
+	throw new DbError("HAVE_DEPENDENT_OBJECTS", `Cannot rename '${nameWithUuid(id)}', because some views depend on it: ${names.join(", ")}`);
 }
 
 /** Throws if a column cannot be dropped because of a materialized view. */

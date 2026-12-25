@@ -24,10 +24,10 @@ export interface LogStoreOptions {
 export class LogStore {
 	readonly #options: LogStoreOptions;
 	readonly #folder: string;
-	/** Whether the logs were closed in order the last time. */
-	readonly #wasClean: boolean;
-	/** Folders of logs that were there at the start, by name. A log stays where it is when its stream moves to another database. */
+	/** Folders of logs, by name. A log stays where it is when its stream moves to another database. */
 	readonly #found = new Map<string, string>();
+	/** Logs that nobody has written to since they were closed in order. */
+	readonly #clean = new Set<string>();
 	readonly #open = new Map<string, StreamLog>();
 	/** Numbers up to which the entries of a log are in the parts of its stream. */
 	readonly #applied = new Map<string, () => number>();
@@ -38,7 +38,7 @@ export class LogStore {
 		this.#folder = options.folder ?? "nativelog";
 		const { files } = options;
 		const mark = `${this.#folder}/${CLEAN_MARK}`;
-		this.#wasClean = files.exists(mark);
+		const wasClean = files.exists(mark);
 		files.remove(mark);
 		for (const database of files.list(this.#folder)) {
 			const folder = `${this.#folder}/${database}`;
@@ -46,7 +46,10 @@ export class LogStore {
 			for (const name of files.list(folder)) {
 				const path = `${folder}/${name}`;
 				if (name.endsWith(REMOVED)) files.remove(path);
-				else if (logName.test(name) && files.isFolder(path)) this.#found.set(name, path);
+				else if (logName.test(name) && files.isFolder(path)) {
+					this.#found.set(name, path);
+					if (wasClean) this.#clean.add(name);
+				}
 			}
 		}
 	}
@@ -60,20 +63,30 @@ export class LogStore {
 		const name = `${uuid}.${shard}`;
 		const path = this.#found.get(name);
 		const folder = path ?? `${this.#folder}/${database}/${name}`;
-		const log = new StreamLog(this.#options.files, folder, { ...this.defaults, ...options }, path === undefined || this.#wasClean);
+		const wasClosed = path === undefined || this.#clean.delete(name);
+		const log = new StreamLog(this.#options.files, folder, { ...this.defaults, ...options }, wasClosed);
 		this.#found.set(name, folder);
 		this.#open.set(name, log);
 		this.#applied.set(name, applied);
 		return log;
 	}
 
+	/** Closes the log of a shard, so that it can be opened again. */
+	close(uuid: string, shard: number): void {
+		const name = `${uuid}.${shard}`;
+		if (!this.#open.has(name)) return;
+		this.#open.get(name)!.close();
+		this.#open.delete(name);
+		this.#applied.delete(name);
+		this.#clean.add(name);
+	}
+
 	/** Removes the log of a shard. */
 	remove(uuid: string, shard: number): void {
 		const name = `${uuid}.${shard}`;
 		const path = this.#found.get(name);
-		this.#open.get(name)?.close();
-		this.#open.delete(name);
-		this.#applied.delete(name);
+		this.close(uuid, shard);
+		this.#clean.delete(name);
 		this.#found.delete(name);
 		if (path !== undefined) this.#removeFolder(path);
 	}
@@ -126,7 +139,7 @@ export class LogStore {
 	stop(): void {
 		this.#cancelCleanup?.();
 		for (const log of this.#open.values()) log.close();
-		if (this.#open.size > 0) this.#options.files.write(`${this.#folder}/${CLEAN_MARK}`, new Uint8Array(0));
+		if (this.#found.size > 0) this.#options.files.write(`${this.#folder}/${CLEAN_MARK}`, new Uint8Array(0));
 		this.#open.clear();
 	}
 }

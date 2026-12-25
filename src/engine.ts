@@ -18,6 +18,7 @@ import "./storage/engines/memory.ts";
 import "./storage/engines/merge-tree.ts";
 import "./storage/engines/null.ts";
 import "./storage/engines/set.ts";
+import "./storage/engines/stream.ts";
 import "./storage/engines/view.ts";
 import "./storage/table-functions/file.ts";
 import "./storage/table-functions/simple.ts";
@@ -34,6 +35,7 @@ import type { Files } from "./storage/files.ts";
 import { MemoryFiles } from "./storage/files.ts";
 import { LocalCatalog } from "./storage/local-catalog.ts";
 import type { PartEvent } from "./storage/mergetree/part-log.ts";
+import { LogStore } from "./storage/nativelog/log-store.ts";
 import { systemTables } from "./storage/system/index.ts";
 import { PartLog } from "./storage/system/part-log.ts";
 import { schemaViews, storedTables } from "./storage/system/stored.ts";
@@ -89,6 +91,7 @@ export class LocalEngine implements Engine {
 	readonly files: Files;
 	readonly userFiles: UserFiles;
 	readonly catalog: LocalCatalog;
+	readonly logs: LogStore;
 	readonly settings: Settings;
 	readonly background: Background;
 	readonly services: FunctionServices;
@@ -118,6 +121,11 @@ export class LocalEngine implements Engine {
 			if (this.loggers.isOn(level, source)) log?.(level, source, message);
 		};
 		this.background = new TimerBackground((name, error) => this.log("error", name, String(error)));
+		this.logs = new LogStore({
+			files: this.files,
+			background: this.background,
+			log: (level, message) => this.log(level, "LogStore", message),
+		});
 		this.catalog = new LocalCatalog(this.files);
 		this.catalog.load();
 		this.catalog.addBuiltIn(databaseDefinition("system"), [...systemTables, ...storedTables(this)]);
@@ -130,6 +138,7 @@ export class LocalEngine implements Engine {
 	/** Loads the tables that are in the files. */
 	async start(): Promise<void> {
 		await loadTables(this.catalog, new QueryContext(new Session(this), { internal: true }));
+		this.logs.start(new Set(Array.from(this.catalog.savedTables(), ({ uuid }) => uuid ?? "")));
 	}
 
 	partLog(event: PartEvent): void {
@@ -144,6 +153,7 @@ export class LocalEngine implements Engine {
 	async stop(): Promise<void> {
 		if (this.files.root !== undefined && this.#partLog.hasRows) await this.flushLogs();
 		await this.catalog.shutdown();
+		this.logs.stop();
 		await this.background.stop();
 	}
 }

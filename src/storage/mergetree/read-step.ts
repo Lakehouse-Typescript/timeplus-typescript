@@ -140,7 +140,7 @@ export class ReadFromMergeTree extends FilterableSource {
 
 	/** How many streams Proton would read with. */
 	#streams({ settings }: QueryContext, inOrder: boolean): number {
-		let streams = this.#request.singleStream ? 1 : Math.max(1, settings.number("max_threads"));
+		let streams = this.#request.singleStream ? 1 : (this.#request.streams ?? Math.max(1, settings.number("max_threads")));
 		const most = settings.number("max_streams_for_merge_tree_reading");
 		if (most === 0) return streams;
 		const isAsync = settings.bool("allow_asynchronous_read_from_io_pool_for_merge_tree") && !inOrder;

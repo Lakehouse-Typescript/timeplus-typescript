@@ -9,6 +9,7 @@ import type { Expression } from "../parser/ast.ts";
 import type { Catalog } from "../storage/catalog.ts";
 import type { Files } from "../storage/files.ts";
 import type { PartEvent } from "../storage/mergetree/part-log.ts";
+import type { LogStore } from "../storage/nativelog/log-store.ts";
 import type { Table, TableId } from "../storage/table.ts";
 import type { UserFiles } from "../storage/user-files.ts";
 
@@ -45,6 +46,8 @@ export interface Engine {
 	/** What the engine `File` and the function `file` may use. */
 	readonly userFiles: UserFiles;
 	readonly catalog: Catalog;
+	/** The logs of streams, which take new rows first. */
+	readonly logs: LogStore;
 	/** Settings that new sessions start with. */
 	readonly settings: Settings;
 	readonly background: Background;

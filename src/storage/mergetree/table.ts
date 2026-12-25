@@ -198,12 +198,17 @@ export class MergeTreeTable extends Table {
 		});
 	}
 
-	override async mutate(commands: readonly MutationCommand[], context: QueryContext): Promise<void> {
+	/** Throws if rows cannot be changed in this way. */
+	async checkMutation(commands: readonly MutationCommand[], context: QueryContext): Promise<void> {
 		const { id, store } = this;
 		const { schema, rules } = store;
 		const partitionId = (partition: Partition): string => partitionIdOf(partition, store, context);
 		const forRows = commands.filter(({ kind }) => kind !== "clear_column" && kind !== "clear_index");
 		if (forRows.length > 0) await MutationPlan.create(forRows, { id, schema, rules, context, partitionId });
+	}
+
+	override async mutate(commands: readonly MutationCommand[], context: QueryContext): Promise<void> {
+		await this.checkMutation(commands, context);
 		await this.#startMutation(commands, context, context.settings.number("mutations_sync") > 0);
 	}
 

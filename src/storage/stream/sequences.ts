@@ -67,9 +67,10 @@ export class SeenKeys {
 		return this.#keys.size;
 	}
 
-	/** Returns false if the name was there. */
+	/** Returns false if another record had the name. */
 	add(name: string, sn: number): boolean {
-		if (this.#keys.has(name)) return false;
+		const at = this.#keys.get(name);
+		if (at !== undefined) return at === sn;
 		while (this.#keys.size > 0 && this.#keys.size >= this.#most) this.#keys.delete(this.#keys.keys().next().value!);
 		this.#keys.set(name, sn);
 		return true;

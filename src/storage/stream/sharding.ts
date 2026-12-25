@@ -162,6 +162,11 @@ export class Sharding {
 		return this.#actions.required;
 	}
 
+	/** The values of the expression. */
+	evaluate(block: Block): Column {
+		return runActions(this.#actions, block).find(this.#column)!.column;
+	}
+
 	/** The shard of each value of the expression. */
 	shardsOf(values: Column): Uint32Array {
 		return remainders(values.full(), this.count);
@@ -169,8 +174,7 @@ export class Sharding {
 
 	split(block: Block, limits: RecordLimits): ShardedBlock[] {
 		if (this.count > 1 && !this.isRandom) {
-			const { column } = runActions(this.#actions, block).find(this.#column)!;
-			return scatter(block, this.shardsOf(column), limits);
+			return scatter(block, this.shardsOf(this.evaluate(block)), limits);
 		}
 		const shard = this.#next % this.count;
 		this.#next = (this.#next + 1) % 2 ** 32;
