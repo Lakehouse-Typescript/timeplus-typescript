@@ -1,0 +1,477 @@
+import { bytesToString, stringToBytes } from "../../common/bstr.ts";
+import { digest, md5 } from "../../common/hash/digest.ts";
+import { Backoff } from "../timing.ts";
+import { elementsOf, readError, readPage, S3Error, type S3Object, type S3Page, textOf } from "./answers.ts";
+import { regionOf, type S3Location } from "./location.ts";
+import { type AwsCredentials, encodePath, encodeQuery, hashBody, type RequestToSign, signHeaders, unsignedPayload } from "./signature.ts";
+import { S3Upload, type UploadOptions } from "./upload.ts";
+
+/** Reads and writes objects on servers that speak the protocol of Amazon S3. Keys are byte strings, not encoded. */
+
+export type S3Headers = readonly (readonly [name: string, value: string])[];
+
+export interface S3Options {
+	/** Must also reach servers with certificates of their own, if there are such. */
+	readonly fetch: typeof fetch;
+	readonly location: Pick<S3Location, "endpoint" | "bucket" | "isVirtualHosted">;
+	/** Found out from the name of the host, or from what the server says, if it is left out. */
+	readonly region?: string | undefined;
+	/** Without them, requests are not signed. */
+	readonly credentials?: AwsCredentials | (() => Promise<AwsCredentials | undefined>) | undefined;
+	/** Sent with all requests. */
+	readonly headers?: S3Headers | undefined;
+	/** Sent when an object is made, such as those for encryption. */
+	readonly headersForNew?: S3Headers | undefined;
+	/** How often a request is tried again that may work the next time. */
+	readonly retries?: number | undefined;
+	/** Milliseconds that a server may say nothing. */
+	readonly timeout?: number | undefined;
+}
+
+/** A part of an object, from `start` up to but without `end`. */
+export interface S3Range {
+	readonly start?: number | undefined;
+	readonly end?: number | undefined;
+}
+
+export interface Stoppable {
+	/** Ends the request at once, also while it waits for another try. */
+	readonly signal?: AbortSignal | undefined;
+}
+
+export interface NewObject extends Stoppable {
+	readonly contentType?: string | undefined;
+	readonly headers?: S3Headers | undefined;
+}
+
+export interface ListOptions extends Stoppable {
+	/** Names that go on after it are not listed one by one: they give a folder. */
+	readonly delimiter?: string | undefined;
+	readonly startAfter?: string | undefined;
+	/** So many objects in a page at most. */
+	readonly most?: number | undefined;
+}
+
+interface S3Request extends Stoppable {
+	readonly method: string;
+	readonly key?: string;
+	readonly query?: RequestToSign["query"];
+	readonly headers?: S3Headers;
+	readonly body?: Uint8Array;
+}
+
+const passing: ReadonlySet<string> = new Set(["RequestTimeout", "SlowDown", "Throttling", "ThrottlingException", "InternalError"]);
+const mostMoves = 3;
+const largestCopy = 5 * 2 ** 30;
+/** So many objects are deleted with one request. */
+const mostDeleted = 1000;
+
+export class S3Client {
+	readonly #options: S3Options;
+	#endpoint: string;
+	#region: string | undefined;
+
+	constructor(options: S3Options) {
+		this.#options = options;
+		this.#endpoint = options.location.endpoint;
+		this.#region = options.region || undefined;
+	}
+
+	get bucket(): string {
+		return this.#options.location.bucket;
+	}
+
+	/** The objects whose keys start with `prefix`, in the order of their keys, a page at a time. */
+	async *list(prefix = "", { delimiter, startAfter, most, signal }: ListOptions = {}): AsyncGenerator<S3Page> {
+		const query: [string, string][] = [
+			["list-type", "2"],
+			["encoding-type", "url"],
+			["prefix", prefix],
+		];
+		if (delimiter) query.push(["delimiter", delimiter]);
+		if (startAfter) query.push(["start-after", startAfter]);
+		if (most) query.push(["max-keys", String(most)]);
+		for (let next: string | undefined; ; ) {
+			const own: [string, string][] = next === undefined ? [] : [["continuation-token", next]];
+			const page = readPage(await this.#body({ method: "GET", query: [...query, ...own], signal }));
+			yield page;
+			next = page.next;
+			if (next === undefined) return;
+		}
+	}
+
+	/** What is known of an object; nothing if it does not exist. */
+	async head(key: string, { signal }: Stoppable = {}): Promise<S3Object | undefined> {
+		try {
+			const { headers } = await this.#send({ method: "HEAD", key, signal });
+			return {
+				key,
+				size: Number(headers.get("content-length") ?? 0),
+				modified: Date.parse(headers.get("last-modified") ?? "") || 0,
+				etag: headers.get("etag") ?? "",
+			};
+		} catch (error) {
+			if (error instanceof S3Error && error.status === 404 && error.code !== "NoSuchBucket") return undefined;
+			throw error;
+		}
+	}
+
+	async get(key: string, { start = 0, end, signal }: S3Range & Stoppable = {}): Promise<Uint8Array> {
+		if (end !== undefined && end <= start) return new Uint8Array();
+		const chunks: Uint8Array[] = [];
+		let size = 0;
+		const reader = (await this.open(key, { start, end, signal })).getReader();
+		for (;;) {
+			const { done, value } = await reader.read();
+			if (done) break;
+			chunks.push(value);
+			size += value.length;
+		}
+		if (chunks.length === 1) return chunks[0]!;
+		const all = new Uint8Array(size);
+		let at = 0;
+		for (const chunk of chunks) {
+			all.set(chunk, at);
+			at += chunk.length;
+		}
+		return all;
+	}
+
+	/** Reads an object piece by piece. If the connection breaks, it goes on where it was, unless the object has changed. */
+	async open(key: string, { start = 0, end, signal }: S3Range & Stoppable = {}): Promise<ReadableStream<Uint8Array>> {
+		let at = start;
+		let etag: string | null = null;
+		/** What the server has said of the length, so that an answer that is too short is noticed. */
+		let last = end;
+		const ask = async (): Promise<ReadableStreamDefaultReader<Uint8Array> | undefined> => {
+			const headers: [string, string][] = at > 0 || end !== undefined ? [["range", `bytes=${at}-${end === undefined ? "" : end - 1}`]] : [];
+			if (etag) headers.push(["if-match", etag]);
+			const answer = await this.#send({ method: "GET", key, headers, signal });
+			etag ??= answer.headers.get("etag");
+			const length = answer.headers.get("content-length");
+			// A server that does not know ranges sends everything.
+			let skipped = answer.status === 200 ? at : 0;
+			if (length !== null && !answer.headers.has("content-encoding")) {
+				const until = at - skipped + Number(length);
+				last = end === undefined ? until : Math.min(end, until);
+			}
+			const reader = answer.body?.getReader();
+			while (reader && skipped > 0) {
+				const { done, value } = await this.#inTime(reader.read());
+				if (done) break;
+				if (value.length > skipped) return withFirst(reader, value.subarray(skipped));
+				skipped -= value.length;
+			}
+			return reader;
+		};
+		let reader = await ask();
+		let failures = 0;
+		const backoff = this.#newBackoff();
+		return new ReadableStream<Uint8Array>(
+			{
+				pull: async (controller) => {
+					while (reader) {
+						try {
+							signal?.throwIfAborted();
+							const { done, value } = await this.#inTime(reader.read());
+							if (done && last !== undefined && at < last) throw new Error(`The answer ends after ${at} of ${last} bytes`);
+							const rest = last === undefined ? Number.POSITIVE_INFINITY : last - at;
+							if (done || rest <= 0) break;
+							const piece = value.length > rest ? value.subarray(0, rest) : value;
+							at += piece.length;
+							failures = 0;
+							controller.enqueue(piece);
+							return;
+						} catch (error) {
+							reader.cancel().catch(() => {});
+							if (signal?.aborted || error instanceof S3Error || failures++ >= this.#retries) throw this.#failure(error, signal);
+							await pause(backoff.next(), signal);
+							reader = await ask();
+						}
+					}
+					reader?.cancel().catch(() => {});
+					controller.close();
+				},
+				cancel: async (reason) => {
+					await reader?.cancel(reason);
+				},
+			},
+			{ highWaterMark: 0 },
+		);
+	}
+
+	async put(key: string, bytes: Uint8Array, options: NewObject = {}): Promise<void> {
+		await this.#body({ method: "PUT", key, body: bytes, headers: this.#headersOf(options), signal: options.signal });
+	}
+
+	/** Writes an object whose size is not known yet. It is there after `finish`. */
+	upload(key: string, options: UploadOptions = {}): S3Upload {
+		return new S3Upload(this, key, options);
+	}
+
+	/** Copies an object within the bucket. */
+	async copy(from: string, to: string, options: NewObject & { readonly size?: number } = {}): Promise<void> {
+		const { signal } = options;
+		const size = options.size ?? (await this.head(from, { signal }))?.size;
+		if (size === undefined) throw new S3Error(404, "NoSuchKey", "The specified key does not exist.");
+		const source: S3Headers = [["x-amz-copy-source", encodePath(`/${this.bucket}/${from}`)]];
+		if (size <= largestCopy) {
+			await this.#body({ method: "PUT", key: to, headers: [...source, ...this.#headersOf(options)], signal });
+			return;
+		}
+		const upload = await this.startParts(to, options);
+		try {
+			const etags: string[] = [];
+			for (let start = 0; start < size; start += largestCopy) {
+				const range = `bytes=${start}-${Math.min(size, start + largestCopy) - 1}`;
+				const query = [
+					["partNumber", String(etags.length + 1)],
+					["uploadId", upload],
+				] as const;
+				const headers: S3Headers = [...source, ["x-amz-copy-source-range", range]];
+				const answer = await this.#body({ method: "PUT", key: to, query, headers, signal });
+				etags.push(textOf(bytesToString(answer), "ETag") ?? "");
+			}
+			await this.finishParts(to, upload, etags, options);
+		} catch (error) {
+			await this.dropParts(to, upload).catch(() => {});
+			throw error;
+		}
+	}
+
+	/** Nothing happens if there is no such object. */
+	async delete(key: string, { signal }: Stoppable = {}): Promise<void> {
+		try {
+			await this.#body({ method: "DELETE", key, signal });
+		} catch (error) {
+			if (!(error instanceof S3Error) || error.status !== 404 || error.code === "NoSuchBucket") throw error;
+		}
+	}
+
+	async deleteMany(keys: readonly string[], options: Stoppable = {}): Promise<void> {
+		for (let i = 0; i < keys.length; i += mostDeleted) {
+			const some = keys.slice(i, i + mostDeleted);
+			const [odd, fine] = [some.filter(isOdd), some.filter((key) => !isOdd(key))];
+			if (!(await this.#deleteTogether(fine, options))) odd.push(...fine);
+			for (const key of odd) await this.delete(key, options);
+		}
+	}
+
+	/** Returns false if the server cannot do that. */
+	async #deleteTogether(keys: readonly string[], { signal }: Stoppable): Promise<boolean> {
+		if (keys.length === 0) return true;
+		const entries = keys.map((key) => `<Object><Key>${escapeXml(key)}</Key></Object>`).join("");
+		const body = stringToBytes(`<Delete xmlns="http://s3.amazonaws.com/doc/2006-03-01/"><Quiet>true</Quiet>${entries}</Delete>`);
+		const headers: S3Headers = [
+			["content-type", "application/xml"],
+			["content-md5", btoa(bytesToString(digest(md5, body)))],
+		];
+		try {
+			const answer = bytesToString(await this.#body({ method: "POST", query: [["delete", ""]], headers, body, signal }));
+			for (const entry of elementsOf(answer, "Error")) {
+				const code = textOf(entry, "Code") ?? "";
+				if (code !== "NoSuchKey") throw new S3Error(200, code, `${textOf(entry, "Message") ?? ""} (key ${textOf(entry, "Key") ?? ""})`);
+			}
+			return true;
+		} catch (error) {
+			if (error instanceof S3Error && ["InvalidRequest", "InvalidArgument", "NotImplemented"].includes(error.code)) return false;
+			throw error;
+		}
+	}
+
+	/** Starts an object that is sent in parts, and returns its name there. */
+	async startParts(key: string, options: NewObject = {}): Promise<string> {
+		const headers = this.#headersOf(options);
+		const answer = await this.#body({ method: "POST", key, query: [["uploads", ""]], headers, signal: options.signal });
+		const id = textOf(bytesToString(answer), "UploadId");
+		if (!id) throw new S3Error(200, "InvalidResponse", "The server has not given an id for the upload");
+		return id;
+	}
+
+	/** Sends a part, the first of which has the number 1, and returns its tag. All but the last need 5 MiB at least. */
+	async putPart(key: string, upload: string, part: number, bytes: Uint8Array, { signal }: Stoppable = {}): Promise<string> {
+		const query = [
+			["partNumber", String(part)],
+			["uploadId", upload],
+		] as const;
+		const { headers, body } = await this.#send({ method: "PUT", key, query, body: bytes, signal });
+		await body?.cancel();
+		return headers.get("etag") ?? "";
+	}
+
+	async finishParts(key: string, upload: string, etags: readonly string[], { signal }: Stoppable = {}): Promise<void> {
+		const parts = etags.map((etag, i) => `<Part><PartNumber>${i + 1}</PartNumber><ETag>${escapeXml(etag)}</ETag></Part>`).join("");
+		const text = `<CompleteMultipartUpload xmlns="http://s3.amazonaws.com/doc/2006-03-01/">${parts}</CompleteMultipartUpload>`;
+		const headers: S3Headers = [["content-type", "application/xml"]];
+		await this.#body({ method: "POST", key, query: [["uploadId", upload]], headers, body: stringToBytes(text), signal });
+	}
+
+	/** Gives up an object that is sent in parts. */
+	async dropParts(key: string, upload: string): Promise<void> {
+		await this.#body({ method: "DELETE", key, query: [["uploadId", upload]] });
+	}
+
+	#headersOf({ contentType, headers = [] }: NewObject): S3Headers {
+		return [...(contentType ? [["content-type", contentType] as const] : []), ...(this.#options.headersForNew ?? []), ...headers];
+	}
+
+	get #retries(): number {
+		return this.#options.retries ?? 10;
+	}
+
+	#newBackoff(): Backoff {
+		return new Backoff(50, 5000);
+	}
+
+	/** Sends a request and reads its answer. Some answers begin well and end with an error. */
+	async #body(request: S3Request): Promise<Uint8Array> {
+		const backoff = this.#newBackoff();
+		for (let failures = 0; ; failures++) {
+			let error: unknown;
+			try {
+				const body = new Uint8Array(await this.#inTime((await this.#send(request)).arrayBuffer()));
+				if (request.method === "GET" || !/^(\s|<\?[^>]*>)*<Error[\s>]/.test(bytesToString(body, 0, Math.min(body.length, 256))))
+					return body;
+				error = readError(200, "", body);
+				if (!passing.has((error as S3Error).code)) throw error;
+			} catch (cause) {
+				if (cause instanceof S3Error || request.signal?.aborted) throw cause;
+				error = cause;
+			}
+			if (failures >= this.#retries) throw this.#failure(error, request.signal);
+			await pause(backoff.next(), request.signal);
+		}
+	}
+
+	#inTime<Value>(work: Promise<Value>, extra = 0): Promise<Value> {
+		const { timeout = 30_000 } = this.#options;
+		return new Promise((done, failed) => {
+			const timer = setTimeout(() => failed(new Error("Timeout")), timeout + extra);
+			work.then(done, failed).finally(() => clearTimeout(timer));
+		});
+	}
+
+	/** Sends a request until there is an answer that is worth something. */
+	async #send(request: S3Request): Promise<Response> {
+		const { signal, body } = request;
+		const backoff = this.#newBackoff();
+		let moves = 0;
+		for (let failures = 0; ; ) {
+			let error: S3Error;
+			const stop = new AbortController();
+			try {
+				signal?.throwIfAborted();
+				// Large bodies need their time.
+				const answer = await this.#inTime(
+					this.#fetch(request, signal ? AbortSignal.any([signal, stop.signal]) : stop.signal),
+					(body?.length ?? 0) / 1000,
+				);
+				if (answer.ok) return answer;
+				error = readError(answer.status, answer.statusText, new Uint8Array(await this.#inTime(answer.arrayBuffer())));
+				if (moves < mostMoves && this.#move(answer, error)) {
+					moves++;
+					continue;
+				}
+				const isPassing = error.status >= 500 ? error.status !== 501 : error.status === 429 || passing.has(error.code);
+				if (!isPassing || failures++ >= this.#retries) throw error;
+			} catch (cause) {
+				stop.abort();
+				if (cause instanceof S3Error || signal?.aborted || failures++ >= this.#retries) throw this.#failure(cause, signal);
+			}
+			await pause(backoff.next(), signal);
+		}
+	}
+
+	#failure(cause: unknown, signal: AbortSignal | undefined): Error {
+		if (signal?.aborted) return signal.reason as Error;
+		if (cause instanceof S3Error) return cause;
+		const { message, cause: inner } = cause as Error;
+		const reason = (inner as Error | undefined)?.message || message;
+		return new S3Error(0, "NetworkError", reason, { cause });
+	}
+
+	/** Remembers that a bucket is in another region or place than thought. Returns false if the answer does not say so. */
+	#move({ status, headers }: Response, error: S3Error): boolean {
+		const region = headers.get("x-amz-bucket-region") ?? error.region;
+		const place = status === 307 || status === 301 || status === 302 ? headers.get("location") : null;
+		if (region && region !== this.#regionNow) {
+			this.#region = region;
+			if (/^https?:\/\/s3[.-][a-z0-9.-]*amazonaws\.com$/.test(this.#endpoint)) this.#endpoint = `https://s3.${region}.amazonaws.com`;
+			return true;
+		}
+		if (!place) return false;
+		const { protocol, host } = new URL(place, this.#endpoint);
+		const prefix = `${this.bucket}.`;
+		const endpoint = `${protocol}//${this.#options.location.isVirtualHosted && host.startsWith(prefix) ? host.slice(prefix.length) : host}`;
+		if (endpoint === this.#endpoint) return false;
+		this.#endpoint = endpoint;
+		return true;
+	}
+
+	get #regionNow(): string {
+		return this.#region ?? regionOf(this.#endpoint) ?? "us-east-1";
+	}
+
+	async #fetch({ method, key = "", query = [], headers = [], body }: S3Request, signal: AbortSignal): Promise<Response> {
+		const { fetch, location, credentials, headers: always = [] } = this.#options;
+		const { bucket, isVirtualHosted } = location;
+		// Addresses cannot have such parts: `a/../b` would be `b`.
+		if (/(^|\/)\.{1,2}(\/|$)/.test(key)) throw new S3Error(0, "InvalidKey", `The key cannot be sent: ${key}`);
+		const { protocol, host: place } = new URL(this.#endpoint);
+		const host = isVirtualHosted ? `${bucket}.${place}` : place;
+		const path = isVirtualHosted ? `/${key}` : key === "" ? `/${bucket}` : `/${bucket}/${key}`;
+		const own: [string, string][] = [...always, ...headers].map(([name, value]) => [name.toLowerCase(), value]);
+		const keys = typeof credentials === "function" ? await credentials() : credentials;
+		if (keys) {
+			const payload = protocol === "https:" ? unsignedPayload : await hashBody(body ?? new Uint8Array());
+			const signed = own.filter(([name]) => name.startsWith("x-amz-"));
+			own.push(...signHeaders({ method, host, path, query }, signed, payload, keys, { region: this.#regionNow, service: "s3" }));
+		}
+		const search = query.length > 0 ? `?${encodeQuery(query)}` : "";
+		return fetch(`${protocol}//${host}${encodePath(path)}${search}`, {
+			method,
+			headers: own,
+			redirect: "manual",
+			signal,
+			...(body && { body: body as Uint8Array<ArrayBuffer> }),
+		});
+	}
+}
+
+/** Puts a piece that was read already before the others. */
+function withFirst(reader: ReadableStreamDefaultReader<Uint8Array>, piece: Uint8Array): ReadableStreamDefaultReader<Uint8Array> {
+	const stream = new ReadableStream<Uint8Array>({
+		start: (controller) => controller.enqueue(piece),
+		async pull(controller) {
+			const { done, value } = await reader.read();
+			if (done) controller.close();
+			else controller.enqueue(value);
+		},
+		cancel: (reason) => reader.cancel(reason),
+	});
+	return stream.getReader();
+}
+
+/** XML cannot hold all letters. */
+const isOdd = (key: string): boolean => Array.from(key).some((letter) => letter < " ");
+
+const escapeXml = (text: string): string =>
+	text.replaceAll("&", "&amp;").replaceAll("<", "&lt;").replaceAll(">", "&gt;").replaceAll('"', "&quot;");
+
+/** Waits, but not longer than until it is stopped. */
+function pause(milliseconds: number, signal: AbortSignal | undefined): Promise<void> {
+	return new Promise((done, failed) => {
+		const stop = (): void => {
+			clearTimeout(timer);
+			failed(signal!.reason);
+		};
+		const timer = setTimeout(() => {
+			signal?.removeEventListener("abort", stop);
+			done();
+		}, milliseconds);
+		if (signal?.aborted) stop();
+		else signal?.addEventListener("abort", stop, { once: true });
+	});
+}
+
+export { S3Error, type S3Object, type S3Page };
