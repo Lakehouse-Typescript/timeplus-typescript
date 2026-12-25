@@ -9,7 +9,9 @@
 import { mkdtempSync, readFileSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { NativeRemotes } from "../src/client/remotes.ts";
 import { bytesToString, encodeUtf8 } from "../src/common/bstr.ts";
+import { NodeHost } from "../src/connectors/node-host.ts";
 import { LocalEngine } from "../src/engine.ts";
 import { Session } from "../src/interpreter/context.ts";
 import { DiskFiles } from "../src/storage/disk-files.ts";
@@ -31,7 +33,12 @@ function indent(text: string): string {
 
 /** The text of an error, without its code and the version of the server. */
 const messageOf = (text: string): string =>
-	text.replace(/^(Code:? \d+\. )*(DB::Exception: )?/, "").replace(/\. \(\w+\)( \(version .*\))?\s*$/s, "");
+	text
+		.replace(/^(Code:? \d+\. )*(DB::Exception: )?/, "")
+		.replace(/\s*\(version [\d.]*\)\s*$/, "")
+		.replace(/\. \(\w+\)\s*$/, "")
+		.replace(/[\da-f]{8}(-[\da-f]{4}){3}-[\da-f]{12}/g, "(uuid)")
+		.trimEnd();
 
 /** The lines that are not the same, with their numbers. */
 function difference(ours: string, theirs: string): string {
@@ -50,6 +57,8 @@ for (const file of args.filter((arg) => !arg.startsWith("--"))) {
 	const engine = new LocalEngine({
 		disks: { open: (path) => new DiskFiles(path), customFolder: disks },
 		web: { fetch, streamsBodies: true },
+		host: new NodeHost(),
+		remotes: new NativeRemotes(),
 		...(disk && { files: new DiskFiles(disk) }),
 		...(scripts && { scripts: new NodeScripts(scripts) }),
 	});

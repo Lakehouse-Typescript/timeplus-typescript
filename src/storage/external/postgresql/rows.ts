@@ -20,7 +20,7 @@ export interface PostgresSourceOptions {
 /** Runs a query at PostgreSQL. */
 export class PostgresSource extends Operator {
 	readonly name = "PostgreSQL";
-	readonly #pool: PostgresPool;
+	readonly #pool: Pick<PostgresPool, "take">;
 	readonly #options: PostgresSourceOptions;
 	readonly #collected: TextRows;
 	readonly #lines = new LineReader();
@@ -28,7 +28,7 @@ export class PostgresSource extends Operator {
 	#rows: CopiedRows | undefined;
 	#isOver = false;
 
-	constructor(pool: PostgresPool, options: PostgresSourceOptions) {
+	constructor(pool: Pick<PostgresPool, "take">, options: PostgresSourceOptions) {
 		super(options.header);
 		this.#pool = pool;
 		this.#options = options;

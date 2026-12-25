@@ -4,37 +4,42 @@ import { DbError } from "../../common/errors.ts";
 import { ActionsDag, CompiledActions } from "../../interpreter/actions.ts";
 import { castFunction } from "../../interpreter/cast.ts";
 import type { QueryContext } from "../../interpreter/context.ts";
-import { executeQuery } from "../../interpreter/execute.ts";
+import { executeQuery, type QueryResult } from "../../interpreter/execute.ts";
 import { type DataType, DateTimeType, types } from "../../types/index.ts";
 import { type QueryBuilder, quotedTexts } from "../query-builder.ts";
 import type { DictionaryStructure } from "../structure.ts";
-import { type Blocks, DictionarySource, keyedHeader } from "./source.ts";
+import { type Blocks, DictionarySource, keyedHeader, type Loading } from "./source.ts";
 
 /** Runs a query. The columns of its result become those of the header, by position; without one they stay as they are. */
-export type RunQuery = (query: string, header?: Header) => Blocks;
+export type RunQuery = (query: string, header?: Header) => Loading;
 
 /** Runs queries in this engine. Each gets a context of its own. */
 export function runHere(newContext: () => QueryContext | Promise<QueryContext>): RunQuery {
-	return async function* (query, header) {
+	return async (query, header) => {
 		const context = await newContext();
-		const { header: given, rows } = await executeQuery(query, context);
-		if (!rows) return;
+		const result = await executeQuery(query, context);
+		const { header: given } = result;
 		const actions =
 			header && new CompiledActions(ActionsDag.converting(context, given, header, "position", castFunction(), types.string), given);
-		const names = actions?.header ?? given;
-		try {
-			for await (const { columns, rows: count } of rows) {
-				if (count === 0) continue;
-				const converted: readonly Column[] = actions ? actions.run(columns, count).columns : columns;
-				yield new Block(
-					names.map(({ name, type }, i) => ({ name, type, column: converted[i]!.full() })),
-					count,
-				);
-			}
-		} finally {
-			rows.close();
-		}
+		return convertedRows(result, actions);
 	};
+}
+
+async function* convertedRows({ header, rows }: QueryResult, actions: CompiledActions | undefined): Blocks {
+	if (!rows) return;
+	const names = actions?.header ?? header;
+	try {
+		for await (const { columns, rows: count } of rows) {
+			if (count === 0) continue;
+			const converted: readonly Column[] = actions ? actions.run(columns, count).columns : columns;
+			yield new Block(
+				names.map(({ name, type }, i) => ({ name, type, column: converted[i]!.full() })),
+				count,
+			);
+		}
+	} finally {
+		rows.close();
+	}
 }
 
 /** The one value that a query gives, as text. */
@@ -75,6 +80,8 @@ export interface QuerySourceOptions {
 	readonly timeZone: string;
 	/** Comes after the name of the table when single keys are looked up. */
 	readonly suffix?: string;
+	/** Ends connections. */
+	readonly close?: (() => void) | undefined;
 }
 
 /** A database that is asked with SQL. */
@@ -98,12 +105,12 @@ export class QueryDictionarySource extends DictionarySource {
 		return copy;
 	}
 
-	loadAll(): Blocks {
+	loadAll(): Loading {
 		const { run, builder, structure } = this.#options;
 		return run(builder.loadAll(), structure.sourceHeader);
 	}
 
-	override loadUpdated(): Blocks {
+	override loadUpdated(): Loading {
 		const { run, builder, structure, updateField, updateLag, timeZone } = this.#options;
 		const since = this.#updateTime;
 		this.#updateTime = Date.now();
@@ -111,7 +118,7 @@ export class QueryDictionarySource extends DictionarySource {
 		return run(builder.loadUpdated(updateField, timeText(since - updateLag * 1000, timeZone)), structure.sourceHeader);
 	}
 
-	override loadKeys(keys: readonly Column[]): Blocks {
+	override loadKeys(keys: readonly Column[]): Loading {
 		const { run, builder, structure, suffix } = this.#options;
 		return run(structure.id ? builder.loadIds(keys[0]!) : builder.loadKeys(keys, suffix), keyedHeader(structure));
 	}
@@ -127,9 +134,13 @@ export class QueryDictionarySource extends DictionarySource {
 	override async isModified(): Promise<boolean> {
 		const { invalidateQuery, run } = this.#options;
 		if (!invalidateQuery) return true;
-		const answer = await singleValue(run(invalidateQuery));
+		const answer = await singleValue(await run(invalidateQuery));
 		if (answer === this.#lastAnswer) return false;
 		this.#lastAnswer = answer;
 		return true;
+	}
+
+	override close(): void {
+		this.#options.close?.();
 	}
 }

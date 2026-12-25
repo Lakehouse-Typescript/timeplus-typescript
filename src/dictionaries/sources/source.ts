@@ -1,6 +1,6 @@
 import type { Column } from "../../columns/index.ts";
 import type { Block, Header } from "../../common/block.ts";
-import { DbError } from "../../common/errors.ts";
+import { DbError, toDbError } from "../../common/errors.ts";
 import type { Engine, QueryContext } from "../../interpreter/context.ts";
 import { backgroundContext } from "../../storage/background-context.ts";
 import type { DictionaryConfig } from "../definition.ts";
@@ -8,20 +8,32 @@ import type { DictionaryStructure } from "../structure.ts";
 
 export type Blocks = AsyncIterable<Block>;
 
+/** A promise takes as long as it needs to ask for the rows. Errors that come before there are any do not say what was executed. */
+export type Loading = Blocks | Promise<Blocks>;
+
+/** Adds to errors which part of a query they come from. */
+export async function* whileExecuting(what: string, blocks: Blocks): Blocks {
+	try {
+		yield* blocks;
+	} catch (error) {
+		throw toDbError(error).addMessage(`While executing ${what}`);
+	}
+}
+
 /** Where the rows of a dictionary come from. Blocks have the columns of {@link DictionaryStructure.sourceHeader}. */
 export abstract class DictionarySource {
 	/** As `system.dictionaries` shows it. */
 	abstract readonly description: string;
 
-	abstract loadAll(): Blocks;
+	abstract loadAll(): Loading;
 
 	/** Rows that are new since the last call; all of them at first. */
-	loadUpdated(): Blocks {
+	loadUpdated(): Loading {
 		throw this.#cannot("loadUpdatedAll");
 	}
 
 	/** Rows with the given keys, which are the columns of the key. The columns of the range are not among those that come back. */
-	loadKeys(_keys: readonly Column[]): Blocks {
+	loadKeys(_keys: readonly Column[]): Loading {
 		throw this.#cannot("loadKeys");
 	}
 
@@ -42,6 +54,9 @@ export abstract class DictionarySource {
 	isModified(): boolean | Promise<boolean> {
 		return true;
 	}
+
+	/** Ends connections. Called when there will be no more queries. */
+	close(): void {}
 
 	#cannot(method: string): DbError {
 		return new DbError("NOT_IMPLEMENTED", `Method ${method} is not supported for ${this.description}`);

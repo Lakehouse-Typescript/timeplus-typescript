@@ -1,12 +1,16 @@
-import { DbError } from "../../common/errors.ts";
+import { DbError, SystemError } from "../../common/errors.ts";
 import { QueryContext, Session } from "../../interpreter/context.ts";
+import { databaseAddresses } from "../../storage/external/databases/addresses.ts";
+import type { MySqlServer } from "../../storage/external/mysql/pool.ts";
+import type { PostgresServer } from "../../storage/external/postgresql/pool.ts";
 import type { NamedCollections } from "../../storage/named-collections.ts";
 import type { Options } from "../config.ts";
-import { QueryBuilder, type QuerySource } from "../query-builder.ts";
-import { QueryDictionarySource, type RunQuery, runHere } from "./queries.ts";
+import { QueryBuilder, type QuerySource, type QueryStyle } from "../query-builder.ts";
+import { type DatabaseLink, linkClickHouse, linkMySql, linkPostgres } from "./external.ts";
+import { QueryDictionarySource, runHere } from "./queries.ts";
 import { registerSource } from "./registry.ts";
-import { type RemoteAddress, type RemoteDatabase, type RemoteKind, requireRemote } from "./remote.ts";
-import type { SourceArguments } from "./source.ts";
+import { type RemoteAddress, type RemoteDatabase, requireRemote } from "./remote.ts";
+import { type SourceArguments, whileExecuting } from "./source.ts";
 
 const words = (text: string): ReadonlySet<string> => new Set(text.split(" "));
 
@@ -23,12 +27,12 @@ interface DatabaseKind {
 	readonly database: readonly string[];
 	/** An address and a user that count if the options do not say anything. */
 	readonly defaults?: { readonly host: string; readonly port: number; readonly user: string };
-	readonly quote?: (name: string) => string;
+	readonly style?: QueryStyle;
 }
 
 const common = "host port user password db database update_field update_lag invalidate_query query where name";
 
-const kinds: Readonly<Record<RemoteKind, DatabaseKind>> = {
+const kinds = {
 	timeplus: {
 		label: "timeplus",
 		options: words(`${common.replace("database ", "")} quota_key stream secure`),
@@ -43,16 +47,18 @@ const kinds: Readonly<Record<RemoteKind, DatabaseKind>> = {
 		database: ["db"],
 		defaults: { host: "localhost", port: 8463, user: "default" },
 	},
-	mysql: { label: "MySQL", table: "table", database: ["db"] },
+	mysql: { label: "MySQL", table: "table", database: ["db"], style: { withoutTuples: true } },
 	postgresql: {
 		label: "PostgreSQL",
 		options: words(`${common} table schema background_reconnect priority`),
 		replicas: true,
 		table: "table",
 		database: ["database", "db"],
-		quote: (name) => `"${name.replaceAll("\\", "\\\\").replaceAll('"', '\\"')}"`,
+		style: { quote: (name) => `"${name.replaceAll("\\", "\\\\").replaceAll('"', '\\"')}"`, withoutTuples: true },
 	},
-};
+} satisfies Readonly<Record<string, DatabaseKind>>;
+
+type KindName = keyof typeof kinds;
 
 const SECURE_PORT = 9440;
 
@@ -67,11 +73,11 @@ class Connection {
 	readonly #options: Options;
 	readonly #collection: ReturnType<NamedCollections["find"]>;
 
-	constructor(options: Options, collections: NamedCollections) {
+	constructor(options: Options, collections: NamedCollections, isOwnKind: boolean) {
 		this.#options = options;
 		const name = options.text("name", "");
 		if (name === "") return;
-		this.#collection = collections.find(name);
+		this.#collection = isOwnKind ? collections.find(name) : collections.get(name);
 		if (!this.#collection) throw new DbError("BAD_ARGUMENTS", `There is no collection named \`${name}\` in config`);
 	}
 
@@ -99,47 +105,93 @@ class Connection {
 	}
 }
 
+/** The copies of a database. Each `replica` leaves to the options around it what it does not say. */
+function replicasOf<Server>(options: Options, read: (replica: Options) => Server): (Server & { readonly priority: number })[] {
+	const replicas = options.inner("replica");
+	if (replicas.length === 0) return [{ ...read(options), priority: 0 }];
+	return replicas.map((one) => ({ ...read(one), priority: one.number("priority", 0) }));
+}
+
 const incomplete =
 	"Named collection of connection parameters is missing some of the parameters and no other dictionary parameters are added";
 
-function replicasOf(options: Options, main: RemoteAddress): RemoteAddress[] {
-	const replicas = options.inner("replica").map((one) => {
-		const address = {
-			host: one.text("host", main.host),
-			port: one.number("port", main.port),
-			user: one.text("user", main.user),
-			password: one.text("password", main.password),
-			priority: one.number("priority", 0),
-		};
-		if (!address.host || !address.port || !address.user || !address.password) throw new DbError("BAD_ARGUMENTS", incomplete);
-		return address;
+function postgresServers(options: Options, main: RemoteAddress, database: string): PostgresServer[] {
+	return replicasOf(options, (one) => {
+		const host = one.text("host", main.host);
+		const port = one.number("port", main.port);
+		const user = one.text("user", main.user);
+		const password = one.text("password", main.password);
+		if (one !== options && !(host && port && user && password)) throw new DbError("BAD_ARGUMENTS", incomplete);
+		return { host, port, user, password, database };
 	});
-	return replicas.length > 0 ? replicas.sort((a, b) => a.priority - b.priority) : [main];
+}
+
+/** Servers as the options of a dictionary name them. Without a user, a password or a port there is no guess. */
+function mySqlServers(options: Options, database: string): MySqlServer[] {
+	return replicasOf(options, (one) => {
+		const host = one.text("host");
+		const [user, password] = ["user", "password"].map((name) => (one.has(name) ? one : options).text(name)) as [string, string];
+		const has = (name: string): boolean => one.has(name) || options.has(name);
+		if (!has("port") && !has("socket")) throw new SystemError(0, "Exception: mysqlxx::Pool configuration: expected port or socket");
+		return { host, port: (one.has("port") ? one : options).number("port", 0), user, password, database: one.text("db", database) };
+	});
+}
+
+/** The same for a named collection. */
+function mySqlServersOf(connection: Connection, database: string, most: number): MySqlServer[] {
+	const list = connection.text("addresses_expr");
+	const addresses = list
+		? databaseAddresses(list, most, 3306)
+		: [{ host: connection.text(["host", "hostname"]), port: connection.number("port", 0) }];
+	const [user, password] = [connection.text(["user", "username"]), connection.text("password")];
+	return addresses.map((address) => ({ ...address, user, password, database, priority: 0 }));
 }
 
 const isLoopback = (host: string): boolean => host === "localhost" || host === "::1" || /^127\.[01]\.[01]\.[01]$/.test(host);
 
+/** PostgreSQL has the database in the connection. The name of a table can bring its schema along. */
+function postgresPlace(place: QuerySource): QuerySource {
+	const { schema, table } = place;
+	if (schema || !table) return { ...place, database: "" };
+	const parts = table.split(".");
+	if (parts.length > 2 || parts.includes("")) throw new DbError("SYNTAX_ERROR", `Invalid qualified name: ${table}`);
+	return { ...place, database: "", schema: parts.length === 2 ? parts[0]! : "", table: parts.at(-1)! };
+}
+
 /** Whether an address is that of this server. */
 function isHere({ host, port }: RemoteAddress, { engine, config }: SourceArguments): boolean {
 	const own = engine.services.server?.tcpPort;
-	return isLoopback(host) && (own === undefined || port === own || !config.sourceOptions.has("port"));
+	if (!isLoopback(host)) return false;
+	return port === own || !config.sourceOptions.has("port") || (own === undefined && !engine.remotes);
 }
 
 /** Runs queries as a user of this server. */
-async function runAs({ user, password }: RemoteAddress, { engine, config }: SourceArguments): Promise<RunQuery> {
+async function linkHere({ user, password }: RemoteAddress, { engine, config }: SourceArguments): Promise<DatabaseLink> {
 	const session = (await engine.logIn?.(user, password)) ?? new Session(engine, user, { interface: "background" });
 	for (const [name, value] of config.sourceSettings) session.settings.set(name, value);
 	session.settings.set("query_mode", "table");
-	return runHere(() => new QueryContext(session).child());
+	return { run: runHere(() => new QueryContext(session).child()) };
 }
 
-async function openDatabase(kind: RemoteKind, args: SourceArguments): Promise<QueryDictionarySource> {
+/** Asks another server of the same kind as this one. */
+function linkRemote(address: RemoteAddress, database: string, isSecure: boolean, quotaKey: string, args: SourceArguments): DatabaseLink {
+	const { engine, config } = args;
+	const settings = engine.settings.clone();
+	for (const [name, value] of config.sourceSettings) settings.set(name, value);
+	const remote: RemoteDatabase = { kind: "timeplus", addresses: [address], database, isSecure, quotaKey, settings };
+	return {
+		run: (query, header) => whileExecuting("Remote", requireRemote(engine.remotes, remote).query(remote, query, header)),
+	};
+}
+
+async function openDatabase(kind: KindName, args: SourceArguments): Promise<QueryDictionarySource> {
 	const { config, structure, engine } = args;
-	const { sourceOptions: options, sourceSettings, database: ownDatabase } = config;
-	const { label, table: tableOption, database: databaseOptions, defaults, quote } = kinds[kind];
+	const { sourceOptions: options, database: ownDatabase } = config;
+	const { label, table: tableOption, database: databaseOptions, defaults, style }: DatabaseKind = kinds[kind];
 	checkNames(options, kinds[kind]);
 	const isSecure = options.flag("secure", false);
-	const connection = new Connection(options, engine.namedCollections);
+	const isNamed = options.text("name", "") !== "";
+	const connection = new Connection(options, engine.namedCollections, defaults !== undefined);
 	const main: RemoteAddress = {
 		host: connection.text("host", defaults?.host),
 		port: connection.number("port", (defaults && (isSecure ? SECURE_PORT : defaults.port)) ?? 0),
@@ -147,48 +199,59 @@ async function openDatabase(kind: RemoteKind, args: SourceArguments): Promise<Qu
 		password: connection.text("password"),
 		priority: 0,
 	};
-	const place: QuerySource = {
-		database: connection.text(databaseOptions, defaults ? ownDatabase : ""),
+	const place = {
+		database: connection.text(kind === "mysql" && isNamed ? ["database", "db"] : databaseOptions, defaults ? ownDatabase : ""),
 		schema: connection.text("schema"),
-		table: connection.text(options.has("name") ? "table" : tableOption),
+		table: connection.text(isNamed ? "table" : tableOption),
 		query: options.text("query", ""),
 		where: options.text("where", ""),
 	};
-	connection.check(main, place.table);
+	if (defaults) connection.check(main, place.table);
 	if (defaults && config.name === `${place.database}.${place.table}`) {
 		throw new DbError("BAD_ARGUMENTS", `${kind === "timeplus" ? "Timeplus" : "ClickHouse"}DictionarySource stream cannot be dictionary`);
 	}
-	if (kind === "mysql" && !place.table && !place.query) {
-		throw new DbError("UNSUPPORTED_METHOD", "MySQL dictionary source configuration must contain table or query field");
-	}
-	const builder = new QueryBuilder(structure, place, quote);
 
-	let run: RunQuery;
-	if (kind === "timeplus" && isHere(main, args)) run = await runAs(main, args);
-	else {
-		const settings = engine.settings.clone();
-		for (const [name, value] of sourceSettings) settings.set(name, value);
-		const remote: RemoteDatabase = {
-			kind,
-			addresses: replicasOf(options, main),
-			database: place.database,
-			isSecure,
-			quotaKey: connection.text("quota_key"),
-			settings,
+	const link = async (): Promise<DatabaseLink> => {
+		if (kind === "clickhouse") return linkClickHouse(main, place.database, isSecure, args);
+		if (kind === "postgresql") return linkPostgres(postgresServers(options, main, place.database), args);
+		if (kind === "timeplus") {
+			return isHere(main, args) ? linkHere(main, args) : linkRemote(main, place.database, isSecure, connection.text("quota_key"), args);
+		}
+		const seconds = (name: string): number => engine.settings.number(name) * 1000;
+		const closes = options.flag("close_connection", false) || options.flag("share_connection", false);
+		if (isNamed) {
+			const servers = mySqlServersOf(connection, place.database, engine.settings.number("glob_expansion_max_elements"));
+			const connectTimeout = seconds("external_storage_connect_timeout_sec");
+			return linkMySql(servers, { connectTimeout, timeout: seconds("external_storage_rw_timeout_sec") }, closes, args);
+		}
+		const times = {
+			connectTimeout: options.number("connect_timeout", 60) * 1000,
+			timeout: options.number("rw_timeout", 1800) * 1000,
+			patience: Number.POSITIVE_INFINITY,
 		};
-		run = (query, header) => requireRemote(engine.remotes, remote).query(remote, query, header);
+		return linkMySql(mySqlServers(options, place.database), times, closes, args);
+	};
+	const { run, close } = await link();
+	try {
+		if (kind === "mysql" && !place.table && !place.query) {
+			throw new DbError("UNSUPPORTED_METHOD", "MySQL dictionary source configuration must contain table or query field");
+		}
+		return new QueryDictionarySource({
+			description: `${label}: ${place.database}.${place.table}${place.where && `, where: ${place.where}`}`,
+			structure,
+			builder: new QueryBuilder(structure, kind === "postgresql" ? postgresPlace(place) : { ...place, schema: "" }, style),
+			run,
+			close,
+			invalidateQuery: options.text("invalidate_query", ""),
+			updateField: options.text("update_field", ""),
+			updateLag: options.number("update_lag", 1),
+			timeZone: engine.timeZone,
+			...(kind === "clickhouse" && options.flag("final", false) && { suffix: " FINAL " }),
+		});
+	} catch (error) {
+		close?.();
+		throw error;
 	}
-	return new QueryDictionarySource({
-		description: `${label}: ${place.database}.${place.table}${place.where && `, where: ${place.where}`}`,
-		structure,
-		builder,
-		run,
-		invalidateQuery: options.text("invalidate_query", ""),
-		updateField: options.text("update_field", ""),
-		updateLag: options.number("update_lag", 1),
-		timeZone: engine.timeZone,
-		...(kind === "clickhouse" && options.flag("final", false) && { suffix: " FINAL " }),
-	});
 }
 
-for (const kind of Object.keys(kinds) as RemoteKind[]) registerSource(kind, (args) => openDatabase(kind, args));
+for (const kind of Object.keys(kinds) as KindName[]) registerSource(kind, (args) => openDatabase(kind, args));

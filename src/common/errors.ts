@@ -21,6 +21,12 @@ export class DbError extends Error {
 		return this;
 	}
 
+	/** The same error once more, for another query. Each can add its own texts. */
+	copy(): DbError {
+		const copy = new DbError(this.code, this.message);
+		return this.place === undefined ? copy : Object.assign(copy, { place: this.place });
+	}
+
 	/** The text clients print: `Code: 62. DB::Exception: … (SYNTAX_ERROR)`. */
 	display(): string {
 		const kind = this.place === undefined ? "Exception" : "ParsingException";
@@ -58,6 +64,10 @@ export function markTextError(error: unknown, place = ""): unknown {
 /** An error that another library reports. Its text stays as it is, whatever happens on the way. */
 export abstract class ForeignError extends DbError {
 	override addMessage(_text: string): this {
+		return this;
+	}
+
+	override copy(): this {
 		return this;
 	}
 

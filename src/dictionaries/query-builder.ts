@@ -31,13 +31,22 @@ export interface QuerySource {
 	readonly where: string;
 }
 
+/** How a database wants to be asked. */
+export interface QueryStyle {
+	/** Puts quotes around names; backticks if it is left out. */
+	readonly quote?: (name: string) => string;
+	/** Compares keys of several columns with `(a=1 AND b=2) OR …` instead of tuples. */
+	readonly withoutTuples?: boolean;
+}
+
 /** Writes the queries that a dictionary asks a database. */
 export class QueryBuilder {
 	readonly #structure: DictionaryStructure;
 	readonly #source: QuerySource;
 	readonly #quote: (name: string) => string;
+	readonly #withoutTuples: boolean;
 
-	constructor(structure: DictionaryStructure, source: QuerySource, quote: (name: string) => string = backQuote) {
+	constructor(structure: DictionaryStructure, source: QuerySource, { quote = backQuote, withoutTuples = false }: QueryStyle = {}) {
 		const { table, query, where } = source;
 		if (!table && !query) throw new DbError("UNSUPPORTED_METHOD", "Setting `table` or `query` must be non empty");
 		if (query && (table || where)) {
@@ -46,6 +55,7 @@ export class QueryBuilder {
 		this.#structure = structure;
 		this.#source = source;
 		this.#quote = quote;
+		this.#withoutTuples = withoutTuples;
 	}
 
 	#selectFrom({ withRange, suffix = "" }: { withRange: boolean; suffix?: string }): string {
@@ -86,8 +96,11 @@ export class QueryBuilder {
 	#keysCondition(columns: readonly Column[]): string {
 		const key = this.#structure.key!;
 		const writers = key.map(({ type }, i) => quotedTexts(columns[i]!, type));
-		const rows = Array.from({ length: columns[0]!.size }, (_, row) => `(${writers.map((write) => write(row)).join(", ")})`);
-		return `(${key.map(({ name }) => this.#quote(name)).join(", ")}) IN (${rows.join(", ")})`;
+		const names = key.map(({ name }) => this.#quote(name));
+		const texts = (separator: string, text: (value: string, i: number) => string): string[] =>
+			Array.from({ length: columns[0]!.size }, (_, row) => `(${writers.map((write, i) => text(write(row), i)).join(separator)})`);
+		if (this.#withoutTuples) return texts(" AND ", (value, i) => `${names[i]}=${value}`).join(" OR ");
+		return `(${names.join(", ")}) IN (${texts(", ", (value) => value).join(", ")})`;
 	}
 
 	/** The same for a complex key. `suffix` comes after the name of the table. */

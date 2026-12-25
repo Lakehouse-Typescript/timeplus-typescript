@@ -7,6 +7,7 @@ import type { DictionaryArguments, Found } from "../dictionary.ts";
 import { Fetches } from "../fetches.ts";
 import { makeKeyIndex } from "../key-index.ts";
 import { waitAfterErrors } from "../pauses.ts";
+import { RepeatedError } from "../repeated-error.ts";
 import { timeText } from "../sources/queries.ts";
 import { type UpdateLimits, UpdateQueue } from "../update-queue.ts";
 import { type CacheLifetime, type CacheStore, KeyState, type Lookup } from "./cache-store.ts";
@@ -124,7 +125,7 @@ class CacheDictionary extends FetchingDictionary {
 		});
 		const done = await this.#updates.answer(failed);
 		if (done) return done;
-		throw new DbError("CACHE_DICTIONARY_UPDATE_FAIL", `Update failed for dictionary '${this.fullName}': ${failure!.display()},`);
+		throw new RepeatedError("CACHE_DICTIONARY_UPDATE_FAIL", `Update failed for dictionary '${this.fullName}': `, failure!);
 	}
 
 	/** Asks the source for some keys, and puts what it says into the cache. */
@@ -158,7 +159,7 @@ class CacheDictionary extends FetchingDictionary {
 				const next = timeText(this.#nextTry, this.engine.timeZone);
 				const message = `Could not update cache dictionary '${this.fullName}', next update is scheduled at ${next}: ${reason.display()}`;
 				this.engine.log("error", "ExternalDictionaries", message);
-				throw new DbError("CACHE_DICTIONARY_UPDATE_FAIL", `Update failed for dictionary ${this.fullName} : ${reason.display()},`);
+				throw new RepeatedError("CACHE_DICTIONARY_UPDATE_FAIL", `Update failed for dictionary ${this.fullName} : `, reason);
 			}
 		});
 	}

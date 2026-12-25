@@ -85,11 +85,11 @@ export abstract class RowsDictionary extends Dictionary {
 	async *#rows(): AsyncIterable<Block> {
 		const { source } = this;
 		if (!source.hasUpdateField) {
-			yield* source.loadAll();
+			yield* await source.loadAll();
 			return;
 		}
 		const blocks: Block[] = [];
-		for await (const block of source.loadUpdated()) if (block.rows > 0) blocks.push(block);
+		for await (const block of await source.loadUpdated()) if (block.rows > 0) blocks.push(block);
 		const saved = this.previous?.saved;
 		if (saved && saved.rows > 0) this.saved = mergeRows(saved, blocks, this.keyCount, this.isSimple && this.keyCount === 1);
 		else if (blocks.length > 0) this.saved = joinBlocks(blocks);

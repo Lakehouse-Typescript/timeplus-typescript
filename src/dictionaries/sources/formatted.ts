@@ -15,14 +15,22 @@ import type { Options } from "../config.ts";
 import type { DictionaryStructure } from "../structure.ts";
 import { timeText } from "./queries.ts";
 import { registerSource } from "./registry.ts";
-import { type Blocks, DictionarySource, keyedHeader, refuseExpressions, type SourceArguments, sourceContext } from "./source.ts";
+import {
+	type Blocks,
+	DictionarySource,
+	keyedHeader,
+	type Loading,
+	refuseExpressions,
+	type SourceArguments,
+	sourceContext,
+} from "./source.ts";
 
 const maxRows = 8192;
 
-/** Reads rows in a format. Values that are left out become the defaults of their types. */
-async function* readFormat(format: string, header: Header, bytes: ByteSource, context: QueryContext): Blocks {
+/** Reads rows in a format. Values that are left out become the defaults of their types. Errors name the `source`. */
+async function* readFormat(format: string, header: Header, bytes: ByteSource, source: string, context: QueryContext): Blocks {
 	const settings = formatSettingsFrom(context.settings);
-	for await (const { block } of readBlocks(format, header, bytes, settings, { ...inputParams(context), maxRows })) yield block;
+	for await (const { block } of readBlocks(format, header, bytes, settings, { ...inputParams(context), maxRows, source })) yield block;
 }
 
 /** A file in the folder for files of the users. */
@@ -64,7 +72,8 @@ class FileSource extends DictionarySource {
 	async *loadAll(): Blocks {
 		this.#modified = this.#modificationTime();
 		const { engine, structure } = this.#args;
-		yield* readFormat(this.#format, structure.sourceHeader, bytesOf(engine.userFiles, this.#path), sourceContext(this.#args));
+		const bytes = bytesOf(engine.userFiles, this.#path);
+		yield* readFormat(this.#format, structure.sourceHeader, bytes, encodeUtf8(this.#path), sourceContext(this.#args));
 	}
 
 	override isModified(): boolean {
@@ -129,20 +138,21 @@ class HttpSource extends DictionarySource {
 		return copy;
 	}
 
-	#read(header: Header, url: string, body?: Uint8Array): Blocks {
+	async #read(header: Header, url: string, body?: Uint8Array): Promise<Blocks> {
 		const context = sourceContext(this.#args);
 		const { format, headers } = this.#place;
 		const { web } = this.#args.engine;
 		const download = new Download(url, { web, headers, settings: context.settings, ...(body && { body }) });
+		await download.open();
 		const method = chooseCompressionMethod(urlParts(url).path, "auto");
-		return readFormat(format, header, method === "none" ? download : decompressStream(method, download), context);
+		return readFormat(format, header, method === "none" ? download : decompressStream(method, download), encodeUtf8(url), context);
 	}
 
-	loadAll(): Blocks {
+	loadAll(): Loading {
 		return this.#read(this.#structure.sourceHeader, this.#place.url);
 	}
 
-	override loadUpdated(): Blocks {
+	override loadUpdated(): Loading {
 		const since = this.#updateTime;
 		this.#updateTime = Date.now();
 		if (since === 0) return this.loadAll();
@@ -152,7 +162,7 @@ class HttpSource extends DictionarySource {
 		return this.#read(this.#structure.sourceHeader, `${url}${url.includes("?") ? "&" : "?"}${query}`);
 	}
 
-	override loadKeys(keys: readonly Column[]): Blocks {
+	override loadKeys(keys: readonly Column[]): Loading {
 		const { keyHeader } = this.#structure;
 		const { url, format } = this.#place;
 		findFormat(format);

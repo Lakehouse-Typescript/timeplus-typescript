@@ -5,13 +5,16 @@ import type { QueryContext } from "../../interpreter/context.ts";
 import type { KeyValueMatches } from "../../processors/join/key-value-join.ts";
 import type { DictionaryArguments, Found } from "../dictionary.ts";
 import { Fetches } from "../fetches.ts";
+import { type Blocks, whileExecuting } from "../sources/source.ts";
 import { refuseRange } from "./checks.ts";
 import { distinctKeys, type FetchedRows, FetchingDictionary, rowsOf } from "./fetching.ts";
 import { registerLayouts } from "./registry.ts";
 
 /** Keeps nothing, and asks the source for each block. */
 class DirectDictionary extends FetchingDictionary {
+	override readonly readerName = "SourceFromQueryPipeline";
 	readonly #fetches = new Fetches<FetchedRows>();
+	readonly #checks = new Fetches<void>();
 
 	constructor(args: DictionaryArguments) {
 		super(args);
@@ -60,8 +63,20 @@ class DirectDictionary extends FetchingDictionary {
 		this.count((1 - names.length) * found.places.length, 0);
 	}
 
-	read(): AsyncIterable<Block> {
-		return this.source.loadAll();
+	protected override async ask(keys: readonly Column[]): Promise<Blocks> {
+		return whileExecuting(this.readerName, await this.source.loadKeys(keys));
+	}
+
+	/** Asks for no rows, so that errors of the source come before those of the query. */
+	override checkJoin(context: QueryContext): void {
+		const none = this.structure.keyHeader.map(({ type }) => type.createColumn());
+		this.#checks.get(none, context, `Source of dictionary ${this.fullName}`, async () => {
+			for await (const _ of await this.ask(none));
+		});
+	}
+
+	async *read(): AsyncIterable<Block> {
+		yield* await this.source.loadAll();
 	}
 
 	get elementCount(): number {

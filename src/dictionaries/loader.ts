@@ -1,14 +1,15 @@
-import { DbError, toDbError } from "../common/errors.ts";
+import { DbError, SystemError, toDbError } from "../common/errors.ts";
 import { NotReady } from "../functions/not-ready.ts";
 import type { Engine } from "../interpreter/context.ts";
 import { backQuote } from "../parser/index.ts";
 import type { Table, TableId } from "../storage/table.ts";
 import type { DictionaryConfig } from "./definition.ts";
 import type { Dictionary } from "./dictionary.ts";
-import { copyOf } from "./fetches.ts";
 import { findLayout } from "./layouts/registry.ts";
 import { randomBetween, waitAfterErrors } from "./pauses.ts";
+import { RepeatedError } from "./repeated-error.ts";
 import { makeSource } from "./sources/registry.ts";
+import type { DictionarySource } from "./sources/source.ts";
 import type { DictionaryStructure } from "./structure.ts";
 
 export type LoadStatus = "NOT_LOADED" | "LOADED" | "FAILED" | "LOADING" | "FAILED_AND_RELOADING" | "LOADED_AND_RELOADING";
@@ -76,17 +77,21 @@ export class DictionaryEntry {
 		await Promise.resolve();
 		const { config, dictionary: previous } = this;
 		const engine = this.#engine;
+		const base = fromStart ? undefined : previous;
+		let made: DictionarySource | undefined;
 		try {
-			const base = fromStart ? undefined : previous;
-			const source = base?.source.clone() ?? (await makeSource({ config, structure: config.structure, engine }));
+			if (!base) made = await makeSource({ config, structure: config.structure, engine });
+			const source = made ?? base!.source.clone();
 			const next = findLayout(config.layout).make({ table: this.table, config, source, engine, previous: base });
 			await next.load();
 			this.dictionary = next;
 			previous?.close();
+			if (made) previous?.source.close();
 			this.error = undefined;
 			this.#errors = 0;
 			this.lastSuccess = Date.now();
 		} catch (error) {
+			made?.close();
 			this.error = error instanceof DbError ? error : new DbError("DICTIONARIES_WAS_NOT_LOADED", this.#failure(error));
 			this.#errors++;
 			const what = previous ? "update" : "load";
@@ -95,6 +100,15 @@ export class DictionaryEntry {
 		this.loadingEnd = Date.now();
 		this.#loading = undefined;
 		this.#planUpdate();
+	}
+
+	/** What a query gets to hear when the dictionary could not be loaded. Errors of other libraries lose a part of themselves on the way. */
+	#problem(error: DbError): DbError {
+		if (error.codeName === "STD_EXCEPTION") {
+			return new RepeatedError("DICTIONARIES_WAS_NOT_LOADED", `Failed to load dictionary '${this.#name}': `, error);
+		}
+		if (error instanceof SystemError) return new SystemError(error.number, error.message.replace(/^mysqlxx::\w+: /, "Exception: "));
+		return error.copy();
 	}
 
 	get #name(): string {
@@ -138,15 +152,20 @@ export class DictionaryEntry {
 	/** The dictionary. Throws `NotReady` while it is loaded for the first time, and the error if that has failed. */
 	get(): Dictionary {
 		if (this.dictionary) return this.dictionary;
-		if (this.error) throw copyOf(this.error);
+		if (this.error) throw this.#problem(this.error);
 		throw new NotReady(`Dictionary ${this.#name}`, this.load());
+	}
+
+	close(): void {
+		this.dictionary?.close();
+		this.dictionary?.source.close();
 	}
 
 	/** Loads all of it now, and throws if that fails. */
 	async reload(): Promise<void> {
 		await this.#loading;
 		await this.load(true);
-		if (this.error) throw copyOf(this.error);
+		if (this.error) throw this.#problem(this.error);
 	}
 }
 
@@ -169,7 +188,7 @@ export class DictionaryLoader {
 	}
 
 	remove(table: Owner): void {
-		this.#entries.get(table)?.dictionary?.close();
+		this.#entries.get(table)?.close();
 		this.#entries.delete(table);
 	}
 
@@ -226,5 +245,6 @@ export class DictionaryLoader {
 	stop(): void {
 		this.#cancel?.();
 		this.#cancel = undefined;
+		for (const { dictionary } of this.#entries.values()) dictionary?.source.close();
 	}
 }

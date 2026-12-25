@@ -95,7 +95,7 @@ class PolygonDictionary extends Dictionary {
 		const polygons: Polygon[] = [];
 		const rows: number[] = [];
 		let row = 0;
-		for await (const { columns } of this.source.loadAll()) {
+		for await (const { columns } of await this.source.loadAll()) {
 			const full = columns.map(({ column }) => column.full());
 			for (const list of readPolygons(full[0] as ColumnArray, this.#isSimple)) {
 				for (const polygon of list) {

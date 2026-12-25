@@ -25,6 +25,10 @@ export class RemoteFailure extends DbError {
 		this.#className = className;
 	}
 
+	override copy(): RemoteFailure {
+		return new RemoteFailure({ code: this.code, text: this.#className + this.message });
+	}
+
 	override display(): string {
 		return errorDisplay({ code: this.code, text: this.#className + this.message });
 	}
@@ -32,6 +36,10 @@ export class RemoteFailure extends DbError {
 
 /** Something wrong with the connection itself. */
 export class NetError extends DbError {
+	override copy(): NetError {
+		return new NetError(this.codeName, this.message);
+	}
+
 	override display(): string {
 		return super.display().replace("DB::Exception", "DB::NetException");
 	}

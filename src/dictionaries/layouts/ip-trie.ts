@@ -60,7 +60,7 @@ class IpTrieDictionary extends Dictionary {
 	async load(): Promise<void> {
 		const subnets: Subnet[] = [];
 		const parts: Column[][] = [];
-		for await (const { columns, rows } of this.source.loadAll()) {
+		for await (const { columns, rows } of await this.source.loadAll()) {
 			const [keys, ...values] = columns.map(({ column }) => column.full());
 			for (let row = 0; row < rows; row++) subnets.push(readSubnet((keys as ColumnString).get(row)));
 			parts.push(values);

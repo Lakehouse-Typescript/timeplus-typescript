@@ -33,13 +33,14 @@ import type { DictionaryStructure } from "./structure.ts";
 
 /** Reads all rows of a dictionary. */
 class DictionaryReader extends GeneratorOperator {
-	readonly name = "DictionarySource";
+	readonly name: string;
 	readonly #dictionary: Dictionary;
 	readonly #maxBlockSize: number;
 	readonly #context: QueryContext;
 
 	constructor(header: readonly NameAndType[], dictionary: Dictionary, maxBlockSize: number, context: QueryContext) {
 		super(header);
+		this.name = dictionary.readerName;
 		this.#dictionary = dictionary;
 		this.#maxBlockSize = maxBlockSize;
 		this.#context = context;
@@ -70,7 +71,7 @@ abstract class DictionaryView extends Table {
 			throw new DbError("NO_SUCH_COLUMN_IN_STREAM", `No such column name ${missing} in dictionary ${dictionary.fullName}`);
 		}
 		const header = pickColumns(this, columns);
-		const processor = "DictionarySource";
+		const processor = dictionary.readerName;
 		return readWithSources(this, request, header, (own) => new DictionaryReader(header, dictionary, maxBlockSize, own), { processor });
 	}
 
@@ -100,6 +101,7 @@ abstract class DictionaryView extends Table {
 			}),
 		};
 		if (!canAskForKeys(own, keyNames)) return undefined;
+		dictionary.checkJoin(context);
 		const side = new KeyValueSide({
 			header,
 			keys: keyNames,

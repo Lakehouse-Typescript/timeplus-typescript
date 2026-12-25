@@ -133,6 +133,12 @@ export abstract class Dictionary {
 		return !this.hasRange;
 	}
 
+	/** The operator that reads all rows. */
+	readonly readerName: string = "DictionarySource";
+
+	/** Throws if lookups are bound to fail, or `NotReady` until that is known. */
+	checkJoin(_context: QueryContext): void {}
+
 	/** Gives the columns of a lookup the types of the key. */
 	convertKeys(columns: readonly Column[], types: readonly DataType[], context: QueryContext): Column[] {
 		const wanted = this.structure.keyTypes;

@@ -1,15 +1,9 @@
 import type { Column } from "../columns/index.ts";
-import { DbError, SystemError, toDbError } from "../common/errors.ts";
+import { type DbError, toDbError } from "../common/errors.ts";
 import { cityHash128SeededInto } from "../common/hash/city.ts";
 import { NotReady } from "../functions/not-ready.ts";
 import type { QueryContext } from "../interpreter/context.ts";
 import { serializeKeys } from "../processors/hash-table/packing.ts";
-
-/** Each query gets an error of its own, because texts are added to it on the way. */
-export function copyOf(error: DbError): DbError {
-	const copy = error instanceof SystemError ? new SystemError(error.number, error.message) : new DbError(error.code, error.message);
-	return Object.assign(copy, error.place !== undefined && { place: error.place });
-}
 
 interface Outcome<Result> {
 	readonly ready: Promise<void>;
@@ -35,7 +29,7 @@ export class Fetches<Result> {
 	known(keys: readonly Column[], context: QueryContext): Result | undefined {
 		const known = this.#outcomes.get(context.storage);
 		const outcome = known && known.size > 0 ? known.get(fingerprint(keys)) : undefined;
-		if (outcome?.error) throw copyOf(outcome.error);
+		if (outcome?.error) throw outcome.error.copy();
 		return outcome?.result;
 	}
 
@@ -60,7 +54,7 @@ export class Fetches<Result> {
 			};
 			known.set(name, outcome);
 		}
-		if (outcome.error) throw copyOf(outcome.error);
+		if (outcome.error) throw outcome.error.copy();
 		if ("result" in outcome) return outcome.result!;
 		throw new NotReady(what, outcome.ready, () => known.delete(name));
 	}

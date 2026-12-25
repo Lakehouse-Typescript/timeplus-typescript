@@ -3,7 +3,7 @@ import type { QueryContext } from "../../interpreter/context.ts";
 import { Dictionary, type Found } from "../dictionary.ts";
 import { HierarchyTree } from "../hierarchy.ts";
 import { type KeyIndex, makeKeyIndex } from "../key-index.ts";
-import type { Blocks } from "../sources/source.ts";
+import type { Blocks, Loading } from "../sources/source.ts";
 
 /** Rows that the source gave for some keys. */
 export interface FetchedRows {
@@ -39,7 +39,11 @@ export abstract class FetchingDictionary extends Dictionary {
 
 	/** Reads the rows with some keys, which must be there only once each. */
 	protected async fetch(keys: readonly Column[]): Promise<FetchedRows> {
-		return keys[0]!.size === 0 ? this.#collect([]) : this.#collect(this.source.loadKeys(keys));
+		return this.#collect(keys[0]!.size === 0 ? [] : await this.ask(keys));
+	}
+
+	protected ask(keys: readonly Column[]): Loading {
+		return this.source.loadKeys(keys);
 	}
 
 	async #collect(blocks: Blocks | []): Promise<FetchedRows> {
