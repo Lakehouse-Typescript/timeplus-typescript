@@ -34,6 +34,8 @@ in `metadata/versions`, and for tables with an engine of their own in `store`.
   with compression.
 - A materialized view with `LIMIT` stores exactly that many rows.
 - Row policies hold for new rows of a stream as they do for stored ones.
+- Live queries from the earliest record give each row once, also after `UPDATE`
+  and `RENAME COLUMN`.
 - An `enum` column that an insert leaves out gets the first value of the type,
   so the row can be read.
 - `DETACH DATABASE` works with views in the database.
