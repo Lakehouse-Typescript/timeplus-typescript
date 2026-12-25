@@ -1,12 +1,12 @@
 import { type Column, ColumnVector, type VectorKind } from "../../columns/index.ts";
-import { dayIndex, epochIndex, lastIndex, secondsPerDay } from "../../common/days.ts";
 import { SplitTicks, ticksPerSecond } from "../../common/date-text.ts";
+import { dayIndex, epochIndex, lastIndex, secondsPerDay } from "../../common/days.ts";
 import { DbError } from "../../common/errors.ts";
 import { TimeZone } from "../../common/time-zone.ts";
 import {
+	type DataType,
 	DateTime64Type,
 	DateTimeType,
-	type DataType,
 	DateType,
 	getServerTimeZone,
 	isDateTime,
@@ -75,7 +75,9 @@ export function secondsOfTicks(column: Column, scale: number, towardsZero = fals
 	for (let row = 0; row < rows; row++) {
 		const high = words[2 * row + 1]!;
 		const low = words[2 * row]! >>> 0;
-		if (high > -0x20_0000 && high < 0x20_0000) {
+		if (row > 0 && high === words[2 * row - 1] && low === words[2 * row - 2]! >>> 0) {
+			result[row] = result[row - 1]!;
+		} else if (high > -0x20_0000 && high < 0x20_0000) {
 			const value = high * 0x1_0000_0000 + low;
 			result[row] = towardsZero ? Math.trunc(value / perSecond) + 0 : Math.floor(value / perSecond);
 		} else {

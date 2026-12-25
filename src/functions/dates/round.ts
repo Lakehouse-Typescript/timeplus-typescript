@@ -1,4 +1,5 @@
 import { ColumnVector } from "../../columns/index.ts";
+import { ticksPerSecond } from "../../common/date-text.ts";
 import {
 	dayOfWeek,
 	endOfMonth,
@@ -9,16 +10,15 @@ import {
 	startOfWeek,
 	startOfYear,
 } from "../../common/days.ts";
-import { ticksPerSecond } from "../../common/date-text.ts";
 import { DbError } from "../../common/errors.ts";
 import type { TimeZone } from "../../common/time-zone.ts";
 import { type DataType, DateTime64Type, DateTimeType, isDateTime, isDateTime64, types } from "../../types/index.ts";
-import type { Argument, FunctionContext, FunctionDefinition } from "../function.ts";
 import { register } from "../core/define.ts";
+import type { Argument, FunctionContext, FunctionDefinition } from "../function.ts";
 import { alwaysIncreasing, checkMomentArguments, checkWeekArguments, dayStarts, needsTime, notBefore1970, weekMode } from "./extract.ts";
 import {
-	dayIndexesOf,
 	DayTable,
+	dayIndexesOf,
 	isDay,
 	isUnsigned,
 	newNumbers,
@@ -130,10 +130,16 @@ const startOfWeekFunction: FunctionDefinition = {
 export function roundSeconds(times: Seconds, step: number, plain: boolean, zone: TimeZone, unsigned: boolean): Seconds {
 	const result = unsigned ? new Uint32Array(times.length) : new Float64Array(times.length);
 	if (plain) {
+		// Times that follow each other are mostly in the same period.
+		let start = 0;
+		let end = 0;
 		for (let row = 0; row < times.length; row++) {
 			const time = times[row]!;
-			const rest = time % step;
-			result[row] = rest < 0 ? time - rest - step : time - rest;
+			if (time < start || time >= end) {
+				start = Math.floor(time / step) * step;
+				end = start + step;
+			}
+			result[row] = start;
 		}
 		return result;
 	}
