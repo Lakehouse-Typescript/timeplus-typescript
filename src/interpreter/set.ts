@@ -298,8 +298,14 @@ function defineIn(name: string, negative: boolean, skipsNulls: boolean): Functio
 		returnType: () => types.bool,
 		dynamicResult: types.uint8,
 		execute([left, right], _resultType, rows, context) {
-			if (rows === 0) return types.bool.createColumn();
 			const set = setOf(right!.column);
+			// A set of values that were written in the query is a constant as well.
+			const isConstant = left!.column.isConst && set !== undefined && !set.future;
+			if (isConstant && rows !== 1) {
+				const one = this.execute([{ ...left!, column: (left!.column as ColumnConst).data }, right!], types.bool, 1, context);
+				return new ColumnConst(one.full(), rows);
+			}
+			if (rows === 0) return types.bool.createColumn();
 			if (!set) throw new DbError("ILLEGAL_COLUMN", `Second argument for function '${name}' must be set; found ${right!.column.kind}`);
 			if (!set.ready) throw new DbError("LOGICAL_ERROR", `Not-ready Set is passed as the second argument for function '${name}'`);
 			const { column, type } = left!;

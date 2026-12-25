@@ -61,3 +61,42 @@ test("what IN gives for a low_cardinality in a subquery has the type that the qu
 		"\\N\tlow_cardinality(nullable(bool))",
 	);
 });
+
+test("a constant null makes the whole result a constant, whatever the other arguments are", async () => {
+	const nothing = "null::nullable(int32)";
+	assert.equal(
+		await run(`SELECT is_constant(number + ${nothing}), dump_column_structure(number + ${nothing}) FROM numbers(3) LIMIT 1 BY 1`),
+		"true\tnullable(int64), const(size = 3, nullable(size = 1, int64(size = 1), uint8(size = 1)))",
+	);
+	assert.equal(
+		await run(`SELECT dump_column_structure(to_low_cardinality(number) + ${nothing}) FROM numbers(3) LIMIT 1 BY 1`),
+		"low_cardinality(nullable(int64)), const(size = 3, ColumnLowCardinality(size = 1, uint8(size = 1), ColumnUnique(size = 2, int64(size = 2))))",
+	);
+	const count = "(SELECT count() AS c FROM numbers(3))";
+	// As the condition is a constant it stays above the aggregation, which has a row even if none comes to it.
+	assert.equal(await run(`SELECT 1 FROM ${count} WHERE null::nullable(string) NOT IN (SELECT '1')`), "");
+	assert.equal(await run(`SELECT 1 FROM ${count} WHERE null::low_cardinality(nullable(string)) NOT IN (SELECT '1')`), "");
+	assert.equal(await run(`SELECT 1 FROM ${count} WHERE 2 IN (SELECT 1)`), "1");
+	assert.equal(await run(`SELECT c FROM ${count} WHERE if_null(c = ${nothing}, true)`), "3");
+	assert.equal(await run(`SELECT number FROM numbers(3) WHERE to_nullable(1) + (number + ${nothing})`), "");
+	assert.equal(await run("SELECT number FROM numbers(2) WHERE null::nullable(float64)"), "");
+});
+
+test("conditions that turn out to be constant go away", async () => {
+	// Without them the column of the order is found, which Proton loses otherwise.
+	const largest = (condition: string) =>
+		run(`SELECT max(n) OVER () FROM (SELECT number AS n, number AS b, 1 AS one FROM numbers(2)) AS t WHERE ${condition} ORDER BY t.b DESC`);
+	for (const condition of ["coalesce(2, n) IN (0, 2)", "if_null(2, n) = 2", "one IN (0, 1)", "(one, 2) IN ((1, 2))"]) {
+		assert.equal(await largest(condition), "1\n1", condition);
+	}
+	const lost =
+		"Code: 10. DB::Exception: Not found column b in block. There are only columns: n, max(n) OVER (). (NOT_FOUND_COLUMN_IN_BLOCK)";
+	assert.equal(await largest("n IN (0, 1)"), lost);
+	assert.equal(await largest("one NOT IN (0, 1)"), lost);
+	assert.equal(
+		await run(
+			`SELECT dump_column_structure(if_null(3, number)), dump_column_structure(one IN (0, 1)), dump_column_structure(one IN (SELECT 1)) FROM (SELECT number, 1 AS one FROM numbers(2)) LIMIT 1 BY 1`,
+		),
+		"uint8, const(size = 2, uint8(size = 1))\tbool, const(size = 2, uint8(size = 1))\tbool, uint8(size = 2)",
+	);
+});

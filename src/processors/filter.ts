@@ -29,6 +29,7 @@ export function constantCondition(column: Column): boolean | undefined {
 	if (column.kind === "nothing" || (column.kind === "nullable" && (column as ColumnNullable).nested.kind === "nothing")) return false;
 	if (column.kind !== "const") return undefined;
 	const { data, value } = column as ColumnConst;
+	if (data.isNullAt(0)) return false;
 	let inner = data;
 	if (inner.kind === "low_cardinality") inner = (inner as ColumnLowCardinality).dictionary;
 	if (inner.kind === "nullable") inner = (inner as ColumnNullable).nested;

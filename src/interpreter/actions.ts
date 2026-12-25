@@ -19,7 +19,7 @@ import { NotReady } from "../functions/not-ready.ts";
 import { backQuoteIfNeeded } from "../parser/index.ts";
 import { describeAction } from "../processors/explain-actions.ts";
 import { ColumnSet } from "../processors/sets.ts";
-import { type DataType, isArray, isLowCardinality, isMap, isNullable, isTuple } from "../types/index.ts";
+import { type DataType, isArray, isLowCardinality, isMap, isNullable, isTuple, removeLowCardinality } from "../types/index.ts";
 import { checkNonConstantColumns, checkTemporaryColumns } from "./temporary-columns.ts";
 
 export type ActionKind = "input" | "constant" | "alias" | "array_join" | "function";
@@ -65,24 +65,42 @@ function withPurpose<T>(purpose: string | undefined, compute: () => T): T {
 	}
 }
 
+/** Whether one of the arguments is a constant null, which makes most functions null. */
+function isNullAnyway({ function: called, children, type }: ActionNode, values: readonly (Column | undefined)[]): boolean {
+	if (called!.ownNulls || !isNullable(removeLowCardinality(type))) return false;
+	return values.some((value, i) => {
+		const own = children[i]!.type;
+		return value !== undefined && isNullable(called!.ownLowCardinality ? own : removeLowCardinality(own)) && value.isNullAt(0);
+	});
+}
+
+/** Functions that give back one of their arguments if it cannot be null. */
+const passOn: ReadonlySet<string> = new Set(["coalesce", "if_null"]);
+
 /** The result of a function if it is the same for all rows, given the values of the arguments that are known. */
 function constantResult(node: ActionNode, values: readonly (Column | undefined)[], context: FunctionContext): Column | undefined {
 	const definition = node.function!;
 	if (values.includes(undefined)) {
+		if (isNullAnyway(node, values)) return node.type.defaults(1);
 		const { type } = node.children[0]!;
 		const isTest = definition.name === "is_null" || definition.name === "is_not_null";
 		if (isTest && !isNullable(type) && !isLowCardinality(type) && type.id !== "variant" && type.id !== "dynamic") {
 			return node.type.columnOf([definition.name === "is_not_null"]);
 		}
+		if (passOn.has(definition.name)) return constantOfRun(node, values, 0, context);
 		const infos = node.children.map((child, i) => ({ type: child.type, name: child.name, constant: values[i] }));
 		return definition.constantResult?.(infos, node.type, context);
 	}
 	// For one row there would be no telling whether the result is a constant.
-	const rows = 2;
-	const args = node.children.map(
-		(child, i): Argument => ({ type: child.type, name: child.name, column: new ColumnConst(values[i]!, rows) }),
-	);
-	const result = executeFunction(definition, args, node.type, rows, context);
+	return constantOfRun(node, values, 2, context);
+}
+
+function constantOfRun(node: ActionNode, values: readonly (Column | undefined)[], rows: number, context: FunctionContext) {
+	const args = node.children.map(({ type, name }, i): Argument => {
+		const value = values[i];
+		return { type, name, column: value ? new ColumnConst(value, rows) : type.createColumn() };
+	});
+	const result = executeFunction(node.function!, args, node.type, rows, context);
 	return result instanceof ColumnConst ? result.data : undefined;
 }
 
@@ -107,7 +125,9 @@ function followingConstant(node: ActionNode, constantOf: (node: ActionNode) => C
 	try {
 		if (name === "if") return pickedConstant(node, values, context);
 		const isKnownNow = node.children.some((child, i) => values[i] && !child.constant);
-		const isReplaced = !values.includes(undefined) && isFoldable(node.function!, node.children);
+		const isReplaced = values.includes(undefined)
+			? passOn.has(name) || isNullAnyway(node, values)
+			: isFoldable(node.function!, node.children);
 		return isKnownNow || isReplaced ? constantResult(node, values, context) : undefined;
 	} catch {
 		// Wrong values come up when the function runs.

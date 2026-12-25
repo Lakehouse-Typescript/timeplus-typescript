@@ -482,9 +482,7 @@ export function executeFunction(
 		if (position < 0) {
 			const plain = args.map((arg) => plainArgument(arg));
 			const column = executeOnConstants(definition, plain, resultType.nested, rows, context);
-			return column instanceof ColumnConst
-				? new ColumnConst(ColumnLowCardinality.encode(column.data), rows)
-				: ColumnLowCardinality.encode(column.full());
+			return column instanceof ColumnConst ? constantEntry(column, rows) : ColumnLowCardinality.encode(column.full());
 		}
 		const source = args[position]!.column as ColumnLowCardinality;
 		if (source.dictionary.size <= Math.max(rows, 16)) {
@@ -495,8 +493,9 @@ export function executeFunction(
 				return { ...argument, column: new ColumnConst((argument.column as ColumnConst).data, size) };
 			});
 			try {
-				const dictionary = executeOnConstants(definition, plain, resultType.nested, size, context).full();
-				return new ColumnLowCardinality(clearZeroSigns(dictionary), source.indexes);
+				const dictionary = executeOnConstants(definition, plain, resultType.nested, size, context);
+				if (dictionary instanceof ColumnConst && plain.some(({ column }) => isNullConstant(column))) return constantEntry(dictionary, rows);
+				return new ColumnLowCardinality(clearZeroSigns(dictionary.full()), source.indexes);
 			} catch (error) {
 				// An entry that no row uses may be to blame. If not, the same error comes again below.
 				if (!(error instanceof DbError)) throw error;
@@ -505,8 +504,16 @@ export function executeFunction(
 	}
 	const plain = args.map((arg) => plainArgument(arg));
 	const column = executeOnConstants(definition, plain, removeLowCardinality(resultType), rows, context);
-	return isLowCardinality(resultType) ? ColumnLowCardinality.encode(column.full()) : column;
+	if (!isLowCardinality(resultType)) return column;
+	return column instanceof ColumnConst ? constantEntry(column, rows) : ColumnLowCardinality.encode(column.full());
 }
+
+/** The same constant with a dictionary. */
+const constantEntry = ({ data }: ColumnConst, rows: number): Column => new ColumnConst(ColumnLowCardinality.encode(data), rows);
+
+/** Functions that leave nulls to their caller give a constant for it, whatever the other arguments are. */
+export const isNullConstant = (column: Column | undefined): boolean =>
+	column instanceof ColumnConst && column.data.kind === "nullable" && column.data.isNullAt(0);
 
 /** Dictionaries have no -0, since it is equal to the default value. */
 function clearZeroSigns(column: Column): Column {
@@ -592,6 +599,7 @@ function executeOnNulls(
 	}
 	const innerType = isNullable(resultType) ? resultType.nested : resultType;
 	const result = definition.execute(values, innerType, rows, context).full();
+	if (isNullable(resultType) && args.some(({ column }) => isNullConstant(column))) return new ColumnConst(resultType.defaults(1), rows);
 	return wrapNulls(result, nulls ?? new Uint8Array(rows), resultType);
 }
 
