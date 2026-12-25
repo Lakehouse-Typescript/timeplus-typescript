@@ -1,7 +1,10 @@
 import { DbError } from "../common/errors.ts";
 import { type AggregateStateValue, Column, type ColumnBuilder, type RowIndexes, type Value } from "./column.ts";
+import { filterCells } from "./loops.ts";
 import type { ColumnNullable } from "./nested.ts";
 import { type ColumnString, numberTexts } from "./string.ts";
+
+const cellsOf = ({ buffer, byteOffset, length }: Uint32Array): Int32Array => new Int32Array(buffer, byteOffset, length);
 
 /** One value for any number of rows. {@link data} has exactly one row. */
 export class ColumnConst extends Column {
@@ -197,28 +200,24 @@ export class ColumnLowCardinality extends Column {
 
 	filter(mask: Uint8Array, count: number): ColumnLowCardinality {
 		const indexes = new Uint32Array(count);
-		let n = 0;
-		for (let i = 0; i < mask.length; i++) if (mask[i] !== 0) indexes[n++] = this.indexes[i]!;
+		filterCells(4, cellsOf(this.indexes), mask, cellsOf(indexes));
 		return new ColumnLowCardinality(this.dictionary, indexes);
 	}
 
 	gather(rows: RowIndexes): ColumnLowCardinality {
-		let dictionary = this.dictionary;
-		let missing = -1;
+		const { dictionary, indexes: source } = this;
 		const indexes = new Uint32Array(rows.length);
+		let isMissing = false;
 		for (let i = 0; i < rows.length; i++) {
 			const row = rows[i]!;
-			if (row >= 0) indexes[i] = this.indexes[row]!;
-			else {
-				if (missing < 0) {
-					missing = dictionary.size;
-					const grown = new Int32Array(missing + 1);
-					for (let k = 0; k < missing; k++) grown[k] = k;
-					grown[missing] = -1;
-					dictionary = dictionary.gather(grown);
-				}
-				indexes[i] = missing;
-			}
+			if (row >= 0) indexes[i] = source[row]!;
+			else isMissing = true;
+		}
+		if (isMissing) {
+			const { size } = dictionary;
+			for (let i = 0; i < rows.length; i++) if (rows[i]! < 0) indexes[i] = size;
+			const all = new Int32Array(size + 1).map((_, i) => (i < size ? i : -1));
+			return new ColumnLowCardinality(dictionary.gather(all), indexes);
 		}
 		return new ColumnLowCardinality(dictionary, indexes);
 	}

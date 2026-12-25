@@ -279,17 +279,27 @@ class HashProbe implements JoinProbe {
 			const rows = this.#side.asof.find(groups[0]!, keys.columns[0]!, NO_GROUP, this.#rows.rows);
 			yield this.#joiner.combine(chunk, this.#one(rows, undefined));
 		} else if (this.#several) yield* this.#joinSeveral(chunk, groups);
-		else if (featuresOf(this.#join).all && !this.#hasSingleRows(chunk.rows)) yield* this.#joinAll(chunk, groups[0]!);
-		else
+		else if (!featuresOf(this.#join).all)
 			yield this.#joiner.combine(
 				chunk,
 				this.#one(this.#singleRows(groups[0]!), this.#join.strictness === "anti" ? this.#nulls(0, chunk) : undefined),
 			);
+		else if (this.#tables[0]!.unique) yield* this.#joinSingle(chunk, groups[0]!);
+		else yield* this.#joinAll(chunk, groups[0]!);
 	}
 
-	/** Tells whether `rows` rows find one row each at most, and fit into one chunk. */
-	#hasSingleRows(rows: number): boolean {
-		return this.#tables[0]!.unique && rows <= (this.#join.maxBlockSize || Number.POSITIVE_INFINITY);
+	/** Like {@link #joinAll} if no key comes twice on the right side. */
+	*#joinSingle(chunk: Chunk, groups: Uint32Array): Iterable<Chunk> {
+		// The number of a group is the number of its row.
+		const hasAll = this.#used.length === 0 && !groups.includes(NO_GROUP);
+		const pairs = hasAll ? { left: undefined, right: groups, count: groups.length } : this.#one(this.#singleRows(groups), undefined);
+		const { left, right, count } = pairs;
+		const size = (this.#join.maxBlockSize || Number.POSITIVE_INFINITY) + 1;
+		for (let start = 0; start < Math.max(count, 1); start += size) {
+			const end = Math.min(count, start + size);
+			const part = { left: left?.subarray(start, end), right: right.subarray(start, end), count: end - start };
+			yield this.#joiner.combine(left ? chunk : chunk.slice(start, end), part);
+		}
 	}
 
 	/** The group of each row of the left side in one of the tables. */
