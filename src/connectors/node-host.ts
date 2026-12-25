@@ -199,7 +199,8 @@ export class NodeHost implements Host {
 	readonly fullPath = (path: string): string => resolve(path);
 
 	connect({ host, port }: Address, { tls, timeout }: ConnectOptions): Promise<Connection> {
-		const options = { host, port, noDelay: true, keepAlive: true };
+		// A path names a socket of the machine itself.
+		const options = host.startsWith("/") ? { path: host } : { host, port, noDelay: true, keepAlive: true };
 		return opened(
 			tls ? connectSecure({ ...options, ...tlsOptionsOf(tls, host) }) : connectPlain(options),
 			host,

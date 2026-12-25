@@ -217,6 +217,8 @@ export interface ReadRequest {
 	readonly limit: number;
 	/** The same, but only for rows that meet the condition of the query; for tables that can tell exactly which rows do. */
 	readonly limitAfterFilter: number;
+	/** The same for rows that meet the condition and are sorted as the query says, if it sorts them. */
+	readonly limitAfterSorting?: number | undefined;
 	/** The query is `SELECT count()` without conditions, so that only the number of rows matters. */
 	readonly onlyCount?: boolean | undefined;
 	readonly maxBlockSize: number;

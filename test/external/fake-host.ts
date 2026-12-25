@@ -2,17 +2,17 @@ import { type Address, type Connection, ConnectionError, type Host } from "../..
 import { MemoryFiles } from "../../src/storage/files.ts";
 import { pipe } from "./pipe.ts";
 
-/** A machine where somebody listens on one port. */
+/** A machine where somebody listens on some ports. */
 export abstract class FakeHost implements Host {
 	readonly files = new MemoryFiles();
 	readonly environment = {};
 	readonly name = "test";
-	readonly #port: number;
+	readonly #ports: readonly number[];
 	/** How many connections there were. */
 	connections = 0;
 
-	constructor(port: number) {
-		this.#port = port;
+	constructor(...ports: readonly number[]) {
+		this.#ports = ports;
 	}
 
 	fetchWith(): typeof fetch {
@@ -24,15 +24,15 @@ export abstract class FakeHost implements Host {
 	}
 
 	async connect({ port }: Address): Promise<Connection> {
-		if (port !== this.#port) throw new ConnectionError("refused", "Nobody is there");
+		if (!this.#ports.includes(port)) throw new ConnectionError("refused", "Nobody is there");
 		this.connections++;
 		const [client, server] = pipe();
 		// It ends when the client has gone.
-		this.serve(server).catch(() => server.close());
+		this.serve(server, port).catch(() => server.close());
 		return client;
 	}
 
-	protected abstract serve(connection: Connection): Promise<void>;
+	protected abstract serve(connection: Connection, port: number): Promise<void>;
 }
 
 /** Rows for the text of a query, or an error. */

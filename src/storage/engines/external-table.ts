@@ -3,6 +3,7 @@ import { backgroundContext } from "../background-context.ts";
 import { TableDescriber } from "../describe.ts";
 import { tableSettings } from "../external/settings.ts";
 import "../external/clickhouse/table.ts";
+import "../external/mongodb/table.ts";
 import "../external/mysql/table.ts";
 import "../external/postgresql/table.ts";
 import "../external/s3/table.ts";

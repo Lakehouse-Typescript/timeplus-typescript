@@ -219,19 +219,19 @@ class SelectPlanner {
 		let maxBlockSize = settings.number("max_block_size");
 		let singleStream = false;
 		let limit = 0;
-		let limitAfterFilter = 0;
 		const hasArrayJoin = select.from?.some(({ kind }) => kind === "array_join");
 		const isFiltered = select.prewhere || select.where || reading.rowFilter || reading.prewhere || additionalFilter;
 		const isGrouped = select.groupBy || select.having || this.#analyzer.hasAggregation || this.#analyzer.hasWindows;
-		const isPlain = !select.distinct && !select.limitWithTies && !select.orderBy && !select.limitBy && !this.#query.joinPlan;
-		const wanted = rowsWithin(this.#limits);
-		if (isPlain && !isGrouped && this.#limits.limit > 0 && wanted !== undefined) {
-			if (!hasArrayJoin && !reading.rowFilter && !additionalFilter) limitAfterFilter = wanted;
-			if (!isFiltered && wanted < maxBlockSize) {
+		const isPlain = !isGrouped && !select.distinct && !select.limitWithTies && !select.limitBy && !this.#query.joinPlan;
+		const wanted = isPlain && this.#limits.limit > 0 ? rowsWithin(this.#limits) : undefined;
+		// A table that applies the condition and the order itself needs no more rows than these.
+		const enough = wanted !== undefined && !hasArrayJoin && !reading.rowFilter && !additionalFilter ? wanted : 0;
+		if (wanted !== undefined && !select.orderBy && !isFiltered) {
+			if (wanted < maxBlockSize) {
 				maxBlockSize = Math.max(1, wanted);
 				singleStream = true;
 			}
-			if (!isFiltered && !hasArrayJoin) limit = wanted;
+			if (!hasArrayJoin) limit = wanted;
 		}
 		if (maxBlockSize === 0) throw new DbError("PARAMETER_OUT_OF_BOUND", "Setting 'max_block_size' cannot be zero");
 
@@ -257,7 +257,8 @@ class SelectPlanner {
 				sample: sample && { size: ratio(sample), offset: sampleOffset ? ratio(sampleOffset) : 0 },
 				prewhere: reading.prewhere,
 				limit,
-				limitAfterFilter,
+				limitAfterFilter: select.orderBy ? 0 : enough,
+				limitAfterSorting: select.orderBy ? enough : 0,
 				onlyCount: !select.prewhere && !select.where && this.#count !== undefined,
 				maxBlockSize,
 				stage: this.#from,

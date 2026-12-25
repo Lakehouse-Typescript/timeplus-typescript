@@ -5,14 +5,14 @@ import { contentTypeOf, findFormat, requireFormatOfFile } from "../../formats/re
 import type { QueryContext } from "../../interpreter/context.ts";
 import { evaluateOrName } from "../../interpreter/evaluate.ts";
 import type { AlterCommand, Expression } from "../../parser/ast.ts";
-import { formatLiteral } from "../../parser/index.ts";
 import type { PlanStep } from "../../processors/plan.ts";
 import { formatSettingsFrom } from "../../serialization/index.ts";
+import { type CollectionKeys, checkKeys, collectionOf } from "../collection-arguments.ts";
 import type { ColumnsDescription } from "../columns.ts";
 import { type DataPlace, FormatReading, FormatSink, inferColumns } from "../formatted-rows.ts";
 import { expandAddresses } from "../globs.ts";
 import { checkUrl, Download, firstAvailable, type HttpHeaders, Upload, urlParts } from "../http.ts";
-import { collectionName, type NamedCollection } from "../named-collections.ts";
+import type { NamedCollection } from "../named-collections.ts";
 import { checkPartitionName, PartitionedSink } from "../partitioned-sink.ts";
 import { readWithSources } from "../rows-table.ts";
 import { type ReadRequest, type Sink, Table, type TableFeatures, type TableId, type TableMetadata } from "../table.ts";
@@ -179,20 +179,22 @@ export interface UrlConfiguration extends UrlSource {
 	readonly structure: string;
 }
 
-const requiredKeys = ["url"];
-const optionalKeys = [
-	"http_method",
-	"headers.header.name",
-	"method",
-	"compression_method",
-	"filename",
-	"structure",
-	"compression",
-	"headers.header.value",
-	"description",
-	"format",
-];
-const headerKey = /headers.header\[[0-9]*\].(name|value)/;
+const keys: CollectionKeys = {
+	required: ["url"],
+	optional: [
+		"http_method",
+		"headers.header.name",
+		"method",
+		"compression_method",
+		"filename",
+		"structure",
+		"compression",
+		"headers.header.value",
+		"description",
+		"format",
+	],
+	pattern: /headers.header\[[0-9]*\].(name|value)/,
+};
 
 function headersOf(collection: NamedCollection): HttpHeaders {
 	const headers: [string, string][] = [];
@@ -205,31 +207,11 @@ function headersOf(collection: NamedCollection): HttpHeaders {
 
 /** Reads the arguments from a named collection, if the first of them is one. */
 export async function urlFromCollection(args: readonly Expression[], context: QueryContext): Promise<UrlConfiguration | undefined> {
-	const name = collectionName(args);
-	if (name === undefined) return undefined;
-	const { settings, engine } = context;
-	let collection = engine.namedCollections.get(name);
-	const values: [string, string][] = [];
 	const others: Expression[] = [];
-	for (const node of args.slice(1)) {
-		if (node.kind === "function" && node.name === "equals" && node.args.length === 2) {
-			const [key, value] = [await evaluateOrName(node.args[0]!, context), await evaluateOrName(node.args[1]!, context)];
-			if (key.type !== "string") throw new DbError("BAD_ARGUMENTS", `Argument 'key' must be a literal with type string, got ${key.type}`);
-			values.push([key.value, value.type === "string" ? value.value : formatLiteral(value)]);
-		} else if (node.kind !== "function") throw new DbError("BAD_ARGUMENTS", "Expected key-value argument or function");
-		else if (settings.bool("allow_named_collection_override_by_default")) others.push(node);
-		else {
-			throw new DbError("BAD_ARGUMENTS", "Override not allowed because setting allow_override_by_default is disabled");
-		}
-	}
-	collection = collection.withValues(values, settings);
-	const keys = `equired keys: ${requiredKeys.join(", ")}, optional keys: ${optionalKeys.join(", ")}`;
-	for (const key of collection.entries.keys()) {
-		if (requiredKeys.includes(key) || optionalKeys.includes(key) || headerKey.test(key)) continue;
-		throw new DbError("BAD_ARGUMENTS", `Unexpected key ${key} in named collection. R${keys}`);
-	}
-	const url = collection.get("url");
-	if (url === undefined) throw new DbError("BAD_ARGUMENTS", `Required keys (url) are not specified. All r${keys}`);
+	const collection = await collectionOf(args, context, others);
+	if (!collection) return undefined;
+	checkKeys(collection, keys);
+	const url = collection.get("url")!;
 	const method = collection.get("http_method") ?? collection.get("method") ?? "";
 	if (method !== "" && method !== "POST" && method !== "PUT") {
 		throw new DbError("BAD_ARGUMENTS", `HTTP method can be POST or PUT (current: ${method}). For insert default is POST, for select GET`);
