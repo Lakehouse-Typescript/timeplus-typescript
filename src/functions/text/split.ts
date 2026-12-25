@@ -1,5 +1,5 @@
 /** Functions that cut texts into arrays of texts: `split_by_…`, `alpha_tokens`, `tokens` and `ngrams`. */
-import { ColumnArray, StringBuilder } from "../../columns/index.ts";
+import { ColumnArray, ColumnString, StringBuilder } from "../../columns/index.ts";
 import { bytesToString } from "../../common/bstr.ts";
 import { DbError } from "../../common/errors.ts";
 import { QuickRegex } from "../../common/regex/index.ts";
@@ -9,7 +9,7 @@ import { ArrayType, isStringOrFixedString, types } from "../../types/index.ts";
 import { type ArgumentDescription, checkArguments } from "../arguments.ts";
 import { register } from "../core/define.ts";
 import type { Argument, ArgumentInfo, FunctionDefinition } from "../function.ts";
-import { constantBytes, isNativeInteger, isUnsigned, textsOf, wholeNumbers } from "./texts.ts";
+import { constantBytes, isNativeInteger, isUnsigned, type Texts, textsOf, wholeNumbers } from "./texts.ts";
 
 interface Cutter {
 	/** Where the next piece begins, or -1 if there is no more. */
@@ -18,6 +18,8 @@ interface Cutter {
 	finish(chars: Uint8Array, from: number, end: number): number;
 	/** Where to go on after the last piece. */
 	next: number;
+	/** The one byte between any two pieces, if it cuts there and nowhere else. */
+	readonly byte?: number | undefined;
 }
 
 const beginHere = (_chars: Uint8Array, from: number) => from;
@@ -45,7 +47,36 @@ function textCutter(separator: Uint8Array): Cutter {
 			return at;
 		},
 		next: 0,
+		byte: separator.length === 1 ? separator[0] : undefined,
 	};
+}
+
+/** Cuts wherever one byte is. All other bytes are copied one after the other. */
+function cutAtByte({ chars, offsets, step }: Texts, rows: number, separator: number): ColumnArray {
+	const size = step === 0 ? rows * (offsets[1]! - offsets[0]!) : offsets[rows]! - offsets[0]!;
+	const target = new Uint8Array(size);
+	const ends = new Uint32Array(rows + 1);
+	let pieces = new Uint32Array(rows * 4 + 2);
+	let at = 0;
+	let count = 0;
+	for (let row = 0; row < rows; row++) {
+		const end = offsets[row * step + 1]!;
+		for (let i = offsets[row * step]!; i <= end; i++) {
+			const byte = i < end ? chars[i]! : separator;
+			if (byte !== separator) {
+				target[at++] = byte;
+				continue;
+			}
+			if (++count === pieces.length) {
+				const grown = new Uint32Array(2 * count);
+				grown.set(pieces);
+				pieces = grown;
+			}
+			pieces[count] = at;
+		}
+		ends[row + 1] = count;
+	}
+	return new ColumnArray(ends, new ColumnString(pieces.slice(0, count + 1), target.subarray(0, at)));
 }
 
 function regexCutter(pattern: Uint8Array): Cutter {
@@ -118,7 +149,9 @@ function splitFunction(
 			const cutter = makeCutter(args[0]!);
 			const limit = limitOf(args[position + 1]);
 			const keepsRest = settings.bool("splitby_max_substrings_includes_remaining_string");
-			const { chars, offsets, step } = textsOf(args[position]!.column);
+			const texts = textsOf(args[position]!.column);
+			if (cutter.byte !== undefined && limit === Number.POSITIVE_INFINITY) return cutAtByte(texts, rows, cutter.byte);
+			const { chars, offsets, step } = texts;
 			const pieces = new StringBuilder(rows * 5, offsets.at(-1)! - offsets[0]!);
 			const ends = new Uint32Array(rows + 1);
 			for (let row = 0; row < rows; row++) {
