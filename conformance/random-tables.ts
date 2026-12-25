@@ -335,7 +335,10 @@ export class StatementMaker {
 		if (random.once(5)) {
 			const other = this.#table(({ engine }) => /MergeTree|Memory|Stream/.test(engine));
 			const list = chosen.map((wanted) => {
-				const same = other.columns.filter(({ name, type }) => type === wanted.type && (name === "sign") === (wanted.name === "sign"));
+				// Both servers have given their own times to the rows.
+				const fits = ({ name, type }: TableColumn): boolean =>
+					type === wanted.type && !name.startsWith("_tp_") && (name === "sign") === (wanted.name === "sign");
+				const same = other.columns.filter(fits);
 				return same.length > 0 ? quoted(random.pick(same).name) : cell(wanted, String(random.below(100)));
 			});
 			return `INSERT INTO ${name} (${names}) SELECT ${list.join(", ")} FROM ${other.engine === "Stream" ? `table(${other.name})` : other.name}`;
@@ -459,7 +462,8 @@ export class StatementMaker {
 			({ name, type }) => `${quoted(name)} ${type}${random.once(4) && isNumber(type) ? " DEFAULT 5" : ""}`,
 		);
 		const layout = random.pick(["FLAT()", "HASHED()", "HASHED_ARRAY()", "COMPLEX_KEY_HASHED()", "DIRECT()", "CACHE(SIZE_IN_CELLS 100)"]);
-		const source = `SOURCE(CLICKHOUSE(DB '${DATABASE}' TABLE '${table.name}' USER 'proton' PASSWORD 'proton@t+'))`;
+		// Without a port both would ask whatever server there is on 8463.
+		const source = `SOURCE(CLICKHOUSE(PORT 9 DB '${DATABASE}' TABLE '${table.name}' USER 'proton' PASSWORD 'proton@t+'))`;
 		const life = layout === "DIRECT()" ? "" : ` LIFETIME(${random.pick(["0", "MIN 0 MAX 1000"])})`;
 		return `CREATE DICTIONARY ${this.#name("d")} (${list.join(", ")}) PRIMARY KEY ${quoted(key.name)} ${source} LAYOUT(${layout})${life}`;
 	}
