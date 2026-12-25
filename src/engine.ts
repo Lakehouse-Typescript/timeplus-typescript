@@ -3,6 +3,7 @@ import "./functions/arrays/index.ts";
 import "./functions/core/index.ts";
 import "./functions/dates/index.ts";
 import "./functions/hashing/index.ts";
+import "./functions/text/index.ts";
 import "./formats/outputs.ts";
 import "./storage/table-functions/simple.ts";
 import "./storage/view.ts";
