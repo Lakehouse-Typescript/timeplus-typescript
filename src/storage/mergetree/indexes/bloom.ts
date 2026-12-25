@@ -317,7 +317,7 @@ class BloomIndex implements SkipIndex<BloomGranule> {
 
 export const makeBloomIndex = (description: IndexDescription): SkipIndex<BloomGranule> => new BloomIndex(description);
 
-const unsupported = /^(ipv4|ipv6|json|dynamic|variant|interval|map|tuple|nothing|aggregate_function|decimal\d+)$/;
+const unsupported = /^(date32|ipv4|ipv6|json|dynamic|variant|interval|map|tuple|nothing|aggregate_function|decimal\d+)$/;
 
 export function validateBloomIndex(description: IndexDescription, attach: boolean): void {
 	if (description.types.length === 0) throw new DbError("INCORRECT_QUERY", "Index must have columns.");

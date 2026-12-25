@@ -5,12 +5,11 @@ import { type AnyNode, dumpTree, formatLiteral, formatNode, statementTree, walk 
 import { explainPipeline, explainPlan, explainPlanJson } from "../../processors/explain.ts";
 import { PipelineGraph } from "../../processors/pipeline-graph.ts";
 import type { PlanStep } from "../../processors/plan.ts";
-import { ExpressionStep, FilterStep } from "../../processors/steps/expression.ts";
+import { checkArguments } from "../../processors/steps/expression.ts";
 import { ReadFromMergeTree } from "../../storage/mergetree/read-step.ts";
 import { RowsTable } from "../../storage/rows-table.ts";
 import { registerTableFunctions } from "../../storage/table-functions/registry.ts";
 import { types } from "../../types/index.ts";
-import { CompiledActions } from "../actions.ts";
 import type { QueryContext } from "../context.ts";
 import { applySettingsOf, registerStatement } from "../execute.ts";
 import { interpretQuery, type SelectOptions } from "../query.ts";
@@ -89,16 +88,10 @@ async function explainSyntax(query: Statement, context: QueryContext): Promise<s
 	return formatNode(query, { multiline: true });
 }
 
-/** The plan of a query that will not run. What is wrong with the types of arguments comes up as if it did. */
+/** The plan of a query that will not run. */
 async function planOf(query: SelectUnion, context: QueryContext, options: Partial<SelectOptions> = {}): Promise<PlanStep> {
 	const plan = await (await interpretQuery(query, context, options)).plan();
-	const check = (step: PlanStep): void => {
-		step.inputs.forEach(check);
-		if (!(step instanceof ExpressionStep || step instanceof FilterStep)) return;
-		const { header } = step.input;
-		new CompiledActions(step.actions, header).check(header);
-	};
-	check(plan);
+	checkArguments(plan);
 	return plan;
 }
 

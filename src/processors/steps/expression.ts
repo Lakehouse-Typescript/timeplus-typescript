@@ -1,6 +1,6 @@
 import type { Header, NameAndType } from "../../common/block.ts";
 import { DbError } from "../../common/errors.ts";
-import { type ActionsDag, arrayJoinElement } from "../../interpreter/actions.ts";
+import { type ActionsDag, arrayJoinElement, CompiledActions } from "../../interpreter/actions.ts";
 import type { QueryContext } from "../../interpreter/context.ts";
 import { ExpressionTransformWithSubstream } from "../../streaming/substream-expression.ts";
 import { describeActions, describeActionsJson } from "../explain-actions.ts";
@@ -173,4 +173,12 @@ export class ArrayJoinStep extends TransformStep {
 	override modelPipeline([input]: readonly PipelineModel[]): PipelineModel {
 		return input!.simple("ArrayJoinTransform", this.header);
 	}
+}
+
+/** Throws what is wrong with the types of arguments in a plan, as running it would, also without rows. */
+export function checkArguments(step: PlanStep): void {
+	step.inputs.forEach(checkArguments);
+	if (!(step instanceof ExpressionStep || step instanceof FilterStep)) return;
+	const { header } = step.input;
+	new CompiledActions(step.actions, header).check(header);
 }

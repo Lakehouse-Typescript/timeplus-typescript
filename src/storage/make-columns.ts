@@ -1,12 +1,13 @@
+import { randomSeed } from "../aggregates/random.ts";
 import type { Header } from "../common/block.ts";
 import { DbError, toDbError } from "../common/errors.ts";
 import type { QueryContext } from "../interpreter/context.ts";
 import { resolveExpressions } from "../interpreter/resolve.ts";
 import { QueryRewriteContext } from "../interpreter/rewrite-context.ts";
-import { call } from "../interpreter/tree.ts";
+import { call, identifier } from "../interpreter/tree.ts";
 import type { ColumnDeclaration } from "../parser/ast.ts";
 import { cloneNode, type Expression, parseColumns } from "../parser/index.ts";
-import { ArrayType, type DataType, isArray, isNullable, isTuple, makeNullable, makeType, type TupleType, types } from "../types/index.ts";
+import { ArrayType, type DataType, isArray, isNullable, isTuple, makeNullable, makeType, types } from "../types/index.ts";
 import { type ColumnDescription, ColumnsDescription } from "./columns.ts";
 
 export interface MakeColumnsOptions {
@@ -45,22 +46,26 @@ export interface ColumnDefault {
 /** Checks that defaults can be computed from the columns in `source`, and from each other, and gives their types. */
 export async function checkDefaults(defaults: readonly ColumnDefault[], source: Header, context: QueryContext): Promise<DataType[]> {
 	if (defaults.length === 0) return [];
-	// Defaults can use each other. Those in the places of names are used as they are.
-	const expressions = defaults.map(({ name, type, expression }): Expression => {
+	// Defaults can use each other. Each one also gets a name of its own, which can be seen in errors.
+	const expressions = defaults.flatMap(({ name, type, expression }): Expression[] => {
 		if (expression.kind === "subquery") {
 			throw new DbError("THERE_IS_NO_DEFAULT_VALUE", "Select query is not allowed in columns DEFAULT expression");
 		}
 		const value = cloneNode(expression);
-		return { ...(type ? cast(value, type) : value), alias: name };
+		if (!type) return [{ ...value, alias: name }];
+		const inner = `${name}_tmp_alter${randomSeed()}`;
+		return [
+			{ ...cast(identifier(inner), type), alias: name },
+			{ ...value, alias: inner },
+		];
 	});
 	try {
-		const list: Expression = call("tuple_cast", ...expressions);
-		const { actions } = await resolveExpressions([list], source, context, new QueryRewriteContext(context), { allowSelfAliases: false });
+		const options = { allowSelfAliases: false, aliases: true };
+		const { actions } = await resolveExpressions(expressions, source, context, new QueryRewriteContext(context), options);
 		if (actions.hasArrayJoin) {
 			throw new DbError("THERE_IS_NO_DEFAULT_VALUE", "Unsupported default value that requires ARRAY JOIN action");
 		}
-		const { elements } = actions.outputs.at(-1)!.type as TupleType;
-		return defaults.map(({ type }, i) => type ?? elements[i]!);
+		return defaults.map(({ name, type }) => type ?? actions.get(name).type);
 	} catch (error) {
 		const failure = toDbError(error);
 		failure.addMessage("default expression and column type are incompatible.");
@@ -87,6 +92,7 @@ export async function makeColumns(
 	const source: Header = declarations.map(({ name }) => ({ name, type: known.get(name) ?? types.uint8 }));
 	const found = new Map(known);
 	for (const [i, type] of (await checkDefaults(defaults, source, context)).entries()) found.set(defaults[i]!.name, type);
+	const names = new Set<string>();
 	let columns = declarations.map(({ name, default: made, comment = "", codec, ttl, settings: own }): ColumnDescription => {
 		const type = found.get(name);
 		if (!type) throw new DbError("LOGICAL_ERROR", `Column ${name} has no type`);
@@ -95,13 +101,10 @@ export async function makeColumns(
 			throw new DbError("UNSUPPORTED", "Only uint64 column type supports auto-increment");
 		}
 		const checked = codec && (options.codec?.(codec, type) ?? codec);
-		return { name, type, defaultKind: made?.type, defaultExpression: made?.expression, comment, codec: checked, ttl, settings: own };
-	});
-	const names = new Set<string>();
-	for (const { name } of columns) {
 		if (names.has(name)) throw new DbError("ILLEGAL_COLUMN", `Cannot add column ${name}: column with this name already exists`);
 		names.add(name);
-	}
+		return { name, type, defaultKind: made?.type, defaultExpression: made?.expression, comment, codec: checked, ttl, settings: own };
+	});
 	if (settings.bool("flatten_nested")) columns = columns.flatMap(flattenNested);
 	const result = new ColumnsDescription(columns);
 	if (result.physical.length === 0) {

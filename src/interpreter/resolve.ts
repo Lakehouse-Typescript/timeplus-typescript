@@ -1,6 +1,6 @@
 import type { Header, NameAndType } from "../common/block.ts";
 import type { Expression, FunctionCall, SelectQuery, SelectUnion } from "../parser/ast.ts";
-import { cloneNode, formatNode } from "../parser/index.ts";
+import { cloneNode, formatExpressions, formatNode } from "../parser/index.ts";
 import type { ColumnSize, Table } from "../storage/table.ts";
 import type { DataType } from "../types/index.ts";
 import { maximumSize } from "../types/memory-size.ts";
@@ -142,7 +142,7 @@ class ColumnCollector {
 		query: Rewritable,
 		join: TableJoin | undefined,
 		arrayJoin: ArrayJoinNames | undefined,
-		{ deltaIsMade = false, needed = [], text }: { deltaIsMade?: boolean; needed?: readonly string[]; text?: string | undefined } = {},
+		{ deltaIsMade = false, needed = [], text }: { deltaIsMade?: boolean; needed?: readonly string[]; text?: () => string } = {},
 	): void {
 		const isSelect = query.kind === "select";
 		const found = collectRequiredColumns(query);
@@ -179,7 +179,7 @@ class ColumnCollector {
 		if (unknown.size > 0)
 			this.#fail(
 				orderForErrors(found.names, (name) => unknown.has(name), required),
-				text ?? formatNode(query, { multiline: true }),
+				text ? text() : formatNode(query, { multiline: true }),
 				found.hasJoin ? join : undefined,
 				arrays,
 			);
@@ -371,7 +371,9 @@ export async function resolveExpressions(
 	if (!options.allowAggregates) assertNoAggregates(whole, "in wrong place", rewriteContext);
 	const expressions = list.length === 1 ? [whole] : (whole as FunctionCall).args;
 	const collector = new ColumnCollector(available, source);
-	collector.collect(whole, undefined, undefined, { text: options.text });
+	collector.collect(whole, undefined, undefined, {
+		text: () => options.text ?? formatExpressions(expressions),
+	});
 	const needed = new Set(collector.columns.map(({ name }) => name));
 	const extra = [...needed].filter((name) => !names.has(name));
 	const virtuals = (options.table?.virtuals ?? []).filter(({ name }) => extra.includes(name));

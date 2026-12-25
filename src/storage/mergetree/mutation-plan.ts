@@ -18,11 +18,13 @@ import {
 	backQuote,
 	cloneNode,
 	type Expression,
-	formatNode,
+	formatExpressions,
 	type Partition,
 	type SelectQuery,
 } from "../../parser/index.ts";
 import type { PlanStep } from "../../processors/plan.ts";
+import { checkArguments } from "../../processors/steps/expression.ts";
+import { ReadNothingStep } from "../../processors/steps/sources.ts";
 import { isArray } from "../../types/index.ts";
 import { findSubcolumn } from "../../types/subcolumns.ts";
 import { identifierOf } from "../describe.ts";
@@ -32,7 +34,7 @@ import type { DataPart } from "./part.ts";
 import { DerivedTable } from "./part-table.ts";
 import type { PartSchema } from "./schema.ts";
 import { nestedName } from "./streams.ts";
-import { ROW_EXISTS } from "./virtuals.ts";
+import { ROW_EXISTS, virtualColumns } from "./virtuals.ts";
 
 /** A command that has to compute rows. `read_column` writes a column anew with the type that it has in the table now. */
 export type RowCommand = AlterCommand | { readonly kind: "read_column"; readonly name: string };
@@ -408,7 +410,7 @@ export class MutationPlan {
 		const values = inHashOrder(updates.keys()).map((name) => updates.get(name)!);
 		const all = [...filters, ...values].map(prepare);
 		const names = [...all.flatMap((expression) => [...collectRequiredColumns(expression).names]), ...outputs];
-		const text = [...all, ...outputs.map(identifierOf)].map((expression) => formatNode(expression)).join(", ");
+		const text = formatExpressions([...all, ...outputs.map(identifierOf)]);
 		throw missingColumns(orderForErrors(names, isMissing), text, table, true);
 	}
 
@@ -430,13 +432,21 @@ export class MutationPlan {
 		}
 	}
 
+	/** Throws if types do not fit. A mutation that has started would try the same again and again. */
+	async check(): Promise<void> {
+		const { id, schema } = this.#options;
+		const { physical } = schema.metadata.columns;
+		const none = new ReadNothingStep([...physical.map(({ name, type }) => ({ name, type })), ...virtualColumns(schema)]);
+		checkArguments(await this.steps(new DerivedTable(id, schema, none), true));
+	}
+
 	/** The steps that read a table and change its rows. */
-	async steps(table: Table): Promise<PlanStep> {
+	async steps(table: Table, onlyAnalyze = false): Promise<PlanStep> {
 		const { id, schema } = this.#options;
 		let source = table;
 		let plan: PlanStep | undefined;
 		for (const stage of this.#stages) {
-			plan = await (await this.#select(stage, source, false)).plan();
+			plan = await (await this.#select(stage, source, onlyAnalyze)).plan();
 			source = new DerivedTable(id, schema, plan);
 		}
 		return plan!;

@@ -3,7 +3,7 @@
 export * from "./ast.ts";
 export { type AnyNode, children, mapChildren, walk } from "./children.ts";
 export { aliasOrColumnName, columnName, columnNameWithoutAlias } from "./column-name.ts";
-export { type FormatOptions, formatNode, type PrintableNode } from "./format.ts";
+export { type FormatOptions, formatExpressions, formatNode, type PrintableNode } from "./format.ts";
 export { toOneLineQuery } from "./lexer.ts";
 export { normalizedQueryHash, normalizeQuery } from "./normalize-query.ts";
 export {

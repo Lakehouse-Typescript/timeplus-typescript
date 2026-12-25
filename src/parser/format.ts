@@ -783,6 +783,16 @@ export function formatNode(node: PrintableNode, options: FormatOptions = {}): st
 	return format(node, options.multiline ?? false);
 }
 
+/** Text of expressions that belong together: what has an alias is only written out once. */
+export function formatExpressions(list: readonly Expression[]): string {
+	const out = new Printer(true);
+	for (const [i, node] of list.entries()) {
+		if (i > 0) out.write(", ");
+		writeExpression(out, node, topFrame);
+	}
+	return out.text;
+}
+
 export function formatOneLine(node: PrintableNode): string {
 	return format(node, false);
 }

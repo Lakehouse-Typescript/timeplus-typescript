@@ -37,6 +37,16 @@ test("streams know the views on them, also through table functions and IN", asyn
 
 test("errors of ALTER", async () => {
 	await follow([
+		["CREATE STREAM t (a int, b date32) ENGINE = MergeTree ORDER BY a"],
+		["CREATE VIEW v AS SELECT b FROM t"],
+		[
+			"ALTER STREAM t DROP COLUMN b",
+			"Code: 524. DB::Exception: Trying to ALTER DROP column b which is referenced by materialized view ['v']. (ALTER_OF_COLUMN_IS_FORBIDDEN)",
+		],
+		[
+			"ALTER STREAM t ADD INDEX i b TYPE bloom_filter GRANULARITY 1",
+			"Code: 44. DB::Exception: Unexpected type date32 of bloom filter index. (ILLEGAL_COLUMN)",
+		],
 		["CREATE STREAM m (a int, b string) ENGINE = MergeTree ORDER BY a"],
 		[
 			"ALTER STREAM m MATERIALIZE TTL",
@@ -116,6 +126,36 @@ test("rows that REPLACE PARTITION took away do not come back after a restart", a
 	await later.engine.start();
 	assert.equal(await later.run("SELECT count() FROM m"), "0");
 	await later.engine.stop();
+});
+
+test("defaults that cannot be computed", async () => {
+	const client = new TestClient();
+	const answer = async (sql: string) => (await client.run(sql)).replace(/_tmp_alter\d+/g, "_tmp_alter<number>");
+	const end = "default expression and column type are incompatible";
+	assert.equal(
+		await answer("CREATE STREAM a (a int, b DEFAULT zz, c int DEFAULT yy, d int DEFAULT b + c) ENGINE = Memory"),
+		`Code: 47. DB::Exception: Missing columns: 'yy' 'zz' while processing query: 'zz AS b, _cast(yy AS c_tmp_alter<number>, 'int32') AS c, c_tmp_alter<number>, _cast(b + c AS d_tmp_alter<number>, 'int32') AS d, d_tmp_alter<number>', required columns: 'zz' 'yy' 'zz' 'yy': ${end}. (UNKNOWN_IDENTIFIER)`,
+	);
+	assert.equal(
+		await answer("CREATE STREAM a (a int DEFAULT a) ENGINE = Memory"),
+		`Code: 174. DB::Exception: Cyclic aliases: ${end}. (CYCLIC_ALIASES)`,
+	);
+	assert.equal(
+		await answer("CREATE STREAM a (a int, a int8, b int CODEC(FPC)) ENGINE = Memory"),
+		"Code: 44. DB::Exception: Cannot add column a: column with this name already exists. (ILLEGAL_COLUMN)",
+	);
+});
+
+test("ALTER finds types that do not fit before the mutation starts", async () => {
+	await follow([
+		["CREATE STREAM m (a int, t tuple(int32, string), u uint8) ENGINE = MergeTree ORDER BY a"],
+		["INSERT INTO m VALUES (1, (1, 'a'), 7)"],
+		[
+			"ALTER STREAM m UPDATE u = t WHERE a = 1",
+			"Code: 43. DB::Exception: Illegal type tuple(int32, string) of argument of function to_uint8. (ILLEGAL_TYPE_OF_ARGUMENT)",
+		],
+		["SELECT count() FROM system.mutations", "0"],
+	]);
 });
 
 test("INSERT finds types that do not fit without rows", async () => {

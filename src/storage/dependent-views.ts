@@ -5,12 +5,12 @@ import { SelectInterpreter } from "../interpreter/select.ts";
 import { backQuoteIfNeeded, cloneNode } from "../parser/index.ts";
 import { nameWithUuid, type Table } from "./table.ts";
 
-/** Names of the materialized views that read a column of a table. */
+/** Names of the views that read a column of a table. */
 async function viewsOfColumn({ id }: Table, column: string, context: QueryContext): Promise<string[]> {
 	const views: string[] = [];
 	for (const dependent of context.catalog.dependencies.dependents(id)) {
 		const view = context.catalog.find(dependent);
-		if (view?.engine !== "MaterializedView" || !view.metadata.select) continue;
+		if (!view?.metadata.select) continue;
 		for (const query of cloneNode(view.metadata.select).queries) {
 			if (query.kind !== "select") continue;
 			const { prepared } = await SelectInterpreter.create(query, context, { ...defaultOptions, ignoreLimits: true, ignoreQuota: true });
@@ -28,7 +28,7 @@ export function checkNoDependents({ id }: Table, { catalog, settings }: QueryCon
 	throw new DbError("HAVE_DEPENDENT_OBJECTS", `Cannot rename '${nameWithUuid(id)}', because some views depend on it: ${names.join(", ")}`);
 }
 
-/** Throws if a column cannot be dropped because of a materialized view. */
+/** Throws if a column cannot be dropped because of a view. */
 export async function checkNoViews(table: Table, column: string, context: QueryContext): Promise<void> {
 	const views = await viewsOfColumn(table, column, context);
 	if (views.length === 0) return;

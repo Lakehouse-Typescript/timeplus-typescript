@@ -235,7 +235,9 @@ export class MergeTreeTable extends Table {
 		}
 		const partitionId = (partition: Partition): string => partitionIdOf(partition, store, context);
 		const forRows = commands.filter(({ kind }) => kind !== "clear_column" && kind !== "clear_index");
-		if (forRows.length > 0) await MutationPlan.create(forRows, { id, schema, rules, context, partitionId });
+		if (forRows.length === 0) return;
+		const plan = await MutationPlan.create(forRows, { id, schema, rules, context, partitionId });
+		await plan.check();
 	}
 
 	override async mutate(commands: readonly MutationCommand[], context: QueryContext): Promise<void> {
