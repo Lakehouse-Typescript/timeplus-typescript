@@ -205,8 +205,9 @@ class StreamReading {
 		const { columns, changes, context } = this.#request;
 		const keys = metadata.primaryKey?.actions.requiredNames ?? [];
 		const versions = changes!.dropLateRows && version && semantic !== "changelog" ? [version] : [];
-		const headerOf = (step: PlanStep, names: readonly string[]): NameAndType[] =>
-			names.map((name) => step.header.find((column) => column.name === name)!);
+		/** All columns of a step if none are wanted. */
+		const headerOf = (step: PlanStep, names: readonly string[]): readonly NameAndType[] =>
+			names.length === 0 ? step.header : names.map((name) => step.header.find((column) => column.name === name)!);
 		switch (semantic) {
 			case "changelog":
 			case "changelog_kv": {

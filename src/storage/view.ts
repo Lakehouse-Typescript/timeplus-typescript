@@ -1,4 +1,4 @@
-import type { Header } from "../common/block.ts";
+import type { Header, NameAndType } from "../common/block.ts";
 import { DbError } from "../common/errors.ts";
 import { findFunction } from "../functions/function.ts";
 import { ActionsDag } from "../interpreter/actions.ts";
@@ -7,6 +7,7 @@ import type { QueryContext } from "../interpreter/context.ts";
 import { parseParameter } from "../interpreter/parameters.ts";
 import { describeQuery, interpretQuery } from "../interpreter/query.ts";
 import { queryParameters, replaceQueryParameters, rewriteAsChangelogQuery } from "../interpreter/rewrite/index.ts";
+import { deltaColumn } from "../interpreter/rewrite/walk.ts";
 import type { SelectUnion } from "../parser/ast.ts";
 import { cloneNode, formatNode } from "../parser/index.ts";
 import type { PlanStep } from "../processors/plan.ts";
@@ -54,6 +55,11 @@ export class ViewTable extends Table {
 
 	override get features() {
 		return { prewhere: false };
+	}
+
+	/** A view gives a changelog where a query needs one. */
+	override get virtuals(): readonly NameAndType[] {
+		return [{ name: deltaColumn, type: types.int8 }];
 	}
 
 	override async facts(context: QueryContext): Promise<StreamFacts> {
