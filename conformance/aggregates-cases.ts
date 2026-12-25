@@ -1004,6 +1004,44 @@ function* plots(): Generator<Case> {
 	yield { name: "sparkbar_if", parameters: "9", args: [x, y, condition] };
 }
 
+function* regressions(): Generator<Case> {
+	for (const name of ["stochastic_linear_regression", "stochastic_logistic_regression"]) {
+		for (const type of everything) {
+			yield { name, parameters: "0.001, 0.1, 5, 'SGD'", args: [v(type), v("int8", 2)] };
+			yield { name, parameters: "0.001, 0.1, 5, 'SGD'", args: [named("number % 7", "small"), v(type), v("int8", 2)] };
+		}
+		const target = named(name.includes("linear") ? "number * 3 + 2" : "if(number % 3 = 0, 1, -1)", "target");
+		const args = [target, named("number % 10", "x"), named("to_float32(number / 100)", "x2")];
+		for (const method of ["SGD", "Momentum", "Nesterov", "Adam", "Other"]) {
+			for (const first of ["0.01, 0.01, 1", "0.01, 0.1, 3", "0.00001, 0, 15"]) {
+				for (const rows of [0, 1, 7, 200, 1000]) {
+					// Proton reads the momentum of models without any step from nowhere
+					const noMerge = /^[MN]/.test(method) && rows < 200;
+					yield { name, parameters: `${first}, '${method}'`, args, rows, noMerge };
+					yield { name, parameters: `${first}, '${method}'`, args: args.slice(0, 2), rows, noMerge };
+				}
+			}
+		}
+		for (const parameters of [
+			"1",
+			"0.1, 1.",
+			"0.1, 0.1, 0",
+			"0.1, 0.1, -1",
+			"0.1, 0.1, 1.9",
+			"0.1, 0.1, 'a'",
+			"'a'",
+			"0.1, 0.1, 3, 5",
+			"1, 2, 3, 'SGD', 5",
+			undefined,
+		]) {
+			for (const rows of [0, 7, 100]) yield { name, ...(parameters && { parameters }), args, rows };
+		}
+		yield { name, args: [target] };
+		yield { name: `${name}_if`, args: [...args, condition] };
+		yield { name, parameters: "0.01, 0.1, 3, 'SGD'", args: [target, nullable("number % 5", 4)] };
+	}
+}
+
 /** The order of values in tables of uuids shows whether their two halves are hashed in the order of Proton. */
 function* uuids(): Generator<Case> {
 	const key = "reinterpret_as_uuid(sip_hash128(number % 300, 9))";
@@ -1065,6 +1103,7 @@ export function* cases(): Generator<Case> {
 	yield* pointsInTime();
 	yield* mappedArrays();
 	yield* plots();
+	yield* regressions();
 	yield* quantiles();
 	yield* uuids();
 	yield* unique();

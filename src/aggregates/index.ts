@@ -9,6 +9,7 @@ import { registerIntervals } from "./intervals.ts";
 import { registerLines } from "./lines.ts";
 import { registerMappedArrays } from "./mapped-arrays.ts";
 import { registerPlots } from "./plots.ts";
+import { registerRegression } from "./regression.ts";
 import { registerRates } from "./rates.ts";
 import { registerCrossTab } from "./cross-tab.ts";
 import { registerBitmaps } from "./group-bitmap.ts";
@@ -43,6 +44,7 @@ registerLines();
 registerRates();
 registerMappedArrays();
 registerPlots();
+registerRegression();
 
 export * from "./aggregate-function.ts";
 export {
