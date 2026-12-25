@@ -83,6 +83,9 @@ export class QueryCheckpoints {
 		const { run, mode, settings, settingsText, text } = query;
 		const names = run.statefulNames;
 		this.#isLight = settings.offsetsOnly || names.length === run.sources.length;
+		if (mode === "recover" && folder.operators === undefined) {
+			throw new DbError("CHECKPOINT_DOESNT_EXIST", `Cannot load checkpoint for query_id=${this.id}, key=dag, epoch=0`);
+		}
 		if (mode === "recover" && folder.isComplete && folder.query === text) {
 			run.leaveOutAll();
 			run.follow({ end: () => this.#end() });

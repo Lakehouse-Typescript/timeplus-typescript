@@ -126,6 +126,10 @@ test("only streaming queries can be subscribed to", async () => {
 	const client = await StreamClient.start();
 	assert.match(await client.run("SUBSCRIBE TO SELECT 1"), /SUBSCRIBE can only work with streaming query/);
 	assert.match(await client.run("RECOVER FROM 'no'"), /Can't find query=no/);
+	assert.match(
+		await client.run("CREATE STREAM s (a int32)", "SELECT a FROM s SETTINGS exec_mode = 'recover'"),
+		/Cannot load checkpoint for query_id=/,
+	);
 	assert.equal(await client.run("UNSUBSCRIBE TO 'no'"), "");
 	await client.engine.stop();
 });
