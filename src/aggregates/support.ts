@@ -217,11 +217,6 @@ export class BoundStates<S> implements MaskedStates<S> {
 	}
 }
 
-/** Bigger arrays with the same start, for states that need room for more groups. */
-export function grown<T extends { length: number; set(source: T): void; constructor: unknown }>(data: T, length: number): T {
-	if (data.length >= length) return data;
-	const result = new (data.constructor as new (length: number) => T)(Math.max(length, data.length * 2, 16));
-	result.set(data);
 /** The results of states. `copies` is false if nobody needs the states any more, which only the code of users can see. */
 export function resultsOfStates<S>(aggregate: AggregateFunction<S>, states: readonly S[], copies = true): Column {
 	if (copies && aggregate.resultsOfCopies) return aggregate.resultsOfCopies(states);
@@ -230,6 +225,11 @@ export function resultsOfStates<S>(aggregate: AggregateFunction<S>, states: read
 	return output.finish();
 }
 
+/** Bigger arrays with the same start, for states that need room for more groups. */
+export function grown<T extends { length: number; set(source: T): void; constructor: unknown }>(data: T, length: number): T {
+	if (data.length >= length) return data;
+	const result = new (data.constructor as new (length: number) => T)(Math.max(length, data.length * 2, 16));
+	result.set(data);
 	return result;
 }
 

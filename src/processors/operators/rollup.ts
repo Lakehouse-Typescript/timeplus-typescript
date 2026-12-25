@@ -37,7 +37,7 @@ abstract class SupergroupTransform extends GeneratorOperator {
 		const first = chunks.length === 1 ? chunks[0]! : this.#merge(chunks);
 		yield this.#give(first, this.keepsStates);
 		for (const chunk of this.supergroups(first, this.#params.keys.length)) {
-			yield this.#give(chunk);
+			yield this.#give(chunk, false);
 			await this.breathe();
 		}
 	}
