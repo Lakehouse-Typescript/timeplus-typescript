@@ -12,6 +12,7 @@ import type { PartEvent } from "../storage/mergetree/part-log.ts";
 import type { LogStore } from "../storage/nativelog/log-store.ts";
 import type { Table, TableId } from "../storage/table.ts";
 import type { UserFiles } from "../storage/user-files.ts";
+import type { TimeRange } from "./time-range.ts";
 
 /** Counts what a query has done so far; sent to clients while it runs. */
 export class Progress {
@@ -122,6 +123,8 @@ export interface QueryOptions {
 	readonly internal?: boolean;
 	/** Bytes that follow the text of the query, for an `INSERT`. */
 	readonly input?: AsyncIterable<Uint8Array>;
+	/** `time_start` and `time_end` of a request. */
+	readonly timeRange?: TimeRange | undefined;
 }
 
 let counter = 0;
@@ -150,6 +153,7 @@ export class QueryContext implements FunctionContext {
 	/** The text of the query, a byte string. */
 	text = "";
 	readonly input: AsyncIterable<Uint8Array> | undefined;
+	readonly timeRange: TimeRange | undefined;
 	/** Where the query comes from, for functions like `connection_id` and `current_roles`. */
 	origin: QueryOrigin | undefined;
 	/** Milliseconds that functions like `sleep` want the query to rest. */
@@ -180,6 +184,7 @@ export class QueryContext implements FunctionContext {
 		this.text = parent?.text ?? "";
 		this.origin = parent?.origin;
 		this.input = options.input;
+		this.timeRange = options.timeRange;
 		this.depth = parent ? parent.depth + 1 : 0;
 		this.#parent = parent;
 	}

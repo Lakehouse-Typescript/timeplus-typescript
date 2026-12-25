@@ -11,6 +11,7 @@ import { QueryLife } from "./query-life.ts";
 import { applyWithGlobal, normalizeUnions, replaceQueryParameters, separateIntersectExcept } from "./rewrite/index.ts";
 import { startPlan } from "./run-query.ts";
 import { applySettings } from "./setting-changes.ts";
+import { applyTimeRange } from "./time-range.ts";
 import type { RunningInsert } from "./statements/insert.ts";
 
 /** What a statement gives back. */
@@ -127,6 +128,7 @@ async function run(statement: Statement, context: QueryContext, life: QueryLife 
 	if (settings.bool("enable_global_with_statement")) applyWithGlobal(statement);
 	separateIntersectExcept(statement);
 	normalizeUnions(statement, settings.string("union_default_mode"));
+	applyTimeRange(statement, context);
 	checkTreeLimits(statement, settings.number("max_ast_depth"), settings.number("max_ast_elements"));
 	await life?.start(statement);
 	const runner = runners.get(statement.kind);
