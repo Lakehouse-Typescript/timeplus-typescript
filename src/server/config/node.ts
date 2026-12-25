@@ -81,7 +81,11 @@ export class Configuration {
 
 	/** A part of the configuration as one of its own. */
 	section(path: string): Configuration | undefined {
-		const node = nodeAt(this.root, path);
-		return node && new Configuration(node);
+		const prefix = `${path}.`;
+		const overrides = [...this.#overrides]
+			.filter(([key]) => key.startsWith(prefix))
+			.map(([key, value]) => [key.slice(prefix.length), value]);
+		const node = nodeAt(this.root, path) ?? (overrides.length > 0 ? newNode(path) : undefined);
+		return node && new Configuration(node, new Map(overrides as [string, string][]));
 	}
 }

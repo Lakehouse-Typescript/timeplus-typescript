@@ -8,7 +8,8 @@ import { parseStatements } from "../../parser/index.ts";
 import type { ServerCore } from "../core.ts";
 import { errorClass, errorMessage } from "../error-text.ts";
 import { outputOf, writeRows } from "../run-rows.ts";
-import { ByteInput } from "../wire/byte-input.ts";
+import type { TlsGate } from "../tls.ts";
+import { ByteInput, endOfInput } from "../wire/byte-input.ts";
 import { ByteOutput } from "../wire/byte-output.ts";
 
 /** Numbers that stand where a client otherwise says which version of the protocol it speaks. */
@@ -35,18 +36,21 @@ function bigEndian(bytes: Uint8Array): number {
 /** One client that speaks the protocol of PostgreSQL. Only simple queries are known, and the first one that fails ends the connection. */
 export class PostgresConnection {
 	readonly #core: ServerCore;
-	readonly #socket: Socket;
+	#socket: Socket;
 	readonly #id: number;
-	readonly #input: ByteInput;
-	readonly #output: ByteOutput;
+	#input: ByteInput;
+	#output: ByteOutput;
+	readonly #gate: TlsGate | undefined;
 	#session!: Session;
 
-	constructor(core: ServerCore, socket: Socket, id: number) {
+	/** `gate` encrypts the connection if the client asks for that; without it the client is told that this is not possible. */
+	constructor(core: ServerCore, socket: Socket, id: number, gate?: TlsGate) {
 		this.#core = core;
 		this.#socket = socket;
 		this.#id = id;
 		this.#input = new ByteInput(socket);
 		this.#output = new ByteOutput(socket);
+		this.#gate = gate;
 	}
 
 	#log(level: "error" | "debug", message: string): void {
@@ -97,7 +101,8 @@ export class PostgresConnection {
 	async #start(): Promise<boolean> {
 		let [size, code] = [await this.#i32(), await this.#i32()];
 		if (code === requestCodes.tls || code === requestCodes.gssapi) {
-			this.#output.send(Buffer.from("N"));
+			if (code === requestCodes.tls && this.#gate) await this.#encrypt(this.#gate);
+			else this.#output.send(Buffer.from("N"));
 			[size, code] = [await this.#i32(), await this.#i32()];
 		}
 		if (code === requestCodes.cancel) {
@@ -115,6 +120,19 @@ export class PostgresConnection {
 			body.u32(0);
 		});
 		return true;
+	}
+
+	async #encrypt(gate: TlsGate): Promise<void> {
+		// What came before there was a key could be from somebody in between.
+		if (this.#input.available > 0) throw new DbError("NETWORK_ERROR", "Received unencrypted data after the request for encryption");
+		this.#output.send(Buffer.from("S"));
+		const plain = this.#socket;
+		this.#socket = await new Promise<Socket>((enter, fail) => {
+			plain.once("close", () => fail(endOfInput()));
+			gate.take(plain, enter);
+		});
+		this.#input = new ByteInput(this.#socket);
+		this.#output = new ByteOutput(this.#socket);
 	}
 
 	async #readParameters(size: number): Promise<ReadonlyMap<string, string>> {

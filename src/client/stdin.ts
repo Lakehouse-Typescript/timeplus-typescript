@@ -1,3 +1,4 @@
+import { readSync } from "node:fs";
 import { isatty } from "node:tty";
 
 /** What comes in from outside. It is only touched when somebody asks for it, and read once. */
@@ -31,6 +32,21 @@ export class StandardInput implements AsyncIterable<Uint8Array> {
 	async isAtEnd(): Promise<boolean> {
 		this.#ahead ??= await this.#next();
 		return this.#ahead === undefined;
+	}
+
+	/** Whether the next character that is no space is a `y`. The rest of the line is left if the input is not a terminal. */
+	async readsYes(): Promise<boolean> {
+		if (this.isTerminal) {
+			const line = Buffer.alloc(1024);
+			return /^\s*y/i.test(line.toString("latin1", 0, readSync(0, line)));
+		}
+		while (!(await this.isAtEnd())) {
+			const start = this.#ahead!.findIndex((byte) => byte > 32);
+			const byte = this.#ahead![start];
+			this.#ahead = start < 0 || start + 1 === this.#ahead!.length ? undefined : this.#ahead!.subarray(start + 1);
+			if (byte !== undefined) return byte === 0x79 || byte === 0x59;
+		}
+		return false;
 	}
 
 	async *[Symbol.asyncIterator](): AsyncGenerator<Uint8Array, void> {

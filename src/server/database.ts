@@ -76,7 +76,7 @@ export function openDatabase({ config, configPath, displayName, ports, log, logL
 	const files = DiskFiles.alone(data);
 	mkdirSync(userFiles, { recursive: true });
 	const macros = config.keys("macros").map((name) => [encodeUtf8(name), encodeUtf8(config.string(`macros.${name}`))] as const);
-	const tcpPort = ports.get("tcp.port");
+	const tcpPort = ports.get("tcp.port") ?? ports.get("tcp_secure.port");
 	try {
 		return new LocalEngine({
 			files,

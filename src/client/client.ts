@@ -29,10 +29,12 @@ import { QueryRunner } from "./runner.ts";
 import { clientFormatServices } from "./schema-files.ts";
 import { StandardInput } from "./stdin.ts";
 import { EventsPrinter, ProgressLine, progressMode } from "./terminal.ts";
+import { ClientTls } from "./tls.ts";
 
 /** `timeplus-ts client`, which does what `proton client` does. */
 
 const DEFAULT_PORT = 8463;
+const DEFAULT_SECURE_PORT = 9440;
 
 /** Arguments by what they are for. Some options come several times and then in groups. */
 export interface SplitArguments {
@@ -227,15 +229,24 @@ export function terminalOptions(
 	};
 }
 
-function addressesOf(groups: SplitArguments["hosts"], config: Configuration): Address[] {
+function addressesOf(groups: SplitArguments["hosts"], config: Configuration, isSecure: boolean): Address[] {
 	const host = config.string("host", "localhost");
-	const port = Number(config.string("port", String(DEFAULT_PORT)));
+	const usualPort = isSecure ? config.number("tcp_port_secure", DEFAULT_SECURE_PORT) : config.number("tcp_port", DEFAULT_PORT);
+	const port = config.number("port", usualPort);
 	if (groups.length === 0) return [{ host, port }];
 	return groups.map((group) => {
 		const options = readOptions(group, hostOptions);
 		return { host: options.get("host")?.[0] ?? host, port: Number(options.get("port")?.[0] ?? port) };
 	});
 }
+
+/** Asks whoever runs the client a question that is answered with `y` or `n`. */
+const askPerson =
+	(input: StandardInput) =>
+	(question: string): Promise<boolean> => {
+		print(encodeUtf8(question));
+		return input.readsYes();
+	};
 
 const helpText = (): string =>
 	[
@@ -288,14 +299,16 @@ export async function runClient(args: readonly string[], input: StandardInput = 
 		const { texts, files, isBoth, ...rest } = parts;
 		const isCompressed = given("compression") ?? (config.string("compression") || undefined);
 		const user = given("user") ?? config.string("user", "default");
+		const isSecure = options.has("secure") || config.bool("secure");
 		const linkOptions: TcpLinkOptions = {
-			addresses: addressesOf(split.hosts, config),
+			addresses: addressesOf(split.hosts, config, isSecure),
 			user: encodeUtf8(user),
 			password: encodeUtf8(given("password") ?? config.string("password")),
 			database: encodeUtf8(given("database") ?? config.string("database")),
 			quotaKey: encodeUtf8(given("quota_key") ?? config.string("quota_key")),
 			isCompressed: isCompressed === undefined ? undefined : boolOf(isCompressed),
 			connectTimeout: rest.settings.number("connect_timeout") * 1000,
+			...(isSecure && { tls: new ClientTls(config, askPerson(input)) }),
 		};
 		link = new TcpLink(linkOptions);
 		runner = new QueryRunner({ ...rest, link, parameters: new Map(split.parameters), externalTables, writeLog: undefined });

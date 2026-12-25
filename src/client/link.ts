@@ -1,5 +1,4 @@
-import { connect, isIP, type Socket } from "node:net";
-import { connect as connectSecurely } from "node:tls";
+import { connect, type Socket } from "node:net";
 import { Block } from "../common/block.ts";
 import { ByteReader, ByteWriter } from "../common/bytes.ts";
 import { DbError, SystemError } from "../common/errors.ts";
@@ -18,6 +17,7 @@ import { readTableColumns } from "../server/wire/table-columns.ts";
 import { importantSettings, writeSettings } from "../server/wire/wire-settings.ts";
 import type { ColumnDescription } from "../storage/columns.ts";
 import { NetError, type RemoteError, RemoteFailure } from "./errors.ts";
+import type { ClientTls } from "./tls.ts";
 
 /** How a client talks to whoever runs its queries: a server, or an engine in the same process. */
 
@@ -85,7 +85,8 @@ export interface TcpLinkOptions {
 	readonly isCompressed: boolean | undefined;
 	/** Milliseconds to wait for a connection. */
 	readonly connectTimeout: number;
-	readonly isSecure?: boolean;
+	/** Encrypts the connection. */
+	readonly tls?: ClientTls | undefined;
 	/** Hears of addresses that do not answer while there are others. */
 	readonly onFailure?: (address: Address, error: DbError) => void;
 }
@@ -102,10 +103,10 @@ const networkErrors: Readonly<Record<string, string>> = {
 	EPIPE: "Broken pipe",
 };
 
-function openSocket({ host, port }: Address, timeout: number, isSecure: boolean): Promise<Socket> {
+function openSocket({ host, port }: Address, timeout: number, tls: ClientTls | undefined): Promise<Socket> {
 	return new Promise((done, failed) => {
 		const place = { host: host.replace(/^\[(.*)\]$/, "$1"), port };
-		const socket: Socket = isSecure ? connectSecurely({ ...place, servername: isIP(place.host) ? "" : place.host }) : connect(place);
+		const socket: Socket = tls ? tls.connect(place) : connect(place);
 		socket.setNoDelay(true);
 		const fail = (error: NodeJS.ErrnoException): void => {
 			socket.destroy();
@@ -125,11 +126,14 @@ function openSocket({ host, port }: Address, timeout: number, isSecure: boolean)
 			socket.destroy();
 			failed(new NetError("SOCKET_TIMEOUT", `connect timed out: (${host}:${port})`));
 		});
-		socket.once(isSecure ? "secureConnect" : "connect", () => {
+		socket.once(tls ? "secureConnect" : "connect", async () => {
 			socket.setTimeout(0);
 			socket.off("error", fail);
 			socket.on("error", () => socket.destroy());
-			done(socket);
+			if (!tls || (await tls.trusts(socket))) return done(socket);
+			socket.destroy();
+			const reason = "error:0A000086:SSL routines::certificate verify failed";
+			failed(new NetError("NETWORK_ERROR", `SSL Exception: ${reason} (${host}:${port})`));
 		});
 	});
 }
@@ -185,9 +189,9 @@ export class TcpLink implements ServerLink {
 	}
 
 	async #openTo(address: Address): Promise<void> {
-		const { user, password, quotaKey, connectTimeout, isCompressed, isSecure = false } = this.#options;
+		const { user, password, quotaKey, connectTimeout, isCompressed, tls } = this.#options;
 		this.#address = address;
-		const socket = await openSocket(address, connectTimeout, isSecure);
+		const socket = await openSocket(address, connectTimeout, tls);
 		this.#socket = socket;
 		this.#compresses = isCompressed ?? !isLocal(socket.remoteAddress);
 		const input = new ByteInput(socket);

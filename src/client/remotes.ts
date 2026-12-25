@@ -17,6 +17,7 @@ import { matchColumns } from "../storage/remote/match-columns.ts";
 import { types } from "../types/index.ts";
 import { NetError, RemoteFailure } from "./errors.ts";
 import { type Packet, TcpLink } from "./link.ts";
+import { ClientTls } from "./tls.ts";
 
 /** What casts need to know of a query. */
 function contextOf(settings: Settings): FunctionContext {
@@ -43,9 +44,13 @@ function convert(block: Block, header: Header | undefined, context: FunctionCont
 	);
 }
 
+/** Encrypts connections: the server has to have a certificate that the system trusts. */
+let usualTls: ClientTls | undefined;
+
 /** Opens a connection to one of the copies of a database. Each gets as many tries as `connections_with_failover_max_tries` says. */
 async function open(database: RemoteDatabase): Promise<TcpLink> {
 	const { settings, addresses, quotaKey, isSecure } = database;
+	if (isSecure) usualTls ??= new ClientTls();
 	const tries = Math.max(1, settings.number("connections_with_failover_max_tries"));
 	const failures: string[] = [];
 	const sorted = [...addresses].sort((a, b) => a.priority - b.priority);
@@ -58,7 +63,7 @@ async function open(database: RemoteDatabase): Promise<TcpLink> {
 				password,
 				database: database.database,
 				quotaKey,
-				isSecure,
+				tls: isSecure ? usualTls : undefined,
 				isCompressed: undefined,
 				connectTimeout: Math.max(1, settings.number("connect_timeout_with_failover_ms")),
 			});

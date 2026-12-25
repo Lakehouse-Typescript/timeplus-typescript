@@ -1,8 +1,9 @@
+import { existsSync } from "node:fs";
 import { type AddressInfo, createServer, type Server as NetServer, type Socket } from "node:net";
 import { hostname } from "node:os";
 import type { Credentials } from "../access/passwords.ts";
 import { encodeUtf8 } from "../common/bstr.ts";
-import { DbError } from "../common/errors.ts";
+import { DbError, toDbError } from "../common/errors.ts";
 import type { EngineOptions, LocalEngine } from "../engine.ts";
 import type { ClientInfo, Session } from "../interpreter/context.ts";
 import { Collector } from "../storage/system/collector.ts";
@@ -22,6 +23,7 @@ import { PostgresConnection } from "./postgresql/connection.ts";
 import { metricsHandler } from "./prometheus.ts";
 import { restHandler } from "./rest/handler.ts";
 import { TcpConnection } from "./tcp/connection.ts";
+import { TlsGate } from "./tls.ts";
 
 const live: PortMode = { isSnapshot: false, isClickhouseCompatible: false };
 const snapshot: PortMode = { isSnapshot: true, isClickhouseCompatible: false };
@@ -38,6 +40,14 @@ const portKeys = {
 } as const;
 
 export type PortName = keyof typeof portKeys;
+/** Those that can be told to speak TLS, and how the setting of the port is called then. */
+const securePorts: Readonly<Partial<Record<PortName, string>>> = {
+	tcp: "tcp_secure",
+	table_tcp: "table_tcp_secure",
+	http: "https",
+	table_http: "table_https",
+	postgresql: "postgresql",
+};
 /** The ports of a server by their protocols; `table_…` are those that read streams as tables. */
 export type Ports = Readonly<Partial<Record<PortName, number>>>;
 
@@ -72,6 +82,8 @@ function portsIn(config: Configuration): Ports {
 	return ports;
 }
 
+const isSecure = (name: PortName, config: Configuration): boolean => name in securePorts && config.bool(`node.${name}.is_tls_port`);
+
 /** Where `system.metrics` counts the clients of each port. */
 const connectionMetrics: Readonly<Record<PortName, string>> = {
 	tcp: "TCPConnection",
@@ -99,6 +111,8 @@ export class Server implements ServerCore {
 	readonly #sessions = new NamedSessions();
 	readonly #listeners: NetServer[] = [];
 	readonly #sockets = new Set<Socket>();
+	/** Encrypts connections. Made when the first port needs it. */
+	#gate: TlsGate | undefined;
 
 	constructor({ config, configPath, log, engine, ports, hosts }: ServerOptions) {
 		this.config = config ?? new Configuration(parseXml(embeddedConfig, "embedded.xml"));
@@ -115,7 +129,7 @@ export class Server implements ServerCore {
 				config: this.config,
 				configPath,
 				displayName: this.displayName,
-				ports: new Map(Object.entries(this.#ports).map(([name, port]) => [`${name}.port`, port])),
+				ports: this.#namedPorts(),
 				log,
 				logLevel: levels.all,
 			});
@@ -125,6 +139,12 @@ export class Server implements ServerCore {
 			this.engine.loggers.isOn("trace", name);
 			this.engine.loggers.set(name, level);
 		}
+	}
+
+	/** The ports by the names of their settings. */
+	#namedPorts(): ReadonlyMap<string, number> {
+		const ports = Object.entries(this.#ports) as [PortName, number][];
+		return new Map(ports.map(([name, port]) => [`${(isSecure(name, this.config) && securePorts[name]) || name}.port`, port]));
 	}
 
 	/** The ports that are open. */
@@ -160,16 +180,18 @@ export class Server implements ServerCore {
 			this.#collector.start({ states: this.#pauseOf("introspection_state_log"), traffic: this.#pauseOf("stream_metric_log") });
 		}
 		const tcp = (mode: PortMode) => (socket: Socket) => void new TcpConnection(this, socket, mode).run();
-		await this.#listen("tcp", "native protocol (tcp): ", tcp(live));
-		await this.#listen("table_tcp", "snapshot server (tcp): ", tcp(snapshot));
-		await this.#listen("http", "http://", this.#http(live));
-		await this.#listen("table_http", "http://", this.#http(compatible));
+		await this.#listen("tcp", ["native protocol (tcp): ", "native protocol (tcp_secure): "], tcp(live));
+		await this.#listen("table_tcp", ["snapshot server (tcp): ", "snapshot server (tcp_secure): "], tcp(snapshot));
+		await this.#listen("http", ["http://", "https://"], this.#http(live));
+		await this.#listen("table_http", ["http://", "https://"], this.#http(compatible));
 		let postgresClients = 0;
-		await this.#listen("postgresql", "PostgreSQL compatibility protocol: ", (socket) => {
-			void new PostgresConnection(this, socket, postgresClients++).run();
+		// These clients ask for encryption, whatever the configuration says of the port.
+		const gate = this.#ports.postgresql !== undefined && this.#hasCertificate() ? this.#openGate() : undefined;
+		await this.#listen("postgresql", ["PostgreSQL compatibility protocol: "], (socket) => {
+			void new PostgresConnection(this, socket, postgresClients++, gate).run();
 		});
 		const metrics = metricsRoutes(this.config, this.#metrics);
-		await this.#listen("prometheus", "Prometheus: http://", (socket) => void serveHttp(this, socket, metrics, this.#sessions));
+		await this.#listen("prometheus", ["Prometheus: http://"], (socket) => void serveHttp(this, socket, metrics, this.#sessions));
 		if (this.#listeners.length === 0 && !this.#needsAllPorts) {
 			const hint = "(add valid listen_host and 'tcp_port' or 'http_port' to configuration file.)";
 			throw new DbError("NO_ELEMENTS_IN_CONFIG", `No servers started ${hint}`);
@@ -189,10 +211,33 @@ export class Server implements ServerCore {
 		return (socket) => void serveHttp(this, socket, routes, this.#sessions);
 	}
 
-	async #listen(name: PortName, protocol: string, accept: (socket: Socket) => void): Promise<void> {
+	#hasCertificate(): boolean {
+		const files = ["certificateFile", "privateKeyFile"].map((key) => this.config.string(`openSSL.server.${key}`));
+		return files.every((file) => file !== "" && existsSync(file));
+	}
+
+	#openGate(): TlsGate {
+		this.#gate ??= new TlsGate(this.config, ({ remoteAddress, remotePort }, reason) => {
+			const place = `while reading from socket (${remoteAddress}:${remotePort})`;
+			this.engine.log("error", "ServerErrorHandler", `Code: 210. DB::NetException: SSL Exception: ${reason}, ${place}. (NETWORK_ERROR)`);
+		});
+		return this.#gate;
+	}
+
+	/** Opens a port. `protocols` is what the log calls it, without and with encryption. */
+	async #listen(name: PortName, protocols: readonly [string, string?], accept: (socket: Socket) => void): Promise<void> {
 		let port = this.#ports[name];
 		if (port === undefined) return;
 		delete this.#ports[name];
+		const isTls = protocols[1] !== undefined && isSecure(name, this.config);
+		let gate: TlsGate | undefined;
+		try {
+			if (isTls) gate = this.#openGate();
+		} catch (error) {
+			for (const host of this.#hosts) this.#refuse(host, port, toDbError(error));
+			return;
+		}
+		const protocol = protocols[isTls ? 1 : 0];
 		for (const host of this.#hosts) {
 			const listener = createServer({ noDelay: true, keepAlive: true, allowHalfOpen: true }, (socket) => {
 				this.#sockets.add(socket);
@@ -202,7 +247,8 @@ export class Server implements ServerCore {
 					this.#sockets.delete(socket);
 					this.#countConnection(connectionMetrics[name], -1);
 				});
-				accept(socket);
+				if (gate) gate.take(socket, accept);
+				else accept(socket);
 			});
 			try {
 				await new Promise<void>((done, failed) => {
@@ -226,7 +272,7 @@ export class Server implements ServerCore {
 	}
 
 	/** Deals with a port that cannot be opened. */
-	#refuse(host: string, port: number, { code, message }: NodeJS.ErrnoException): void {
+	#refuse(host: string, port: number, { code, message }: Pick<NodeJS.ErrnoException, "message"> & { code?: string | number }): void {
 		// A machine without IPv6 is no reason to give up.
 		if (host === "::1" && (code === "EADDRNOTAVAIL" || code === "EAFNOSUPPORT")) return;
 		const reason = code === "EADDRINUSE" ? "Address already in use" : code === "EACCES" ? "Permission denied" : message;
