@@ -8,7 +8,7 @@ import { PipelineModel } from "../../../processors/pipeline-model.ts";
 import { FilterableSource, type PlanOutput } from "../../../processors/plan.ts";
 import type { FormatReading } from "../../formatted-rows.ts";
 import { type ReadRequest, streamsOf } from "../../table.ts";
-import { asking, openAhead } from "../s3/requests.ts";
+import { openAhead, reading } from "../s3/requests.ts";
 import type { TableFiles } from "./files.ts";
 import { type ManifestFile, readManifest, readManifestList } from "./manifests.ts";
 import type { TableMetadata } from "./metadata.ts";
@@ -75,11 +75,7 @@ export class ReadIcebergStep extends FilterableSource {
 		const { files, log } = this.#reading;
 		const { client, location, key } = files.place(address);
 		try {
-			return await asking(
-				location,
-				() => client.open(key, { signal }),
-				(reason) => `${reason}: while reading key: ${key}, from bucket: ${client.bucket}`,
-			);
+			return await reading(location, client, key, signal);
 		} catch (error) {
 			if (!(error instanceof DbError && error.cause instanceof S3Error && error.cause.status === 404)) throw error;
 			log(`Data file ${address} does not exist, skipped`);

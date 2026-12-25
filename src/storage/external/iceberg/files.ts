@@ -31,7 +31,7 @@ export class TableFiles {
 		if (!bucket || !key) throw new DbError("NOT_IMPLEMENTED", `Unexpected path format: ${address}`);
 		const location = { ...this.#access.location, bucket, key };
 		let client = this.#clients.get(bucket);
-		if (!client) this.#clients.set(bucket, (client = s3Client({ ...this.#access, location }, this.#settings, this.#isForView)));
+		if (!client) this.#clients.set(bucket, (client = s3Client({ ...this.#access, location }, this.#settings, undefined, this.#isForView)));
 		return { client, location, key };
 	}
 

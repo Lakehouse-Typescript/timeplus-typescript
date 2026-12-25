@@ -104,7 +104,9 @@ async function* readWith(
 		if (bufferSize && !isInPieces) input.buffers = { size: bufferSize, start: done, end: isLast ? done + end : Number.POSITIVE_INFINITY };
 		return input;
 	};
-	for await (const chunk of source) {
+	// The start of these is looked at before somebody decides who reads them.
+	const isPeeked = isInPieces === true && peeked.has(name);
+	for await (const chunk of tellingReader(source, reader, isPeeked)) {
 		if (chunk.length === 0) continue;
 		parts.push(chunk);
 		size += chunk.length;
@@ -124,6 +126,25 @@ async function* readWith(
 		done += end;
 	}
 	yield* readPiece(format, readerOf(joinBytes(parts), size, true), true, reader);
+}
+
+const peeked: ReadonlySet<string> = new Set(["JSONEachRow", "JSONStringsEachRow", "JSONAsString", "JSONAsObject"]);
+
+/** Errors of the source say who was reading. */
+async function* tellingReader(
+	source: Iterable<Uint8Array> | AsyncIterable<Uint8Array>,
+	reader: string,
+	isPeeked: boolean,
+): AsyncGenerator<Uint8Array, void> {
+	let isFirst = isPeeked;
+	try {
+		for await (const chunk of source) {
+			yield chunk;
+			isFirst = false;
+		}
+	} catch (error) {
+		throw isFirst ? error : toDbError(error).addMessage(`While executing ${reader}`);
+	}
 }
 
 async function* readPiece(

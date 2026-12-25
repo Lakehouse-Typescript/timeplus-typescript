@@ -5,6 +5,10 @@ export class FakeS3 {
 	pageSize = 1000;
 	/** So many requests fail before the next one works. */
 	failures = 0;
+	/** The error that so many requests get for a key, such as `GET a.csv`. */
+	readonly errors = new Map<string, { code: string; times: number }>();
+	/** Texts of the parts of the last object that came in several. */
+	readonly parts: string[] = [];
 	readonly asked: string[] = [];
 
 	readonly fetch: typeof fetch = async (address, { method = "GET", body } = {}) => {
@@ -17,7 +21,20 @@ export class FakeS3 {
 			this.failures--;
 			return failed(503, "SlowDown");
 		}
+		const error = this.errors.get(`${method} ${key.replace(/\.\d{17}/, "")}`);
+		if (error && error.times-- > 0) return failed(error.code === "NoSuchKey" ? 404 : 500, error.code);
 		if (bucket !== "bucket") return failed(404, "NoSuchBucket");
+		if (method === "POST" && url.searchParams.has("uploads")) {
+			return new Response("<InitiateMultipartUploadResult><UploadId>1</UploadId></InitiateMultipartUploadResult>");
+		}
+		if (method === "POST") {
+			this.objects.set(key, new TextEncoder().encode(this.parts.join("|")));
+			return new Response('<CompleteMultipartUploadResult><ETag>"1"</ETag></CompleteMultipartUploadResult>');
+		}
+		if (url.searchParams.has("partNumber")) {
+			this.parts[Number(url.searchParams.get("partNumber")) - 1] = new TextDecoder().decode(body as Uint8Array);
+			return new Response("", { headers: { etag: '"1"' } });
+		}
 		if (method === "PUT") {
 			this.objects.set(key, new Uint8Array(body as Uint8Array));
 			return new Response("", { headers: { etag: '"1"' } });

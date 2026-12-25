@@ -1,6 +1,8 @@
 import { bytesToString, stringToBytes } from "../../common/bstr.ts";
+import type { EventCounters } from "../../common/counters.ts";
 import { DbError } from "../../common/errors.ts";
 import { digest, md5 } from "../../common/hash/digest.ts";
+import type { Throttler } from "../../common/throttler.ts";
 import { Backoff } from "../timing.ts";
 import { elementsOf, readError, readPage, S3Error, type S3Object, type S3Page, textOf } from "./answers.ts";
 import { regionOf, type S3Location } from "./location.ts";
@@ -27,8 +29,20 @@ export interface S3Options {
 	readonly headersForNew?: S3Headers | undefined;
 	/** How often a request is tried again that may work the next time. */
 	readonly retries?: number | undefined;
+	/** How often it is tried in all to read an object, or a part of it, each time with all of the `retries`. */
+	readonly readTries?: number | undefined;
+	/** How often it is tried to write an object if the server says that there is none of the name, as some do. */
+	readonly writeTries?: number | undefined;
+	/** Asked before each request that reads, and before each one that writes. */
+	readonly limits?: S3Limits | undefined;
 	/** Milliseconds that a server may say nothing. */
 	readonly timeout?: number | undefined;
+}
+
+export interface S3Limits {
+	readonly get?: Throttler | undefined;
+	readonly put?: Throttler | undefined;
+	readonly counters?: EventCounters | undefined;
 }
 
 /** A part of an object, from `start` up to but without `end`. */
@@ -79,6 +93,18 @@ const isKnown = (error: unknown): error is S3Error | DbError => error instanceof
 
 /** Headers with attributes start like this. */
 const attribute = /^x-(amz|goog)-meta-/;
+
+/** The server will say the same the next time. */
+const lasting: ReadonlySet<string> = new Set([
+	"NoSuchKey",
+	"AccessDenied",
+	"InvalidAccessKeyId",
+	"SignatureDoesNotMatch",
+	"NoSuchUpload",
+	"NoSuchBucket",
+]);
+
+export const isLasting = ({ code }: S3Error): boolean => lasting.has(code);
 
 const passing: ReadonlySet<string> = new Set(["RequestTimeout", "SlowDown", "Throttling", "ThrottlingException", "InternalError"]);
 const mostMoves = 3;
@@ -202,9 +228,28 @@ export class S3Client {
 			}
 			return reader;
 		};
-		let reader = await ask();
+		const { readTries } = this.#options;
+		const most = readTries ?? this.#retries + 1;
 		let failures = 0;
+		/** Bytes since the last failure that was forgotten. A broken connection every few bytes is no progress. */
+		let progress = 0;
 		const backoff = this.#newBackoff();
+		const askAgain = async (cause?: unknown): ReturnType<typeof ask> => {
+			for (let error = cause; ; ) {
+				if (error !== undefined) {
+					const isFinal = error instanceof S3Error ? isLasting(error) : error instanceof DbError;
+					if (signal?.aborted || isFinal || ++failures >= most) throw this.#failure(error, signal);
+					await pause(backoff.next(), signal);
+				}
+				try {
+					return await ask();
+				} catch (problem) {
+					if (readTries === undefined) throw problem;
+					error = problem;
+				}
+			}
+		};
+		let reader = await askAgain();
 		return new ReadableStream<Uint8Array>(
 			{
 				pull: async (controller) => {
@@ -217,14 +262,13 @@ export class S3Client {
 							if (done || rest <= 0) break;
 							const piece = value.length > rest ? value.subarray(0, rest) : value;
 							at += piece.length;
-							failures = 0;
+							progress += piece.length;
+							if (progress >= 2 ** 20) failures = progress = 0;
 							controller.enqueue(piece);
 							return;
 						} catch (error) {
 							reader.cancel().catch(() => {});
-							if (signal?.aborted || isKnown(error) || failures++ >= this.#retries) throw this.#failure(error, signal);
-							await pause(backoff.next(), signal);
-							reader = await ask();
+							reader = await askAgain(error);
 						}
 					}
 					reader?.cancel().catch(() => {});
@@ -239,7 +283,23 @@ export class S3Client {
 	}
 
 	async put(key: string, bytes: Uint8Array, options: NewObject = {}): Promise<void> {
-		await this.#body({ method: "PUT", key, body: bytes, headers: this.#headersOf(options), signal: options.signal });
+		const request = { method: "PUT", key, body: bytes, headers: this.#headersOf(options), signal: options.signal };
+		await this.#write(request, "Single part");
+	}
+
+	/** Some servers say that a key is not there when it is to be written. */
+	async #write(request: S3Request, kind: string): Promise<void> {
+		const tries = Math.max(1, this.#options.writeTries ?? 4);
+		for (let i = 0; i < tries; i++) {
+			try {
+				await this.#body(request);
+				return;
+			} catch (error) {
+				if (!(error instanceof S3Error) || error.code !== "NoSuchKey") throw error;
+			}
+		}
+		const place = `Key: ${request.key}, Bucket: ${this.bucket}`;
+		throw new DbError("S3_ERROR", `Message: ${kind} upload failed with NO_SUCH_KEY error, retries ${tries}, ${place}`);
 	}
 
 	/** Writes an object whose size is not known yet. It is there after `finish`. */
@@ -341,7 +401,7 @@ export class S3Client {
 		const parts = etags.map((etag, i) => `<Part><PartNumber>${i + 1}</PartNumber><ETag>${escapeXml(etag)}</ETag></Part>`).join("");
 		const text = `<CompleteMultipartUpload xmlns="http://s3.amazonaws.com/doc/2006-03-01/">${parts}</CompleteMultipartUpload>`;
 		const headers: S3Headers = [["content-type", "application/xml"]];
-		await this.#body({ method: "POST", key, query: [["uploadId", upload]], headers, body: stringToBytes(text), signal });
+		await this.#write({ method: "POST", key, query: [["uploadId", upload]], headers, body: stringToBytes(text), signal }, "Multipart");
 	}
 
 	/** Gives up an object that is sent in parts. */
@@ -399,6 +459,7 @@ export class S3Client {
 			const stop = new AbortController();
 			try {
 				signal?.throwIfAborted();
+				await this.#wait(request);
 				// Large bodies need their time.
 				const answer = await this.#inTime(
 					this.#fetch(request, signal ? AbortSignal.any([signal, stop.signal]) : stop.signal),
@@ -418,6 +479,12 @@ export class S3Client {
 			}
 			await pause(backoff.next(), signal);
 		}
+	}
+
+	/** Waits as long as the limits want it. */
+	async #wait({ method, signal }: S3Request): Promise<void> {
+		const { get, put, counters } = this.#options.limits ?? {};
+		if (method !== "DELETE") await (method === "GET" || method === "HEAD" ? get : put)?.pass(1, counters, signal);
 	}
 
 	#failure(cause: unknown, signal: AbortSignal | undefined): Error {

@@ -55,9 +55,10 @@ function readUpload(config: PlaceConfig): UploadOptions {
 	}
 	return {
 		mostAtOnce: atOnce,
-		partSize: exact || least,
-		mostPartSize: exact || most,
-		growsBy: exact ? 1 : factor,
+		partSize: least,
+		mostPartSize: most,
+		exactPartSize: exact,
+		growsBy: factor,
 		growsAfter: threshold,
 		parallel: Math.min(parallel || 4, 4),
 		...(storageClass !== "" && { headers: [["x-amz-storage-class", storageClass]] }),

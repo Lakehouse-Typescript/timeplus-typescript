@@ -70,6 +70,58 @@ test("writes files that are named after the time", async () => {
 	assert.equal(await client.run("INSERT INTO small VALUES (7)", "SELECT sum(a) FROM small"), "10");
 });
 
+test("tries again as often as the settings say", async () => {
+	const server = new FakeS3();
+	const client = clientOf(server);
+	server.put("a.csv", "1\n2\n");
+	await client.run(`CREATE EXTERNAL TABLE a (a int) SETTINGS ${place}, read_from = 'a.csv', write_to = 'w.csv'`);
+	const read = (settings: string): Promise<string> => {
+		server.asked.length = 0;
+		server.errors.set("GET a.csv", { code: "InternalError", times: 2 });
+		return client.run(`SELECT sum(a) FROM a SETTINGS s3_max_aws_request_failure_retries = 0, ${settings}`);
+	};
+	const reading = "While executing ParallelParsingBlockInputFormat: While executing S3";
+	assert.equal(await read("s3_max_single_read_retries = 2"), `Code: 499. DB::Exception: InternalError it is: ${reading}. (S3_ERROR)`);
+	assert.deepEqual(server.asked, ["HEAD a.csv", "GET a.csv", "GET a.csv"]);
+	assert.equal(await read("s3_max_single_read_retries = 3"), "3");
+
+	const write = (tries: number): Promise<string> => {
+		server.errors.set("PUT w.csv", { code: "NoSuchKey", times: 2 });
+		return client.run(`INSERT INTO a SETTINGS s3_max_unexpected_write_error_retries = ${tries} VALUES (1)`);
+	};
+	assert.match(
+		await write(2),
+		/Message: Single part upload failed with NO_SUCH_KEY error, retries 2, Key: w\.\d+\.csv, Bucket: bucket\. \(S3_ERROR\)/,
+	);
+	assert.equal(await write(3), "");
+});
+
+test("asks no more often than the settings allow", async () => {
+	const server = new FakeS3();
+	const client = clientOf(server);
+	for (let i = 0; i < 4; i++) server.put(`${i}.csv`, `${i}\n`);
+	await client.run(`CREATE EXTERNAL TABLE a (a int) SETTINGS ${place}, read_from = '*.csv'`);
+	const start = performance.now();
+	assert.equal(await client.run("SELECT sum(a) FROM a SETTINGS s3_max_get_rps = 20, s3_max_get_burst = 1"), "6");
+	assert.ok(performance.now() - start > 190);
+});
+
+test("sizes of parts", async () => {
+	const server = new FakeS3();
+	const client = clientOf(server);
+	await client.run(`CREATE EXTERNAL TABLE a (a int) SETTINGS ${place}, write_to = 'a.csv'`);
+	const partsWith = async (settings: string): Promise<string[]> => {
+		server.parts.length = 0;
+		assert.equal(await client.run(`INSERT INTO a SETTINGS ${settings} VALUES (1), (2), (3), (4), (5), (6), (7)`), "");
+		return server.parts.map((part) => part.replaceAll("\n", ""));
+	};
+	assert.deepEqual(await partsWith("s3_max_single_part_upload_size = 1"), ["1234567"]);
+	assert.deepEqual(await partsWith("s3_max_single_part_upload_size = 14"), []);
+	const sizes = "s3_max_single_part_upload_size = 6, s3_min_upload_part_size = 2, s3_upload_part_size_multiply_parts_count_threshold = 2";
+	assert.deepEqual(await partsWith(sizes), ["123", "4", "56", "7"]);
+	assert.deepEqual(await partsWith("s3_strict_upload_part_size = 6"), ["123", "456", "7"]);
+});
+
 test("puts many blocks into one file of a binary format", async () => {
 	const server = new FakeS3();
 	const client = clientOf(server);

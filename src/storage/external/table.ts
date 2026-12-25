@@ -54,7 +54,7 @@ export abstract class ExternalTable extends Table {
 	}
 
 	override get features(): TableFeatures {
-		return { external: true, insertBlocks: "as they come" };
+		return { external: true, insertBlocks: "as read" };
 	}
 
 	/** False until the columns are known. Views wait for it. */

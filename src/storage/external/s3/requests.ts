@@ -1,6 +1,8 @@
 import { DbError } from "../../../common/errors.ts";
 import type { Settings } from "../../../common/settings.ts";
-import { S3Client, S3Error, type S3Options } from "../../../connectors/s3/client.ts";
+import type { EventCounters } from "../../../common/counters.ts";
+import { Throttler } from "../../../common/throttler.ts";
+import { isLasting, S3Client, S3Error, type S3Options } from "../../../connectors/s3/client.ts";
 import { awsCredentials, googleAuthorization, roleCredentials } from "../../../connectors/s3/credentials.ts";
 import { parseS3Url, regionOf, type S3Location } from "../../../connectors/s3/location.ts";
 import type { UploadOptions } from "../../../connectors/s3/upload.ts";
@@ -31,25 +33,41 @@ export function s3Access(url: string, settings: ExternalSettings, { web, host }:
 	return { ...access, credentials: roleCredentials(own, name, { fetch, host, log }) };
 }
 
+const throttlerEvents = {
+	get: { amount: "S3GetRequestThrottlerCount", wait: "S3GetRequestThrottlerSleepMicroseconds" },
+	put: { amount: "S3PutRequestThrottlerCount", wait: "S3PutRequestThrottlerSleepMicroseconds" },
+} as const;
+
+/** So many requests a second, and so many at once after a rest. */
+function requestLimit(kind: "get" | "put", settings: Settings): Throttler | undefined {
+	const speed = settings.number(`s3_max_${kind}_rps`);
+	return speed > 0 ? new Throttler({ speed, burst: settings.number(`s3_max_${kind}_burst`), events: throttlerEvents[kind] }) : undefined;
+}
+
 /** Views do not give up unless they are told to. */
-export function s3Client(access: S3Access, settings: Settings, forView = false): S3Client {
+export function s3Client(access: S3Access, settings: Settings, counters?: EventCounters, forView = false): S3Client {
 	const name = "s3_max_aws_request_failure_retries";
 	const tries = forView && !settings.isChanged(name) ? Number.POSITIVE_INFINITY : settings.number(name);
-	return new S3Client({ ...access, retries: Math.max(0, tries - 1), timeout: settings.number("s3_request_timeout_ms") });
+	return new S3Client({
+		...access,
+		retries: Math.max(0, tries - 1),
+		readTries: settings.number("s3_max_single_read_retries"),
+		writeTries: settings.number("s3_max_unexpected_write_error_retries"),
+		timeout: settings.number("s3_request_timeout_ms"),
+		limits: { get: requestLimit("get", settings), put: requestLimit("put", settings), counters },
+	});
 }
 
 /** How large files are cut into parts. */
 export function uploadOptions(settings: Settings): UploadOptions {
 	const number = (name: string): number => settings.number(`s3_${name}`);
-	const exact = number("strict_upload_part_size");
-	const least = number("min_upload_part_size");
-	const most = number("max_upload_part_size");
 	return {
 		contentType: "binary/octet-stream",
 		mostAtOnce: number("max_single_part_upload_size"),
-		partSize: exact || least,
-		mostPartSize: exact || most,
-		growsBy: exact ? 1 : Math.max(1, number("upload_part_size_multiply_factor")),
+		partSize: number("min_upload_part_size"),
+		mostPartSize: number("max_upload_part_size"),
+		exactPartSize: number("strict_upload_part_size"),
+		growsBy: Math.max(1, number("upload_part_size_multiply_factor")),
 		growsAfter: number("upload_part_size_multiply_parts_count_threshold"),
 		// Parts wait in memory until they are sent.
 		parallel: Math.min(number("max_inflight_parts_for_one_file") || 4, 4),
@@ -74,6 +92,40 @@ export async function asking<Result>(
 
 type Bytes = ReadableStream<Uint8Array> | undefined;
 
+/** Opens a file. The key is named if asking again cannot help. */
+export async function reading(
+	location: S3Location,
+	client: S3Client,
+	key: string,
+	signal: AbortSignal,
+): Promise<ReadableStream<Uint8Array>> {
+	const place = `while reading key: ${key}, from bucket: ${client.bucket}`;
+	const text = (reason: string, error: S3Error): string => (isLasting(error) ? `${reason}: ${place}` : reason);
+	const reader = (await asking(location, () => client.open(key, { signal }), text)).getReader();
+	return new ReadableStream<Uint8Array>(
+		{
+			async pull(controller) {
+				try {
+					const { done, value } = await reader.read();
+					if (done) controller.close();
+					else controller.enqueue(value);
+				} catch (error) {
+					const isBroken = error instanceof S3Error && error.status === 0 && error.cause;
+					throw isBroken ? networkError(error.cause, location.endpoint) : error;
+				}
+			},
+			cancel: (reason) => reader.cancel(reason),
+		},
+		{ highWaterMark: 0 },
+	);
+}
+
+/** Whoever reads the bytes hears that they could not be had. */
+// biome-ignore lint/correctness/useYield: it stands in for bytes
+async function* failing(error: unknown): AsyncGenerator<Uint8Array, void> {
+	throw error;
+}
+
 /** Opens up to `most` files before they are read, so that nobody waits for each of them. */
 export async function* openAhead<File>(
 	files: AsyncIterable<File>,
@@ -84,7 +136,7 @@ export async function* openAhead<File>(
 	const opened: { readonly file: File; readonly bytes: Promise<Bytes> }[] = [];
 	const next = (): DataPlace => {
 		const { file, bytes } = opened.shift()!;
-		return { ...place(file), open: async () => (await bytes) as unknown as AsyncIterable<Uint8Array> | undefined };
+		return { ...place(file), open: () => bytes.then((stream) => stream as unknown as AsyncIterable<Uint8Array> | undefined, failing) };
 	};
 	try {
 		for await (const file of files) {

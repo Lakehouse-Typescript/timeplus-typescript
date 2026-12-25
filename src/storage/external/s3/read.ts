@@ -13,7 +13,7 @@ import type { DataPlace, FormatReading } from "../../formatted-rows.ts";
 import { globToRegExp } from "../../globs.ts";
 import { type ReadRequest, streamsOf } from "../../table.ts";
 import { filterBlock, splitFilter } from "../../virtual-filter.ts";
-import { asking, openAhead } from "./requests.ts";
+import { asking, openAhead, reading } from "./requests.ts";
 
 /** Reads files from a bucket. */
 
@@ -130,12 +130,7 @@ export class ReadS3Step extends FilterableSource {
 		return openAhead(
 			this.#all(context),
 			this.#streams,
-			({ key }) =>
-				asking(
-					location,
-					() => client.open(key, { signal }),
-					(reason) => `${reason}: while reading key: ${key}, from bucket: ${client.bucket}`,
-				),
+			({ key }) => reading(location, client, key, signal),
 			({ key }) => ({ path: `${client.bucket}/${key}`, name: key, compression: chooseCompressionMethod(key, compression) }),
 		);
 	}

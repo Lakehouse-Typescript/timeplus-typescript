@@ -302,9 +302,10 @@ export interface TableFeatures {
 	readonly insertPartitions?: boolean;
 	/**
 	 * How the blocks of an `INSERT` are put together for {@link Table.write}: `large` ones of `min_insert_block_size_rows`, which is what
-	 * tables get if they do not say anything, `small` ones of `max_block_size`, or as they come.
+	 * tables get if they do not say anything, `small` ones of `max_block_size`, or as they come. `as read` is as they come, too, but a
+	 * simple `INSERT … SELECT` reads large ones.
 	 */
-	readonly insertBlocks?: "large" | "small" | "as they come";
+	readonly insertBlocks?: "large" | "small" | "as they come" | "as read";
 }
 
 export interface JoinSideRequest {

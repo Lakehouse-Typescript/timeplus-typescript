@@ -204,7 +204,8 @@ async function openSelect(
 	const inner = context.child();
 	if (isTrivial(select) && settings.bool("optimize_trivial_insert_select")) {
 		inner.settings.set("max_threads", String(Math.max(1, settings.number("max_insert_threads"))));
-		if ((table.features.insertBlocks ?? "large") === "large") {
+		const { insertBlocks = "large" } = table.features;
+		if (insertBlocks === "large" || insertBlocks === "as read") {
 			const rows = settings.string("min_insert_block_size_rows");
 			const bytes = settings.string("min_insert_block_size_bytes");
 			if (rows !== "0") inner.settings.set("max_block_size", rows);
@@ -279,7 +280,7 @@ const sinkNames: Readonly<Record<string, string>> = {
 export async function explainInsert(query: InsertQuery, context: QueryContext): Promise<string[]> {
 	const { table, given } = await openTarget(query, context);
 	const { features, engine } = table;
-	const squashes = features.insertBlocks !== "as they come";
+	const squashes = features.insertBlocks !== "as they come" && features.insertBlocks !== "as read";
 	const sink = engine.endsWith("MergeTree") ? "MergeTreeSink" : (table.sinkName ?? sinkNames[engine] ?? `${engine}Sink`);
 	const chain = [
 		"CountingTransform",
