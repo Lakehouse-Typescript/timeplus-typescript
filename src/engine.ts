@@ -17,6 +17,7 @@ import "./storage/table-functions/simple.ts";
 import "./storage/table-functions/streaming.ts";
 import "./storage/view.ts";
 import { Block } from "./common/block.ts";
+import { ErrorCounts, EventCounters } from "./common/counters.ts";
 import { Settings } from "./common/settings.ts";
 import type { FunctionServices } from "./functions/function.ts";
 import { type AccessControl, type Background, type Engine, QueryContext, Session } from "./interpreter/context.ts";
@@ -96,6 +97,8 @@ export class LocalEngine implements Engine {
 	readonly access: AccessControl | undefined;
 	readonly timeZone: string;
 	readonly queries = new Map<string, QueryContext>();
+	readonly counters = new EventCounters();
+	readonly errors = new ErrorCounts();
 	readonly startTime = Date.now();
 	readonly macros: ReadonlyMap<string, string> = new Map();
 	readonly log: Engine["log"];

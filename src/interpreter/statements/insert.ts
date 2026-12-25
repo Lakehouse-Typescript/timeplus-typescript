@@ -45,6 +45,8 @@ export class RunningInsert {
 	readonly #writer: TableWriter;
 	readonly #cells: CellDefaults;
 	readonly #context: QueryContext;
+	/** Called when all rows are written, or with the error that ends it. */
+	onEnd: ((error?: unknown) => void) | undefined;
 
 	constructor(table: Table, writer: TableWriter, format: string, context: QueryContext) {
 		this.table = table;
@@ -74,11 +76,13 @@ export class RunningInsert {
 		}
 	}
 
-	finish(): Promise<void> {
-		return this.#writer.finish();
+	async finish(): Promise<void> {
+		await this.#writer.finish();
+		this.onEnd?.();
 	}
 
 	abort(error: unknown): void {
+		this.onEnd?.(error);
 		this.#writer.abort(error);
 	}
 }

@@ -92,7 +92,9 @@ class QueryPace implements Pace {
 			[this.#leafLimits, "rows or bytes to read on leaf node"],
 		] as const) {
 			const rows = limits.overflow === "throw" ? Math.max(readRows, totalRowsToRead) : readRows;
-			if (!checkSize(limits, rows, readBytes, what, "TOO_MANY_ROWS", "TOO_MANY_BYTES")) return false;
+			if (checkSize(limits, rows, readBytes, what, "TOO_MANY_ROWS", "TOO_MANY_BYTES")) continue;
+			this.#context.counters.add("OverflowBreak");
+			return false;
 		}
 		this.#wait = this.#speed.checkSpeed(readRows, readBytes, totalRowsToRead, this.#elapsed);
 		return true;
@@ -153,6 +155,9 @@ export class PlanRun implements AsyncIterable<Chunk> {
 	readonly #root: Operator;
 	readonly #operators: readonly Operator[];
 	readonly #pace: QueryPace;
+	readonly #counters: QueryContext["counters"];
+	/** Called when there is nothing more to come, or nobody wants it. It may be called more than once. */
+	onEnd: ((error?: unknown) => void) | undefined;
 	/** Limits of the settings `max_result_rows` and so on. */
 	readonly #limits: SizeLimits | undefined;
 	#rows = 0;
@@ -163,6 +168,7 @@ export class PlanRun implements AsyncIterable<Chunk> {
 	/** With `limitResult` the limits for the result of a whole query count. */
 	constructor(step: PlanStep, context: QueryContext, limitResult = false) {
 		if (limitResult) this.#limits = sizeLimits(context.settings, "max_result_rows", "max_result_bytes", "result_overflow_mode");
+		this.#counters = context.counters;
 		this.#root = buildPlan(step, context);
 		this.header = this.#root.header;
 		this.#operators = collect(this.#root, []);
@@ -177,16 +183,21 @@ export class PlanRun implements AsyncIterable<Chunk> {
 	/** The next chunk that has rows, or a context to tell of. */
 	async next(): Promise<Chunk | undefined> {
 		if (!this.#open) throw new DbError("LOGICAL_ERROR", "The query has ended");
-		if (this.#isFull) return undefined;
 		try {
 			for (;;) {
+				if (this.#isFull) {
+					this.onEnd?.();
+					return undefined;
+				}
 				if (this.#pace.due()) await this.#pace.rest();
 				const next = this.#root.next();
 				const chunk = next instanceof Promise ? await next : next;
 				if (chunk && this.#limits) this.#count(chunk, this.#limits);
+				if (!chunk) this.onEnd?.();
 				if (!chunk || chunk.rows > 0 || chunk.context) return chunk;
 			}
 		} catch (error) {
+			this.onEnd?.(error);
 			this.close();
 			throw error;
 		}
@@ -196,6 +207,7 @@ export class PlanRun implements AsyncIterable<Chunk> {
 		this.#rows += chunk.rows;
 		if (limits.maxBytes > 0) this.#bytes += chunk.byteSize;
 		this.#isFull = !checkSize(limits, this.#rows, this.#bytes, "result", "TOO_MANY_ROWS_OR_BYTES");
+		if (this.#isFull) this.#counters.add("OverflowBreak");
 	}
 
 	/** The row of `WITH TOTALS`; there after the last chunk. */
@@ -233,6 +245,7 @@ export class PlanRun implements AsyncIterable<Chunk> {
 	close(): void {
 		if (!this.#open) return;
 		this.#open = false;
+		this.onEnd?.();
 		this.#root.close();
 	}
 

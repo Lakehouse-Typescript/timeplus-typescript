@@ -1,4 +1,5 @@
 import type { Block } from "../common/block.ts";
+import { type ErrorCounts, EventCounters } from "../common/counters.ts";
 import { DbError } from "../common/errors.ts";
 import type { Settings } from "../common/settings.ts";
 import type { FunctionContext, FunctionServices } from "../functions/function.ts";
@@ -6,6 +7,7 @@ import type { QueryOrigin } from "../functions/misc/server.ts";
 import type { Expression } from "../parser/ast.ts";
 import type { Catalog } from "../storage/catalog.ts";
 import type { Files } from "../storage/files.ts";
+import type { PartEvent } from "../storage/mergetree/part-log.ts";
 import type { Table, TableId } from "../storage/table.ts";
 
 /** Counts what a query has done so far; sent to clients while it runs. */
@@ -49,9 +51,15 @@ export interface Engine {
 	readonly timeZone: string;
 	/** Queries that run now, by their id. */
 	readonly queries: Map<string, QueryContext>;
+	/** What all queries have done since the start. */
+	readonly counters: EventCounters;
+	/** The errors that queries have ended with. */
+	readonly errors: ErrorCounts;
 	/** Milliseconds since 1970. */
 	readonly startTime: number;
 	readonly macros: ReadonlyMap<string, string>;
+	/** Hears of everything that happens to the parts of tables. */
+	partLog?: ((event: PartEvent) => void) | undefined;
 	log(level: "error" | "warning" | "information" | "debug" | "trace", source: string, message: string): void;
 }
 
@@ -109,6 +117,8 @@ export class QueryContext implements FunctionContext {
 	readonly parameters: ReadonlyMap<string, string>;
 	readonly storage: Map<string, unknown>;
 	readonly progress: Progress;
+	/** What the query does; it counts for the engine too. */
+	readonly counters: EventCounters;
 	readonly internal: boolean;
 	readonly abort: AbortController;
 	/** Results of scalar subqueries by the hash of their text. */
@@ -141,6 +151,7 @@ export class QueryContext implements FunctionContext {
 		this.parameters = options.parameters ?? parent?.parameters ?? session.parameters;
 		this.storage = parent?.storage ?? new Map();
 		this.progress = parent?.progress ?? new Progress();
+		this.counters = parent?.counters ?? new EventCounters(session.engine.counters);
 		this.internal = options.internal ?? parent?.internal ?? false;
 		this.abort = parent?.abort ?? new AbortController();
 		this.scalars = parent?.scalars ?? new Map();
