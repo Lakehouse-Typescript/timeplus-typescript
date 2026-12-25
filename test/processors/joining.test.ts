@@ -290,3 +290,16 @@ test("kinds of joins that sorted streams do not have", async () => {
 	assert.equal(await joined("ANY LEFT", { any_join_distinct_right_table_keys: "1" }), error("RightAny"));
 	assert.equal(await joined("SEMI LEFT", {}), error("Semi"));
 });
+
+test("IN among the conditions of ON", async () => {
+	const joined = (kind: string, condition: string): Promise<string> =>
+		run(`SELECT l.n, r.n FROM (SELECT number AS n FROM numbers(4)) AS l ${kind} JOIN (SELECT number AS n FROM numbers(2, 5)) AS r
+			ON l.n = r.n AND ${condition} ORDER BY l.n, r.n`);
+	assert.equal(await joined("INNER", "r.n IN (3, 4)"), "3\t3");
+	assert.equal(await joined("INNER", "1 IN (1)"), "2\t2\n3\t3");
+	assert.equal(await joined("LEFT", "l.n IN (2, 3) AND r.n IN (3)"), "0\t0\n1\t0\n2\t0\n3\t3");
+	assert.match(
+		await joined("INNER", "r.n IN (SELECT 3)"),
+		/^Code: 49\. DB::Exception: Not-ready Set is passed as the second argument for function 'in': while executing/,
+	);
+});

@@ -162,8 +162,7 @@ class SelectMaker {
 				columns,
 			};
 		}
-		// Conditions on one side only are not for every kind.
-		const more = kind === "INNER" && random.once(4) ? ` AND ${this.#expressions.make("bool", left.columns, 1)}` : "";
+		const more = random.once(4) ? ` AND ${this.#expressions.make("bool", random.pick([left, right]).columns, 1)}` : "";
 		return { sql: `${left.sql} ${kind} JOIN ${right.sql} ON ${on}${more}`, columns };
 	}
 

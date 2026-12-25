@@ -27,8 +27,9 @@ import type { RewriteContext } from "./rewrite/index.ts";
 import type { SeekPoint } from "./rewrite/seek.ts";
 import { semanticOf } from "./rewrite/semantic.ts";
 import { startPlan } from "./run-query.ts";
+import { PreparedSets } from "./set.ts";
 import { checkStreamJoin } from "./stream-join.ts";
-import { interpretSubquery } from "./subquery.ts";
+import { interpretSubquery, prepareSets } from "./subquery.ts";
 import type { JoinAlgorithm, TableJoin } from "./table-join.ts";
 
 const supportsMerge = ({ kind, strictness, clauses }: TableJoin): boolean => {
@@ -147,7 +148,10 @@ export class JoinPlan {
 		seekTo: SeekPoint | undefined,
 	): Promise<PlanStep | undefined> {
 		const join = this.#join;
-		const computed = await resolveExpressions(join.rightExpressions, join.joinedColumns, context, rewriteContext, { aliases: true });
+		// Nothing fills the sets of subqueries here, so that a condition with one of them is an error, as in Proton.
+		const sets = new PreparedSets();
+		for (const expression of join.rightExpressions) await prepareSets(expression, sets, context, options.depth);
+		const computed = await resolveExpressions(join.rightExpressions, join.joinedColumns, context, rewriteContext, { aliases: true, sets });
 		const required = join.requiredColumns(new Set(computed.actions.names), computed.actions.requiredNames);
 		const names = required.map(([name]) => name);
 		this.#columns = names;
