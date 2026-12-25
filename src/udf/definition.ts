@@ -53,9 +53,8 @@ export interface RemoteFunction extends Typed {
 /** A program that gets the arguments on its standard input. */
 export interface ExecutableFunction extends Typed {
 	readonly language: "executable";
-	/** Below the folder of the scripts. */
+	/** The path of the program; empty without `executeDirect`. */
 	readonly command: string;
-	readonly args: readonly string[];
 	readonly format: string;
 	readonly sendsChunkHeader: boolean;
 	readonly poolSize: number;
@@ -132,7 +131,7 @@ function describePayload(definition: UserFunction): object {
 			return {
 				format: text(definition.format),
 				command: text(definition.command),
-				command_arguments: definition.args.map(text),
+				command_arguments: [],
 				command_termination_timeout_seconds: definition.terminationTimeout,
 				command_read_timeout_milliseconds: definition.readTimeout,
 				command_write_timeout_milliseconds: definition.writeTimeout,

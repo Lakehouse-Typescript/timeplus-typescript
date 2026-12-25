@@ -14,6 +14,27 @@ export interface PendingColumn {
 	get(): Column;
 }
 
+/** The result of some work. */
+export function pendingColumn(work: Promise<Column>): PendingColumn {
+	let outcome: (() => Column) | undefined;
+	const arrival = work.then(
+		(column) => {
+			outcome = () => column;
+		},
+		(error) => {
+			outcome = () => {
+				throw error;
+			};
+		},
+	);
+	return {
+		get arrival() {
+			return outcome ? undefined : arrival;
+		},
+		get: () => outcome!(),
+	};
+}
+
 /** Computes a function for the rows of a block. Arguments have the types that the function was made with. */
 export type ScalarRunner = (args: readonly Column[], rows: number) => PendingColumn;
 

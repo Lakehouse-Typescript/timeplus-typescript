@@ -176,11 +176,12 @@ export class LocalEngine implements Engine {
 		this.scripts = options.scripts;
 		this.remotes = options.remotes;
 		this.namedCollections = new NamedCollections(this.files);
-		this.userFunctions = new UserFunctionStore(this.files, {
+		const code: CodeOptions = {
 			...options.userFunctions,
 			answers: (tellsMissing) => dictionaryAnswers(this, tellsMissing),
 			log: (source, message) => this.log("information", source, message),
-		});
+		};
+		this.userFunctions = new UserFunctionStore(this.files, code, { web: this.web, scripts: this.scripts });
 		this.settings = new Settings();
 		this.settings.services = newFormatServices(this);
 		for (const [name, value] of Object.entries(options.settings ?? {})) {

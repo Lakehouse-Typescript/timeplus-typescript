@@ -15,7 +15,7 @@ import { type CodeOptions, UserCode } from "./code.ts";
 import type { FunctionConfig } from "./config.ts";
 import { builtInKind, checkCode, checkName, checkNotBuiltIn, checkSql, definitionFrom } from "./create.ts";
 import { describeFunction, isAggregate, type Modified, statementOf, type UserFunction } from "./definition.ts";
-import { userScalar } from "./scalars.ts";
+import { type FunctionPlaces, userScalar } from "./scalars.ts";
 
 const folder = "user_functions";
 const MOST_VERSIONS = 10;
@@ -55,11 +55,13 @@ export class UserFunctionStore implements UserFunctions {
 	readonly #entries = new Map<string, Entry>();
 	readonly #lambdas = new WeakMap<UserFunction, FunctionCall>();
 	readonly #scalars = new WeakMap<UserFunction, FunctionDefinition>();
+	readonly #places: Omit<FunctionPlaces, "code">;
 	readonly code: UserCode;
 
-	constructor(files: Files, code: CodeOptions = {}) {
+	constructor(files: Files, code: CodeOptions = {}, places: Omit<FunctionPlaces, "code"> = {}) {
 		this.#files = files;
 		this.code = new UserCode(code);
+		this.#places = places;
 		if (!files.exists(folder)) return;
 		for (const file of files.list(folder)) {
 			if (!file.endsWith(".json")) continue;
@@ -172,7 +174,7 @@ export class UserFunctionStore implements UserFunctions {
 		if (!definition || definition.language === "sql" || isAggregate(definition)) return undefined;
 		let found = this.#scalars.get(definition);
 		if (!found) {
-			found = userScalar(definition, this.code);
+			found = userScalar(definition, { ...this.#places, code: this.code });
 			this.#scalars.set(definition, found);
 		}
 		return found;

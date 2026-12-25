@@ -69,7 +69,8 @@ export abstract class InputFormat {
 	readonly params: InputParams;
 	/** True if a piece may end anywhere, because rows can be told apart only by reading them. */
 	readonly isPartial: boolean = false;
-	protected readonly maxRows: number;
+	/** The most rows of the next block. */
+	maxRows: number;
 	protected input!: ByteReader;
 	protected isLastPiece = true;
 	protected missing = new MissingValues();

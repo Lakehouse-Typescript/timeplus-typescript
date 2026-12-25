@@ -148,6 +148,19 @@ function codePayload(config: FunctionConfig, language: CodeFunction["language"],
 	return { ...common, usesNumpy: config.flag("numpy_optimize_enable"), ...(name && { init }) };
 }
 
+/** Says what is wrong with an address, a byte string. */
+function urlProblem(url: string): string | undefined {
+	if (/[^!-~]/.test(url)) return "URI contains invalid characters";
+	if (/%(?![0-9a-f]{2})/i.test(url)) return "URI encoding: not a hex digit";
+	if (/^([a-z][a-z0-9+.-]*:)?\/\/([^/?#]*@)?\[[^\]/?#]*([/?#]|$)/i.test(url)) return "unterminated IPv6 address";
+	try {
+		urlParts(url);
+	} catch (error) {
+		return (error as Error).message.replace(/^Bad URI syntax: /, "");
+	}
+	return undefined;
+}
+
 function remotePayload(config: FunctionConfig): Payload<RemoteFunction> {
 	const method = config.text("auth_method", "none");
 	if (method !== "none" && method !== "auth_header") {
@@ -158,12 +171,8 @@ function remotePayload(config: FunctionConfig): Payload<RemoteFunction> {
 		throw new DbError("BAD_ARGUMENTS", "'auth_header' auth_method requires 'key_name' and 'key_value' in 'auth_context'");
 	}
 	const url = config.needed("url");
-	try {
-		urlParts(url);
-	} catch (error) {
-		const reason = (error as Error).message.replace(/^Bad URI syntax: /, "");
-		throw new DbError("BAD_ARGUMENTS", `Invalid url for remote UDF, msg: ${reason}`);
-	}
+	const problem = urlProblem(url);
+	if (problem) throw new DbError("BAD_ARGUMENTS", `Invalid url for remote UDF, msg: ${problem}`);
 	return {
 		language: "remote",
 		url,
@@ -175,9 +184,10 @@ function remotePayload(config: FunctionConfig): Payload<RemoteFunction> {
 
 function executablePayload(config: FunctionConfig, { engine, settings }: QueryContext): Payload<ExecutableFunction> {
 	const executeDirect = config.flag("execute_direct", true);
-	const [command = "", ...args] = executeDirect ? config.needed("command").split(" ") : [];
-	if (executeDirect) {
-		const folder = engine.scripts?.folder ?? "/user_scripts";
+	const folder = engine.scripts?.folder ?? "/user_scripts";
+	// Proton loses the options that stand behind the name of the program.
+	const [command] = executeDirect ? config.needed("command").split(" ") : [];
+	if (command !== undefined) {
 		const invalid = (problem: string): DbError =>
 			new DbError("UNSUPPORTED_METHOD", `Executable file ${command} ${problem} user scripts folder ${encodeUtf8(folder)}/`);
 		if (!`${normalPath(`${folder}/${decodeUtf8(command)}`)}/`.startsWith(`${folder}/`)) throw invalid("must be inside");
@@ -187,8 +197,7 @@ function executablePayload(config: FunctionConfig, { engine, settings }: QueryCo
 	const executionTimeout = config.count("max_command_execution_time", 10);
 	return {
 		language: "executable",
-		command,
-		args,
+		command: command === undefined ? "" : `${encodeUtf8(folder)}/${command}`,
 		format: config.text("format", "ArrowStream"),
 		sendsChunkHeader: config.flag("send_chunk_header"),
 		poolSize: config.count("pool_size", 1),
