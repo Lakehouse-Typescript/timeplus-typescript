@@ -2,7 +2,7 @@ import type { Header } from "../../common/block.ts";
 import { DbError } from "../../common/errors.ts";
 import { makeNullableSafe } from "../../types/index.ts";
 import { Chunk } from "../chunk.ts";
-import type { JoinDescription } from "../descriptions.ts";
+import type { JoinDescription, SizeLimits } from "../descriptions.ts";
 import { HashJoin } from "../join/hash-join.ts";
 import type { JoinProbe, JoinSide } from "../join/join.ts";
 import { adaptColumn } from "../join/keys.ts";
@@ -74,19 +74,46 @@ abstract class JoiningOperator extends GeneratorOperator {
 
 /** Reads the right side first and then joins the left one with it. */
 export class JoinOperator extends JoiningOperator {
-	readonly #sortsRight: boolean;
+	readonly #algorithm: JoinAlgorithm;
+	readonly #switchAfter: SizeLimits;
 
-	constructor(left: Operator, right: Operator, header: Header, join: JoinDescription, algorithm: JoinAlgorithm) {
+	/** For `JoinSwitcher`, `mostBytes` is how large the hash table may get if the join itself has no limits. */
+	constructor(left: Operator, right: Operator, header: Header, join: JoinDescription, algorithm: JoinAlgorithm, mostBytes = 0) {
 		super(header, [left, right], join);
-		this.#sortsRight = algorithm === "PartialMergeJoin";
+		this.#algorithm = algorithm;
+		const { limits } = join;
+		this.#switchAfter = limits.maxRows > 0 || limits.maxBytes > 0 ? limits : { ...limits, maxBytes: mostBytes };
 	}
 
 	protected async *run(): AsyncGenerator<Chunk, void> {
 		const [, right] = this.inputs;
-		const side = new (this.#sortsRight ? PartialMergeSide : HashJoin)(this.join, right!.header);
-		for await (const { columns, rows } of this.chunks(right!)) if (!side.add(columns, rows)) break;
+		const side = await (this.#algorithm === "JoinSwitcher" ? this.#switching(right!) : this.#filled(right!));
 		side.totals = right!.totals();
 		yield* this.probe(side);
+	}
+
+	async #filled(right: Operator): Promise<HashJoin | PartialMergeSide> {
+		const side = new (this.#algorithm === "PartialMergeJoin" ? PartialMergeSide : HashJoin)(this.join, right.header);
+		for await (const { columns, rows } of this.chunks(right)) if (!side.add(columns, rows)) break;
+		return side;
+	}
+
+	/** Starts with a hash table, and sorts the right side instead when it gets too large. */
+	async #switching(right: Operator): Promise<HashJoin | PartialMergeSide> {
+		const { maxRows, maxBytes } = this.#switchAfter;
+		const hash = new HashJoin({ ...this.join, limits: { maxRows: 0, maxBytes: 0, overflow: "throw" } }, right.header);
+		let sorted: PartialMergeSide | undefined;
+		for await (const { columns, rows } of this.chunks(right)) {
+			if (sorted) {
+				sorted.add(columns, rows);
+				continue;
+			}
+			hash.add(columns, rows);
+			if ((maxRows === 0 || hash.size <= maxRows) && (maxBytes === 0 || hash.byteSize <= maxBytes)) continue;
+			sorted = new PartialMergeSide(this.join, right.header);
+			for (const block of hash.rows.take()) sorted.add(block.columns, block.columns[0]!.size);
+		}
+		return sorted ?? hash;
 	}
 }
 

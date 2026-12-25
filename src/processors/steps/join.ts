@@ -94,7 +94,8 @@ export class JoinStep extends PlanStep {
 			modelOf(this, context);
 			return new MergeJoinOperator(left!, right!, this.header, this.#join);
 		}
-		return new JoinOperator(left!, right!, this.header, this.#join, algorithm);
+		const mostBytes = context.settings.number("default_max_bytes_in_join");
+		return new JoinOperator(left!, right!, this.header, this.#join, algorithm, mostBytes);
 	}
 
 	override describeActions(): string[] {

@@ -106,8 +106,13 @@ function* mergePairs(left: SortedSide, right: SortedSide, options: MergeOptions)
 		if (once) add(leftRow, rightRow);
 		else if (eachRight) for (let at = j; at < rightEnd; at++) add(leftRow, rightOrder[at]!);
 		else {
+			const equal = leftOrder.subarray(i, leftEnd);
 			for (let at = j; at < (all ? rightEnd : j + 1); at++) {
-				for (let row = i; row < leftEnd; row++) add(leftOrder[row]!, rightOrder[at]!);
+				if (equal.length < 16) for (const row of equal) add(row, rightOrder[at]!);
+				else {
+					leftRows.extend(equal.length).set(equal);
+					rightRows.extend(equal.length).fill(rightOrder[at]!);
+				}
 				if (leftRows.length > limit) yield take();
 			}
 		}

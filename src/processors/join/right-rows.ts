@@ -18,18 +18,21 @@ export class NumberList {
 	/** Makes room for more numbers and gives the place for them. */
 	extend(count: number): Uint32Array {
 		const end = this.length + count;
-		if (end > this.#items.length) {
-			const grown = new Uint32Array(Math.max(end, this.#items.length * 2));
-			grown.set(this.#items);
-			this.#items = grown;
-		}
+		if (end > this.#items.length) this.#grow(end);
 		const place = this.#items.subarray(this.length, end);
 		this.length = end;
 		return place;
 	}
 
 	push(value: number): void {
-		this.extend(1)[0] = value;
+		if (this.length === this.#items.length) this.#grow(this.length + 1);
+		this.#items[this.length++] = value;
+	}
+
+	#grow(size: number): void {
+		const grown = new Uint32Array(Math.max(size, this.#items.length * 2));
+		grown.set(this.#items);
+		this.#items = grown;
 	}
 }
 
@@ -67,6 +70,13 @@ export class RightRows {
 			this.#blocks = [];
 		}
 		return this.#columns;
+	}
+
+	/** Hands out the blocks as they came, and forgets them. Only before {@link columns} is asked for. */
+	take(): readonly { readonly columns: readonly Column[] }[] {
+		const blocks = this.#blocks;
+		this.clear();
+		return blocks;
 	}
 
 	clear(): void {
