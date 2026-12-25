@@ -52,7 +52,7 @@ test("columns that a record does not have get defaults, and others are left out"
 		[0, "x", 1n, 0n],
 		[0, "y", 2n, 0n],
 	]);
-	const some = new RecordReader(() => header, { schemaVersion: 3, positions: [1, 0] }).read(data);
+	const some = new RecordReader(() => header, [header[1]!, header[0]!]).read(data);
 	assert.deepEqual(rowsOf(some.block), [
 		["x", 0],
 		["y", 0],

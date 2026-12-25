@@ -183,17 +183,10 @@ function readColumn(input: ByteReader, type: DataType, rows: number, isNeeded: b
 
 const structureOf = (header: Header): string => header.map(({ name, type }) => `${name} ${type.name}`).join(", ");
 
-/** Columns that a reader wants, by their positions in one version of the definition. */
-export interface WantedColumns {
-	readonly schemaVersion: number;
-	readonly positions: readonly number[];
-}
-
 /** Reads records of one stream. */
 export class RecordReader {
 	readonly #schemaOf: (version: number) => Header;
-	readonly #wanted: WantedColumns | undefined;
-	readonly #header: Header | undefined;
+	readonly #wanted: Header | undefined;
 	/** For versions of the definition: at which place of the result the column of each position goes. */
 	readonly #targets = new Map<number, readonly (number | undefined)[]>();
 
@@ -201,11 +194,9 @@ export class RecordReader {
 	 * `schemaOf` gives the columns that a version of the definition had. Without `wanted` blocks have all columns of the version that
 	 * they were written with.
 	 */
-	constructor(schemaOf: (version: number) => Header, wanted?: WantedColumns) {
+	constructor(schemaOf: (version: number) => Header, wanted?: Header) {
 		this.#schemaOf = schemaOf;
 		this.#wanted = wanted;
-		const schema = wanted && schemaOf(wanted.schemaVersion);
-		this.#header = wanted?.positions.map((position) => schema![position]!);
 	}
 
 	read(data: Uint8Array): LogRecord {
@@ -227,10 +218,9 @@ export class RecordReader {
 	}
 
 	#pick(block: Block): Block {
-		const header = this.#header;
-		if (!header) return block;
+		if (!this.#wanted) return block;
 		return new Block(
-			header.map(({ name, type }) => ({ name, type, column: block.find(name)?.column ?? type.defaults(block.rows) })),
+			this.#wanted.map(({ name, type }) => ({ name, type, column: block.find(name)?.column ?? type.defaults(block.rows) })),
 			block.rows,
 		);
 	}
@@ -241,33 +231,29 @@ export class RecordReader {
 		const wanted = this.#wanted;
 		if (!wanted) targets = schema.map((_, position) => position);
 		else {
-			if (version !== wanted.schemaVersion) this.#checkTypes(version, schema);
-			targets = schema.map((_, position) => {
-				const target = wanted.positions.indexOf(position);
-				return target < 0 ? undefined : target;
+			targets = schema.map(({ name, type }) => {
+				const target = wanted.findIndex((column) => column.name === name);
+				if (target < 0) return undefined;
+				if (wanted[target]!.type.equals(type)) return target;
+				const message = `Schema mismatch, requested: ${structureOf(wanted)}, got version(${version}): ${structureOf(schema)}`;
+				throw new DbError("INCOMPATIBLE_SCHEMA", message);
 			});
 		}
 		this.#targets.set(version, targets);
 		return targets;
 	}
 
-	#checkTypes(version: number, schema: Header): void {
-		const { schemaVersion, positions } = this.#wanted!;
-		if (positions.every((position, i) => position >= schema.length || schema[position]!.type.equals(this.#header![i]!.type))) return;
-		throw new DbError(
-			"INCOMPATIBLE_SCHEMA",
-			`Schema mismatch, requested version(${schemaVersion}): ${structureOf(this.#schemaOf(schemaVersion))}, ` +
-				`got version(${version}): ${structureOf(schema)}`,
-		);
-	}
-
 	#readColumns(input: ByteReader, version: number, isPartial: boolean): Block {
 		const schema = this.#schemaOf(version);
 		const targets = this.#targetsOf(version, schema);
-		const header = this.#header ?? schema;
+		const header = this.#wanted ?? schema;
 		const count = input.u16();
 		const rows = input.u32();
 		const positions = Array.from({ length: count }, (_, i) => (isPartial ? input.u16() : i));
+		if (count > schema.length || positions.some((position) => position >= schema.length)) {
+			const message = `Schema mismatch, a record has ${count} columns, but version(${version}) has: ${structureOf(schema)}`;
+			throw new DbError("INCOMPATIBLE_SCHEMA", message);
+		}
 		const found = new Array<Column | undefined>(header.length);
 		let missing = positions.filter((position) => targets[position] !== undefined).length;
 		for (const position of positions) {
