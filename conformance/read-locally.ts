@@ -42,7 +42,7 @@ export async function readLocally(
 				);
 			}
 			const { columns } = await inferSchema(format, size > 0 ? chunks(data, size) : data, formatSettings);
-			return columns.map(({ name, type }) => `${name}\t${type.name}\n`).join("");
+			return decodeUtf8(columns.map(({ name, type }) => `${name}\t${type.name}\n`).join(""));
 		}
 		const header = headerOf(structure);
 		const output = createOutput("TSV", header, formatSettingsFrom(new Settings()));

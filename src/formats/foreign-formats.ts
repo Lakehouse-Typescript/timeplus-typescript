@@ -1,3 +1,5 @@
+import { ArrowFileInput, ArrowSchemaReader, ArrowStreamInput } from "./arrow/input.ts";
+import { ArrowOutput } from "./arrow/output.ts";
 import { AvroSchemaReader, ConfluentSchemaReader, createAvroInput, createConfluentInput } from "./avro/input.ts";
 import { parseSchema } from "./avro/schema.ts";
 import { createAvroOutput, prepareAvroOutput } from "./avro/schema-output.ts";
@@ -19,6 +21,21 @@ registerFormat("Parquet", {
 	createInput: (header, settings, params) => new ParquetInput(header, settings, params),
 	createSchemaReader: (settings) => new ParquetSchemaReader(settings),
 	canReadSomeColumns: () => true,
+});
+
+registerFormat("Arrow", {
+	createOutput: (header, settings) => new ArrowOutput(header, settings, false),
+	canAppend: never,
+	createInput: (header, settings, params) => new ArrowFileInput(header, settings, params),
+	createSchemaReader: (settings) => new ArrowSchemaReader(settings, false),
+	canReadSomeColumns: () => true,
+});
+
+registerFormat("ArrowStream", {
+	createOutput: (header, settings) => new ArrowOutput(header, settings, true),
+	canAppend: never,
+	createInput: (header, settings, params) => new ArrowStreamInput(header, settings, params),
+	createSchemaReader: (settings) => new ArrowSchemaReader(settings, true),
 });
 
 registerFormat("Avro", {

@@ -60,6 +60,7 @@ const numbers: Partial<Record<ArrowId, DataType>> = {
 	halffloat: types.float32,
 	float: types.float32,
 	double: types.float64,
+	duration: types.int64,
 };
 
 const wideKinds: Readonly<Record<string, readonly [kind: WideKind, bytes: number]>> = {
@@ -103,15 +104,13 @@ export interface FromArrowOptions {
 	readonly allowsMissing: boolean;
 	readonly ignoresCase: boolean;
 	readonly nullIsDefault: boolean;
-	/** The dictionaries of a stream can change from batch to batch. */
-	readonly isStream?: boolean;
 	readonly cast: CastColumn | undefined;
 }
 
 class ArrowReader {
 	readonly #format: string;
-	/** Dictionaries by the name of their column. */
-	readonly dictionaries = new Map<string, Read & { readonly size: number }>();
+	/** Dictionaries that several batches have in common. */
+	readonly #dictionaries = new WeakMap<ArrowArray, Read>();
 	/** Types that are not supported are left out instead of being an error. */
 	readonly #skips: boolean;
 	readonly #allowsNull: boolean;
@@ -194,15 +193,14 @@ class ArrowReader {
 
 	#dictionary(array: ArrowArray, name: string, hint: DataType | undefined): Read | undefined {
 		const { nulls, indexes } = array;
-		let dictionary = this.dictionaries.get(name);
+		let dictionary = this.#dictionaries.get(array.dictionary!);
 		if (!dictionary) {
-			const read = this.read(array.dictionary!, name, undefined);
-			if (!read) return undefined;
-			dictionary = { ...read, size: read.column.size };
-			this.dictionaries.set(name, dictionary);
+			dictionary = this.read(array.dictionary!, name, undefined);
+			if (!dictionary) return undefined;
+			this.#dictionaries.set(array.dictionary!, dictionary);
 		}
 		const holdsNull = nulls !== undefined || (hint !== undefined && isLowCardinality(hint) && isNullable(hint.nested));
-		const { size } = dictionary;
+		const { size } = dictionary.column;
 		for (let i = 0; i < indexes!.length; i++) {
 			const index = indexes![i]!;
 			if ((index < 0 || index >= size) && nulls?.[i] !== 1) {
@@ -447,28 +445,28 @@ export class ArrowConverter {
 		this.#reader = new ArrowReader(options.format, false, true, options.cast);
 	}
 
-	convert({ rows, fields, arrays }: ArrowBatch, missing: MissingValues | undefined): Column[] {
-		const { ignoresCase, allowsMissing, nullIsDefault, isStream } = this.#options;
+	convert({ rows, fields, array: arrayOf }: ArrowBatch, missing: MissingValues | undefined): Column[] {
+		const { ignoresCase, allowsMissing, nullIsDefault } = this.#options;
 		const known = (name: string): string => (ignoresCase ? lower(name) : name);
-		const byName = new Map<string, ArrowArray>();
+		const byName = new Map<string, number>();
 		const names = new Set<string>();
 		for (const [i, { name }] of fields.entries()) {
 			if (names.has(name)) throw new DbError("DUPLICATE_COLUMN", `Column '${name}' is duplicated`);
 			names.add(name);
-			byName.set(known(name), arrays[i]!);
+			byName.set(known(name), i);
 		}
 		const tables = new Map<string, Read>();
 		return this.#header.map(({ name, type }, i) => {
 			let read: Read | undefined;
-			const array = byName.get(known(name));
-			if (array) read = this.#reader.read(array, name, type);
+			const place = byName.get(known(name));
+			if (place !== undefined) read = this.#reader.read(arrayOf(place), name, type);
 			else {
 				const [table] = splitName(name);
 				const parts = byName.get(known(table));
-				if (parts) {
+				if (parts !== undefined) {
 					let whole = tables.get(known(table));
 					if (!whole) {
-						whole = this.#reader.read(parts, table, nestedTypeOf(this.#header, table))!;
+						whole = this.#reader.read(arrayOf(parts), table, nestedTypeOf(this.#header, table))!;
 						tables.set(known(table), whole);
 					}
 					read = findPart(whole, name.slice(table.length + 1), ignoresCase);
@@ -480,7 +478,6 @@ export class ArrowConverter {
 				return type.defaults(rows);
 			}
 			if (nullIsDefault) read = withDefaults(read, type, i, missing);
-			if (isStream) this.#reader.dictionaries.clear();
 			return this.#fit(read, name, type);
 		});
 	}

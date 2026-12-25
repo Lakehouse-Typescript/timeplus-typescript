@@ -1,8 +1,9 @@
 /**
  * Writes values of all types in a binary format here and with a running Proton, and lets both read both files:
  * `node conformance/binary-output.ts Parquet [--only=regex]`. The address of a Proton server that may crash has to be in PROTON_URL.
- * `--set=name=value` changes a setting; `--bytes` tells where bytes differ too.
+ * `--set=name=value` changes a setting; `--bytes` tells where bytes differ too, and `--dump=directory` keeps such files.
  */
+import { writeFileSync } from "node:fs";
 import { createServer } from "node:http";
 import type { Header } from "../src/common/block.ts";
 import { bytesToString, decodeUtf8, encodeUtf8, stringToBytes } from "../src/common/bstr.ts";
@@ -24,6 +25,7 @@ const [format] = args.filter((arg) => !arg.startsWith("--")) as [string];
 const given = Object.fromEntries(optionsOf("set").map((option) => option.split(/=(.*)/s).slice(0, 2) as [string, string]));
 const only = new RegExp(optionsOf("only")[0] ?? "", "i");
 const showsBytes = options.includes("--bytes");
+const [dump] = optionsOf("dump");
 
 const n = "number";
 /** Expressions of a row number, by the names of their types. */
@@ -207,7 +209,8 @@ async function check({ name, sql, settings = {} }: Case): Promise<void> {
 	const header: Header = blocks[0]?.header ?? (await headerOf(sql));
 	const ours = writeLocally(format, { blocks: blocks.filter(({ rows }) => rows > 0), header }, all, "");
 	if (theirs.code || /^(Code: |std::exception)/.test(ours)) {
-		if (report(name, "error", masked(ours).slice(0, 2000), theirs.code ? masked(theirs.text.trimEnd()) : "(no error)")) counts.same++;
+		if (report(name, "error", masked(ours).slice(0, 2000), theirs.code ? masked(theirs.text.trimEnd()).replace(/\.$/, "") : "(no error)"))
+			counts.same++;
 		else counts.different++;
 		return;
 	}
@@ -217,6 +220,10 @@ async function check({ name, sql, settings = {} }: Case): Promise<void> {
 	else if (showsBytes) {
 		const at = other.findIndex((byte, i) => byte !== own[i]);
 		console.log(`== ${name} | bytes differ at ${at} of ${own.length} and ${other.length}`);
+		if (dump) {
+			writeFileSync(`${dump}/ours.bin`, own);
+			writeFileSync(`${dump}/theirs.bin`, other);
+		}
 	}
 	const addresses = [bytes, theirs.bytes].map((content) => `http://127.0.0.1:${port}/${contents.push(content) - 1}`) as [string, string];
 	const end = `settings flatten_nested = 0, max_threads = 1, input_format_parquet_preserve_order = 1${Object.entries(all)

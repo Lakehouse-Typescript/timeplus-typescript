@@ -190,7 +190,7 @@ export class ParquetInput extends InputFormat {
 		const count = arrays.length === 0 ? rows : Math.min(...arrays.map(({ length }) => length));
 		const { defaultsForOmittedFields } = this.settings;
 		const columns = this.#converter.convert(
-			{ rows: count, fields: this.#fields, arrays },
+			{ rows: count, fields: this.#fields, array: (column) => arrays[column]! },
 			defaultsForOmittedFields ? this.missing : undefined,
 		);
 		return this.finishBlock(columns, count);

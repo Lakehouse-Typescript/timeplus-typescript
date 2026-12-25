@@ -109,7 +109,8 @@ export interface ArrowArray {
 export interface ArrowBatch {
 	readonly rows: number;
 	readonly fields: readonly ArrowField[];
-	readonly arrays: readonly ArrowArray[];
+	/** Gives a column by its place. Only those that a query needs are asked for. */
+	readonly array: (column: number) => ArrowArray;
 }
 
 const signs: Readonly<Record<TimeUnit, string>> = { s: "s", ms: "ms", us: "us", ns: "ns" };
