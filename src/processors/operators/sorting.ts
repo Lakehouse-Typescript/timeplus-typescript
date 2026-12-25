@@ -287,7 +287,8 @@ export class SortingTransform extends GeneratorOperator {
 	}
 }
 
-const byteSize = ({ columns }: Rows): number => columns.reduce((sum, column) => sum + column.byteSize(), 0);
+/** Memory for the values, and what Proton leaves free around each array of them: limits that are a power of 2 depend on that. */
+const byteSize = ({ columns }: Rows): number => columns.reduce((sum, column) => sum + column.byteSize() + 128, 0);
 
 function last({ columns }: Rows, limit: number): Rows {
 	return { columns: columns.map((column) => column.slice(limit - 1, limit)), rows: 1 };

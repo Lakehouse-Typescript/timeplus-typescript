@@ -107,7 +107,7 @@ npx timeplus-ts server -- --path=./data --node.tcp.port=9000 --logger.level=warn
 | `users_config` | The file with the users, their passwords, networks and profiles. |
 | `settings.global` | Settings that every query starts with. |
 | `openSSL.server`, `openSSL.client` | Certificates and keys: for ports with `is_tls_port`, and for connections to other servers. |
-| `tmp_path` | The folder for what queries do not keep in memory, such as answers that wait for the end of their query. It is `tmp` in `path` if you leave it out. Files there have no name while they are used, so none stays when the server ends. |
+| `tmp_path` | The folder for what queries do not keep in memory, such as large sorts and groups, and answers that wait for the end of their query. It is `tmp` in `path` if you leave it out. Files there have no name while they are used, so none stays when the server ends. |
 | `max_temporary_data_on_disk_size` | The most bytes that all queries together put there. 0 is no limit. |
 | `background_pool_size` | The most threads that merge parts. There are never more than half as many as the machine has cores. |
 | `python_requirements` | `url` names a `requirements.txt` in S3 whose packages the server installs for functions in Python. It looks every `poll_interval_sec` seconds (300, 0 for only once) whether the file has changed. `index_url` and `extra_index_url` say where `pip` looks. |
