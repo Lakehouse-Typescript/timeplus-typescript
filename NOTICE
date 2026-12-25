@@ -1,0 +1,15 @@
+timeplus-typescript
+
+This is an independent project and not made by Timeplus Inc.
+
+It is a port of Timeplus Proton to TypeScript.
+
+Timeplus Proton
+Copyright 2021-2024 Timeplus Inc.
+Licensed under the Apache License, Version 2.0
+https://github.com/timeplus-io/proton
+
+Timeplus Proton contains code of ClickHouse
+Copyright 2016-2024 ClickHouse, Inc.
+Licensed under the Apache License, Version 2.0
+https://github.com/ClickHouse/ClickHouse

@@ -1,0 +1,34 @@
+# How the code is laid out
+
+The engine is a port of [Timeplus Proton](https://github.com/timeplus-io/proton) 3.0.33 to TypeScript. Queries give the same rows, the same
+types, the same column names and the same errors as Proton does.
+
+| Folder | What it holds |
+| --- | --- |
+| `src/common` | Byte strings, byte readers and writers, errors, settings, hashes, codecs |
+| `src/columns` | Columns and their builders |
+| `src/types` | Types, their names, the common type of several types |
+| `src/serialization` | Values as bytes and as text, one file for each group of types |
+| `src/formats` | `JSONEachRow`, `CSV`, `Native` and the other formats |
+| `src/parser` | Lexer, parser, syntax tree, printing of the tree |
+| `src/functions` | Functions, by subject |
+| `src/aggregates` | Aggregate functions and their combinators |
+| `src/interpreter` | From the syntax tree to a plan: names, types, expressions, statements |
+| `src/processors` | The steps of a running query, historical and streaming |
+| `src/storage` | Streams, their log and their columnar parts, other tables, the catalog |
+| `src/connectors` | Kafka and other outside systems |
+| `src/server` | Native protocol, HTTP, PostgreSQL wire protocol, command line |
+
+## Rules
+
+**Text is bytes.** Inside the engine a string is a byte string: a JavaScript string whose characters are the bytes of the text
+(`src/common/bstr.ts`). Conversion happens at the edges. `"é"` in source code is one character and two bytes, so write `encodeUtf8("é")`.
+
+**Columns do not change.** Functions make new columns. Slices share memory, so offsets of arrays and strings need not start at zero: use
+`compact()` before working on `data` as a whole.
+
+**No bigint in hot loops.** 64-bit columns give access to their 32-bit words (`ColumnVector.words`). A loop over rows works on typed arrays.
+
+**The core runs in browsers.** Only `src/server`, `src/connectors` and the disk part of `src/storage` may import `node:` modules.
+
+**Errors have Proton's code and text.** `throw new DbError("ILLEGAL_TYPE_OF_ARGUMENT", "…")`.

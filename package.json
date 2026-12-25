@@ -1,0 +1,31 @@
+{
+	"name": "timeplus-typescript",
+	"version": "0.1.0",
+	"description": "A streaming SQL database in TypeScript: the engine of Timeplus Proton as a library for Node.js and the browser, and as a server.",
+	"license": "Apache-2.0",
+	"type": "module",
+	"sideEffects": false,
+	"engines": { "node": ">=22.15" },
+	"bin": { "timeplus-ts": "dist/cli.js" },
+	"files": ["dist", "docs", "README.md", "CHANGELOG.md", "LICENSE", "NOTICE"],
+	"exports": {
+		".": { "types": "./dist/index.d.ts", "default": "./dist/index.js" },
+		"./package.json": "./package.json"
+	},
+	"scripts": {
+		"build": "npm run clean && tsc -p tsconfig.build.json",
+		"clean": "node -e \"require('node:fs').rmSync('dist', { recursive: true, force: true })\"",
+		"typecheck": "tsc -p tsconfig.json",
+		"lint": "biome lint .",
+		"format": "biome format --write .",
+		"format:check": "biome format .",
+		"test": "node --experimental-strip-types --no-warnings --test \"test/**/*.test.ts\"",
+		"check": "npm run format:check && npm run lint && npm run typecheck && npm test && npm run build"
+	},
+	"devDependencies": {
+		"@biomejs/biome": "^2.6.10",
+		"@types/node": "^22.20.8",
+		"typescript": "^5.9.3"
+	},
+	"publishConfig": { "access": "public" }
+}

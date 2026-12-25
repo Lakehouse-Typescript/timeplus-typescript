@@ -1,0 +1,51 @@
+import { type ErrorCodeName, ErrorCodes } from "./error-codes.ts";
+
+/** An error with the number and the name that Proton gives it. */
+export class DbError extends Error {
+	readonly code: number;
+	readonly codeName: ErrorCodeName;
+
+	constructor(codeName: ErrorCodeName, message: string, options?: { cause?: unknown }) {
+		super(message, options);
+		this.name = "DbError";
+		this.codeName = codeName;
+		this.code = ErrorCodes[codeName];
+	}
+
+	/** Puts text in front of the message, or behind it with `after`. */
+	addMessage(text: string): this {
+		this.message = this.message ? `${this.message}: ${text}` : text;
+		return this;
+	}
+
+	/** The text clients print: `Code: 62. DB::Exception: … (SYNTAX_ERROR)`. */
+	display(): string {
+		return `Code: ${this.code}. DB::Exception: ${this.message}${/[.!?]$/.test(this.message) ? "" : "."} (${this.codeName})`;
+	}
+}
+
+let nameByCode: Map<number, ErrorCodeName> | undefined;
+
+/** The name of an error number, if there is one. */
+export function errorCodeName(code: number): ErrorCodeName | undefined {
+	if (!nameByCode) {
+		nameByCode = new Map();
+		for (const [name, value] of Object.entries(ErrorCodes)) if (!nameByCode.has(value)) nameByCode.set(value, name as ErrorCodeName);
+	}
+	return nameByCode.get(code);
+}
+
+/** Throws a {@link DbError}; usable where an expression is needed. */
+export function fail(codeName: ErrorCodeName, message: string): never {
+	throw new DbError(codeName, message);
+}
+
+/** Turns anything thrown into a {@link DbError}. */
+export function toDbError(error: unknown): DbError {
+	if (error instanceof DbError) return error;
+	if (error instanceof RangeError && /call stack/i.test(error.message)) {
+		return new DbError("TOO_DEEP_RECURSION", "Stack size too large", { cause: error });
+	}
+	const message = error instanceof Error ? error.message : String(error);
+	return new DbError("STD_EXCEPTION", `std::exception. ${message}`, { cause: error });
+}
