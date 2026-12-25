@@ -9,6 +9,7 @@
 			"preset": "recommended",
 			"style": { "noNonNullAssertion": "off", "useNodejsImportProtocol": "error", "useImportType": "error" },
 			"suspicious": { "noAssignInExpressions": "off", "noShadowRestrictedNames": "off" },
+			"complexity": { "useMathMinMax": "off" },
 			"correctness": { "noUnusedImports": "error", "noUnusedVariables": "error" }
 		}
 	},

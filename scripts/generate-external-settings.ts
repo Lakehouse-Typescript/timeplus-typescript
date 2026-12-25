@@ -10,7 +10,8 @@ function read(header: string, ...macros: string[]): string[] {
 	const rows: string[] = [];
 	for (const macro of macros) {
 		const [, body = ""] = new RegExp(`#define ${macro}\\(M, ALIAS\\)((?:.*\\\\\\n)*.*)`).exec(text) ?? [];
-		const pattern = /M\(\s*(\w+),\s*(\w+),\s*([\s\S]*?),\s*("(?:[^"\\]|\\.)*"\s*(?:"(?:[^"\\]|\\.)*"\s*)*),\s*0\)|(\w+_SETTINGS)\(M, ALIAS\)/g;
+		const pattern =
+			/M\(\s*(\w+),\s*(\w+),\s*([\s\S]*?),\s*("(?:[^"\\]|\\.)*"\s*(?:"(?:[^"\\]|\\.)*"\s*)*),\s*0\)|(\w+_SETTINGS)\(M, ALIAS\)/g;
 		for (const [, type, name, value = "", , inner] of body.replaceAll("\\\n", "\n").matchAll(pattern)) {
 			if (inner === "FORMAT_FACTORY_SETTINGS") continue;
 			if (inner) rows.push(...read(header, inner));

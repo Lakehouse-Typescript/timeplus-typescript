@@ -34,7 +34,8 @@ interface Explained {
 	readonly text: string;
 }
 
-const messageOf = (text: string): string => /^Code: \d+\. DB::(?:Parsing)?Exception: ([\s\S]*?)\.? \(([A-Z_0-9]+)\)[\s\S]*$/.exec(text)?.[1] ?? text;
+const messageOf = (text: string): string =>
+	/^Code: \d+\. DB::(?:Parsing)?Exception: ([\s\S]*?)\.? \(([A-Z_0-9]+)\)[\s\S]*$/.exec(text)?.[1] ?? text;
 
 function compare(test: string, query: string, ours: Explained, theirs: Explained): void {
 	let outcome: string;

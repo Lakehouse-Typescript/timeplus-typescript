@@ -6,7 +6,11 @@ const [folder = "."] = process.argv.slice(2);
 const source = readFileSync(`${folder}/src/rdkafka_conf.c`, "utf8");
 const headers = readdirSync(`${folder}/src`)
 	.filter((name) => name.endsWith(".h"))
-	.map((name) => readFileSync(`${folder}/src/${name}`, "utf8").replace(/\/\*[\s\S]*?\*\//g, "").replaceAll("\\\n", " "))
+	.map((name) =>
+		readFileSync(`${folder}/src/${name}`, "utf8")
+			.replace(/\/\*[\s\S]*?\*\//g, "")
+			.replaceAll("\\\n", " "),
+	)
 	.join("\n");
 
 /** What Proton's build has left out. */
@@ -100,7 +104,8 @@ const rows = cut(text).map((entry) => {
 	}
 	if (isAlias) row.of = stringOf(named.get("sdef") ?? "");
 	else if (kind === "invalid") row.message = stringOf(description);
-	else if (kind === "dbl") Object.assign(row, { least: numberOf(named.get("dmin")!), most: numberOf(named.get("dmax")!), value: numberOf(named.get("ddef")!) });
+	else if (kind === "dbl")
+		Object.assign(row, { least: numberOf(named.get("dmin")!), most: numberOf(named.get("dmax")!), value: numberOf(named.get("ddef")!) });
 	else if (kind === "int" || kind === "bool") {
 		Object.assign(row, kind === "int" && { least: numberOf(numbers[0] ?? "0"), most: numberOf(numbers[1] ?? "0") });
 		row.value = numberOf(numbers[2] ?? named.get("vdef") ?? "0");
