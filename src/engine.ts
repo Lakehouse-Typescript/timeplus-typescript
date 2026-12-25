@@ -1,4 +1,5 @@
 import "./aggregates/index.ts";
+import "./functions/arrays/index.ts";
 import "./functions/core/index.ts";
 import "./functions/dates/index.ts";
 import "./functions/hashing/index.ts";
