@@ -6,7 +6,8 @@
  *     benchmark.ts table --out=times.json
  *
  * The ports must be those where queries read what is there and end. Times are medians of three; with the ids of the processes the
- * time of the processor is shown too, which says more on a busy machine. Later runs add to the file.
+ * time of the processor is shown too, which says more on a busy machine. Only with `--out` the times are kept in a file, to which later
+ * runs add theirs.
  */
 import { existsSync, readFileSync, writeFileSync } from "node:fs";
 import { parseArgs } from "node:util";
@@ -93,7 +94,7 @@ const { positionals, values } = parseArgs({
 		"here-pid": { type: "string", default: "" },
 		"there-pid": { type: "string", default: "" },
 		only: { type: "string", default: "" },
-		out: { type: "string", default: "benchmark.json" },
+		out: { type: "string", default: "" },
 	},
 });
 
@@ -154,7 +155,7 @@ async function prepare(): Promise<void> {
 }
 
 type Times = Record<string, { ours: Time; one: Time; all: Time; same: boolean }>;
-const readTimes = (): Times => (existsSync(values.out) ? JSON.parse(readFileSync(values.out, "utf8")) : {});
+const readTimes = (): Times => (values.out !== "" && existsSync(values.out) ? JSON.parse(readFileSync(values.out, "utf8")) : {});
 
 async function run(): Promise<void> {
 	const only = new RegExp(values.only);
@@ -175,7 +176,7 @@ async function run(): Promise<void> {
 			await measure(rounds.all, there, {});
 		}
 		results[name] = { ours: median(rounds.ours), one: median(rounds.one), all: median(rounds.all), same: answers.size === 1 };
-		writeFileSync(values.out, JSON.stringify(results, null, "\t"));
+		if (values.out !== "") writeFileSync(values.out, JSON.stringify(results, null, "\t"));
 		show({ [name]: results[name] });
 	}
 }
