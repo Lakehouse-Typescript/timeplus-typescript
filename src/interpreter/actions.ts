@@ -7,6 +7,7 @@ import {
 	executeFunction,
 	type FunctionContext,
 	type FunctionDefinition,
+	findFunction,
 	resolveReturnType,
 } from "../functions/function.ts";
 import { ColumnSet } from "../processors/sets.ts";
@@ -356,7 +357,10 @@ export class ActionsDag {
 		return new CompiledActions(this, input).header;
 	}
 
-	/** Changes columns to the types and names of `target`, by position or by name. */
+	/**
+	 * Changes columns to the types and names of `target`, by position or by name. Columns that are not constant in `target` will not be.
+	 * With `casted` changed columns are added at the end under names of their own, which `casted` gets, and the old ones stay.
+	 */
 	static converting(
 		context: FunctionContext,
 		source: Header,
@@ -364,7 +368,7 @@ export class ActionsDag {
 		mode: "position" | "name",
 		cast: FunctionDefinition,
 		stringType: DataType,
-		options: { ignoreConstants?: boolean } = {},
+		options: { ignoreConstants?: boolean; casted?: Map<string, string> } = {},
 	): ActionsDag {
 		if (mode === "position" && source.length !== target.length) {
 			throw new DbError(
@@ -372,44 +376,59 @@ export class ActionsDag {
 				`Number of columns doesn't match (source: ${source.length} and result: ${target.length})`,
 			);
 		}
+		const { ignoreConstants, casted } = options;
 		const dag = new ActionsDag(context, source);
-		const nodes = [...dag.outputs];
 		const byName = new Map<string, ActionNode[]>();
-		if (mode === "name") for (const node of nodes) byName.set(node.name, [...(byName.get(node.name) ?? []), node]);
+		if (mode === "name") for (const node of dag.inputs) byName.set(node.name, [...(byName.get(node.name) ?? []), node]);
 		const outputs: ActionNode[] = [];
+		const added: ActionNode[] = [];
 		target.forEach((wanted, i) => {
-			let node: ActionNode | undefined = mode === "position" ? nodes[i] : byName.get(wanted.name)?.shift();
+			let node: ActionNode | undefined = mode === "position" ? dag.inputs[i] : byName.get(wanted.name)?.shift();
 			if (!node) {
-				if (wanted.constant) node = dag.addConstant(wanted.name, wanted.type, wanted.constant);
-				else {
+				if (!wanted.constant || !ignoreConstants) {
+					const names = source.map(({ name }) => name).join(", ");
 					throw new DbError(
 						"THERE_IS_NO_COLUMN",
-						`Cannot find column '${wanted.name}' in source stream, there are only columns: [${source.map(({ name }) => name).join(", ")}]`,
+						`Cannot find column \`${wanted.name}\` in source stream, there are only columns: [${names}]`,
 					);
 				}
+				node = dag.addConstant(wanted.name, wanted.type, wanted.constant);
 			}
-			if (wanted.constant && !options.ignoreConstants) {
+			const original = node;
+			if (wanted.constant) {
 				if (!node.constant) {
 					throw new DbError(
 						"ILLEGAL_COLUMN",
-						`Cannot convert column '${wanted.name}' because it is non constant in source stream but must be constant in result`,
+						`Cannot convert column \`${wanted.name}\` because it is non constant in source stream but must be constant in result`,
 					);
 				}
-				if (node.type.equals(wanted.type) && node.constant.compare(0, wanted.constant, 0, 1) !== 0) {
+				if (ignoreConstants) node = dag.addConstant(wanted.name, wanted.type, wanted.constant);
+				else if (node.type.equals(wanted.type) && node.constant.compare(0, wanted.constant, 0, 1) !== 0) {
 					throw new DbError(
 						"ILLEGAL_COLUMN",
-						`Cannot convert column '${wanted.name}' because it is constant but values of constants are different in source and result`,
+						`Cannot convert column \`${wanted.name}\` because it is constant but values of constants are different in source and result`,
 					);
 				}
 			}
 			if (!node.type.equals(wanted.type)) {
-				const typeName = dag.addConstant(`'${wanted.type.name}'`, stringType, stringType.columnOf([wanted.type.name]));
-				node = dag.addFunction(cast, [node, typeName], `cast(${node.name}, '${wanted.type.name}')`);
+				const { name } = wanted.type;
+				node = dag.addFunction(cast, [node, dag.addConstant(name, stringType, stringType.columnOf([name]))]);
 			} else if (node.type.name !== wanted.type.name) node = { ...dag.addAlias(node, node.name), type: wanted.type };
-			if (node.name !== wanted.name) node = dag.addAlias(node, wanted.name);
-			outputs.push(node);
+			if (isKnown(node) && !wanted.constant) node = dag.addFunction(findFunction("materialize")!, [node]);
+			if (node.name === wanted.name) outputs.push(node);
+			else if (casted) {
+				if (byName.has(node.name)) {
+					throw new DbError(
+						"ILLEGAL_COLUMN",
+						`Cannot convert column \`${wanted.name}\` to \`${node.name}\` because other column have same name`,
+					);
+				}
+				casted.set(wanted.name, node.name);
+				outputs.push(original);
+				added.push(node);
+			} else outputs.push(dag.addAlias(node, wanted.name));
 		});
-		dag.outputs = outputs;
+		dag.outputs = [...outputs, ...added];
 		dag.projectsInput = true;
 		dag.removeUnused();
 		return dag;
@@ -526,7 +545,9 @@ export class CompiledActions {
 		this.header = [
 			...dag.outputs.map((node): NameAndType => {
 				const constant = constantOf(node);
-				return constant ? { name: node.name, type: node.type, constant } : { name: node.name, type: node.type };
+				// A column may come as bool where uint8 was expected; then it leaves as bool too.
+				const type = node.kind === "input" ? input[positions.get(node)!]!.type : node.type;
+				return constant ? { name: node.name, type, constant } : { name: node.name, type };
 			}),
 			...this.#rest.map((i) => input[i]!),
 		];

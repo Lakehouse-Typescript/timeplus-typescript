@@ -66,12 +66,13 @@ export async function planSelect(prepared: PreparedSelect): Promise<PlanStep> {
 	const { header, context } = prepared;
 	const isSame =
 		step.header.length === header.length &&
-		header.every(({ name, type }, i) => {
+		header.every(({ name, type, constant }, i) => {
 			const column = step.header[i]!;
-			return column.name === name && column.type.equals(type);
+			return column.name === name && column.type.equals(type) && !column.constant === !constant;
 		});
 	if (isSame || prepared.options.stage !== "complete") return step;
-	return new ExpressionStep(step, ActionsDag.converting(context, step.header, header, "name", castFunction(), types.string));
+	const converting = ActionsDag.converting(context, step.header, header, "name", castFunction(), types.string, { ignoreConstants: true });
+	return new ExpressionStep(step, converting);
 }
 
 function compareWindows(a: WindowDescription, b: WindowDescription): number {

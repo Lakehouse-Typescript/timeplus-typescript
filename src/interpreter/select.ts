@@ -1,4 +1,4 @@
-import type { Header } from "../common/block.ts";
+import type { Header, NameAndType } from "../common/block.ts";
 import { DbError } from "../common/errors.ts";
 import type { Expression, SelectQuery, SelectUnion, TableExpression } from "../parser/ast.ts";
 import { cloneNode, formatNode, parseExpression } from "../parser/index.ts";
@@ -551,7 +551,9 @@ class SelectAnalysis {
 			...(joinPlan && { convertLeft: (header: Header) => joinPlan.convert(header) }),
 			streaming: streaming ? this.#streamingAnalysis(analyzer) : undefined,
 		});
-		const header = analysis.projection.outputs.map(({ name, type }) => ({ name, type }));
+		const header = analysis.projection.outputs.map(({ name, type, constant }): NameAndType => {
+			return constant && constant.kind !== "set" ? { name, type, constant } : { name, type };
+		});
 		return { resolved, viewQuery, analyzer, analysis, joinPlan, source, rowFilter, additionalFilter, header };
 	}
 

@@ -7,7 +7,7 @@ import { aliasOrColumnName, columnName } from "../parser/index.ts";
 import type { AsofInequality, JoinClause, JoinDescription, JoinKind, JoinStrictness, SizeLimits } from "../processors/descriptions.ts";
 import type { Table } from "../storage/table.ts";
 import { type DataType, getLeastSupertype, makeNullableSafe, removeLowCardinality, removeNullable, types } from "../types/index.ts";
-import { type ActionNode, ActionsDag } from "./actions.ts";
+import { ActionsDag } from "./actions.ts";
 import { castFunction } from "./cast.ts";
 import type { TableColumns } from "./tables.ts";
 
@@ -361,52 +361,39 @@ export class TableJoin {
 		addNull: boolean,
 		context: FunctionContext,
 	): ActionsDag | undefined {
-		const changed = source.map(({ name, type }) => ({ name, type: typeOf.get(name) ?? type }));
-		const convertsKeys = changed.some(({ type }, i) => !type.equals(source[i]!.type));
-		if (!convertsKeys && !(addNull && source.length > 0)) return undefined;
-		const dag = new ActionsDag(context, source);
-		const cast = (node: ActionNode, type: DataType): ActionNode => {
-			const typeName = dag.addConstant(`'${type.name}'`, types.string, types.string.columnOf([type.name]));
-			return dag.addFunction(castFunction(), [node, typeName], `cast(${node.name}, '${type.name}')`);
-		};
-		const outputs = [...dag.outputs];
-		if (convertsKeys) {
-			changed.forEach(({ name, type }, i) => {
-				if (type.equals(source[i]!.type)) return;
-				const converted = cast(outputs[i]!, type);
-				if (this.using) outputs[i] = dag.addAlias(converted, name);
-				else {
-					if (source.some((column) => column.name === converted.name)) {
-						throw new DbError(
-							"ILLEGAL_COLUMN",
-							`Cannot convert column \`${name}\` to \`${converted.name}\` because other column have same name`,
-						);
-					}
-					renames.set(name, converted.name);
-					outputs.push(converted);
-				}
-			});
-		}
-		if (addNull) {
-			const onlyKeys = new Set(renames.values());
-			outputs.forEach((node, i) => {
-				const type = makeNullableSafe(node.type);
-				if (onlyKeys.has(node.name) || type.equals(node.type)) return;
-				outputs[i] = dag.addAlias(cast(node, type), node.name);
-			});
-		}
-		dag.outputs = outputs;
-		dag.projectsInput = true;
-		dag.removeUnused();
-		return dag;
+		const change = (columns: Header, target: Header, casted?: Map<string, string>): ActionsDag =>
+			ActionsDag.converting(context, columns, target, "name", castFunction(), types.string, { ignoreConstants: true, casted });
+		const changed = source.map((column) => {
+			const type = typeOf.get(column.name);
+			return type && !type.equals(column.type) ? { name: column.name, type } : column;
+		});
+		const converting = changed.some((column, i) => column !== source[i])
+			? change(source, changed, this.using ? undefined : renames)
+			: undefined;
+		if (!addNull) return converting;
+		const columns: Header = converting?.outputs ?? source;
+		const onlyKeys = new Set(renames.values());
+		const nullable = columns.map((column) =>
+			onlyKeys.has(column.name) ? column : { name: column.name, type: makeNullableSafe(column.type) },
+		);
+		if (columns.every(({ name }) => onlyKeys.has(name))) return converting;
+		const addingNull = change(columns, nullable);
+		return converting ? ActionsDag.merge(converting, addingNull) : addingNull;
 	}
 
-	/** What the join has to do. To be called after {@link convertingActions}. `right` is what the right side gives. */
-	describe(right: Header): JoinDescription {
+	/**
+	 * What the join has to do. To be called after {@link convertingActions}. `right` is what the right side gives. With `ownKeys` the
+	 * result has all columns of the right side; otherwise keys, which are equal, are taken from the left side.
+	 */
+	describe(right: Header, ownKeys = false): JoinDescription {
 		const rightTypes = new Map(right.map(({ name, type }) => [name, type]));
 		const required = this.requiredRightKeys();
 		const fromLeft = new Map<string, string>();
-		for (const [left, key] of this.#pairs()) if (required.has(key) && !fromLeft.has(key)) fromLeft.set(key, left);
+		const fromRight = new Map<string, string>();
+		for (const [left, key] of this.#pairs()) {
+			if (!required.has(key)) fromRight.set(left, key);
+			else if (!fromLeft.has(key)) fromLeft.set(key, left);
+		}
 		const clauses = this.clauses.map(
 			({ leftKeys, rightKeys, leftCondition, rightCondition }): JoinClause => ({
 				leftKeys,
@@ -415,15 +402,26 @@ export class TableJoin {
 				rightCondition: rightCondition && columnName(rightCondition),
 			}),
 		);
-		const added = new Set(this.addedColumns.map(({ name }) => name));
+		let added = right;
+		if (ownKeys || clauses.length !== 1) fromLeft.clear();
+		else {
+			const { rightKeys } = clauses[0]!;
+			added = right.filter(({ name }) => !rightKeys.includes(name));
+			if (this.strictness === "asof" && this.asofInequality !== "range") {
+				const key = rightKeys.at(-1)!;
+				added = [...added, { name: key, type: rightTypes.get(key)! }];
+				fromLeft.delete(key);
+			}
+		}
 		return {
 			kind: this.kind,
 			strictness: this.asofInequality === "range" ? "range_asof" : this.strictness,
 			clauses,
 			asofInequality: this.asofInequality === "range" ? "greater_or_equals" : this.asofInequality,
 			useNulls: this.useNulls,
-			addedColumns: right.filter(({ name }) => added.has(name) && !fromLeft.has(name)).map(({ name, type }) => ({ name, type })),
+			addedColumns: added.map(({ name, type }) => ({ name, type })),
 			rightKeysFromLeft: Array.from(fromLeft, ([name, leftName]) => ({ name, leftName, type: rightTypes.get(name)! })),
+			...(this.using && { leftKeysFromRight: Array.from(fromRight, ([leftName, name]) => ({ leftName, name })) }),
 			limits: this.limits,
 			maxBlockSize: this.maxBlockSize,
 		};

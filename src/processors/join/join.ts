@@ -1,7 +1,7 @@
 import { ColumnLowCardinality, ColumnVector, ColumnWide } from "../../columns/index.ts";
 import type { Header, NameAndType } from "../../common/block.ts";
 import { DbError } from "../../common/errors.ts";
-import { type DataType, makeNullableSafe, removeLowCardinality, removeNullable } from "../../types/index.ts";
+import { type DataType, isNullable, makeNullableSafe, removeLowCardinality, removeNullable } from "../../types/index.ts";
 import type { Chunk } from "../chunk.ts";
 import type { JoinDescription } from "../descriptions.ts";
 
@@ -41,8 +41,11 @@ export function joinedHeader(left: Header, join: JoinDescription): Header {
 	};
 	for (const { name, type } of join.addedColumns) add(name, type);
 	for (const { name, leftName, type } of join.rightKeysFromLeft) {
-		const source = findColumn(left, leftName);
-		add(name, type ?? (useNulls && fillsRight ? makeNullableSafe(source.type) : source.type));
+		const source = findColumn(left, leftName).type;
+		const nullable = type ? isNullable(removeLowCardinality(type)) : useNulls && fillsRight;
+		// A key of type bool stays one if the right key is of type uint8.
+		const own = nullable ? makeNullableSafe(source) : removeNullable(source);
+		add(name, type && !own.equals(type) ? type : own);
 	}
 	return header;
 }

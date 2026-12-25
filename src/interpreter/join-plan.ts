@@ -151,7 +151,7 @@ export class JoinPlan {
 			return new FilledJoinStep(left, side, description, algorithm, "JOIN");
 		}
 		const { settings } = this.#context;
-		const description = this.#join.describe(this.#right!.header);
+		const description = this.#join.describe(this.#right!.header, this.#algorithm === "FullSortingMergeJoin");
 		let right = this.#right!;
 		let sorted = left;
 		if (this.#algorithm === "FullSortingMergeJoin") {

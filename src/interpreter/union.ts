@@ -1,4 +1,5 @@
-import type { Header } from "../common/block.ts";
+import type { Column } from "../columns/index.ts";
+import type { Header, NameAndType } from "../common/block.ts";
 import { DbError } from "../common/errors.ts";
 import type { SelectQuery, SelectUnion } from "../parser/ast.ts";
 import { cloneNode, columnName, parseExpression } from "../parser/index.ts";
@@ -14,10 +15,10 @@ import {
 	UnionStep,
 } from "../processors/steps/index.ts";
 import type { StreamFacts } from "../storage/table.ts";
-import { types } from "../types/index.ts";
+import { type DataType, removeLowCardinality, removeNullable, types } from "../types/index.ts";
 import { getLeastSupertype } from "../types/supertype.ts";
 import { ActionsDag } from "./actions.ts";
-import { castFunction } from "./cast.ts";
+import { castColumn, castFunction } from "./cast.ts";
 import type { QueryContext } from "./context.ts";
 import { defaultOptions, interpretQuery, type QueryInterpreter, type QueryNode, type SelectOptions } from "./query.ts";
 import { resolveExpressions } from "./resolve.ts";
@@ -25,21 +26,47 @@ import { QueryRewriteContext } from "./rewrite-context.ts";
 
 const namesOf = (header: Header): string => header.map(({ name }) => name).join(", ");
 
+/** What the values of a type are for a comparison of constants: 1 and 1::uint64 are the same, 1 and 1::int64 are not. */
+function kindOfValues(type: DataType): string {
+	const plain = removeNullable(removeLowCardinality(type));
+	return /^(u?int|float)\d+$/.exec(plain.id)?.[1] ?? plain.name;
+}
+
+/** The value of a column if it is the same constant everywhere. */
+function commonConstant(columns: Header, type: DataType, context: QueryContext): Column | undefined {
+	const [first] = columns;
+	if (!first!.constant) return undefined;
+	const text = String(first!.constant.get(0));
+	const isSame = ({ type: other, constant }: NameAndType): boolean => {
+		if (!constant) return false;
+		if (other.equals(first!.type)) return first!.constant!.compare(0, constant, 0, 1) === 0;
+		return kindOfValues(other) === kindOfValues(first!.type) && String(constant.get(0)) === text;
+	};
+	return columns.every(isSame) ? castColumn(first!.constant, first!.type, type, context).full() : undefined;
+}
+
 /** The names of the first query with types that fit all of them. */
 function commonHeader(
+	context: QueryContext,
 	headers: readonly Header[],
 	code: "UNION_ALL_RESULT_STRUCTURES_MISMATCH" | "INTERSECT_OR_EXCEPT_RESULT_STRUCTURES_MISMATCH",
 	message: (first: string, other: string) => string,
 ): Header {
 	const [first, ...others] = headers;
 	for (const other of others) if (other.length !== first!.length) throw new DbError(code, message(namesOf(first!), namesOf(other)));
-	return first!.map(({ name }, i) => ({ name, type: getLeastSupertype(headers.map((header) => header[i]!.type)) }));
+	return first!.map(({ name }, i) => {
+		const columns = headers.map((header) => header[i]!);
+		const type = getLeastSupertype(columns.map((column) => column.type));
+		const constant = commonConstant(columns, type, context);
+		return constant ? { name, type, constant } : { name, type };
+	});
 }
 
 const unionMismatch = (first: string, other: string): string =>
 	`Different number of columns in UNION ALL elements:\n${first}\nand\n${other}\n`;
 
-const isSameHeader = (a: Header, b: Header): boolean => a.every(({ name, type }, i) => name === b[i]!.name && type.equals(b[i]!.type));
+const isSameHeader = (a: Header, b: Header): boolean =>
+	a.every(({ name, type, constant }, i) => name === b[i]!.name && type.equals(b[i]!.type) && !constant === !b[i]!.constant);
 
 /** What several queries that make one result have in common. */
 abstract class CombinedInterpreter implements QueryInterpreter {
@@ -160,7 +187,8 @@ export class UnionInterpreter extends CombinedInterpreter {
 			children.push(await interpretQuery(queries[children.length]!, context, options, wanted));
 		}
 		const headers = children.map((child) => child.header);
-		const header = children.length === 1 ? headers[0]! : commonHeader(headers, "UNION_ALL_RESULT_STRUCTURES_MISMATCH", unionMismatch);
+		const header =
+			children.length === 1 ? headers[0]! : commonHeader(context, headers, "UNION_ALL_RESULT_STRUCTURES_MISMATCH", unionMismatch);
 		return new UnionInterpreter(header, children, context, options, isDistinct, isLimited ? { limit, offset } : undefined);
 	}
 
@@ -253,6 +281,7 @@ export class IntersectInterpreter extends CombinedInterpreter {
 			throw new DbError("NOT_IMPLEMENTED", "Streaming query is not supported in intersect select");
 		}
 		const header = commonHeader(
+			context,
 			children.map((child) => child.header),
 			"INTERSECT_OR_EXCEPT_RESULT_STRUCTURES_MISMATCH",
 			(first, other) => `Different number of columns in IntersectExceptQuery elements:\n ${first} \nand\n ${other}\n`,
