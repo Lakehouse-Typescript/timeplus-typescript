@@ -38,7 +38,7 @@ export class ColumnArray extends Column {
 	constructor(offsets: Uint32Array, data: Column) {
 		super();
 		this.offsets = offsets;
-		this.data = data;
+		this.data = data.full();
 	}
 
 	get size(): number {
@@ -189,7 +189,7 @@ export class ColumnTuple extends Column {
 
 	constructor(elements: readonly Column[], size: number = elements[0]?.size ?? 0) {
 		super();
-		this.elements = elements;
+		this.elements = elements.some((element) => element.isConst) ? elements.map((element) => element.full()) : elements;
 		this.size = size;
 	}
 
@@ -405,7 +405,7 @@ export class ColumnNullable extends Column {
 
 	constructor(nested: Column, nulls: Uint8Array) {
 		super();
-		this.nested = nested;
+		this.nested = nested.full();
 		this.nulls = nulls;
 	}
 

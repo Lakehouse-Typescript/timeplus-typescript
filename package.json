@@ -4,7 +4,6 @@
 	"description": "A streaming SQL database in TypeScript: the engine of Timeplus Proton as a library for Node.js and the browser, and as a server.",
 	"license": "Apache-2.0",
 	"type": "module",
-	"sideEffects": false,
 	"engines": {
 		"node": ">=22.15"
 	},
