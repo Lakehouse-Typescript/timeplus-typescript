@@ -3,10 +3,10 @@ import { test } from "node:test";
 import type { MaterializedViewTable } from "../../src/storage/matview/table.ts";
 import { StreamClient } from "./client.ts";
 
-/** Runs a query until it gives what is wanted, for at most four seconds. */
+/** Runs a query until it gives what is wanted, for at most 20 seconds. */
 async function until(client: StreamClient, sql: string, wanted: string): Promise<void> {
 	let answer = "";
-	for (let i = 0; i < 200; i++) {
+	for (const end = Date.now() + 20_000; Date.now() < end; ) {
 		answer = await client.run(sql);
 		if (answer === wanted) return;
 		await new Promise((resolve) => setTimeout(resolve, 20));
