@@ -31,6 +31,8 @@ export interface DictionaryConfig {
 	readonly settings: ReadonlyMap<string, string>;
 	/** Seconds after which it is loaded again; both are 0 if never. */
 	readonly lifetime: { readonly min: number; readonly max: number };
+	/** The statement says something about it. */
+	readonly hasLifetime: boolean;
 }
 
 function incorrect(message: string): never {
@@ -134,6 +136,7 @@ export function readDefinition(query: CreateQuery, id: TableId, context: QueryCo
 		sourceSettings: settingsMap(settings),
 		settings: layout!.brackets ? settingsMap(settings) : new Map(),
 		lifetime: { min: Number(lifetime?.min ?? 0), max: Number(lifetime?.max ?? 0) },
+		hasLifetime: lifetime !== undefined,
 	};
 }
 

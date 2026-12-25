@@ -1,10 +1,11 @@
-import { DbError, SystemError, toDbError } from "../common/errors.ts";
+import { DbError, toDbError } from "../common/errors.ts";
 import { NotReady } from "../functions/not-ready.ts";
 import type { Engine } from "../interpreter/context.ts";
 import { backQuote } from "../parser/index.ts";
 import type { Table, TableId } from "../storage/table.ts";
 import type { DictionaryConfig } from "./definition.ts";
 import type { Dictionary } from "./dictionary.ts";
+import { copyOf } from "./fetches.ts";
 import { findLayout } from "./layouts/registry.ts";
 import { makeSource } from "./sources/registry.ts";
 import type { DictionaryStructure } from "./structure.ts";
@@ -20,12 +21,6 @@ const randomBetween = (min: number, max: number): number => min + Math.floor(Mat
 
 /** Seconds until the next try after so many errors in a row. */
 const waitAfterErrors = (errors: number): number => Math.min(600, 5 + randomBetween(0, 2 ** (Math.min(Math.max(errors, 1), 11) - 1)));
-
-/** Each query gets an error of its own, because texts are added to it on the way. */
-function copyOf(error: DbError): DbError {
-	const copy = error instanceof SystemError ? new SystemError(error.number, error.message) : new DbError(error.code, error.message);
-	return Object.assign(copy, error.place !== undefined && { place: error.place });
-}
 
 /** The table that a dictionary belongs to. */
 type Owner = Pick<Table, "id" | "metadata">;

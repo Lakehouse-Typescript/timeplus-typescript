@@ -77,12 +77,13 @@ export class HierarchyTree {
 		return number;
 	}
 
-	/** Adds keys and their parents. The keys must not be there yet. */
+	/** Adds keys and their parents. Keys that are there already stay as they are. */
 	add(keys: Column, parents: Column): void {
 		const keyWords = numberWords(keys);
 		const parentWords = numberWords(parents instanceof ColumnNullable ? parents.nested : parents);
 		for (let row = 0; row < keys.size; row++) {
 			const child = this.#numberOf(keyWords[2 * row]!, keyWords[2 * row + 1]!);
+			if (this.#isKnown.values[child] !== 0) continue;
 			this.#isKnown.values[child] = 1;
 			if (parents.isNullAt(row)) continue;
 			const low = parentWords[2 * row]!;
@@ -94,6 +95,15 @@ export class HierarchyTree {
 			this.#parents.values[child] = parent;
 		}
 		this.#starts = undefined;
+	}
+
+	/** Of a column with parents those that are keys, and not null or the root. */
+	parentsOf(parents: Column): Column {
+		const values = parents instanceof ColumnNullable ? parents.nested : parents;
+		const words = numberWords(values);
+		const isKey = (row: number): boolean =>
+			!parents.isNullAt(row) && !(this.#root && this.#root[0] === words[2 * row] && this.#root[1] === words[2 * row + 1]);
+		return values.gather(Int32Array.from({ length: values.size }, (_, row) => row).filter(isKey));
 	}
 
 	/** Sorts the children by parent, unless that is done. */

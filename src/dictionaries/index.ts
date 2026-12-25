@@ -1,3 +1,4 @@
+import "./layouts/direct.ts";
 import "./layouts/flat.ts";
 import "./layouts/hashed.ts";
 import "./layouts/hashed-array.ts";
