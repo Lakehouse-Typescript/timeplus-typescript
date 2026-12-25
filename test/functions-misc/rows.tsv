@@ -21,3 +21,10 @@ lag(number, 2, number + 100)	uint64	100	101	0	1
 lag(number, 0)	69	Invalid offset: 0 in function lag, expected [1, 1073741824]
 lags(number, 0, 2, 9)	array(uint64)	[0,9,9]	[1,0,9]	[2,1,0]	[3,2,1]
 lag_behind(1)	42	Number of arguments for function lag_behind doesn't match: passed 1, should be 0
+monotonic(5)	int64	5	6	7	8
+monotonic('a')	36	Function monotonic requires integer argumengt but given string
+replicate(number, range(number))	array(uint64)	[]	[1]	[2,2]	[3,3,3]
+replicate(to_low_cardinality('a'), [1, 2], ['a'])	array(low_cardinality(string))	['a','a']
+replicate(1, 2)	43	Argument 2 for function replicate must be array
+replicate(1)	35	Function replicate expect at least two arguments, got 1
+__streaming_row_number()	446	__streaming_row_number function is private and is not supposed to be used directly in a query

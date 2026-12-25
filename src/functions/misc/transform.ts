@@ -319,4 +319,4 @@ const caseWithExpression: FunctionDefinition = {
 	},
 };
 
-register(transform, caseWithExpression);
+register(transform, caseWithExpression, { ...caseWithExpression, name: "case_with_expr" });

@@ -1,6 +1,16 @@
-import { type Column, ColumnNullable, ColumnVector } from "../../columns/index.ts";
+import { type Column, ColumnArray, ColumnNullable, ColumnVector } from "../../columns/index.ts";
 import { DbError } from "../../common/errors.ts";
-import { type DataType, getLeastSupertype, isInteger, isNullable, makeNullable, removeNullable, types } from "../../types/index.ts";
+import {
+	ArrayType,
+	type DataType,
+	getLeastSupertype,
+	isArray,
+	isInteger,
+	isNullable,
+	makeNullable,
+	removeNullable,
+	types,
+} from "../../types/index.ts";
 import { castColumn } from "../core/cast.ts";
 import { valuesToText } from "../core/convert-text.ts";
 import { register } from "../core/define.ts";
@@ -289,13 +299,61 @@ register(
 	},
 );
 
-register({
-	name: "__streaming_neighbor",
-	returnType() {
-		throw new DbError(
-			"FUNCTION_NOT_ALLOWED",
-			"__streaming_neighbor function is private and is not supposed to be used directly in a query",
-		);
+/** Functions that the engine puts in place of others in streaming queries. */
+for (const name of ["__streaming_neighbor", "__streaming_row_number"]) {
+	register({
+		name,
+		returnType() {
+			throw new DbError("FUNCTION_NOT_ALLOWED", `${name} function is private and is not supposed to be used directly in a query`);
+		},
+		execute: ([value]) => value!.column,
+	});
+}
+
+register(
+	{
+		name: "monotonic",
+		arity: 1,
+		stateful: true,
+		deterministic: false,
+		deterministicInQuery: false,
+		foldable: false,
+		ownConstants: true,
+		returnType([start]) {
+			if (!isInteger(start!.type) && start!.type.id !== "bool") {
+				const { baseName } = start!.type;
+				throw new DbError("BAD_ARGUMENTS", `Function monotonic requires integer argumengt but given ${baseName}`);
+			}
+			if (!start!.constant) throw new DbError("BAD_ARGUMENTS", "Function monotonic requires constant argument");
+			return types.int64;
+		},
+		/** Counts on from block to block. */
+		execute([start], _type, rows, { call }) {
+			const first = (call?.get("next") as bigint | undefined) ?? BigInt(start!.column.get(0) as number | bigint);
+			call?.set("next", first + BigInt(rows));
+			return new ColumnVector(
+				"i64",
+				BigInt64Array.from({ length: rows }, (_, row) => first + BigInt(row)),
+			);
+		},
 	},
-	execute: ([value]) => value!.column,
-});
+	{
+		name: "replicate",
+		...asTheyAre,
+		returnType(args) {
+			if (args.length < 2) {
+				throw new DbError("TOO_FEW_ARGUMENTS_FOR_FUNCTION", `Function replicate expect at least two arguments, got ${args.length}`);
+			}
+			const wrong = args.findIndex(({ type }, i) => i > 0 && !isArray(type));
+			if (wrong > 0) throw new DbError("ILLEGAL_TYPE_OF_ARGUMENT", `Argument ${wrong + 1} for function replicate must be array.`);
+			return new ArrayType(args[0]!.type);
+		},
+		/** The first list says how often each value is there. */
+		execute([value, list], _type, rows) {
+			const { offsets } = (list!.column.full() as ColumnArray).compact();
+			const sources = new Uint32Array(offsets[rows]!);
+			for (let row = 0; row < rows; row++) sources.fill(row, offsets[row], offsets[row + 1]);
+			return new ColumnArray(offsets, value!.column.full().gather(sources));
+		},
+	},
+);

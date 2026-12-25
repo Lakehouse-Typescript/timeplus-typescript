@@ -118,6 +118,7 @@ const constants: Record<string, readonly [type: DataType, value: (facts: ServerF
 	shard_num: [types.uint32, (_, { origin }) => origin?.shardNumber ?? 0],
 	shard_count: [types.uint32, (_, { origin }) => origin?.shardCount ?? 0],
 	tid: [types.uint64, () => 1n],
+	has_thread_fuzzer: [types.uint8, () => 0],
 };
 
 /** Names that have to be written in small letters. */

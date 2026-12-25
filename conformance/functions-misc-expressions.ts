@@ -55,6 +55,13 @@ export const expressions: Expressions = {
 		"lag(number, 0)",
 		"lags(number, 0, 2, 9)",
 		"lag_behind(1)",
+		"monotonic(5)",
+		"monotonic('a')",
+		"replicate(number, range(number))",
+		"replicate(to_low_cardinality('a'), [1, 2], ['a'])",
+		"replicate(1, 2)",
+		"replicate(1)",
+		"__streaming_row_number()",
 	],
 	control: [
 		"sleep(0)",
@@ -170,6 +177,8 @@ export const expressions: Expressions = {
 		"case number when 1 then 'a' end",
 		"case_with_expression(1, 2, 3, 4, 5)",
 		"case_with_expression()",
+		"case_with_expr(number, 1, 'a', 'b')",
+		"case_with_expr()",
 	],
 	urls: [
 		`domain(${link})`,

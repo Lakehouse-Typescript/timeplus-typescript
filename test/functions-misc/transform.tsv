@@ -22,3 +22,5 @@ case number when 1 then 'a' when 2 then 'b' else 'c' end	string	c	a	b	c
 case number when 1 then 'a' end	nullable(nothing)	\N
 case_with_expression(1, 2, 3, 4, 5)	36	Second and third arguments of function transform must be arrays of same size
 case_with_expression()	35	Function case_with_expression expects at least 1 arguments
+case_with_expr(number, 1, 'a', 'b')	string	b	a	b	b
+case_with_expr()	35	Function case_with_expression expects at least 1 arguments
