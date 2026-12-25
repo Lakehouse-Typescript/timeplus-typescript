@@ -92,6 +92,31 @@ describe("encrypted connections", () => {
 		}
 	});
 
+	it("asks other servers as the configuration says", async () => {
+		const address = `https://localhost:${server.http}/?user=proton&password=proton%40t%2B&query=select%205`;
+		const queries = [
+			`select dummy + 5 from remote_secure('localhost:${server.tcp}', system.one, 'proton', 'proton@t+')`,
+			`select a from url('${address}', 'TSV', 'a int32')`,
+		];
+		const answers: string[] = [];
+		const settings = [
+			["loadDefaultCAFile", "false"],
+			["caConfig", join(folder, "server.crt")],
+			["verificationMode", "none"],
+		];
+		for (const [name, value] of settings) {
+			const asking = await start({ [`openSSL.client.${name}`]: value! });
+			for (const query of queries) answers.push(await get(asking.http, {}, query));
+			await asking.stop();
+		}
+		assert.match(answers[0]!, /certificate verify failed/);
+		assert.equal(
+			answers[1],
+			"Poco::Exception. Code: 1000, e.code() = 0, SSL Exception: error:0A000086:SSL routines::certificate verify failed (version 3.0.33)\n",
+		);
+		assert.deepEqual(answers.slice(2), ["5\n", "5\n", "5\n", "5\n"]);
+	});
+
 	it("has a client that looks at the certificate of the server", async () => {
 		const questions: string[] = [];
 		const open = async (options: string, answer?: boolean): Promise<string> => {

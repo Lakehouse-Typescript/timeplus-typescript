@@ -1,7 +1,8 @@
 import { readFileSync, statSync } from "node:fs";
 import { join } from "node:path";
 import { getCACertificates, type SecureContextOptions } from "node:tls";
-import { DbError } from "../../common/errors.ts";
+import { DbError, SystemError } from "../../common/errors.ts";
+import type { Host } from "../../connectors/host.ts";
 import { Configuration, newNode } from "./node.ts";
 
 /** Reads how connections are encrypted: the elements `openSSL.server` and `openSSL.client` of a configuration. */
@@ -46,8 +47,9 @@ function read(what: string, path: string): Buffer {
 function readAuthorities(config: Configuration): (string | Buffer)[] {
 	const place = config.string("caConfig");
 	if (place === "") return [];
-	const isFolder = statSync(place, { throwIfNoEntry: false })?.isDirectory();
-	return [read("certificates", isFolder ? join(place, "ca-certificates.crt") : place)];
+	const found = statSync(place, { throwIfNoEntry: false });
+	if (!found) throw new SystemError(2, `File not found: ${place}`);
+	return [read("certificates", found.isDirectory() ? join(place, "ca-certificates.crt") : place)];
 }
 
 /** Protocols older than TLS 1.2 are never spoken, so only these make a difference. */
@@ -86,5 +88,30 @@ export function readTls(whole: Configuration, side: "server" | "client"): TlsOpt
 		verification,
 		onBadCertificate: handlers[config.string("invalidCertificateHandler.name", "ConsoleCertificateHandler")] ?? "reject",
 		checksName: config.bool("extendedVerification", true),
+	};
+}
+
+/** `fetch`, with the certificates that `openSSL.client` names. Their files are read with the first request. */
+export function configuredFetch(config: Configuration, host: Host): typeof fetch {
+	const client = config.section("openSSL.client");
+	const isLoose = client?.string("verificationMode").toLowerCase() === "none";
+	const accepts = client?.string("invalidCertificateHandler.name") === "AcceptCertificateHandler";
+	if (!client || !(isLoose || accepts || client.has("caConfig") || client.has("certificateFile") || client.has("privateKeyFile")))
+		return fetch;
+	const text = (pem: SecureContextOptions["ca"]): string | undefined => pem && [pem].flat().map(String).join("\n");
+	let own: typeof fetch | undefined;
+	return async (input, init) => {
+		if (!own) {
+			const { context, verification, checksName } = readTls(config, "client");
+			own = host.fetchWith({
+				ca: text(context.ca),
+				certificate: text(context.cert as SecureContextOptions["ca"]),
+				key: text(context.key as SecureContextOptions["ca"]),
+				keyPassword: context.passphrase,
+				verifies: verification !== "none" && !accepts,
+				checksName,
+			});
+		}
+		return own(input, init);
 	};
 }

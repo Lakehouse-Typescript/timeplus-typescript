@@ -22,6 +22,7 @@ import { ConfiguredDictionaries } from "./config/dictionaries.ts";
 import type { LiveConfig } from "./config/live.ts";
 import { loadConfig } from "./config/load.ts";
 import { Configuration } from "./config/node.ts";
+import { configuredFetch } from "./config/tls.ts";
 import { nodeNetwork } from "./network.ts";
 
 /** The database of a server that has one of its own, in the folder that the configuration names. */
@@ -116,6 +117,7 @@ export function readUsers(config: Configuration, file: string): Configuration {
 
 export function openDatabase({ config, live, configPath, displayName, ports, log, logLevel }: DatabaseOptions): LocalEngine {
 	const data = resolve(config.string("path", "./proton-data/"));
+	const host = new NodeHost();
 	const userFiles = resolve(config.string("user_files_path", join(data, "user_files")));
 	const timeZone = config.string("timezone") || "Etc/UTC";
 	setServerTimeZone(timeZone);
@@ -139,10 +141,10 @@ export function openDatabase({ config, live, configPath, displayName, ports, log
 				customFolder: config.string("custom_local_disks_base_directory") || `${join(data, "disks")}/`,
 			},
 			userFiles: { files: new DiskFiles("/"), root: "", folder: userFiles },
-			web: { fetch, streamsBodies: true, allows: (url) => live.allows(url) },
-			remotes: new NativeRemotes(),
+			web: { fetch: configuredFetch(config, host), streamsBodies: true, allows: (url) => live.allows(url) },
+			remotes: new NativeRemotes({ config }),
 			merges: new MergeThreads(),
-			host: new NodeHost(),
+			host,
 			scripts: new NodeScripts(resolve(config.string("user_scripts_path", join(data, "user_scripts")))),
 			userFunctions: {
 				enabled: { javascript: config.bool("enable_javascript_udf", true), python: config.bool("enable_python_udf", true) },

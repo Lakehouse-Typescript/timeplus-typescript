@@ -90,7 +90,7 @@ export async function runLocal(args: readonly string[], input: StandardInput = n
 			},
 			userFiles: { files: new DiskFiles("/"), root: "", folder: encodeUtf8(process.cwd()), anywhere: true },
 			web: { fetch, streamsBodies: true },
-			remotes: new NativeRemotes(),
+			remotes: new NativeRemotes({ config }),
 			scripts: new NodeScripts(join(folder, "user_scripts")),
 			timeZone,
 			...(level !== undefined && {

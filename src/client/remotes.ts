@@ -14,6 +14,7 @@ import type { FunctionContext } from "../functions/function.ts";
 import { castColumn } from "../interpreter/cast.ts";
 import { stages } from "../interpreter/query.ts";
 import { Chunk } from "../processors/chunk.ts";
+import type { Configuration } from "../server/config/node.ts";
 import { readMarks } from "../server/wire/marks.ts";
 import { matchColumns } from "../storage/remote/match-columns.ts";
 import { types } from "../types/index.ts";
@@ -46,13 +47,13 @@ function convert(block: Block, header: Header | undefined, context: FunctionCont
 	);
 }
 
-/** Encrypts connections: the server has to have a certificate that the system trusts. */
-let usualTls: ClientTls | undefined;
+/** Gives what encrypts connections. */
+type Encryption = () => ClientTls;
 
 /** Opens a connection to one of the copies of a database. Each gets as many tries as `connections_with_failover_max_tries` says. */
-async function open(database: RemoteDatabase): Promise<TcpLink> {
+async function open(database: RemoteDatabase, encryption: Encryption): Promise<TcpLink> {
 	const { settings, addresses, quotaKey, isSecure } = database;
-	if (isSecure) usualTls ??= new ClientTls();
+	const tls = isSecure ? encryption() : undefined;
 	const tries = Math.max(1, settings.number("connections_with_failover_max_tries"));
 	const failures: string[] = [];
 	const sorted = [...addresses].sort((a, b) => a.priority - b.priority);
@@ -65,7 +66,7 @@ async function open(database: RemoteDatabase): Promise<TcpLink> {
 				password,
 				database: database.database,
 				quotaKey,
-				tls: isSecure ? usualTls : undefined,
+				tls,
 				isCompressed: undefined,
 				connectTimeout: Math.max(1, settings.number("connect_timeout_with_failover_ms")),
 			});
@@ -115,8 +116,13 @@ async function next(link: TcpLink): Promise<Packet> {
 type DataPacket = Extract<Packet, { block: Block }>;
 
 /** The packets with rows, or with marks that say how far the server is. */
-async function* receive(database: RemoteDatabase, query: string, options: RemoteQueryOptions): AsyncGenerator<DataPacket, void> {
-	const link = await open(database);
+async function* receive(
+	database: RemoteDatabase,
+	encryption: Encryption,
+	query: string,
+	options: RemoteQueryOptions,
+): AsyncGenerator<DataPacket, void> {
+	const link = await open(database, encryption);
 	options.signal?.addEventListener("abort", () => link.close());
 	try {
 		if (options.signal?.aborted) return;
@@ -132,12 +138,13 @@ async function* receive(database: RemoteDatabase, query: string, options: Remote
 
 async function* ask(
 	database: RemoteDatabase,
+	encryption: Encryption,
 	query: string,
 	header?: Header,
 	options: RemoteQueryOptions = {},
 ): AsyncGenerator<Block, void> {
 	const context = contextOf(database.settings);
-	for await (const packet of receive(database, query, options)) {
+	for await (const packet of receive(database, encryption, query, options)) {
 		if (packet.block.rows === 0) continue;
 		const block = convert(packet.block, header, context);
 		if (packet.kind === "data") yield block;
@@ -146,9 +153,15 @@ async function* ask(
 	}
 }
 
-async function* follow(database: RemoteDatabase, query: string, header: Header, options: RemoteQueryOptions): AsyncGenerator<Chunk, void> {
+async function* follow(
+	database: RemoteDatabase,
+	encryption: Encryption,
+	query: string,
+	header: Header,
+	options: RemoteQueryOptions,
+): AsyncGenerator<Chunk, void> {
 	const context = contextOf(database.settings);
-	for await (const { block, marks } of receive(database, query, options)) {
+	for await (const { block, marks } of receive(database, encryption, query, options)) {
 		const { columns, rows } = block.rows > 0 ? convert(block, header, context) : Block.empty(header);
 		yield new Chunk(
 			columns.map(({ column }) => column),
@@ -158,8 +171,8 @@ async function* follow(database: RemoteDatabase, query: string, header: Header, 
 	}
 }
 
-async function insert(database: RemoteDatabase, query: string): Promise<RemoteInsert> {
-	const link = await open(database);
+async function insert(database: RemoteDatabase, encryption: Encryption, query: string): Promise<RemoteInsert> {
+	const link = await open(database, encryption);
 	const context = contextOf(database.settings);
 	try {
 		await start(link, database, query);
@@ -191,21 +204,31 @@ async function insert(database: RemoteDatabase, query: string): Promise<RemoteIn
 /** Asks servers of Timeplus and ClickHouse with their native protocol. Other databases are left to `others`. */
 export class NativeRemotes implements RemoteDatabases {
 	readonly #others: RemoteDatabases | undefined;
+	readonly #config: Configuration | undefined;
+	#tls: ClientTls | undefined;
 
-	constructor(others?: RemoteDatabases) {
+	/** `config` says with `openSSL.client` how to encrypt. Without it a server has to have a certificate that the system trusts. */
+	constructor({ others, config }: { readonly others?: RemoteDatabases; readonly config?: Configuration } = {}) {
 		this.#others = others;
+		this.#config = config;
 	}
 
+	/** The files with certificates are read when they are needed for the first time. */
+	readonly #encryption: Encryption = () => {
+		this.#tls ??= new ClientTls(this.#config);
+		return this.#tls;
+	};
+
 	query(database: RemoteDatabase, query: string, header?: Header, options?: RemoteQueryOptions): AsyncIterable<Block> {
-		if (database.kind === "timeplus" || database.kind === "clickhouse") return ask(database, query, header, options);
+		if (database.kind === "timeplus" || database.kind === "clickhouse") return ask(database, this.#encryption, query, header, options);
 		return requireRemote(this.#others, database).query(database, query, header, options);
 	}
 
 	follow(database: RemoteDatabase, query: string, header: Header, options: RemoteQueryOptions = {}): AsyncIterable<Chunk> {
-		return follow(database, query, header, options);
+		return follow(database, this.#encryption, query, header, options);
 	}
 
 	insert(database: RemoteDatabase, query: string): Promise<RemoteInsert> {
-		return insert(database, query);
+		return insert(database, this.#encryption, query);
 	}
 }
