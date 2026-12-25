@@ -30,7 +30,13 @@ function limitsOf({ settings }: QueryContext, mostEntryBytes: number): RecordLim
 	return { rows: Math.max(1, settings.number("max_insert_block_size")), bytes: bytes || mostEntryBytes };
 }
 
-/** Adds the rows of an `INSERT` to the logs of the shards. They are safe as soon as {@link write} has returned. */
+/** Turns an error of the log into the one of an `INSERT`. */
+function failed(error: unknown): never {
+	const { codeName } = toDbError(error);
+	throw new DbError(codeName, `Failed to ingest data, error_message='${codeName}'`);
+}
+
+/** Adds the rows of an `INSERT` to the logs of the shards. They are safe when {@link write} is done. */
 export class StreamSink implements Sink {
 	readonly header: Header;
 	readonly #options: StreamSinkOptions;
@@ -49,8 +55,8 @@ export class StreamSink implements Sink {
 		if (header.length !== schema.length) this.#positions = header.map(({ name }) => schema.findIndex((column) => column.name === name));
 	}
 
-	write({ columns, rows, byteSize }: Chunk): void {
-		if (rows === 0) return;
+	write({ columns, rows, byteSize }: Chunk): void | Promise<void> {
+		if (rows === 0) return undefined;
 		const { sharding, shards, version, codec } = this.#options;
 		const block = new Block(
 			this.header.map(({ name, type }, i) => ({ name, type, column: columns[i]!.full() })),
@@ -73,14 +79,15 @@ export class StreamSink implements Sink {
 			try {
 				shards[piece.shard]!.append(data, piece.block.rows);
 			} catch (error) {
-				const { codeName } = toDbError(error);
-				throw new DbError(codeName, `Failed to ingest data, error_message='${codeName}'`);
+				failed(error);
 			}
 		}
 		for (const traffic of this.#options.traffic) {
 			traffic.writtenRows += rows;
 			traffic.writtenBytes += byteSize;
 		}
+		const waiting = [...counts.keys()].flatMap((shard) => shards[shard]!.safe() ?? []);
+		return waiting.length > 0 ? Promise.all(waiting).then(() => {}, failed) : undefined;
 	}
 
 	flush(): void {}

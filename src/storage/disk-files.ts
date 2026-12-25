@@ -1,6 +1,7 @@
 import {
 	closeSync,
 	existsSync,
+	fdatasync,
 	fstatSync,
 	fsyncSync,
 	ftruncateSync,
@@ -83,6 +84,10 @@ class DiskFile implements OpenFile {
 
 	sync(): void {
 		fsyncSync(this.#descriptor);
+	}
+
+	syncLater(): Promise<void> {
+		return new Promise((resolve, reject) => fdatasync(this.#descriptor, (error) => (error ? reject(error) : resolve())));
 	}
 
 	close(): void {

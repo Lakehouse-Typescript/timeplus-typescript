@@ -22,7 +22,10 @@ function after(sorted: readonly number[], value: number): number {
 	return low;
 }
 
-/** Pairs of numbers in a file, both of which only grow, so that one can be looked up by the other. */
+/**
+ * Pairs of numbers in a file, both of which only grow, so that one can be looked up by the other. The newest pairs may be lost in a
+ * crash.
+ */
 export class SequenceIndex {
 	readonly #files: Files;
 	readonly #path: string;
@@ -87,7 +90,6 @@ export class SequenceIndex {
 		output.u64(BigInt(value));
 		this.#file ??= this.#files.open(this.#path, "write");
 		this.#file.append(output.view());
-		this.#file.sync();
 		this.#current.keys.push(key);
 		this.#current.values.push(value);
 	}

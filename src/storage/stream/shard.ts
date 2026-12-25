@@ -58,6 +58,8 @@ export function logOptions(settings: StorageSettings, defaults: LogOptions, kind
 		...defaults,
 		retentionSize: limit("logstore_retention_bytes", defaults.retentionSize),
 		retentionMs: limit("logstore_retention_ms", defaults.retentionMs),
+		flushEntries: Math.max(0, settings.number("logstore_flush_messages")),
+		flushMs: Math.max(0, settings.number("logstore_flush_ms")),
 		inMemory: kind === "memory",
 	};
 }
@@ -262,7 +264,12 @@ export class StreamShard {
 		Object.assign(this.log.options, logOptions(settings, this.#options.logs.defaults, this.#options.kind));
 	}
 
-	/** Adds a record to the log and returns its number. */
+	/** Waits until all records that were added can be read; undefined if they can already. */
+	safe(): Promise<void> | undefined {
+		return this.#log?.safe();
+	}
+
+	/** Adds a record to the log and returns its number. Others get it after {@link safe}. */
 	append(data: Uint8Array, rows: number): number {
 		const sn = this.log.append(data);
 		if (!this.#commits) return sn;
@@ -307,6 +314,7 @@ export class StreamShard {
 	/** Moves all rows that are in the log now to the parts. */
 	flush(): Promise<void> {
 		return this.#exclusive(async () => {
+			await this.safe()?.catch((error) => this.#logMessage("error", `Cannot write the log: ${error}`));
 			this.#timer?.cancel();
 			this.#timer = undefined;
 			const reader = this.#reader;

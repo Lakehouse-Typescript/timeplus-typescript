@@ -16,6 +16,13 @@ export interface LogOptions {
 	minSizeToKeep: number;
 	/** Places of entries are written down each time that this much was added. */
 	indexIntervalBytes: number;
+	/**
+	 * What was written is made to survive a crash of the machine when there are so many entries or bytes of it, or when it is so old.
+	 * With 1 entry nobody gets an answer before that; otherwise nobody waits. A crash of the process alone loses nothing. 0 is no limit.
+	 */
+	flushEntries: number;
+	flushBytes: number;
+	flushMs: number;
 	/** Entries only stay in memory, and only the newest ones. */
 	inMemory: boolean;
 	/** Newest entries that are kept in memory. */
@@ -30,6 +37,9 @@ export const defaultLogOptions: LogOptions = {
 	retentionMs: 86_400_000,
 	minSizeToKeep: 2 ** 31,
 	indexIntervalBytes: 1 << 20,
+	flushEntries: 1000,
+	flushBytes: 8 << 20,
+	flushMs: 120_000,
 	inMemory: false,
 	cacheEntries: 100,
 	cacheBytes: 4 << 20,
@@ -101,7 +111,7 @@ export class LogReader {
 		const segment = log.segmentOf(sn);
 		const isKnown = this.#place?.sn === sn && this.#place.segment === segment;
 		let position = isKnown ? this.#place!.position : log.placeOf(sn, segment);
-		const entries = segment.read(position, mostBytes);
+		const entries = segment.read(position, mostBytes).filter((entry) => entry.sn < log.nextSn);
 		if (entries[0]?.sn !== sn) throw new DbError("CORRUPTED_DATA", `Entry ${sn} is not at its place in the log file ${segment.path}`);
 		for (const { size } of entries) position += size;
 		this.#place = { sn: entries.at(-1)!.sn + 1, segment, position };
@@ -129,6 +139,14 @@ export class StreamLog {
 	readonly #times: SequenceIndex | undefined;
 	readonly #recent = new RecentEntries();
 	readonly #waiting = new Set<() => void>();
+	/** Entries in the file that nobody may have before the disk has them. */
+	readonly #unsafe: LogEntry[] = [];
+	/** What was written since the disk was last asked to keep it, and when that began. */
+	#unsynced = { entries: 0, bytes: 0, since: 0 };
+	/** Ends when the disk has what it is busy with. */
+	#syncing: Promise<void> | undefined;
+	/** Why nothing can be added any more. */
+	#failure: unknown;
 	#nextSn = FIRST_SN;
 	#startSn = FIRST_SN;
 	#unindexedBytes = 0;
@@ -191,7 +209,7 @@ export class StreamLog {
 		return this.#startSn;
 	}
 
-	/** Number that the next entry gets. */
+	/** Number of the next entry that readers will get. */
 	get nextSn(): number {
 		return this.#nextSn;
 	}
@@ -214,23 +232,88 @@ export class StreamLog {
 		return this.#segments;
 	}
 
-	/** Adds a record and returns its number. It survives a crash from then on. */
+	/** Adds a record and returns its number. It survives a crash of the process from then on, and one of the machine after {@link safe}. */
 	append(data: Uint8Array, maxEventTime = 0): number {
 		if (this.#closed) throw new DbError("RESOURCE_NOT_INITED", "Stream was shutdown already or not initialized yet");
+		if (this.#failure) throw this.#failure;
 		if (data.length > this.options.maxEntrySize) {
 			throw new DbError(
 				"TOO_LARGE_RECORD",
 				`Record of ${data.length} bytes is larger than the limit of ${this.options.maxEntrySize} bytes`,
 			);
 		}
-		const sn = this.#nextSn;
+		const sn = this.#nextSn + this.#unsafe.length;
 		const appendTime = Date.now();
 		const bytes = encodeEntry(sn, appendTime, maxEventTime, data);
-		if (!this.options.inMemory) this.#write(sn, bytes, maxEventTime);
-		this.#nextSn = sn + 1;
-		this.#recent.add({ sn, appendTime, maxEventTime, data, size: bytes.length }, this.options.cacheEntries, this.options.cacheBytes);
-		this.#wake();
+		this.#unsafe.push({ sn, appendTime, maxEventTime, data, size: bytes.length });
+		if (!this.options.inMemory) {
+			try {
+				this.#write(sn, bytes, maxEventTime);
+			} catch (error) {
+				this.#unsafe.pop();
+				throw error;
+			}
+		}
+		if (this.options.inMemory || this.options.flushEntries !== 1) this.#publish(sn);
+		if (this.#unsynced.entries > 0 && !this.#syncing && this.#mustSync()) this.sync();
 		return sn;
+	}
+
+	#mustSync(): boolean {
+		const { flushEntries, flushBytes } = this.options;
+		const { entries, bytes } = this.#unsynced;
+		return (flushEntries > 0 && entries >= flushEntries) || (flushBytes > 0 && bytes >= flushBytes);
+	}
+
+	/** Lets the disk keep what was written if that has waited for long. */
+	syncOld(now: number = Date.now()): void {
+		const { entries, since } = this.#unsynced;
+		if (entries > 0 && !this.#syncing && !this.#closed && now - since >= this.options.flushMs) this.sync();
+	}
+
+	/** Begins to make sure that all entries survive a crash of the machine. Those that come meanwhile are for the next time. */
+	sync(): void {
+		const last = this.#nextSn + this.#unsafe.length - 1;
+		this.#unsynced = { entries: 0, bytes: 0, since: 0 };
+		const syncing = this.#active.syncLater();
+		if (!syncing) {
+			this.#publish(last);
+			return;
+		}
+		this.#syncing = syncing.then(
+			() => {
+				this.#syncing = undefined;
+				this.#publish(last);
+				if (this.#mustSync()) this.sync();
+			},
+			(error) => {
+				// Nobody knows what the disk has now. The next start finds out.
+				this.#syncing = undefined;
+				this.#failure = error;
+			},
+		);
+	}
+
+	/** Lets readers have the entries up to `sn`. */
+	#publish(sn: number): void {
+		const { cacheEntries, cacheBytes } = this.options;
+		const count = sn - this.#nextSn + 1;
+		if (count <= 0) return;
+		for (const entry of this.#unsafe.splice(0, count)) this.#recent.add(entry, cacheEntries, cacheBytes);
+		this.#nextSn = sn + 1;
+		this.#wake();
+	}
+
+	/** Waits until readers can have all that was added; undefined if they can already. */
+	safe(): Promise<void> | undefined {
+		return this.#unsafe.length > 0 ? this.#waitForSafe(this.#unsafe.at(-1)!.sn) : undefined;
+	}
+
+	async #waitForSafe(sn: number): Promise<void> {
+		while (this.#nextSn <= sn) {
+			if (this.#failure) throw this.#failure;
+			await this.#syncing;
+		}
 	}
 
 	#write(sn: number, bytes: Uint8Array, maxEventTime: number): void {
@@ -238,7 +321,8 @@ export class StreamLog {
 		const segment = this.#active;
 		const position = segment.size;
 		segment.append(bytes);
-		segment.sync();
+		if (this.#unsynced.entries++ === 0) this.#unsynced.since = Date.now();
+		this.#unsynced.bytes += bytes.length;
 		if (maxEventTime > this.#largestTime.time) this.#largestTime = { time: maxEventTime, sn };
 		this.#unindexedBytes += bytes.length;
 		if (this.#unindexedBytes < this.options.indexIntervalBytes && sn !== FIRST_SN) return;
@@ -250,8 +334,15 @@ export class StreamLog {
 	#roll(sn: number): void {
 		const { id } = this.#active;
 		this.#times!.add(this.#largestTime.time, this.#largestTime.sn);
-		this.#active.close();
+		this.#active.sync();
+		this.#close(this.#active);
 		this.#segments.push(new LogSegment(this.#files, this.folder, id + 1, sn));
+	}
+
+	/** Closes a file as soon as the disk is not busy with it any more. */
+	#close(segment: LogSegment): void {
+		if (this.#syncing) this.#syncing.then(() => segment.close());
+		else segment.close();
 	}
 
 	/** Throws away what the log has and goes on with the entry `sn`, for a stream that has more rows than its log knows of. */
@@ -351,7 +442,11 @@ export class StreamLog {
 	close(): void {
 		if (this.#closed) return;
 		this.#closed = true;
-		for (const segment of this.#segments) segment.close();
+		if (this.#unsynced.entries > 0 || this.#unsafe.length > 0) {
+			this.#active.sync();
+			this.#publish(this.#nextSn + this.#unsafe.length - 1);
+		}
+		for (const segment of this.#segments) this.#close(segment);
 		this.#places?.close();
 		this.#times?.close();
 		this.#wake();

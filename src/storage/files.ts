@@ -11,6 +11,8 @@ export interface OpenFile {
 	truncate(size: number): void;
 	/** Makes sure that what was written survives a crash of the machine. */
 	sync(): void;
+	/** Does what {@link sync} does with all that was written before, while others go on. Absent where that cannot be had. */
+	syncLater?(): Promise<void>;
 	close(): void;
 }
 

@@ -18,10 +18,10 @@ const read = (log: StreamLog, sn: number, bytes = 1 << 20): string[] =>
 		.read(bytes)
 		.map((entry) => `${entry.sn}:${new TextDecoder().decode(entry.data)}`);
 
-function withDisk(run: (files: Files) => void): void {
+async function withDisk(run: (files: Files) => Promise<void>): Promise<void> {
 	const folder = mkdtempSync(join(tmpdir(), "log-"));
 	try {
-		run(new DiskFiles(folder));
+		await run(new DiskFiles(folder));
 	} finally {
 		rmSync(folder, { recursive: true });
 	}
@@ -36,17 +36,84 @@ test("entries are numbered from 1 and can be read from any of them", () => {
 	assert.equal(log.committedSn, 3);
 });
 
-test("a log goes on after a restart", () => {
-	withDisk((files) => {
+test("a log goes on after a restart", () =>
+	withDisk(async (files) => {
 		const log = new StreamLog(files, "log", { cacheEntries: 1 });
 		for (let i = 1; i <= 100; i++) log.append(text(`entry ${i}`));
 		log.close();
 		const again = new StreamLog(files, "log", { cacheEntries: 1 });
 		assert.equal(again.append(text("next")), 101);
+		await again.safe();
 		assert.deepEqual(read(again, 99), ["99:entry 99", "100:entry 100", "101:next"]);
 		const third = new StreamLog(files, "log");
 		assert.equal(third.nextSn, 102);
-	});
+	}));
+
+test("with one entry at a time nobody gets it before it survives a crash", () =>
+	withDisk(async (files) => {
+		const log = new StreamLog(files, "log", { segmentSize: 300, cacheEntries: 1, flushEntries: 1 });
+		const reader = log.reader(EARLIEST);
+		const seen: number[] = [];
+		const waiting = Array.from({ length: 50 }, async (_, i) => {
+			await new Promise((resolve) => setTimeout(resolve, i % 5));
+			const sn = log.append(text(`entry ${i}`));
+			await log.safe();
+			assert.ok(log.nextSn > sn);
+			for (const entry of reader.read(1000)) seen.push(entry.sn);
+		});
+		await Promise.all(waiting);
+		assert.equal(log.safe(), undefined);
+		assert.deepEqual(
+			seen,
+			seen.map((_, i) => i + 1),
+		);
+		log.append(text("last"));
+		assert.equal(log.nextSn, 51);
+		log.close();
+		assert.equal(new StreamLog(files, "log").nextSn, 52);
+	}));
+
+/** Files that say when they are asked to keep what was written. `sync` does it. */
+function slowFiles(sync: () => Promise<void>): Files {
+	const files = new MemoryFiles();
+	const open = files.open.bind(files);
+	files.open = (path, mode) => Object.assign(open(path, mode), { syncLater: sync });
+	return files;
+}
+
+test("the disk keeps many entries at once, and nobody waits for it", async () => {
+	let syncs = 0;
+	const files = slowFiles(async () => void syncs++);
+	const log = new StreamLog(files, "log", { flushEntries: 10, flushBytes: 1000, flushMs: 5000 });
+	const next = async (count: number, size = 1): Promise<number> => {
+		for (let i = 0; i < count; i++) log.append(text("x".repeat(size)));
+		assert.equal(log.safe(), undefined);
+		await new Promise((resolve) => setTimeout(resolve, 0));
+		return syncs;
+	};
+	assert.deepEqual([await next(9), await next(1), await next(1, 1000), await next(5)], [0, 1, 2, 2]);
+	log.syncOld(Date.now() + 4000);
+	assert.equal(await next(0), 2);
+	log.syncOld(Date.now() + 5000);
+	assert.equal(await next(0), 3);
+	log.syncOld(Date.now() + 9000);
+	assert.equal(await next(0), 3);
+	assert.equal(log.nextSn, 17);
+});
+
+test("nothing is added any more once the disk has failed", async () => {
+	let fails = false;
+	const files = slowFiles(() => (fails ? Promise.reject(new Error("broken disk")) : Promise.resolve()));
+	const log = new StreamLog(files, "log", { flushEntries: 1 });
+	log.append(text("a"));
+	await log.safe();
+	fails = true;
+	log.append(text("b"));
+	log.append(text("c"));
+	await assert.rejects(log.safe()!, /broken disk/);
+	assert.throws(() => log.append(text("d")), /broken disk/);
+	assert.deepEqual(read(log, EARLIEST), ["1:a"]);
+	log.close();
 });
 
 test("an entry that was not written completely is removed", () => {

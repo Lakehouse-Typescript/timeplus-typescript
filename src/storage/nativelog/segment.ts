@@ -52,6 +52,14 @@ export class LogSegment {
 		this.#file?.sync();
 	}
 
+	/** Undefined if it is done already. */
+	syncLater(): Promise<void> | undefined {
+		const file = this.#open;
+		if (file.syncLater) return file.syncLater();
+		file.sync();
+		return undefined;
+	}
+
 	truncate(size: number): void {
 		this.#open.truncate(size);
 		this.#open.sync();

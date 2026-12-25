@@ -7,6 +7,7 @@ const CLEAN_MARK = ".nlog_cleanshutdown";
 const REMOVED = ".delete";
 const firstCleanup = 30_000;
 const cleanupInterval = 300_000;
+const syncInterval = 10_000;
 
 /** Parts of the folder name of a log: `<uuid of the stream>.<shard>` */
 const logName = /^([0-9a-f-]{36})\.\d+$/;
@@ -30,6 +31,7 @@ export class LogStore {
 	/** Numbers up to which the entries of a log are in the parts of its stream. */
 	readonly #applied = new Map<string, () => number>();
 	#cancelCleanup: (() => void) | undefined;
+	#cancelSync: (() => void) | undefined;
 
 	constructor(options: LogStoreOptions) {
 		this.#options = options;
@@ -98,6 +100,19 @@ export class LogStore {
 			this.#removeFolder(path);
 		}
 		this.#schedule(firstCleanup);
+		this.#scheduleSync();
+	}
+
+	/** Entries do not wait forever until the disk keeps them, even if no others follow. */
+	#scheduleSync(): void {
+		this.#cancelSync = this.#options.background.schedule(
+			() => {
+				for (const log of this.#open.values()) log.syncOld();
+				this.#scheduleSync();
+			},
+			syncInterval,
+			"LogStore",
+		);
 	}
 
 	#schedule(milliseconds: number): void {
@@ -128,6 +143,7 @@ export class LogStore {
 	/** Closes all logs. */
 	stop(): void {
 		this.#cancelCleanup?.();
+		this.#cancelSync?.();
 		for (const log of this.#open.values()) log.close();
 		this.#open.clear();
 	}
