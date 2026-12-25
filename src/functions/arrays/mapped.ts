@@ -18,7 +18,14 @@ import {
 	removeLowCardinality,
 	removeNullable,
 } from "../../types/index.ts";
-import { type Argument, type ArgumentInfo, type ColumnFunction, type FunctionDefinition, plainType } from "../function.ts";
+import {
+	type Argument,
+	type ArgumentInfo,
+	type ColumnFunction,
+	type FunctionContext,
+	type FunctionDefinition,
+	plainType,
+} from "../function.ts";
 import { arraysOf, isUint8, ordinal, sameOffsets } from "./support.ts";
 
 /**
@@ -36,7 +43,15 @@ export interface MappedFunction {
 	/** `mapped` is the type that the lambda gives, or that of the elements. */
 	resultType(mapped: DataType, element: DataType): DataType;
 	/** `array` has offsets from zero. `mapped` has one row for each element and may be constant. */
-	execute(array: ColumnArray, mapped: Column, call: { mappedType: DataType; resultType: DataType; fixed: Argument | undefined }): Column;
+	execute(array: ColumnArray, mapped: Column, call: MappedCall): Column;
+}
+
+export interface MappedCall {
+	readonly mappedType: DataType;
+	readonly resultType: DataType;
+	/** The argument between the lambda and the arrays. */
+	readonly fixed: Argument | undefined;
+	readonly context: FunctionContext;
 }
 
 const functionType = (parameters: number): string => new FunctionType(new Array(parameters).fill(undefined)).name;
@@ -101,11 +116,11 @@ export function mappedFunction(mapped: MappedFunction): FunctionDefinition {
 			if (!isArray(array)) return wrongType(`Unsupported type ${array.name}`);
 			return mapped.resultType(result, array.nested);
 		},
-		execute(args, resultType) {
+		execute(args, resultType, _rows, context) {
 			if (args.length === 1 + fixed) {
 				const array = arraysOf(args[fixed]!.column);
 				const mappedType = (args[fixed]!.type as ArrayType).nested;
-				return mapped.execute(array, array.data, { mappedType, resultType, fixed: args[0] });
+				return mapped.execute(array, array.data, { mappedType, resultType, fixed: args[0], context });
 			}
 			const lambda = args[0]!.column as ColumnFunction;
 			const type = args[0]!.type as FunctionType;
@@ -128,7 +143,7 @@ export function mappedFunction(mapped: MappedFunction): FunctionDefinition {
 			const mappedType = removeLowCardinality(type.returnType!);
 			let result = runLambda(lambda, first.offsets, elements);
 			if (isPredicate) result = flagsOf(result, mappedType);
-			return mapped.execute(first, result, { mappedType, resultType, fixed: args[1] });
+			return mapped.execute(first, result, { mappedType, resultType, fixed: args[1], context });
 		},
 	};
 }
