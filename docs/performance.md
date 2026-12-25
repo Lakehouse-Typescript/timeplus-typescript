@@ -5,7 +5,7 @@ the same machine. Times are milliseconds, medians of five runs.
 
 | Times as long as Proton | Clock: 1 thread | default | Processor: 1 thread | default |
 |---|---:|---:|---:|---:|
-| geometric mean | 2.5 | 3.5 | 2.8 | 2.4 |
+| geometric mean | 2.6 | 3.5 | 2.8 | 2.4 |
 | least | 1.2 | 1.6 | 1.0 | 1.0 |
 | most | 5.9 | 8.3 | 8.0 | 5.0 |
 
@@ -38,10 +38,12 @@ default of Proton than the time of the processor does.
 | date: as text | 727 | 233 | 190 | 350 | 110 | 130 |
 | join: 1,000,000 rows on the right | 1,577 | 657 | 411 | 1,400 | 590 | 600 |
 | join: 1,000 rows on the right | 377 | 206 | 97 | 340 | 180 | 190 |
+| in: a subquery | 454 | 208 | 155 | 260 | 120 | 140 |
 | window: row_number | 1,215 | 588 | 745 | 810 | 380 | 400 |
 | window: running sum | 2,539 | 1,070 | 1,098 | 1,520 | 570 | 630 |
 | json: a text | 2,618 | 985 | 539 | 2,510 | 940 | 970 |
 | json: a nested number | 5,078 | 1,650 | 825 | 4,760 | 1,540 | 1,660 |
+| arrays: split and join | 841 | 171 | 208 | 670 | 120 | 170 |
 | stream: count and sum | 67 | 40 | 25 | 50 | 30 | 20 |
 | stream: last price by symbol | 535 | 399 | 246 | 390 | 270 | 260 |
 | stream: windows of a minute | 741 | 268 | 279 | 490 | 150 | 240 |
