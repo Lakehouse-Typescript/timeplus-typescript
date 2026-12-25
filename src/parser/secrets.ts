@@ -1,9 +1,9 @@
-import type { Expression, FunctionCall, KeyValuePair, Statement } from "./ast.ts";
+import type { Expression, FunctionCall, KeyValuePair, Literal, SettingChange, Statement } from "./ast.ts";
 import { type AnyNode, cloneNode, walk } from "./children.ts";
 
 /** Finds passwords and keys in statements, so that logs do not get them. */
 
-const hidden: Expression = { kind: "literal", value: { type: "string", value: "[HIDDEN]" } };
+const hidden: Literal = { kind: "literal", value: { type: "string", value: "[HIDDEN]" } };
 
 const isText = (node: Expression | undefined): boolean => node?.kind === "literal" && node.value.type === "string";
 
@@ -61,6 +61,30 @@ function hidePasswords(pairs: KeyValuePair[]): boolean {
 	return found;
 }
 
+/** Settings of streams, tables and disks, and keys of named collections. */
+const secretName = /password|secret|credentials?$|private_key$|^token$|(access|session|nats)_token$/;
+
+/** Hides the values of settings, wherever they are in a statement. */
+function hideSettings(node: unknown): boolean {
+	if (Array.isArray(node)) return node.map(hideSettings).includes(true);
+	if (typeof node !== "object" || node === null) return false;
+	const setting = node as Partial<SettingChange>;
+	const { name = "", value, functionValue } = setting;
+	// `properties` of a stream in Kafka has names and values in one text.
+	if (value?.type === "string" && (secretName.test(name) || (name === "properties" && secretName.test(value.value)))) {
+		setting.value = hidden.value;
+		return true;
+	}
+	let found = false;
+	// `disk(type = 's3', secret_access_key = '…')`
+	for (const pair of functionValue?.args ?? []) {
+		if (pair.kind !== "function" || pair.args[0]?.kind !== "identifier" || !secretName.test(pair.args[0].parts.join("."))) continue;
+		pair.args[1] = hidden;
+		found = true;
+	}
+	return Object.values(node).map(hideSettings).includes(true) || found;
+}
+
 /** A copy of a statement with `[HIDDEN]` in the place of its secrets; undefined if it has none. */
 export function withoutSecrets<T extends Statement>(statement: T): T | undefined {
 	const copy: Statement = cloneNode(statement);
@@ -70,6 +94,7 @@ export function withoutSecrets<T extends Statement>(statement: T): T | undefined
 		found = true;
 	}
 	if (copy.kind === "create" && copy.dictionary?.source) found = hidePasswords(copy.dictionary.source.pairs);
+	found = hideSettings(copy) || found;
 	walk(copy as AnyNode, (node) => {
 		if (node.kind === "function" && hideArguments(node as FunctionCall)) found = true;
 		return undefined;

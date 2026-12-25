@@ -131,6 +131,11 @@ test("passwords, keys and what the rules name stay out of the log", async () => 
 		["SELECT encrypt('aes-128-ecb', 'x', '1234567890123456') = ''", "SELECT encrypt('aes-128-ecb', '[HIDDEN]') = ''"],
 		["CREATE USER u IDENTIFIED WITH plaintext_password BY 'pw'", "CREATE USER u IDENTIFIED WITH plaintext_password"],
 		["SELECT * FROM remote('127.0.0.1:1', system.one, 'u', 'pw')", "SELECT * FROM remote('127.0.0.1:1', system.one, 'u', '[HIDDEN]')"],
+		[
+			"CREATE EXTERNAL STREAM k (raw string) SETTINGS type = 'kafka', brokers = '127.0.0.1:1', topic = 't', username = 'u', password = 'pw'",
+			"CREATE EXTERNAL STREAM k (`raw` string) SETTINGS type = 'kafka', brokers = '127.0.0.1:1', topic = 't', username = 'u', password = '[HIDDEN]'",
+		],
+		["CREATE NAMED COLLECTION n AS host = 'h', password = 'pw'", "CREATE NAMED COLLECTION n AS host = 'h', password = '[HIDDEN]'"],
 		["select 'secret12',  1", "select 'S(12)',  1"],
 	];
 	for (const [query, text] of cases) assert.equal((await logged(query, "query")).at(0)?.split("\t")[1], text);

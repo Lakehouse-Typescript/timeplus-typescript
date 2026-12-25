@@ -7,7 +7,7 @@ import { parseParameter } from "./parameters.ts";
 import { replaceQueryParameters } from "./rewrite/parameters.ts";
 
 /** Without one of these words there is no secret in a query. */
-const maySecret = /crypt|mysql|postgresql|remote|password|identified/i;
+const maySecret = /crypt|mysql|postgresql|remote|password|identified|secret|credential|token|private_key/i;
 
 /** Undefined if the parameters do not fit, for which the query is going to fail. */
 function withParameters(statement: Statement, parameters: QueryContext["parameters"]): Statement | undefined {
