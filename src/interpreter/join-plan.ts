@@ -19,6 +19,7 @@ import {
 	sortingSettings,
 } from "../processors/steps/index.ts";
 import type { StreamFacts } from "../storage/table.ts";
+import { coldSettings } from "../streaming/cold/cold-store.ts";
 import { DirectCrossStep, TableSnapshot } from "../streaming/join/direct-cross.ts";
 import { EnrichingJoinStep, StreamingJoinStep } from "../streaming/join/step.ts";
 import { ActionsDag } from "./actions.ts";
@@ -267,6 +268,8 @@ export class JoinPlan {
 			versions: settings.number("keep_versions"),
 			maxBytes: settings.number("join_max_buffered_bytes"),
 		};
+		const cold = coldSettings(settings, "join_state_ttl_sec");
+		const isHybrid = settings.string("default_hash_join") === "hybrid";
 		if (this.joinsStreams) {
 			return new StreamingJoinStep(left, right, description, {
 				...streaming,
@@ -274,12 +277,13 @@ export class JoinPlan {
 				left: tables[0]!.facts!,
 				right: tables[1]!.facts!,
 				alignment: lag === 0 ? undefined : { lag, ...alignment, quietAfter: settings.number("join_quiesce_threshold_ms") },
-				hybrid: settings.string("default_hash_join") === "hybrid",
+				hybrid: isHybrid,
+				cold: isHybrid ? cold : undefined,
 				lanes: allowsParallelHash ? settings.number("max_threads") : 1,
 			});
 		}
 		if (this.#algorithm === "HybridHashJoin" || this.#algorithm === "ConcurrentHybridHashJoin") {
-			const options = { ...streaming, changelog: false, left: appendFacts, right: appendFacts, hybrid: true, withTable: true };
+			const options = { ...streaming, changelog: false, left: appendFacts, right: appendFacts, hybrid: true, cold, withTable: true };
 			const lanes = this.#algorithm === "HybridHashJoin" ? 1 : settings.number("max_threads");
 			return new EnrichingJoinStep(left, right, description, options, lanes);
 		}

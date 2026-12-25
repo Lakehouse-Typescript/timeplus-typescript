@@ -578,9 +578,8 @@ export class Groups {
 			return;
 		}
 		this.#closeGaps(cold);
-		cold.prepareToSave();
+		cold.prepareToSave((groups) => this.#keysOf(groups));
 		output.varUInt(this.size);
-		output.varUInt(cold.store.expiry.files);
 		const kept = this.#numbers().filter((group) => !cold.isOver(group));
 		if (kept.length > 0) {
 			const isAll = kept.length === this.#size;
@@ -594,6 +593,7 @@ export class Groups {
 			for (const row of rows.inOrder()) output.u32(rows.written[row]!);
 		}
 		output.varUInt(0);
+		cold.store.expiry.save(output);
 	}
 
 	*#save(output: ByteWriter): Generator<void> {
@@ -628,7 +628,6 @@ export class Groups {
 			return;
 		}
 		const isSmall = input.varUInt() <= cold.mostHot;
-		const files = input.varUInt();
 		for (;;) {
 			const part = this.#makeView();
 			part.#load(input, saved);
@@ -648,7 +647,7 @@ export class Groups {
 				);
 			}
 		}
-		cold.store.expiry.files = files;
+		cold.store.expiry.load(input);
 	}
 
 	#load(input: ByteReader, saved: SavedLayout): void {

@@ -1,8 +1,10 @@
 /** States that leave the memory with the hybrid table, and are forgotten after a while. Answers with expiry are those of Proton 3.0.33. */
 import assert from "node:assert/strict";
 import { type TestContext, test } from "node:test";
+import { ByteReader, ByteWriter } from "../../src/common/bytes.ts";
 import { ColdIndex } from "../../src/streaming/cold/cold-index.ts";
 import { Buffers, Expiry, fileOptions } from "../../src/streaming/cold/expiry.ts";
+import { KeyRange } from "../../src/streaming/cold/key-range.ts";
 import { Recency } from "../../src/streaming/cold/recency.ts";
 import { WaitingList } from "../../src/streaming/cold/waiting-list.ts";
 import { type LiveTest, TestStreams } from "./queries.ts";
@@ -150,24 +152,39 @@ test("age counts from the last time that files were put together", () => {
 	let now = 100_000;
 	const buffers = new Buffers("write_buffer_size=64K;level0_file_num_compaction_trigger=2");
 	const [expiry, forever] = [new Expiry(buffers, 10, () => now), new Expiry(buffers, 0, () => now)];
-	expiry.write(65_535);
+	const range = (first: number, last: number): KeyRange => new KeyRange(Uint8Array.of(first), Uint8Array.of(last));
+	expiry.write(65_535, range(2, 5));
 	buffers.empty();
 	assert.equal(expiry.files, 0);
-	expiry.write(1);
-	forever.write(1);
+	expiry.write(1, range(3, 3));
+	forever.write(1, range(2, 5));
 	buffers.empty();
 	// The buffers of all tables are written together.
 	assert.deepEqual([expiry.files, forever.files], [1, 1]);
 	now = 111_000;
-	expiry.flush(false);
+	expiry.flush();
 	assert.deepEqual([expiry.files, expiry.limit], [1, -1]);
-	expiry.flush(true);
-	forever.flush(true);
+	expiry.flush(range(1, 2));
+	forever.flush(range(1, 2));
 	assert.deepEqual([expiry.files, forever.files, forever.limit], [0, 0, -1]);
 	assert.deepEqual(
 		[100, 101, 102].map((written) => expiry.isOver(written)),
 		[true, true, false],
 	);
+	// Files whose keys do not overlap with those of others are not read again.
+	now = 200_000;
+	for (const key of [7, 8, 9]) expiry.flush(range(key, key));
+	assert.deepEqual([expiry.files, expiry.limit], [1, 101]);
+	const saved = new ByteWriter();
+	expiry.save(saved);
+	const next = new Expiry(buffers, 10, () => now);
+	next.load(new ByteReader(saved.view()));
+	next.flush(range(6, 6));
+	assert.deepEqual([next.files, next.limit], [1, -1]);
+	next.flush(range(9, 9));
+	assert.deepEqual([next.files, next.limit], [1, -1]);
+	next.flush(range(5, 9));
+	assert.deepEqual([next.files, next.limit], [0, 190]);
 });
 
 test("the numbers that were not used for the longest time come first", () => {

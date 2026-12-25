@@ -1,15 +1,16 @@
 import type { Column } from "../../columns/index.ts";
 import type { Header } from "../../common/block.ts";
-import { DbError } from "../../common/errors.ts";
-import type { AsofInequality } from "../../processors/descriptions.ts";
+import { type ByteReader, ByteWriter } from "../../common/bytes.ts";
 import { type JoinMethod, joinTable } from "../../processors/hash-table/choose.ts";
 import { type KeyTable, NO_GROUP } from "../../processors/hash-table/key-table.ts";
+import { serializeKeys } from "../../processors/hash-table/packing.ts";
 import { joinKeys } from "../../processors/join/keys.ts";
-import { NumberList } from "../../processors/join/right-rows.ts";
 import { plainColumn } from "../../processors/plain-column.ts";
 import type { DataType } from "../../types/index.ts";
-import { lowerBound, orderValues, SortedRows, upperBound } from "./order-values.ts";
-import { NO_ROW, RowStore, Selection } from "./row-store.ts";
+import { ColdGroups } from "../cold/cold-groups.ts";
+import type { ColdRows, ColdRules } from "../cold/cold-store.ts";
+import { RowFormat, type WriteRows } from "../cold/row-format.ts";
+import { loadRows, RowStore, Selection, saveRows } from "./row-store.ts";
 
 /** Which rows of the side that comes in belong to which rows that are kept. */
 export interface Matches {
@@ -32,6 +33,8 @@ export interface TableShape {
 	readonly method: JoinMethod;
 	/** Position of the key that has to be near, or within a range. */
 	readonly order: number;
+	/** The rows of keys that are not used for a while leave the memory, as those of the hybrid table of Proton do. */
+	readonly cold?: ColdRules | undefined;
 }
 
 /** Keys of rows that come in. */
@@ -44,18 +47,31 @@ export interface SearchedRows {
 	readonly order: Column | undefined;
 }
 
-/** Links that lead nowhere. */
-const NONE = 0xffffffff;
+/** So many keys are written together. */
+const KEYS_AT_ONCE = 2 ** 16;
+
+/** Rows that belong to keys: `groups[i]` is the key of row `i`. The last `idle` ones only keep a key that has no rows now. */
+export interface KeptRows {
+	readonly rows: Int32Array;
+	readonly groups: Uint32Array;
+	readonly idle: number;
+}
 
 /** The rows of one side of a join, kept to be found by later rows of the other side. */
 export abstract class SideTable {
 	readonly shape: TableShape;
 	readonly store: RowStore;
 	#keys: KeyTable | undefined;
+	/** Knows which keys are in memory, and keeps the others. */
+	readonly #cold: ColdGroups | undefined;
+	readonly #format: RowFormat | undefined;
 
 	constructor(shape: TableShape) {
 		this.shape = shape;
 		this.store = new RowStore(shape.header.map(({ type }) => type));
+		if (!shape.cold) return;
+		this.#cold = new ColdGroups(shape.cold);
+		this.#format = new RowFormat(this.store.types);
 	}
 
 	get byteSize(): number {
@@ -85,35 +101,170 @@ export abstract class SideTable {
 
 	#add(columns: readonly Column[], rows: number, fresh: Uint8Array | undefined): void {
 		if (rows === 0) return;
-		const groups = this.#group(columns, rows);
+		const keys = this.#keysOf(columns);
+		const groups = this.#group(keys, rows);
+		if (this.#cold) {
+			this.#warm(this.#cold, keys, groups, rows, undefined);
+			this.#use(this.#cold, groups, true);
+		}
 		this.link(this.store.add(columns, rows), groups, columns, fresh);
 	}
 
-	#group(columns: readonly Column[], rows: number): Uint32Array {
-		const { keys: positions, method, keyTypes } = this.shape;
-		const keys = joinKeys(positions.map((position) => columns[position]!)).columns.map(plainColumn);
-		this.#keys ??= joinTable(method, keys, keyTypes);
+	#keysOf(columns: readonly Column[]): Column[] {
+		return joinKeys(this.shape.keys.map((position) => columns[position]!)).columns.map(plainColumn);
+	}
+
+	#group(keys: readonly Column[], rows: number): Uint32Array {
+		this.#keys ??= joinTable(this.shape.method, keys, this.shape.keyTypes);
 		const groups = new Uint32Array(rows);
 		this.#keys.insert(keys, rows, groups);
 		return groups;
 	}
 
+	/** Brings those of some keys back that are not in memory. Returns whether there were any. */
+	#warm(cold: ColdGroups, keys: readonly Column[], groups: Uint32Array, rows: number, nulls: Uint8Array | undefined): boolean {
+		const { store, recency } = cold;
+		if (store.size === 0) return false;
+		const missing: number[] = [];
+		for (let row = 0; row < rows; row++) {
+			if (!recency.has(groups[row]!) && !nulls?.[row]) missing.push(row);
+		}
+		if (missing.length === 0) return false;
+		const picked = Int32Array.from(missing);
+		const wanted = keys.map((column) => column.gather(picked));
+		const found = store.find(wanted, missing.length, true);
+		this.#takeBack(cold, found);
+		return found.size > 0;
+	}
+
+	/** Notes in which order keys were used. */
+	#use(cold: ColdGroups, groups: Uint32Array, changes: boolean): void {
+		cold.reserve(this.size);
+		const { recency, written } = cold;
+		for (const group of groups) {
+			if (group === NO_GROUP) continue;
+			recency.touch(group);
+			if (changes) written[group] = 0;
+		}
+	}
+
+	/** Puts the rows of keys back into memory. */
+	#takeBack(cold: ColdGroups, found: ColdRows): void {
+		if (found.size === 0) return;
+		const groups = this.#group(found.keys(this.shape.keyTypes), found.size);
+		cold.reserve(this.size);
+		const { recency, written } = cold;
+		// Keys without rows come last.
+		const [inputs, idle]: ByteReader[][] = [[], []];
+		const [counts, idleCounts]: number[][] = [[], []];
+		const [owners, idleOwners]: number[][] = [[], []];
+		for (let i = 0; i < found.size; i++) {
+			const group = groups[i]!;
+			// A key that was looked for twice was found twice.
+			if (recency.has(group)) continue;
+			recency.touch(group);
+			written[group] = found.written[i]!;
+			const contents = found.contents(i);
+			const count = contents.varUInt();
+			(count > 0 ? inputs! : idle!).push(contents);
+			(count > 0 ? counts! : idleCounts!).push(count || 1);
+			for (let row = count || 1; row > 0; row--) (count > 0 ? owners! : idleOwners!).push(group);
+		}
+		const numbers = Uint32Array.from([...owners!, ...idleOwners!]);
+		const columns = this.#format!.read([...inputs!, ...idle!], [...counts!, ...idleCounts!]);
+		this.relink(this.store.add(columns, numbers.length), numbers, columns, idleOwners!.length);
+	}
+
+	/** Moves the rows of keys out of memory that were not used for the longest time, if there are too many. */
+	spill(): void {
+		const cold = this.#cold;
+		if (!cold || cold.excess <= 0) return;
+		const oldest = cold.recency.takeOldest(cold.excess);
+		let write: WriteKey = () => {};
+		cold.putAway(
+			oldest,
+			(groups) => {
+				const packed = this.#pack(groups);
+				write = packed.write;
+				return packed.keys;
+			},
+			(_group, output) => {
+				write(output);
+				return false;
+			},
+		);
+		for (const group of oldest) this.store.unused += this.release(group);
+		if (this.store.isSparse || this.size - cold.recency.size > cold.mostGaps) this.#tidy();
+	}
+
+	/** The keys of some groups, and what writes all that is known about one after the other. */
+	#pack(groups: Uint32Array): { keys: readonly Column[]; write: WriteKey } {
+		const rows: number[] = [];
+		const ends: number[] = [];
+		const idle = Array.from(groups, (group) => {
+			const isIdle = this.rowsOf(group, rows);
+			ends.push(rows.length);
+			return isIdle;
+		});
+		const selection = new Selection(this.store.types, [this.store], Int32Array.from(rows));
+		const columns = this.shape.header.map((_, i) => selection.column(i));
+		const firsts = Uint32Array.from(ends, (_, i) => ends[i - 1] ?? 0);
+		const writeRows: WriteRows = this.#format!.writer(columns, rows.length);
+		let next = 0;
+		const write: WriteKey = (output) => {
+			const [start, end] = [firsts[next]!, ends[next]!];
+			output.varUInt(idle[next++] ? 0 : end - start);
+			writeRows(output, start, end);
+		};
+		return { keys: this.#keysOf(columns).map((column) => column.gather(firsts)), write };
+	}
+
 	/** Takes note of new rows. */
 	protected abstract link(first: number, groups: Uint32Array, columns: readonly Column[], fresh: Uint8Array | undefined): void;
 
-	/** The group of each row, or {@link NO_GROUP}. */
-	protected find({ keys, rows, nulls }: SearchedRows): Uint32Array {
-		const groups = new Uint32Array(rows);
-		if (!this.#keys) return groups.fill(NO_GROUP);
-		this.#keys.find(keys.map(plainColumn), rows, groups, nulls);
+	/** The group of each row, or {@link NO_GROUP}. `changes` says that the rows of these keys are about to change. */
+	protected find({ keys, rows, nulls }: SearchedRows, changes = false): Uint32Array {
+		const groups = new Uint32Array(rows).fill(NO_GROUP);
+		const plain = keys.map(plainColumn);
+		const cold = this.#cold;
+		this.#keys?.find(plain, rows, groups, nulls);
+		if (!cold) return groups;
+		if (this.#warm(cold, plain, groups, rows, nulls)) this.#keys!.find(plain, rows, groups, nulls);
+		for (let row = 0; row < rows; row++) if (!cold.recency.has(groups[row]!)) groups[row] = NO_GROUP;
+		this.#use(cold, groups, changes);
 		return groups;
+	}
+
+	/** A key is not there any more. */
+	protected drop(group: number): void {
+		this.#cold?.recency.remove(group);
 	}
 
 	/** Finds the rows that fit. With `keepsAll`, rows without any are in the result too. */
 	abstract match(searched: SearchedRows, keepsAll: boolean): Matches;
 
-	/** The rows that are still needed, in an order from which {@link relink} can restore everything. The last `idle` rows only keep a key. */
-	protected abstract needed(): { rows: Int32Array; idle: number };
+	/** Adds the rows of a key to a list. If it has none, that is the row that keeps the key, and the answer is true. */
+	protected abstract rowsOf(group: number, rows: number[]): boolean;
+
+	/** Forgets the rows of a key. Returns how many there were. */
+	protected abstract release(group: number): number;
+
+	/** The rows that are still needed, in an order from which {@link relink} can restore everything. */
+	protected needed(): KeptRows {
+		const { recency } = this.#cold ?? {};
+		const [rows, idle, owners, idleOwners]: number[][] = [[], [], [], []];
+		const own: number[] = [];
+		for (let group = 0; group < this.size; group++) {
+			if (recency && !recency.has(group)) continue;
+			own.length = 0;
+			const isIdle = this.rowsOf(group, own);
+			for (const row of own) {
+				(isIdle ? idle! : rows!).push(row);
+				(isIdle ? idleOwners! : owners!).push(group);
+			}
+		}
+		return { rows: Int32Array.from([...rows!, ...idle!]), groups: Uint32Array.from([...owners!, ...idleOwners!]), idle: idle!.length };
+	}
 
 	/** Takes note of rows that {@link needed} has given. */
 	protected relink(first: number, groups: Uint32Array, columns: readonly Column[], _idle: number): void {
@@ -122,398 +273,109 @@ export abstract class SideTable {
 
 	protected abstract forget(): void;
 
-	/** All that a saved state needs. */
-	contents(): { columns: Column[]; rows: number; idle: number } {
-		const { rows, idle } = this.needed();
+	#columnsOf({ rows }: KeptRows): Column[] {
 		const selection = new Selection(this.store.types, [this.store], rows);
-		return { columns: this.shape.header.map((_, i) => selection.column(i)), rows: rows.length, idle };
+		return this.shape.header.map((_, i) => selection.column(i));
 	}
 
-	/** Takes over what {@link contents} has given. */
-	restore(columns: readonly Column[], rows: number, idle: number): void {
-		if (rows === 0) return;
-		const groups = this.#group(columns, rows);
+	/** Takes rows as {@link needed} gives them. Returns the group of each. */
+	#refill(columns: readonly Column[], rows: number, idle: number): Uint32Array {
+		if (rows === 0) return new Uint32Array(0);
+		const groups = this.#group(this.#keysOf(columns), rows);
 		this.relink(this.store.add(columns, rows), groups, columns, idle);
+		return groups;
 	}
 
 	/** Throws away rows that are not needed any more. */
 	#tidy(): void {
-		const { columns, rows, idle } = this.contents();
+		const kept = this.needed();
+		const columns = this.#columnsOf(kept);
 		this.store.clear();
 		this.#keys = undefined;
 		this.forget();
-		this.restore(columns, rows, idle);
+		const groups = this.#refill(columns, kept.rows.length, kept.idle);
+		if (!this.#cold) return;
+		const old = new Uint32Array(this.size);
+		for (let row = 0; row < groups.length; row++) old[groups[row]!] = kept.groups[row]!;
+		this.#cold.renumber(old);
+	}
+
+	save(output: ByteWriter): void {
+		const cold = this.#cold;
+		if (cold) {
+			this.#saveKeys(cold, output);
+			return;
+		}
+		const kept = this.needed();
+		saveRows(output, this.shape.header, this.#columnsOf(kept), kept.rows.length);
+		output.varUInt(kept.idle);
+	}
+
+	/** Takes over what {@link save} has written. */
+	load(input: ByteReader, version: number): void {
+		if (this.#cold && version > 1) this.#loadKeys(this.#cold, input);
+		else {
+			const { columns, rows } = loadRows(input, this.shape.header);
+			this.restore(columns, rows, input.varUInt());
+		}
+	}
+
+	/** Takes over all rows of a saved table. The last `idle` ones only keep a key that has no rows now. */
+	restore(columns: readonly Column[], rows: number, idle: number): void {
+		const groups = this.#refill(columns, rows, idle);
+		if (this.#cold) this.#use(this.#cold, groups, true);
+	}
+
+	/** Writes each key with when it was written, and everything that is known about it. */
+	#saveKeys(cold: ColdGroups, output: ByteWriter): void {
+		const { store, recency } = cold;
+		cold.prepareToSave((groups) => this.#pack(groups).keys);
+		output.varUInt(recency.size + store.size);
+		const hot = recency.inOrder().filter((group) => !cold.isOver(group));
+		const scratch = new ByteWriter();
+		for (let start = 0; start < hot.length; start += KEYS_AT_ONCE) {
+			const groups = hot.subarray(start, start + KEYS_AT_ONCE);
+			const { keys, write } = this.#pack(groups);
+			const texts = serializeKeys(keys, groups.length);
+			for (const [i, group] of groups.entries()) {
+				scratch.clear();
+				write(scratch);
+				saveKey(output, cold.written[group]!, texts.bytesAt(i), scratch.view());
+			}
+		}
+		for (const rows of store.all()) {
+			for (let i = 0; i < rows.size; i++) {
+				const contents = rows.contents(i);
+				saveKey(output, rows.written[i]!, rows.keyBytes(i), contents.take(contents.remaining));
+			}
+		}
+		output.u32(0);
+		store.expiry.save(output);
+	}
+
+	#loadKeys(cold: ColdGroups, input: ByteReader): void {
+		const isSmall = input.varUInt() <= cold.mostHot;
+		for (let written = input.u32(); written > 0; written = input.u32()) {
+			const key = input.take(input.varUInt());
+			cold.store.putBytes(written, key, input.take(input.varUInt()));
+		}
+		if (isSmall) this.#takeBack(cold, cold.store.takeAll());
+		cold.store.expiry.load(input);
+	}
+
+	/** Lets go of files. */
+	close(): void {
+		this.#cold?.store.close();
 	}
 }
 
-/** Only the last row of each key counts. */
-export class LatestRows extends SideTable {
-	#last = new NumberList();
-	/** Finds the rows that have no partner, and not those that have one. */
-	readonly #findsOthers: boolean;
+/** Writes all that is known about the next key. */
+type WriteKey = (output: ByteWriter) => void;
 
-	constructor(shape: TableShape, findsOthers: boolean) {
-		super(shape);
-		this.#findsOthers = findsOthers;
-	}
-
-	protected get linkSize(): number {
-		return 4 * this.#last.length;
-	}
-
-	protected link(first: number, groups: Uint32Array): void {
-		const added = this.size - this.#last.length;
-		this.#last.extend(added);
-		const last = this.#last.items;
-		for (let row = 0; row < groups.length; row++) last[groups[row]!] = first + row;
-		this.store.unused += groups.length - added;
-	}
-
-	match(searched: SearchedRows, keepsAll: boolean): Matches {
-		const groups = this.find(searched);
-		const { rows, nulls } = searched;
-		const last = this.#last.items;
-		const other = new Int32Array(rows);
-		if (keepsAll && !this.#findsOthers) {
-			for (let row = 0; row < rows; row++) other[row] = groups[row] === NO_GROUP ? NO_ROW : last[groups[row]!]!;
-			return { own: undefined, other, count: rows };
-		}
-		const own = new Uint32Array(rows);
-		let count = 0;
-		for (let row = 0; row < rows; row++) {
-			const group = groups[row]!;
-			if ((group === NO_GROUP) !== this.#findsOthers || (this.#findsOthers && nulls?.[row])) continue;
-			own[count] = row;
-			other[count++] = this.#findsOthers ? NO_ROW : last[group]!;
-		}
-		return { own: own.subarray(0, count), other: other.subarray(0, count), count };
-	}
-
-	protected needed() {
-		return { rows: Int32Array.from(this.#last.items), idle: 0 };
-	}
-
-	protected forget(): void {
-		this.#last = new NumberList();
-	}
-}
-
-/** Rows in each batch of a list of Proton. */
-const BATCH = 7;
-/** Numbers for each batch: the batch before it, how many rows it has, and the rows. */
-const BATCH_SIZE = BATCH + 2;
-
-/** All rows count, and none of them goes away. */
-export class AllRows extends SideTable {
-	/** For each key its first row, how many rows it has, and the last of its batches. */
-	#first = new NumberList();
-	#counts = new NumberList();
-	#last = new NumberList();
-	#batches = new NumberList();
-
-	protected get linkSize(): number {
-		return 4 * (3 * this.#first.length + this.#batches.length);
-	}
-
-	protected link(first: number, groups: Uint32Array): void {
-		const added = this.size - this.#first.length;
-		this.#first.extend(added);
-		this.#counts.extend(added).fill(0);
-		this.#last.extend(added).fill(NONE);
-		const [firsts, counts, last] = [this.#first.items, this.#counts.items, this.#last.items];
-		const batches = this.#batches;
-		for (let row = 0; row < groups.length; row++) {
-			const group = groups[row]!;
-			const count = counts[group]!++;
-			if (count === 0) {
-				firsts[group] = first + row;
-				continue;
-			}
-			const place = (count - 1) % BATCH;
-			if (place === 0) {
-				const at = batches.length;
-				batches.extend(BATCH_SIZE)[0] = last[group]!;
-				last[group] = at;
-			}
-			const batch = last[group]!;
-			const { items } = batches;
-			items[batch + 1] = place + 1;
-			items[batch + 2 + place] = first + row;
-		}
-	}
-
-	match(searched: SearchedRows, keepsAll: boolean): Matches {
-		const groups = this.find(searched);
-		const [firsts, counts, last, batches] = [this.#first.items, this.#counts.items, this.#last.items, this.#batches.items];
-		let total = 0;
-		for (const group of groups) total += group === NO_GROUP ? (keepsAll ? 1 : 0) : counts[group]!;
-		const own = new Uint32Array(total);
-		const other = new Int32Array(total);
-		let at = 0;
-		for (let row = 0; row < groups.length; row++) {
-			const group = groups[row]!;
-			if (group === NO_GROUP) {
-				if (!keepsAll) continue;
-				own[at] = row;
-				other[at++] = NO_ROW;
-				continue;
-			}
-			own[at] = row;
-			other[at++] = firsts[group]!;
-			// The first row of a list comes first, and then batches of rows, the last one first.
-			for (let batch = last[group]!; batch !== NONE; batch = batches[batch]!) {
-				const end = batch + 2 + batches[batch + 1]!;
-				for (let place = batch + 2; place < end; place++) {
-					own[at] = row;
-					other[at++] = batches[place]!;
-				}
-			}
-		}
-		return { own, other, count: total };
-	}
-
-	protected needed() {
-		return { rows: Int32Array.from({ length: this.store.rows }, (_, row) => row), idle: 0 };
-	}
-
-	protected forget(): void {
-		this.#first = new NumberList();
-		this.#counts = new NumberList();
-		this.#last = new NumberList();
-		this.#batches = new NumberList();
-	}
-}
-
-/** All rows count until they are taken back one by one. */
-export class ChangingRows extends SideTable {
-	/** First and last row of each key. */
-	#heads = new NumberList();
-	#tails = new NumberList();
-	#counts = new NumberList();
-	/** For keys without rows that are still known: the row that has the key. */
-	#idle = new NumberList();
-	/** For each row the next and the previous one with the same key. */
-	#next = new NumberList();
-	#previous = new NumberList();
-	/** A key without rows is as good as one that never was there. */
-	readonly #forgetsKeys: boolean;
-
-	constructor(shape: TableShape, forgetsKeys: boolean) {
-		super(shape);
-		this.#forgetsKeys = forgetsKeys;
-	}
-
-	protected get linkSize(): number {
-		return 8 * (2 * this.#heads.length + this.#next.length);
-	}
-
-	protected link(first: number, groups: Uint32Array, _columns: readonly Column[], fresh: Uint8Array | undefined): void {
-		const added = this.size - this.#heads.length;
-		for (const list of [this.#heads, this.#tails, this.#idle]) list.extend(added).fill(NONE);
-		this.#counts.extend(added).fill(0);
-		this.#next.extend(groups.length).fill(NONE);
-		this.#previous.extend(groups.length).fill(NONE);
-		const [heads, tails, counts, idle] = [this.#heads.items, this.#tails.items, this.#counts.items, this.#idle.items];
-		const [next, previous] = [this.#next.items, this.#previous.items];
-		for (let i = 0; i < groups.length; i++) {
-			const group = groups[i]!;
-			const row = first + i;
-			const tail = tails[group]!;
-			tails[group] = row;
-			counts[group]!++;
-			if (tail !== NONE) {
-				next[tail] = row;
-				previous[row] = tail;
-				continue;
-			}
-			heads[group] = row;
-			if (idle[group] !== NONE) {
-				idle[group] = NONE;
-				this.store.unused++;
-			} else if (fresh) fresh[i] = 1;
-		}
-	}
-
-	match(searched: SearchedRows, keepsAll: boolean): Matches {
-		const groups = this.find(searched);
-		const [heads, counts, next] = [this.#heads.items, this.#counts.items, this.#next.items];
-		let total = 0;
-		for (const group of groups) total += (group === NO_GROUP ? 0 : counts[group]!) || (keepsAll ? 1 : 0);
-		const own = new Uint32Array(total);
-		const other = new Int32Array(total);
-		let at = 0;
-		for (let row = 0; row < groups.length; row++) {
-			const group = groups[row]!;
-			let place = group === NO_GROUP ? NONE : heads[group]!;
-			if (place === NONE) {
-				if (!keepsAll) continue;
-				own[at] = row;
-				other[at++] = NO_ROW;
-				continue;
-			}
-			for (; place !== NONE; place = next[place]!) {
-				own[at] = row;
-				other[at++] = place;
-			}
-		}
-		return { own, other, count: total };
-	}
-
-	/** Takes back one row for each of these rows, the first one that is the same in the columns at `compared`. */
-	erase(columns: readonly Column[], searched: SearchedRows, compared: readonly number[]): void {
-		const groups = this.find(searched);
-		const [heads, tails, counts, idle] = [this.#heads.items, this.#tails.items, this.#counts.items, this.#idle.items];
-		const [next, previous] = [this.#next.items, this.#previous.items];
-		const { store } = this;
-		for (let i = 0; i < searched.rows; i++) {
-			if (searched.nulls?.[i]) continue;
-			const group = groups[i]!;
-			if (group === NO_GROUP || (this.#forgetsKeys && heads[group] === NONE)) {
-				throw new DbError("INTERNAL_ERROR", "Existing key is not found in joined hash table");
-			}
-			let row = heads[group]!;
-			let block = row === NONE ? undefined : store.block(row);
-			for (; row !== NONE; row = next[row]!) {
-				if (row < block!.first || row >= block!.end) block = store.block(row);
-				const { columns: kept, first } = block!;
-				if (compared.every((position) => columns[position]!.compare(i, kept[position]!, row - first, -1) === 0)) break;
-			}
-			if (row === NONE) throw new DbError("INTERNAL_ERROR", "Existing value is not found in joined hash table");
-			const [before, after] = [previous[row]!, next[row]!];
-			if (before === NONE) heads[group] = after;
-			else next[before] = after;
-			if (after === NONE) tails[group] = before;
-			else previous[after] = before;
-			if (--counts[group]! === 0 && !this.#forgetsKeys) idle[group] = row;
-			else store.unused++;
-		}
-	}
-
-	protected needed() {
-		const rows: number[] = [];
-		const idle: number[] = [];
-		const [heads, next] = [this.#heads.items, this.#next.items];
-		for (const [group, head] of heads.entries()) {
-			for (let row = head; row !== NONE; row = next[row]!) rows.push(row);
-			if (this.#idle.items[group] !== NONE) idle.push(this.#idle.items[group]!);
-		}
-		return { rows: Int32Array.from([...rows, ...idle]), idle: idle.length };
-	}
-
-	protected override relink(first: number, groups: Uint32Array, columns: readonly Column[], idle: number): void {
-		this.link(first, groups, columns, undefined);
-		for (let i = groups.length - idle; i < groups.length; i++) {
-			const group = groups[i]!;
-			this.#idle.items[group] = first + i;
-			this.#heads.items[group] = NONE;
-			this.#tails.items[group] = NONE;
-			this.#counts.items[group] = 0;
-		}
-	}
-
-	protected forget(): void {
-		this.#heads = new NumberList();
-		this.#tails = new NumberList();
-		this.#counts = new NumberList();
-		this.#idle = new NumberList();
-		this.#next = new NumberList();
-		this.#previous = new NumberList();
-	}
-}
-
-/** Rows with the same key are in the order of another column. */
-abstract class OrderedRows extends SideTable {
-	protected groups: SortedRows[] = [];
-
-	protected get linkSize(): number {
-		return 16 * (this.store.rows - this.store.unused) + 64 * this.groups.length;
-	}
-
-	protected valuesOf(columns: readonly Column[]): ArrayLike<number | bigint> {
-		return orderValues(columns[this.shape.order]!);
-	}
-
-	protected link(first: number, groups: Uint32Array, columns: readonly Column[]): void {
-		const values = this.valuesOf(columns);
-		for (let i = 0; i < groups.length; i++) this.insert((this.groups[groups[i]!] ??= new SortedRows()), values[i]!, first + i);
-	}
-
-	protected abstract insert(sorted: SortedRows, value: number | bigint, row: number): void;
-
-	protected needed() {
-		return { rows: Int32Array.from(this.groups.flatMap(({ rows }) => rows)), idle: 0 };
-	}
-
-	protected override relink(first: number, groups: Uint32Array, columns: readonly Column[]): void {
-		const values = this.valuesOf(columns);
-		for (let i = 0; i < groups.length; i++) (this.groups[groups[i]!] ??= new SortedRows()).push(values[i]!, first + i);
-	}
-
-	protected forget(): void {
-		this.groups = [];
-	}
-}
-
-/** Some versions of each key are kept, and the nearest one counts. */
-export class NearestRows extends OrderedRows {
-	readonly #inequality: AsofInequality;
-	readonly #versions: number;
-
-	constructor(shape: TableShape, inequality: AsofInequality, versions: number) {
-		super(shape);
-		this.#inequality = inequality;
-		this.#versions = versions;
-	}
-
-	get #wantsLater(): boolean {
-		return this.#inequality.startsWith("less");
-	}
-
-	protected insert(sorted: SortedRows, value: number | bigint, row: number): void {
-		// Among rows with the same value the last one has to be found first.
-		sorted.insert(this.#wantsLater ? lowerBound(sorted.values, value) : upperBound(sorted.values, value), value, row);
-		if (sorted.length <= this.#versions) return;
-		sorted.shift();
-		this.store.unused++;
-	}
-
-	match(searched: SearchedRows, keepsAll: boolean): Matches {
-		const groups = this.find(searched);
-		const wanted = orderValues(searched.order!);
-		const later = this.#wantsLater;
-		const strict = !this.#inequality.endsWith("equals");
-		const own = new Uint32Array(searched.rows);
-		const other = new Int32Array(searched.rows);
-		let count = 0;
-		for (let row = 0; row < searched.rows; row++) {
-			const sorted = groups[row] === NO_GROUP ? undefined : this.groups[groups[row]!];
-			let found: number = NO_ROW;
-			if (sorted) {
-				const { values, rows } = sorted;
-				const value = wanted[row]!;
-				const place = later === strict ? upperBound(values, value) : lowerBound(values, value);
-				found = rows[later ? place : place - 1] ?? NO_ROW;
-			}
-			if (found === NO_ROW && !keepsAll) continue;
-			own[count] = row;
-			other[count++] = found;
-		}
-		return { own: own.subarray(0, count), other: other.subarray(0, count), count };
-	}
-}
-
-/** Rows that match all rows within a range around them. */
-export class RowsInRange extends OrderedRows {
-	protected insert(sorted: SortedRows, value: number | bigint, row: number): void {
-		sorted.insert(upperBound(sorted.values, value), value, row);
-	}
-
-	/** The rows with the key of each searched row, in their order. */
-	lists(searched: SearchedRows): (SortedRows | undefined)[] {
-		return Array.from(this.find(searched), (group) => (group === NO_GROUP ? undefined : this.groups[group]));
-	}
-
-	match(): never {
-		throw new DbError("LOGICAL_ERROR", "Rows within a range are looked up in several tables at once");
-	}
+function saveKey(output: ByteWriter, written: number, key: Uint8Array, contents: Uint8Array): void {
+	output.u32(written);
+	output.varUInt(key.length);
+	output.append(key);
+	output.varUInt(contents.length);
+	output.append(contents);
 }

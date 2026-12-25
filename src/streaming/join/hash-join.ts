@@ -8,18 +8,13 @@ import { joinMethod } from "../../processors/hash-table/choose.ts";
 import { checkJoin, findColumn, positionOf } from "../../processors/join/join.ts";
 import { adaptColumn, joinKeys } from "../../processors/join/keys.ts";
 import { type DataType, isNullable, removeLowCardinality, removeNullable, types } from "../../types/index.ts";
+import type { ColdRules, ColdSettings } from "../cold/cold-store.ts";
+import { Buffers } from "../cold/expiry.ts";
+import { StateFiles } from "../cold/state-files.ts";
 import { RangeJoin, type RangePart, tickRange } from "./range-buckets.ts";
-import { loadRows, NO_ROW, type RowStore, Selection, saveRows } from "./row-store.ts";
-import {
-	AllRows,
-	ChangingRows,
-	LatestRows,
-	type Matches,
-	NearestRows,
-	type SearchedRows,
-	type SideTable,
-	type TableShape,
-} from "./side-table.ts";
+import { NO_ROW, type RowStore, Selection } from "./row-store.ts";
+import { AllRows, ChangingRows, LatestRows, NearestRows } from "./row-tables.ts";
+import type { Matches, SearchedRows, SideTable, TableShape } from "./side-table.ts";
 
 /** What the rows of one side of a join mean. */
 export interface SideSemantic {
@@ -40,8 +35,10 @@ export interface SecondsRange {
 }
 
 export interface HashJoinOptions {
-	/** Proton keeps rows on disk if they do not fit into memory; the only thing left of it here is the order of rows, and no limit. */
+	/** Rows with the same key come in another order, and there is no limit for their bytes. */
 	readonly hybrid: boolean;
+	/** For {@link hybrid} joins: the rows of keys that are not used for a while leave the memory. */
+	readonly cold?: ColdSettings | undefined;
 	/** The right side is a table, all rows of which are there before the first one of the left side comes. */
 	readonly withTable?: boolean;
 	/** The result is a changelog, with a `_tp_delta` of its own. */
@@ -169,11 +166,24 @@ export class StreamingHashJoin {
 	readonly #left: Side;
 	readonly #right: Side;
 	readonly #range: RangeJoin | undefined;
+	/** For rows that are not in memory. */
+	readonly files: StateFiles;
+	readonly #cold: ColdRules | undefined;
 
-	constructor(left: Header, right: Header, output: Header, join: JoinDescription, options: HashJoinOptions) {
+	constructor(
+		left: Header,
+		right: Header,
+		output: Header,
+		join: JoinDescription,
+		options: HashJoinOptions,
+		files = new StateFiles("Join"),
+	) {
 		this.join = join;
 		this.options = options;
 		this.output = output;
+		this.files = files;
+		const { cold } = options;
+		this.#cold = cold && { ...cold, now: () => Date.now(), makeTape: files.open, buffers: new Buffers(cold.options) };
 		const strictness = strictnessOf(join, options);
 		this.#strictness = strictness;
 		const isEnrichment =
@@ -219,7 +229,7 @@ export class StreamingHashJoin {
 			samples.map(({ column }) => column),
 			keyTypes,
 		);
-		const shape: TableShape = { header, keys, keyTypes, method, order };
+		const shape: TableShape = { header, keys, keyTypes, method, order, cold: this.#cold };
 		const semantic = isLeft ? options.left : options.right;
 		const delta = this.#deltaOf(header, semantic);
 		const compared = header.flatMap(({ name }, i) => (i === delta || reservedColumns.test(name) ? [] : [i]));
@@ -311,10 +321,24 @@ export class StreamingHashJoin {
 			this.#checkSize();
 		} else if (!this.#takesBack(side, columns)) this.#insert(side, columns, rows);
 		else if (side.table instanceof ChangingRows) this.#erase(side, columns, rows);
+		this.#spill();
+	}
+
+	/** Moves rows out of memory if there are those of too many keys. To be called when the rows that were found are not needed any more. */
+	#spill(): void {
+		if (!this.#cold) return;
+		if (this.#range) this.#range.spill();
+		else for (const { table } of [this.#left, this.#right]) table?.spill();
 	}
 
 	/** Joins rows of the left side with those that the right side has now. */
 	joinLeft(columns: readonly Column[], rows: number): JoinResult {
+		const result = this.#joinLeft(columns, rows);
+		this.#spill();
+		return result;
+	}
+
+	#joinLeft(columns: readonly Column[], rows: number): JoinResult {
 		if (this.#range) {
 			const full = columns.map((column) => column.full());
 			const joined = this.#showPart(this.#left, this.#range.search(full, rows, this.#left.keepsAll));
@@ -325,7 +349,12 @@ export class StreamingHashJoin {
 
 	/** Keeps rows of a side, and joins them with those that the other side has now. Only for joins that are {@link isBidirectional}. */
 	take(isLeft: boolean, columns: readonly Column[], rows: number): JoinResult {
-		const side = isLeft ? this.#left : this.#right;
+		const result = this.#take(isLeft ? this.#left : this.#right, columns, rows);
+		this.#spill();
+		return result;
+	}
+
+	#take(side: Side, columns: readonly Column[], rows: number): JoinResult {
 		if (this.#range) return { joined: this.#joinRange(side, columns, rows) };
 		if (this.#takesBack(side, columns)) {
 			this.#erase(side, columns, rows);
@@ -481,15 +510,11 @@ export class StreamingHashJoin {
 			output.string(value);
 		}
 		this.#range?.save(output);
-		for (const { header, table } of [this.#left, this.#right]) {
-			if (!table) continue;
-			const { columns, rows, idle } = table.contents();
-			saveRows(output, header, columns, rows);
-			output.varUInt(idle);
-		}
+		for (const { table } of [this.#left, this.#right]) table?.save(output);
 	}
 
-	load(input: ByteReader): void {
+	/** `version` is that of the operator, which was 1 before rows could leave the memory. */
+	load(input: ByteReader, version: number): void {
 		const facts = new Map(this.#facts);
 		for (let count = input.varUInt(); count > 0; count--) {
 			const [name, saved] = [input.string(), input.string()];
@@ -498,25 +523,28 @@ export class StreamingHashJoin {
 			const text = `Failed to recover hash join checkpoint. ${name} are not the same, checkpointed=${saved}, current=${current}`;
 			throw new DbError("RECOVER_CHECKPOINT_FAILED", text);
 		}
-		this.#range?.load(input);
-		for (const { header, table } of [this.#left, this.#right]) {
-			if (!table) continue;
-			const { columns, rows } = loadRows(input, header);
-			table.restore(columns, rows, input.varUInt());
-		}
+		this.#range?.load(input, version);
+		for (const { table } of [this.#left, this.#right]) table?.load(input, version);
+	}
+
+	close(): void {
+		this.#range?.close();
+		for (const { table } of [this.#left, this.#right]) table?.close();
+		this.files.close();
 	}
 }
 
 /** Several joins side by side, each for a part of the keys. The rows of a chunk come out in the order of the joins. */
 export class ConcurrentHashJoin {
 	readonly joins: readonly StreamingHashJoin[];
+	readonly files = new StateFiles("Join");
 	readonly #keys: readonly [left: readonly number[], right: readonly number[]];
 	readonly #types: readonly [left: Header, right: Header];
 
 	/** `lanes` is rounded up to a power of two. */
 	constructor(lanes: number, left: Header, right: Header, output: Header, join: JoinDescription, options: HashJoinOptions) {
 		const count = 2 ** Math.ceil(Math.log2(Math.min(lanes, 256)));
-		this.joins = Array.from({ length: count }, () => new StreamingHashJoin(left, right, output, join, options));
+		this.joins = Array.from({ length: count }, () => new StreamingHashJoin(left, right, output, join, options, this.files));
 		const { leftKeys, rightKeys } = join.clauses[0]!;
 		const end = this.joins[0]!.isRange || join.strictness === "asof" ? -1 : undefined;
 		this.#keys = [
@@ -580,7 +608,7 @@ export class ConcurrentHashJoin {
 		for (const join of this.joins) join.save(output);
 	}
 
-	load(input: ByteReader): void {
+	load(input: ByteReader, version: number): void {
 		const saved = input.varUInt();
 		if (saved !== this.joins.length) {
 			throw new DbError(
@@ -589,7 +617,11 @@ export class ConcurrentHashJoin {
 					`checkpointed=${saved}, current=${this.joins.length}`,
 			);
 		}
-		for (const join of this.joins) join.load(input);
+		for (const join of this.joins) join.load(input, version);
+	}
+
+	close(): void {
+		for (const join of this.joins) join.close();
 	}
 }
 

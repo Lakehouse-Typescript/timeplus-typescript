@@ -71,8 +71,8 @@ test("no row comes in between those that belong together", async () => {
 
 test("states of another join are refused", () => {
 	const states = new SavedStates();
-	const save = (from: StreamingHashJoin): void => states.save(1, 1, (writer) => from.save(writer));
-	const load = (into: StreamingHashJoin): boolean => states.load(1, (reader) => into.load(reader));
+	const save = (from: StreamingHashJoin): void => states.save(1, 2, (writer) => from.save(writer));
+	const load = (into: StreamingHashJoin): boolean => states.load(1, (reader, version) => into.load(reader, version));
 	const first = join();
 	first.take(false, r([[1, "b1", 1]]).columns, 1);
 	save(first);

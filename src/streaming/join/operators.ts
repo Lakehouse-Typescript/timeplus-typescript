@@ -12,6 +12,9 @@ import { loadRows, saveRows } from "./row-store.ts";
 
 type HashJoin = StreamingHashJoin | ConcurrentHashJoin;
 
+/** The version of saved states. Since 2 rows need not be in memory. */
+const VERSION = 2;
+
 /** An input that is asked for its next chunk while the other one is too. */
 class PulledInput {
 	readonly source: Operator;
@@ -92,8 +95,14 @@ abstract class JoiningOperator extends Operator {
 		super(header, [left, right]);
 		this.name = name;
 		this.join = join;
+		join.files.owner = this;
 		this.left = new PulledInput(left);
 		this.right = new PulledInput(right);
+	}
+
+	override close(): void {
+		this.join.close();
+		super.close();
 	}
 
 	override get streams(): number {
@@ -235,7 +244,7 @@ export class StreamingJoinOperator extends JoiningOperator {
 	}
 
 	#save(checkpoint: CheckpointRequest): void {
-		checkpoint.save(this.node, 1, (output) => {
+		checkpoint.save(this.node, VERSION, (output) => {
 			output.string(this.#watermark === undefined ? "" : String(this.#watermark));
 			this.join.save(output);
 		});
@@ -243,10 +252,10 @@ export class StreamingJoinOperator extends JoiningOperator {
 	}
 
 	override restore(states: CheckpointStates): void {
-		states.load(this.node, (input) => {
+		states.load(this.node, (input, version) => {
 			const watermark = input.string();
 			this.#watermark = watermark === "" ? undefined : BigInt(watermark);
-			this.join.load(input);
+			this.join.load(input, version);
 		});
 	}
 }
@@ -420,7 +429,7 @@ export class AligningJoinOperator extends JoiningOperator {
 	}
 
 	#save(checkpoint: CheckpointRequest): void {
-		checkpoint.save(this.node, 1, (output) => {
+		checkpoint.save(this.node, VERSION, (output) => {
 			this.#left.save(output);
 			this.#right.save(output);
 			this.join.save(output);
@@ -429,10 +438,10 @@ export class AligningJoinOperator extends JoiningOperator {
 	}
 
 	override restore(states: CheckpointStates): void {
-		states.load(this.node, (input) => {
+		states.load(this.node, (input, version) => {
 			this.#left.load(input);
 			this.#right.load(input);
-			this.join.load(input);
+			this.join.load(input, version);
 		});
 	}
 }
@@ -446,6 +455,12 @@ export class EnrichingJoinOperator extends GeneratorOperator {
 	constructor(header: Header, left: Operator, right: Operator, join: StreamingHashJoin) {
 		super(header, [left, right]);
 		this.#join = join;
+		join.files.owner = this;
+	}
+
+	override close(): void {
+		this.#join.close();
+		super.close();
 	}
 
 	protected async *run(): AsyncGenerator<Chunk, void> {

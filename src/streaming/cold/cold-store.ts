@@ -7,6 +7,7 @@ import { serializeKeys } from "../../processors/hash-table/packing.ts";
 import type { DataType } from "../../types/index.ts";
 import { ColdIndex } from "./cold-index.ts";
 import { Buffers, Expiry } from "./expiry.ts";
+import { KeyRange } from "./key-range.ts";
 import { HEADER, type MakeTape, RecordLog, wordAt } from "./record-log.ts";
 
 /** What the settings say about states that do not stay in memory. */
@@ -70,6 +71,10 @@ export class ColdRows {
 	keys(types: readonly DataType[]): Column[] {
 		const places = Uint32Array.from(this.#keys);
 		return types.map((type) => readValues(type.createColumn(), this.#output.bytes, places));
+	}
+
+	keyBytes(row: number): Uint8Array {
+		return this.#output.bytes.subarray(this.#keys[row]!, this.#ends[row]!);
 	}
 
 	/** Reads what was written after the key. */
@@ -136,22 +141,36 @@ export class ColdStore {
 		const texts = serializeKeys(keys, rows);
 		const hashes = hashesOf(texts);
 		const { time } = expiry;
-		let newBytes = 0;
+		const changed: number[] = [];
+		let bytes = 0;
 		for (let row = 0; row < rows; row++) {
 			const before = this.#log.size;
 			const old = written(row);
-			addresses[row] = this.#log.write(hashes[row]!, old || time, texts.bytesAt(row), (output) => fill(row, output));
-			this.#index.add(hashes[row]!, addresses[row]!);
+			addresses[row] = this.#add(hashes[row]!, old || time, texts.bytesAt(row), (output) => fill(row, output));
+			if (old !== 0) continue;
 			// RocksDB has some bytes more for each entry.
-			if (old === 0) newBytes += this.#log.size - before + HEADER;
+			bytes += this.#log.size - before + HEADER;
+			changed.push(row);
 		}
-		if (newBytes > 0) {
+		const range = KeyRange.of(texts, changed);
+		if (range) {
 			this.#buffers.empty();
-			expiry.write(newBytes);
+			expiry.write(bytes, range);
 		}
 		this.dropOld();
 		this.#tidy();
 		return addresses;
+	}
+
+	#add(hash: number, written: number, key: Uint8Array, fill: (output: ByteWriter) => void): number {
+		const address = this.#log.write(hash, written, key, fill);
+		this.#index.add(hash, address);
+		return address;
+	}
+
+	/** Puts the state of a key away that another store had, whose key and contents are bytes. */
+	putBytes(written: number, key: Uint8Array, contents: Uint8Array): void {
+		this.#add(bytesHash(key, 0, key.length), written, key, (output) => output.append(contents));
 	}
 
 	/** Forgets what is too old. Only whole files go away; {@link find} and the others look at the rest. */
@@ -231,6 +250,11 @@ export class ColdStore {
 			this.#remove(wordAt(bytes, at + 4), address, wordAt(bytes, at));
 		});
 		return rows;
+	}
+
+	/** Reads everything, and leaves nothing here. */
+	takeAll(): ColdRows {
+		return this.takeAt(this.#index.addresses());
 	}
 
 	#remove(hash: number, address: number, length: number): void {

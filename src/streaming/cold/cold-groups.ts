@@ -1,6 +1,8 @@
 import type { Column } from "../../columns/index.ts";
 import { ByteReader, type ByteWriter } from "../../common/bytes.ts";
+import { serializeKeys } from "../../processors/hash-table/packing.ts";
 import { type ColdRows, type ColdRules, ColdStore } from "./cold-store.ts";
+import { KeyRange } from "./key-range.ts";
 import { Recency } from "./recency.ts";
 import { HEADER, wordAt } from "./record-log.ts";
 
@@ -47,16 +49,20 @@ export class ColdGroups {
 		return Math.max(FEW, this.mostHot / 2);
 	}
 
-	/** Notes that the groups of rows are used and will change. Returns one row for each group that is not in memory. */
-	touch(groups: Uint32Array, rows: number, size: number): Uint32Array {
-		const { recency } = this;
-		recency.reserve(size);
+	/** Makes room for so many groups. */
+	reserve(size: number): void {
+		this.recency.reserve(size);
 		if (this.written.length < size) {
 			const written = new Uint32Array(Math.max(size, 2 * this.written.length));
 			written.set(this.written);
 			this.written = written;
 		}
-		const { written } = this;
+	}
+
+	/** Notes that the groups of rows are used and will change. Returns one row for each group that is not in memory. */
+	touch(groups: Uint32Array, rows: number, size: number): Uint32Array {
+		this.reserve(size);
+		const { recency, written } = this;
 		const missing: number[] = [];
 		for (let row = 0; row < rows; row++) {
 			const group = groups[row]!;
@@ -81,7 +87,7 @@ export class ColdGroups {
 	/** Puts groups away that have left the memory. `onDone` is called with the address of each, or nothing if it is forgotten already. */
 	putAway(
 		groups: Uint32Array,
-		keysOf: (groups: Uint32Array) => Column[],
+		keysOf: (groups: Uint32Array) => readonly Column[],
 		write: WriteGroup,
 		onDone?: (group: number, address: number | undefined) => void,
 	): void {
@@ -133,16 +139,13 @@ export class ColdGroups {
 	}
 
 	/** What RocksDB does at a checkpoint: it has all that is in memory as well then, and a new file. */
-	prepareToSave(): void {
+	prepareToSave(keysOf: (groups: Uint32Array) => readonly Column[]): void {
 		const { store, written } = this;
 		const { time } = store.expiry;
-		let hasNew = false;
-		for (const group of this.recency.inOrder()) {
-			if (written[group] !== 0) continue;
-			written[group] = time;
-			hasNew = true;
-		}
-		store.expiry.flush(hasNew);
+		const changed = this.recency.inOrder().filter((group) => written[group] === 0);
+		for (const group of changed) written[group] = time;
+		const { length } = changed;
+		store.expiry.flush(length > 0 ? KeyRange.of(serializeKeys(keysOf(changed), length), [...changed.keys()]) : undefined);
 		store.dropOld();
 	}
 }

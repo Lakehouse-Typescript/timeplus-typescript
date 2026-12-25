@@ -295,7 +295,7 @@ export class SessionKeyState extends AggregationState {
 			const rows = this.#cold.store.takeAt(Float64Array.from(addresses));
 			if (rows.size > 0) {
 				const found = this.#find(rows.keys(this.layout.groups.keyTypes), rows.size);
-				this.#cold.touch(found, 0, this.#table.size);
+				this.#cold.reserve(this.#table.size);
 				for (const [i, group] of found.entries()) {
 					groups.push(group);
 					since.push(this.#read(group, rows.contents(i)));
@@ -356,9 +356,8 @@ export class SessionKeyState extends AggregationState {
 	protected *saveGroups(output: ByteWriter): Generator<void> {
 		const cold = this.#cold;
 		const { keyTypes } = this.layout.groups;
-		cold.prepareToSave();
+		cold.prepareToSave((groups) => this.#keys.columns!.map((column) => column.gather(groups)));
 		output.varUInt(cold.recency.size + cold.store.size);
-		output.varUInt(cold.store.expiry.files);
 		output.f64(this.#waiting.first);
 		const hot = cold.recency.inOrder().filter((group) => !cold.isOver(group));
 		if (hot.length > 0) {
@@ -381,20 +380,44 @@ export class SessionKeyState extends AggregationState {
 			}
 		}
 		output.varUInt(0);
+		cold.store.expiry.save(output);
 	}
+
+	/** Reads sessions as they were saved before they could leave the memory: all together, with their places in the list of those that wait. */
+	#loadOld(input: ByteReader, saved: SavedLayout): void {
+		const count = input.varUInt();
+		if (count === 0) return;
+		const groups = this.#find(
+			this.layout.groups.keyTypes.map((type) => loadColumn(input, type, count)),
+			count,
+		);
+		this.#cold.reserve(this.#table.size);
+		for (const group of groups) {
+			const session = this.#openSession(group);
+			session.first = input.u64();
+			session.last = input.u64();
+			session.waiting = input.varUInt() - 1;
+			const since = input.f64();
+			if (session.waiting >= 0) this.#waiting.restore(session.waiting, group, since);
+			for (let i = 0; i < saved.functions; i++) restoreState(this.#states[i]!, group, this.layout.functions[i]!.deserialize(input));
+		}
+	}
+
 	protected loadGroups(input: ByteReader, saved: SavedLayout): void {
-		if (!saved.hasCold) throw new DbError("RECOVER_CHECKPOINT_FAILED", "The sessions were saved by an older version");
+		if (!saved.hasCold) {
+			this.#loadOld(input, saved);
+			return;
+		}
 		const cold = this.#cold;
 		const { keyTypes } = this.layout.groups;
 		const isSmall = input.varUInt() <= cold.mostHot;
-		const files = input.varUInt();
 		this.#waiting.first = input.f64();
 		for (let count = input.varUInt(); count > 0; count = input.varUInt()) {
 			const groups = this.#find(
 				keyTypes.map((type) => loadColumn(input, type, count)),
 				count,
 			);
-			cold.touch(groups, 0, this.#table.size);
+			cold.reserve(this.#table.size);
 			for (const group of groups) {
 				const since = this.#read(group, input, saved.functions);
 				const { waiting } = this.#sessions[group]!;
@@ -403,6 +426,6 @@ export class SessionKeyState extends AggregationState {
 			}
 			if (!isSmall) this.#putAway(count);
 		}
-		cold.store.expiry.files = files;
+		cold.store.expiry.load(input);
 	}
 }

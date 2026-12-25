@@ -45,6 +45,11 @@ export class ColdIndex {
 		for (let slot = this.#find(hash, hash); slot >= 0; slot = this.#find(hash, slot + 1)) use(this.#places[slot]! - 1);
 	}
 
+	/** The addresses of all records. */
+	addresses(): Float64Array {
+		return this.#places.filter((place) => place !== 0).map((place) => place - 1);
+	}
+
 	#slotOf(hash: number, address: number): number {
 		let slot = this.#find(hash, hash);
 		while (slot >= 0 && this.#places[slot] !== address + 1) slot = this.#find(hash, slot + 1);

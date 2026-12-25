@@ -4,10 +4,10 @@ import { DbError } from "../common/errors.ts";
 import type { CheckpointRequest, CheckpointStates } from "../processors/checkpoint.ts";
 import { Chunk, emptyChunk, MIN_WATERMARK, TIMEOUT_WATERMARK, type Watermark } from "../processors/chunk.ts";
 import type { Operator } from "../processors/operator.ts";
-import type { TemporaryData, UnnamedFile } from "../storage/temporary-data.ts";
 import type { StreamingAggregationParams } from "./aggregation.ts";
 import { AggregationLayout, GlobalState, laterOf, OwnEmitState, SessionState, WindowState } from "./aggregation-states.ts";
 import type { Clock } from "./clock.ts";
+import { StateFiles } from "./cold/state-files.ts";
 import { QueueOperator } from "./queue-operator.ts";
 import { SessionKeyState } from "./session-key.ts";
 import { NO_WATERMARK } from "./watermark-stamper.ts";
@@ -190,15 +190,14 @@ export class StreamingAggregatingOperator extends QueueOperator {
 	/** What is sent on instead of a chunk without rows. */
 	readonly #quiet: Chunk;
 	/** For groups that are not in memory. */
-	#files: TemporaryData | undefined;
+	readonly #files = new StateFiles("Aggregation", this);
 
 	constructor(name: string, header: Header, input: Operator, params: StreamingAggregationParams, isApart: boolean, clock: Clock) {
 		super(header, input);
 		this.name = name;
 		this.#quiet = emptyChunk(header);
 		const { cold } = params;
-		const makeTape = (bytes: number) => this.#openFile(bytes);
-		const layout = new AggregationLayout(input.header, params, cold && { ...cold, now: () => Date.now(), makeTape });
+		const layout = new AggregationLayout(input.header, params, cold && { ...cold, now: () => Date.now(), makeTape: this.#files.open });
 		const { streams } = input;
 		this.#parts = Array.from({ length: isApart ? streams : 1 }, () => new SharedGroups(layout, header, isApart ? 1 : streams, clock));
 	}
@@ -207,13 +206,8 @@ export class StreamingAggregatingOperator extends QueueOperator {
 		return this.#parts.length;
 	}
 
-	#openFile(bytes: number): UnnamedFile | undefined {
-		this.#files ??= this.pace?.temporaryData?.("Aggregation");
-		return this.#files?.open(bytes);
-	}
-
 	override close(): void {
-		this.#files?.close();
+		this.#files.close();
 		super.close();
 	}
 

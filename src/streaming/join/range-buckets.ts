@@ -3,8 +3,9 @@ import type { ByteReader, ByteWriter } from "../../common/bytes.ts";
 import { DbError } from "../../common/errors.ts";
 import { joinKeys } from "../../processors/join/keys.ts";
 import { bucketOf, lowerBound, orderValues, plus, type SortedRows, upperBound } from "./order-values.ts";
-import { loadRows, NO_ROW, type RowStore, saveRows } from "./row-store.ts";
-import { type Matches, RowsInRange, type SearchedRows, type TableShape } from "./side-table.ts";
+import { loadRows, NO_ROW, type RowStore } from "./row-store.ts";
+import { RowsInRange } from "./row-tables.ts";
+import type { Matches, SearchedRows, TableShape } from "./side-table.ts";
 
 /** Which differences "left - right" fit, counted in ticks of the time columns. */
 export interface TickRange {
@@ -113,6 +114,16 @@ export class BucketedSide {
 		}
 		kept.push(...buckets.slice(next));
 		this.buckets = most > 0 && kept.length > most ? kept.slice(kept.length - most) : kept;
+		for (const { table } of buckets) if (!this.buckets.some((bucket) => bucket.table === table)) table.close();
+	}
+
+	/** Moves rows out of memory if there are those of too many keys. */
+	spill(): void {
+		for (const { table } of this.buckets) table.spill();
+	}
+
+	close(): void {
+		for (const { table } of this.buckets) table.close();
 	}
 
 	save(output: ByteWriter): void {
@@ -120,18 +131,20 @@ export class BucketedSide {
 		output.varUInt(this.buckets.length);
 		for (const { start, least, greatest, table } of this.buckets) {
 			for (const value of [start, least, greatest]) output.string(String(value));
-			const { columns, rows } = table.contents();
-			saveRows(output, this.shape.header, columns, rows);
+			table.save(output);
 		}
 	}
 
-	load(input: ByteReader): void {
+	load(input: ByteReader, version: number): void {
 		this.latest = readValue(input);
 		this.buckets = Array.from({ length: input.varUInt() }, () => {
 			const [start, least, greatest] = [readValue(input), readValue(input), readValue(input)];
 			const table = new RowsInRange(this.shape);
-			const { columns, rows } = loadRows(input, this.shape.header);
-			table.restore(columns, rows, 0);
+			if (version > 1) table.load(input, version);
+			else {
+				const { columns, rows } = loadRows(input, this.shape.header);
+				table.restore(columns, rows, 0);
+			}
 			return { start, least, greatest, table };
 		});
 	}
@@ -187,6 +200,16 @@ export class RangeJoin {
 		const limit = plus(this.#watermark, -size);
 		left.forget(limit, this.range.most);
 		right.forget(limit, this.range.most);
+		this.spill();
+	}
+
+	/** Moves rows out of memory if there are those of too many keys. Then the matches that were given before are not good any more. */
+	spill(): void {
+		for (const side of this.sides) side.spill();
+	}
+
+	close(): void {
+		for (const side of this.sides) side.close();
 	}
 
 	/** Keeps rows of a right side that is there as a whole before the first row of the left one comes. */
@@ -297,8 +320,8 @@ export class RangeJoin {
 		for (const side of this.sides) side.save(output);
 	}
 
-	load(input: ByteReader): void {
+	load(input: ByteReader, version: number): void {
 		this.#watermark = readValue(input);
-		for (const side of this.sides) side.load(input);
+		for (const side of this.sides) side.load(input, version);
 	}
 }

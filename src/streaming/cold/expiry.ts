@@ -1,3 +1,6 @@
+import type { ByteReader, ByteWriter } from "../../common/bytes.ts";
+import { type KeyRange, loadRanges, saveRanges } from "./key-range.ts";
+
 /** `write_buffer_size=64M;level0_file_num_compaction_trigger=1`: the options of RocksDB that decide when old entries are forgotten. */
 interface FileOptions {
 	/** Bytes that are gathered before a file is written. */
@@ -65,14 +68,14 @@ export class Buffers {
 	empty(): void {
 		if (!this.#isFull) return;
 		this.#isFull = false;
-		for (const table of this.#tables) table.flush(false);
+		for (const table of this.#tables) table.flush();
 	}
 }
 
 /**
  * Says which states that were moved out of memory are too old. Proton does not look at the age when it reads a state: RocksDB drops old
  * ones when it puts the files of a table together, which happens after so many files, and a file is written when a buffer is full or a
- * checkpoint is made. So this counts the files that RocksDB would have.
+ * checkpoint is made. So this knows the files that RocksDB would have.
  */
 export class Expiry {
 	readonly #buffers: Buffers;
@@ -80,7 +83,12 @@ export class Expiry {
 	readonly #lifetime: number;
 	readonly #now: () => number;
 	#buffered = 0;
-	#files = 0;
+	/** The keys of what was written since the last file. */
+	#range: KeyRange | undefined;
+	/** Files that were not put together with others, the oldest first. */
+	#files: KeyRange[] = [];
+	/** The others. Their keys do not overlap. */
+	#joined: KeyRange[] = [];
 	/** What was written in this second or before is forgotten. */
 	limit = -1;
 
@@ -100,35 +108,57 @@ export class Expiry {
 		return written <= this.limit;
 	}
 
-	/** Notes that so many bytes were written. */
-	write(bytes: number): void {
+	/** Notes that so many bytes were written for keys of this range. */
+	write(bytes: number, range: KeyRange): void {
 		this.#buffered += bytes;
+		this.#range = range.with(this.#range);
 		this.#buffers.note(this.#buffered);
 	}
 
-	/** Ends a file, if there is anything to be put into it: what was written, or, with `hasMore`, what comes from elsewhere. */
-	flush(hasMore: boolean): void {
-		if (this.#buffered === 0 && !hasMore) return;
+	/** Makes a file of what was written, and of keys that come from elsewhere. */
+	flush(more?: KeyRange): void {
+		const range = more?.with(this.#range) ?? this.#range;
+		if (!range) return;
 		this.#buffered = 0;
-		this.#files++;
-		this.#join();
+		this.#range = undefined;
+		this.#files.push(range);
+		this.#joinAll();
 	}
 
+	#joinAll(): void {
+		while (this.#files.length >= this.#buffers.options.mostFiles) this.#join();
+	}
+
+	/** Puts the oldest file together with all that have keys in its range. If there are none, it is only moved, with all that is old in it. */
 	#join(): void {
-		if (this.#files < this.#buffers.options.mostFiles) return;
-		this.#files = 0;
-		if (this.#lifetime > 0) this.limit = Math.max(this.limit, this.time - this.#lifetime);
+		let range = this.#files.shift()!;
+		let count = 1;
+		const take = (files: KeyRange[]): KeyRange[] => {
+			const others = files.filter((file) => !file.overlaps(range));
+			for (const file of files) if (!others.includes(file)) range = file.with(range);
+			count += files.length - others.length;
+			return others.length < files.length ? take(others) : files;
+		};
+		this.#files = take(this.#files);
+		this.#joined = take(this.#joined);
+		this.#joined.push(range);
+		if (count > 1 && this.#lifetime > 0) this.limit = Math.max(this.limit, this.time - this.#lifetime);
 	}
 
+	/** The number of files that wait for others. */
 	get files(): number {
-		return this.#files;
+		return this.#files.length;
+	}
+
+	save(output: ByteWriter): void {
+		for (const files of [this.#files, this.#joined]) saveRanges(output, files);
 	}
 
 	/** Goes on with the files of a checkpoint. */
-	set files(count: number) {
-		this.#buffered = 0;
-		this.#files = count;
-		this.#join();
+	load(input: ByteReader): void {
+		[this.#buffered, this.#range] = [0, undefined];
+		[this.#files, this.#joined] = [loadRanges(input), loadRanges(input)];
+		this.#joinAll();
 	}
 
 	close(): void {
