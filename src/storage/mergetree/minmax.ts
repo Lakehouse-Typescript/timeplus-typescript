@@ -34,7 +34,10 @@ export function extremes(column: Column): [least: Bound, greatest: Bound] {
 		const none = full.gather(Int32Array.of(-1)).get(0);
 		return [none, none];
 	}
-	if (full instanceof ColumnVector && full.kind !== "u64" && full.kind !== "i64") return numberExtremes(full.data as NumberArray);
+	if (full instanceof ColumnVector) {
+		if (full.kind !== "u64" && full.kind !== "i64") return numberExtremes(full.data as NumberArray);
+		return wideExtremes(full.words, full.kind === "i64").map((row) => full.get(row)) as [Bound, Bound];
+	}
 	let least = 0;
 	let greatest = 0;
 	for (let row = 1; row < full.size; row++) {
@@ -42,6 +45,31 @@ export function extremes(column: Column): [least: Bound, greatest: Bound] {
 		else if (full.compare(row, full, greatest, -1) > 0) greatest = row;
 	}
 	return [full.get(least), full.get(greatest)];
+}
+
+/** The rows of the least and the greatest of numbers with 64 bits, compared by their halves. */
+function wideExtremes(words: Int32Array, isSigned: boolean): [least: number, greatest: number] {
+	const flip = isSigned ? 0 : 0x80000000 | 0;
+	let least = 0;
+	let greatest = 0;
+	let leastHigh = words[1]! ^ flip;
+	let leastLow = words[0]! >>> 0;
+	let greatestHigh = leastHigh;
+	let greatestLow = leastLow;
+	for (let i = 2; i < words.length; i += 2) {
+		const high = words[i + 1]! ^ flip;
+		const low = words[i]! >>> 0;
+		if (high < leastHigh || (high === leastHigh && low < leastLow)) {
+			least = i / 2;
+			leastHigh = high;
+			leastLow = low;
+		} else if (high > greatestHigh || (high === greatestHigh && low > greatestLow)) {
+			greatest = i / 2;
+			greatestHigh = high;
+			greatestLow = low;
+		}
+	}
+	return [least, greatest];
 }
 
 function numberExtremes(data: NumberArray): [number, number] {
