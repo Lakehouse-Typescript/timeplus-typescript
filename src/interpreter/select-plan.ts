@@ -401,7 +401,6 @@ class SelectPlanner {
 		return aggregationParams(settings, keys, isSubtotal ? aggregates.map((aggregate) => ({ ...aggregate, arguments: [] })) : aggregates, {
 			overflowRow: !isSubtotal && this.#hasOverflowRow,
 			counters: this.#context.counters,
-			counters: this.#context.counters,
 			emptyResultForEmptySet:
 				settings.bool("empty_result_for_aggregation_by_empty_set") ||
 				(settings.bool("empty_result_for_aggregation_by_constant_keys_on_empty_set") &&
