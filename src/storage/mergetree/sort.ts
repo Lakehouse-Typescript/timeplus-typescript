@@ -1,4 +1,5 @@
-import { type Column, ColumnConst, ColumnVector } from "../../columns/index.ts";
+import type { Column } from "../../columns/index.ts";
+import { stableOrder } from "../../processors/sort/stable.ts";
 
 /** Compares rows of columns that belong together. Null and nan come last in ascending order. */
 export function rowComparer(columns: readonly Column[], directions?: readonly (1 | -1)[]): (a: number, b: number) => number {
@@ -13,37 +14,14 @@ export function rowComparer(columns: readonly Column[], directions?: readonly (1
 	};
 }
 
-function isSorted(rows: number, compare: (a: number, b: number) => number): boolean {
-	for (let row = 1; row < rows; row++) if (compare(row - 1, row) > 0) return false;
-	return true;
-}
-
-/** Numbers whose order is that of the rows, for columns of small numbers without nan. */
-function sortKeys(column: Column): Float64Array | undefined {
-	if (!(column instanceof ColumnVector) || column.kind === "u64" || column.kind === "i64") return undefined;
-	const keys = Float64Array.from(column.data as Exclude<typeof column.data, BigInt64Array | BigUint64Array>);
-	return (column.kind === "f32" || column.kind === "f64") && keys.some(Number.isNaN) ? undefined : keys;
-}
-
 /** The rows in the order of some columns, equal ones as they were before. Undefined if they are in order already. */
 export function sortedRows(columns: readonly Column[], rows: number, directions?: readonly (1 | -1)[]): Int32Array | undefined {
-	const useful = columns.map((column, i) => ({ column, direction: directions?.[i] ?? 1 })).filter(({ column }) => !isSame(column));
-	if (useful.length === 0) return undefined;
-	const compare = rowComparer(
-		useful.map(({ column }) => column),
-		useful.map(({ direction }) => direction),
+	const order = stableOrder(
+		columns.map((column, i) => ({ column, direction: directions?.[i] ?? 1, nullsDirection: 1 })),
+		rows,
 	);
-	if (isSorted(rows, compare)) return undefined;
-	const order = new Int32Array(rows);
-	for (let row = 0; row < rows; row++) order[row] = row;
-	const keys = sortKeys(useful[0]!.column.full());
-	if (!keys) return order.sort((a, b) => compare(a, b) || a - b);
-	const { direction } = useful[0]!;
-	const single = useful.length === 1;
-	return order.sort((a, b) => direction * (keys[a]! - keys[b]!) || (single ? 0 : compare(a, b)) || a - b);
+	return order && new Int32Array(order.buffer);
 }
-
-const isSame = (column: Column): boolean => column instanceof ColumnConst;
 
 /** First of `rows` sorted rows for which `isBefore` is false. */
 export function lowerBound(rows: number, isBefore: (row: number) => boolean): number {
