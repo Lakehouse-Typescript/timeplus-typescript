@@ -95,6 +95,79 @@ const groups: Record<string, () => Promise<void>> = {
 			await compare(name, [constant("now()"), constant("'UTC'"), constant("1")]);
 		}
 	},
+	async intervals() {
+		const units = "nanosecond microsecond millisecond second minute hour day week month quarter year".split(" ");
+		for (const unit of units) {
+			for (const moment of [...moments(), ...others()]) {
+				for (const count of [1, 2, 3, 7, 10, 15, 60, 100, 1 + random(1000), 1 + random(1e6)]) {
+					const interval = constant(`to_interval_${unit}(${count})`);
+					await compare("to_start_of_interval", [moment, interval]);
+					if (Math.random() < 0.4) await compare("to_start_of_interval", [moment, interval, constant(quote(zone()))]);
+				}
+				if (/second/.test(unit) && unit !== "second") continue;
+				await compare("date_trunc", [constant(quote(unit)), moment]);
+				await compare("date_trunc", [constant(quote(unit)), moment, constant(quote(zone()))]);
+			}
+			await compare("to_start_of_interval", [constant("now()"), constant(`to_interval_${unit}(0)`)]);
+			await compare("to_start_of_interval", [constant("now()"), constant(`to_interval_${unit}(-1)`)]);
+			await compare("to_start_of_interval", [randomColumn("datetime", 5), constant(`to_interval_${unit}(100000000000000)`)]);
+		}
+		await compare("to_start_of_interval", [constant("now()"), constant("1")]);
+		await compare("to_start_of_interval", [constant("now()")]);
+		await compare("to_start_of_interval", [constant("now()"), constant("to_interval_day(1)"), constant("1")]);
+		await compare("date_trunc", [constant("''"), constant("now()")]);
+		await compare("date_trunc", [constant("'x'"), constant("now()")]);
+		await compare("date_trunc", [constant("1"), constant("now()")]);
+		await compare("date_trunc", [constant("'day'")]);
+		await compare("date_trunc", [constant("'day'"), constant("now()"), constant("1")]);
+		await compare("date_trunc", [constant("'day'"), constant("'2020-01-01'")]);
+		await compare("date_trunc", [column("string", ["'day'", "'hour'"]), constant("now()")]);
+	},
+	async difference() {
+		const units = "year yy quarter q month m week wk day d hour h minute n second s millisecond ms microsecond us".split(" ");
+		/** Two columns of times close to each other. */
+		const near = (): [Input, Input] => {
+			const type = pick(["datetime64(3)", "datetime64(6)", "datetime64(9)", "datetime64(0)", "datetime64(5)", "datetime"]);
+			const base = random(4e9) - (type === "datetime" ? 0 : 2e9);
+			const value = () => {
+				const time = Math.max(base + random(10 ** random(9)) - random(10 ** random(9)), type === "datetime" ? 0 : -2e9);
+				const text = `${new Date(time * 1000).toISOString().slice(0, 19).replace("T", " ")}`;
+				return type === "datetime" ? quote(text) : quote(`${text}.${pick(["000000000", "123456789", "999999999", String(random(1e9))])}`);
+			};
+			const values = () => column(type, Array.from({ length: rows }, value));
+			return [values(), values()];
+		};
+		for (const name of ["date_diff", "age"]) {
+			for (const unit of units) {
+				const constantUnit = constant(quote(unit));
+				for (const from of moments()) {
+					const to = pick(moments());
+					await compare(name, [constantUnit, from, to]);
+					await compare(name, [constantUnit, from, to, constant(quote(zone()))]);
+				}
+				for (let i = 0; i < 6; i++) {
+					await compare(name, [constantUnit, ...near()]);
+					await compare(name, [constantUnit, ...near(), constant(quote(zone()))]);
+				}
+				await compare(name, [constantUnit, constant("'2020-05-17'::date"), pick(moments())]);
+				await compare(name, [constantUnit, pick(moments()), constant("'2020-05-17 03:04:05.678'::datetime64(3)")]);
+			}
+			const now = constant("now()");
+			await compare(name, [constant("'x'"), now, now]);
+			await compare(name, [constant("'DAY'"), now, now]);
+			await compare(name, [constant("'nanosecond'"), now, now]);
+			await compare(name, [constant("1"), now, now]);
+			await compare(name, [constant("'day'"), constant("1"), now]);
+			await compare(name, [constant("'day'"), now, constant("1")]);
+			await compare(name, [constant("'day'"), now, now, constant("1")]);
+			await compare(name, [constant("'day'"), now]);
+			await compare(name, [column("string", ["'day'", "'hour'"]), now, now]);
+		}
+		for (const from of moments()) for (const to of moments()) await compare("time_diff", [from, to]);
+		await compare("time_diff", [constant("now()"), constant("1")]);
+		await compare("time_diff", [constant("1"), constant("now()")]);
+		await compare("time_diff", [constant("1")]);
+	},
 	/** Numbers so large that the arithmetic wraps. */
 	async shiftFar() {
 		for (const unit of ["day", "week", "month", "quarter", "year", "hour", "second", "millisecond"]) {
