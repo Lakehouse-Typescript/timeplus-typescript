@@ -1,44 +1,69 @@
 import { type Column, ColumnConst } from "../../columns/index.ts";
+import type { Header } from "../../common/block.ts";
+import type { ByteReader, ByteWriter } from "../../common/bytes.ts";
 import { type ActionNode, type ActionsDag, CompiledActions } from "../../interpreter/actions.ts";
+import { loadMemories, saveMemories } from "../../streaming/function-memory.ts";
 import type { Chunk } from "../chunk.ts";
 import { constantCondition, rowFilter } from "../filter.ts";
-import { type Next, type Operator, Transform } from "../operator.ts";
+import type { Next, Operator } from "../operator.ts";
 import { ColumnSet } from "../sets.ts";
+import { StatefulTransform } from "../stateful-transform.ts";
 import { filteredHeader } from "../steps/expression.ts";
 
+/** Runs expressions. They have a state if some of the functions are stateful. */
+abstract class ComputingTransform extends StatefulTransform {
+	protected readonly actions: CompiledActions;
+	readonly #remembers: boolean;
+
+	constructor(header: Header, input: Operator, actions: CompiledActions) {
+		super(header, input);
+		this.actions = actions;
+		this.#remembers = actions.memories.length > 0;
+	}
+
+	override get hasState(): boolean {
+		return this.#remembers;
+	}
+
+	protected save(output: ByteWriter): void {
+		saveMemories(output, this.actions.memories);
+	}
+
+	protected load(input: ByteReader): void {
+		loadMemories(input, this.actions.memories);
+	}
+}
+
 /** Computes columns. */
-export class ExpressionTransform extends Transform {
+export class ExpressionTransform extends ComputingTransform {
 	readonly name = "ExpressionTransform";
-	readonly #actions: CompiledActions;
 	#totals: Chunk | undefined;
 
 	constructor(input: Operator, actions: ActionsDag) {
 		const compiled = new CompiledActions(actions, input.header);
-		super(compiled.header, input);
-		this.#actions = compiled;
+		super(compiled.header, input, compiled);
 	}
 
-	protected transform(chunk: Chunk): Chunk {
-		const { columns, rows } = this.#actions.run(chunk.columns, chunk.rows);
+	protected compute(chunk: Chunk): Chunk {
+		const { columns, rows } = this.actions.run(chunk.columns, chunk.rows);
 		return chunk.with(columns, rows);
 	}
 
 	override totals(): Chunk | undefined {
 		const totals = this.input.totals();
-		if (totals) this.#totals ??= this.transform(totals);
+		if (totals) this.#totals ??= this.compute(totals);
 		return this.#totals;
 	}
 
 	override extremes(): Chunk | undefined {
 		const extremes = this.input.extremes();
-		return extremes && this.transform(extremes);
+		return extremes && this.compute(extremes);
 	}
 }
 
 /** Computes columns and keeps the rows where one of them is not 0. */
-export class FilterTransform extends Transform {
+export class FilterTransform extends ComputingTransform {
 	readonly name = "FilterTransform";
-	readonly #actions: CompiledActions;
 	/** Position of the condition among the computed columns. */
 	readonly #position: number;
 	readonly #remove: boolean;
@@ -50,8 +75,7 @@ export class FilterTransform extends Transform {
 
 	constructor(input: Operator, actions: ActionsDag, filterColumn: string, removeFilter: boolean, streaming: boolean) {
 		const compiled = new CompiledActions(actions, input.header);
-		super(filteredHeader(compiled.header, filterColumn, removeFilter), input);
-		this.#actions = compiled;
+		super(filteredHeader(compiled.header, filterColumn, removeFilter), input, compiled);
 		this.#position = compiled.header.findIndex(({ name }) => name === filterColumn);
 		this.#remove = removeFilter;
 		this.#streaming = streaming;
@@ -68,8 +92,8 @@ export class FilterTransform extends Transform {
 		return super.next();
 	}
 
-	protected transform(chunk: Chunk): Chunk | undefined {
-		const { columns, rows } = this.#actions.run(chunk.columns, chunk.rows);
+	protected compute(chunk: Chunk): Chunk | undefined {
+		const { columns, rows } = this.actions.run(chunk.columns, chunk.rows);
 		const known = this.#condition ?? constantCondition(columns[this.#position]!);
 		if (known) return this.#result(chunk, columns, rows);
 		if (known === false) {
@@ -79,7 +103,7 @@ export class FilterTransform extends Transform {
 		}
 		const { mask, count } = rowFilter(columns[this.#position]!);
 		if (count === 0) return this.#empty(chunk, columns);
-		const { type } = this.#actions.header[this.#position]!;
+		const { type } = this.actions.header[this.#position]!;
 		const kept = columns.map((column, i) => {
 			if (i === this.#position) return new ColumnConst(type.columnOf([1]), count);
 			return count === rows ? column : column.filter(mask, count);
@@ -112,7 +136,7 @@ export class FilterTransform extends Transform {
 
 	#onlyComputed(chunk: Chunk | undefined): Chunk | undefined {
 		if (!chunk) return undefined;
-		const { columns, rows } = this.#actions.run(chunk.columns, chunk.rows);
+		const { columns, rows } = this.actions.run(chunk.columns, chunk.rows);
 		return this.#result(chunk, columns, rows);
 	}
 }

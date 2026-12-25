@@ -29,13 +29,10 @@ function wordsColumn(rows: number, value: (row: number) => number): ColumnVector
 	return new ColumnVector("u64", new BigUint64Array(words.buffer));
 }
 
-/** Blocks that a call of `block_number` has seen. */
-const counters = new WeakMap<Map<string, unknown>, number>();
-
-function nextBlock({ call, storage }: FunctionContext): number {
-	const owner = call ?? storage;
-	const number = counters.get(owner) ?? 0;
-	counters.set(owner, number + 1);
+/** Counts the blocks that a call has seen. */
+function nextBlock({ memory }: FunctionContext): number {
+	const number = Number(memory?.get("blocks") ?? 0);
+	memory?.set("blocks", number + 1);
 	return number;
 }
 
@@ -66,6 +63,22 @@ register(
 		stateful: true,
 		returnType: () => types.uint64,
 		execute: (_args, _type, rows) => wordsColumn(rows, (row) => row),
+	},
+	{
+		/** What `row_number` is in streaming queries: counts the rows of all blocks from 0. */
+		name: "__streaming_row_number",
+		arity: 0,
+		...ofBlock,
+		stateful: true,
+		returnType: () => types.uint64,
+		execute(_args, _type, rows, { memory }) {
+			const first = Number(memory?.get("rows") ?? 0);
+			memory?.set("rows", first + rows);
+			return new ColumnVector(
+				"u64",
+				BigUint64Array.from({ length: rows }, (_, row) => BigInt(first + row)),
+			);
+		},
 	},
 );
 
@@ -299,17 +312,6 @@ register(
 	},
 );
 
-/** Functions that the engine puts in place of others in streaming queries. */
-for (const name of ["__streaming_neighbor", "__streaming_row_number"]) {
-	register({
-		name,
-		returnType() {
-			throw new DbError("FUNCTION_NOT_ALLOWED", `${name} function is private and is not supposed to be used directly in a query`);
-		},
-		execute: ([value]) => value!.column,
-	});
-}
-
 register(
 	{
 		name: "monotonic",
@@ -328,9 +330,9 @@ register(
 			return types.int64;
 		},
 		/** Counts on from block to block. */
-		execute([start], _type, rows, { call }) {
-			const first = (call?.get("next") as bigint | undefined) ?? BigInt(start!.column.get(0) as number | bigint);
-			call?.set("next", first + BigInt(rows));
+		execute([start], _type, rows, { memory }) {
+			const first = (memory?.get("next") as bigint | undefined) ?? BigInt(start!.column.get(0) as number | bigint);
+			memory?.set("next", first + BigInt(rows));
 			return new ColumnVector(
 				"i64",
 				BigInt64Array.from({ length: rows }, (_, row) => first + BigInt(row)),

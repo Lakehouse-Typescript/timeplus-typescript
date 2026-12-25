@@ -514,7 +514,7 @@ class SelectAnalysis {
 			this.#rewrite,
 		);
 		const viewQuery = hideView?.() ?? resolved.pushedDown.proxyQuery;
-		if (this.#emitVersion) checkEmitVersion({ streaming, aggregates: resolved.aggregates.length > 0 });
+		if (this.#emitVersion) checkEmitVersion({ streaming, aggregates: resolved.aggregates.length > 0 || select.groupBy !== undefined });
 
 		const names = resolved.columns.map(({ name }) => name);
 		const left = this.#tables.left;

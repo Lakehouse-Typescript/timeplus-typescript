@@ -31,11 +31,16 @@ export class WatermarkStep extends TransformStep {
 
 	build([input]: readonly Operator[], context: QueryContext): Operator {
 		const Kind = this.hasSubstreams ? SubstreamWatermarkOperator : WatermarkOperator;
-		const report = (message: string): void => context.engine.log("warning", Kind.name, message);
-		return new Kind(input!, { emit: this.emit, skipsHistory: this.skipsHistory, report });
+		const name = this.#processor;
+		const report = (message: string): void => context.engine.log("warning", name, message);
+		return new Kind(name, input!, { emit: this.emit, skipsHistory: this.skipsHistory, report });
+	}
+
+	get #processor(): string {
+		return `${this.emit.mode === "periodic" ? "Periodic" : ""}WatermarkTransform${this.hasSubstreams ? "WithSubstream" : ""}`;
 	}
 
 	override modelPipeline([input]: readonly PipelineModel[]): PipelineModel {
-		return input!.simple("WatermarkTransform", this.header);
+		return input!.simple(this.#processor, this.header);
 	}
 }

@@ -1,7 +1,10 @@
 import type { Column } from "../../columns/index.ts";
+import type { ByteReader, ByteWriter } from "../../common/bytes.ts";
+import { loadColumn, saveColumn } from "../../streaming/state-columns.ts";
 import type { Chunk } from "../chunk.ts";
 import type { SortDescription } from "../descriptions.ts";
-import { type Operator, Transform } from "../operator.ts";
+import type { Operator } from "../operator.ts";
+import { StatefulTransform } from "../stateful-transform.ts";
 
 export interface LimitBehavior {
 	readonly alwaysReadTillEnd: boolean;
@@ -10,8 +13,8 @@ export interface LimitBehavior {
 }
 
 /** `LIMIT` with an optional `OFFSET`. */
-export class LimitTransform extends Transform {
-	readonly name = "Limit";
+export class LimitTransform extends StatefulTransform {
+	readonly name: string;
 	readonly #limit: number;
 	readonly #offset: number;
 	readonly #readAll: boolean;
@@ -21,8 +24,9 @@ export class LimitTransform extends Transform {
 	#last: readonly Column[] | undefined;
 	#rows = 0;
 
-	constructor(input: Operator, limit: number, offset: number, { alwaysReadTillEnd, withTies, order }: LimitBehavior) {
+	constructor(input: Operator, limit: number, offset: number, { alwaysReadTillEnd, withTies, order }: LimitBehavior, name = "Limit") {
 		super(input.header, input);
+		this.name = name;
 		this.#limit = limit;
 		this.#offset = offset;
 		this.#readAll = alwaysReadTillEnd;
@@ -47,7 +51,7 @@ export class LimitTransform extends Transform {
 		return row;
 	}
 
-	protected transform(chunk: Chunk): Chunk | undefined {
+	protected compute(chunk: Chunk): Chunk | undefined {
 		const before = this.#rows;
 		this.#rows += chunk.rows;
 		const { rows } = chunk;
@@ -66,22 +70,42 @@ export class LimitTransform extends Transform {
 		if (this.#rows >= last && !this.#last && !this.#readAll) this.stop();
 		return end > start || chunk.context ? chunk.slice(start, end) : undefined;
 	}
+
+	protected save(output: ByteWriter): void {
+		output.varUInt(this.#rows);
+		output.u8(this.#last ? 1 : 0);
+		for (const [i, column] of (this.#last ?? []).entries()) saveColumn(output, this.header[this.#ties![i]!]!.type, column);
+	}
+
+	protected load(input: ByteReader): void {
+		this.#rows = input.varUInt();
+		if (input.u8() === 1) this.#last = this.#ties!.map((position) => loadColumn(input, this.header[position]!.type, 1));
+	}
 }
 
 /** `OFFSET` without `LIMIT`. */
-export class OffsetTransform extends Transform {
-	readonly name = "Offset";
+export class OffsetTransform extends StatefulTransform {
+	readonly name: string;
 	#skip: number;
 
-	constructor(input: Operator, offset: number) {
+	constructor(input: Operator, offset: number, name = "Offset") {
 		super(input.header, input);
+		this.name = name;
 		this.#skip = offset;
 	}
 
-	protected transform(chunk: Chunk): Chunk | undefined {
+	protected compute(chunk: Chunk): Chunk | undefined {
 		if (this.#skip === 0) return chunk;
 		const start = Math.min(this.#skip, chunk.rows);
 		this.#skip -= start;
 		return start < chunk.rows || chunk.context ? chunk.slice(start, chunk.rows) : undefined;
+	}
+
+	protected save(output: ByteWriter): void {
+		output.varUInt(this.#skip);
+	}
+
+	protected load(input: ByteReader): void {
+		this.#skip = input.varUInt();
 	}
 }

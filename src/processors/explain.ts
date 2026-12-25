@@ -88,6 +88,7 @@ function modelStep(step: PlanStep, context: QueryContext): ModeledStep {
 		inputs.map((input) => input.model),
 		context,
 	);
+	model.streaming = step.streaming;
 	// What a join adds to its right side is shown there.
 	for (const input of inputs) if (input.model !== model) input.processors.push(...input.model.take());
 	return { step, inputs, model, processors: model.take() };

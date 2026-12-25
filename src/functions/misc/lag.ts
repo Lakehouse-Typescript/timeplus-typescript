@@ -7,7 +7,7 @@ import type { Argument, ArgumentInfo, FunctionContext, FunctionDefinition } from
 import { asTheyAre } from "./columns.ts";
 import { takeDefaults } from "./rows.ts";
 
-/** `lag` and `lags`, which remember the rows of earlier blocks. */
+/** `lag`, `lags` and what `neighbor` is over streams: functions that remember the rows of earlier blocks. */
 
 const MAX_OFFSET = 1 << 30;
 
@@ -34,6 +34,12 @@ function constantOffset(name: string, constant: Column | undefined): number {
 /** The nearest and the farthest row to look back to. */
 function offsets(name: string, args: readonly { readonly constant?: Column | undefined }[]): { from: number; to: number } {
 	const from = args.length > 1 ? constantOffset(name, args[1]!.constant) : 1;
+	if (name === "__streaming_neighbor") {
+		if (from >= 0 || from < -MAX_OFFSET) {
+			fail("ARGUMENT_OUT_OF_BOUND", `Invalid offset: ${from} in function ${name}, expected [${-MAX_OFFSET}, -1]`);
+		}
+		return { from: -from, to: -from };
+	}
 	const to = name === "lags" ? constantOffset(name, args[2]!.constant) : from;
 	const least = name === "lags" ? 0 : 1;
 	const invalid = (expected: string) => fail("ARGUMENT_OUT_OF_BOUND", `Invalid offset: ${from} in function ${name}, expected ${expected}`);
@@ -43,11 +49,10 @@ function offsets(name: string, args: readonly { readonly constant?: Column | und
 }
 
 /** Rows of earlier blocks, the last ones only, and the rows of this block behind them. */
-function withHistory(name: string, source: Column, longest: number, { call, storage }: FunctionContext): Column {
-	const memory = call ?? storage;
-	const before = memory.get(name) as Column | undefined;
-	const all = before ? concatColumns([before, source]) : source;
-	memory.set(name, all.slice(Math.max(0, all.size - longest), all.size));
+function withHistory(type: DataType, source: Column, longest: number, { memory }: FunctionContext): Column {
+	const before = memory?.get("rows");
+	const all = typeof before === "object" ? concatColumns([before.column, source]) : source;
+	memory?.set("rows", { type, column: all.slice(Math.max(0, all.size - longest), all.size) });
 	return all;
 }
 
@@ -55,30 +60,31 @@ const asInfos = (args: readonly Argument[]) => args.map(({ column }) => ({ const
 
 const common = { ...asTheyAre, stateful: true, deterministic: false, deterministicInQuery: false, foldable: false } as const;
 
-const lag: FunctionDefinition = {
-	name: "lag",
+/** The value of one row before. */
+const lookBack = (name: string, atLeast: number, counts: string): FunctionDefinition => ({
+	name,
 	...common,
 	returnType(args) {
-		if (args.length < 1 || args.length > 3) wrongCount("lag", args.length, "1 or 2 or 3");
+		if (args.length < atLeast || args.length > 3) wrongCount(name, args.length, counts);
 		const [value, offset, other] = args;
-		checkValue("lag", value!.type);
-		if (offset) checkOffset("lag", offset.type, "second argument");
+		checkValue(name, value!.type);
+		if (offset) checkOffset(name, offset.type, "second argument");
 		const type = other ? getLeastSupertype([value!.type, other.type]) : value!.type;
-		offsets("lag", args);
+		offsets(name, args);
 		return type;
 	},
 	execute(args, type, rows, context) {
 		const [value, , other] = args;
 		const source = castColumn(value!.column, value!.type, type, context).full();
 		if (rows === 0) return source;
-		const { from } = offsets("lag", asInfos(args));
-		const all = withHistory("lag", source, from, context);
+		const { from } = offsets(name, asInfos(args));
+		const all = withHistory(type, source, from, context);
 		const first = all.size - rows - from;
 		const taken = Int32Array.from({ length: rows }, (_, row) => Math.max(first + row, -1));
 		const found = all.gather(taken);
 		return other ? takeDefaults(found, taken, castColumn(other.column, other.type, type, context), rows) : found;
 	},
-};
+});
 
 function elementType([value, from, to, other]: readonly ArgumentInfo[]): DataType {
 	checkValue("lags", value!.type);
@@ -103,7 +109,7 @@ const lags: FunctionDefinition = {
 		if (rows === 0) return type.createColumn();
 		const { from, to } = offsets("lags", asInfos(args));
 		const count = to - from + 1;
-		const all = withHistory("lags", source, to, context);
+		const all = withHistory(nested, source, to, context);
 		const taken = new Int32Array(rows * count);
 		const ends = new Uint32Array(rows + 1);
 		for (let row = 0, at = 0, first = all.size - rows - from; row < rows; row++, first++) {
@@ -118,4 +124,4 @@ const lags: FunctionDefinition = {
 	},
 };
 
-register(lag, lags);
+register(lookBack("lag", 1, "1 or 2 or 3"), lookBack("__streaming_neighbor", 2, "2 or 3"), lags);

@@ -182,7 +182,41 @@ const kept = [
 	"select window_start, count() from tumble(s, t, 5s) partition by k group by window_start emit on update",
 	"select k, count() from s group by k emit after session close identified by t with maxspan 4s and timeout 100s " +
 		"settings default_hash_table = 'hybrid'",
+	"select k, lag(i), lags(i, 1, 3), neighbor(k, -2, 'none'), row_number(), monotonic(7) from s",
+	"select k, lag(i, 2), row_number() from s partition by k",
+	"select k, i from s where i > lag(i)",
+	"select k, c, lag(c) from (select k, sum(i) as c from s partition by k emit on update)",
+	"select distinct i from s",
+	"select k, i from s limit 2 offset 1 by k",
+	"select i from s limit 29 offset 4",
+	"select i from s offset 5",
 ];
+
+test("stateful functions go on from chunk to chunk, for each group of PARTITION BY alone", async () => {
+	const chunks: Row[][] = [
+		[
+			[1, "a", 0],
+			[2, "b", 0],
+			[3, "a", 0],
+		],
+		[[4, "b", 0]],
+		[[5, "a", 0]],
+	];
+	assert.deepEqual(await answer("select i, lag(i), lags(i, 1, 2), neighbor(i, -2, 9), row_number() from s", ...chunks), [
+		"1 0 [0,0] 9 0",
+		"2 1 [1,0] 9 1",
+		"3 2 [2,1] 1 2",
+		"4 3 [3,2] 2 3",
+		"5 4 [4,3] 3 4",
+	]);
+	assert.deepEqual((await answer("select k, i, lag(i), monotonic(5) from s partition by k", ...chunks)).sort(), [
+		"a 1 0 5",
+		"a 3 1 6",
+		"a 5 3 7",
+		"b 2 0 5",
+		"b 4 2 6",
+	]);
+});
 
 test("a query that goes on after a checkpoint gives the same as one that was never stopped", async (context) => {
 	stopTime(context);

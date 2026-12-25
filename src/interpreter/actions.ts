@@ -8,6 +8,7 @@ import {
 	executeFunction,
 	type FunctionContext,
 	type FunctionDefinition,
+	type FunctionMemory,
 	findFunction,
 	resolveReturnType,
 } from "../functions/function.ts";
@@ -26,6 +27,8 @@ export interface ActionNode {
 	/** One row, if the value is known ahead: for constants and for functions of constants. */
 	readonly constant?: Column | undefined;
 	readonly function?: FunctionDefinition | undefined;
+	/** What a stateful function remembers. Copies of the node share it, so a call stays one also if it is computed at several places. */
+	readonly memory?: FunctionMemory | undefined;
 	/** False if the value can be another one in the next query, as for `now()`, also when it has become a constant. */
 	readonly deterministic: boolean;
 }
@@ -132,6 +135,7 @@ export class ActionsDag {
 			children: [...children],
 			constant,
 			function: definition,
+			memory: definition.stateful ? new Map() : undefined,
 			deterministic: definition.deterministic !== false && (!constant || children.every((child) => child.deterministic)),
 		});
 	}
@@ -526,6 +530,8 @@ export class CompiledActions {
 	readonly #outputs: readonly number[];
 	readonly #rest: readonly number[];
 	readonly #expands: boolean;
+	/** Calls of stateful functions. */
+	readonly #stateful: readonly StatefulContext[];
 	#paused: PausedRun | undefined;
 
 	constructor(dag: ActionsDag, input: Header) {
@@ -595,9 +601,10 @@ export class CompiledActions {
 				lazy: lazy.has(node),
 				release: releases[i]!,
 				inputPosition,
-				context: node.kind === "function" ? callContext(dag.context) : dag.context,
+				context: node.kind === "function" ? callContext(dag.context, node.memory) : dag.context,
 			};
 		});
+		this.#stateful = this.#steps.flatMap(({ node, context }) => (node.memory ? [context as StatefulContext] : []));
 		this.#places = ordered.length;
 		this.#outputs = dag.outputs.map((node) => place.get(node)!);
 		this.#rest = dag.projectsInput ? [] : input.map((_, i) => i).filter((i) => !taken.has(i));
@@ -620,6 +627,15 @@ export class CompiledActions {
 			}),
 			...this.#rest.map((i) => input[i]!),
 		];
+	}
+
+	/** What each of the stateful functions remembers. To compute rows that have nothing to do with the ones before, give them others. */
+	get memories(): readonly FunctionMemory[] {
+		return this.#stateful.map(({ memory }) => memory);
+	}
+
+	set memories(memories: readonly FunctionMemory[]) {
+		for (const [i, context] of this.#stateful.entries()) context.memory = memories[i]!;
 	}
 
 	/** Computes the outputs. Only `array_join` changes the number of rows. */
@@ -703,9 +719,14 @@ function executeLazy(node: ActionNode, args: readonly Argument[], rows: number, 
 	return executeFunction(node.function!, values, node.type, rows, context);
 }
 
+type StatefulContext = FunctionContext & { memory: FunctionMemory };
+
 /** Gives a call a place of its own to keep things in between chunks. */
-function callContext(context: FunctionContext): FunctionContext {
-	return Object.create(context, { call: { value: new Map<string, unknown>(), enumerable: true } }) as FunctionContext;
+function callContext(context: FunctionContext, memory: FunctionMemory | undefined): FunctionContext {
+	return Object.create(context, {
+		call: { value: new Map<string, unknown>(), enumerable: true },
+		memory: { value: memory, enumerable: true, writable: true },
+	}) as FunctionContext;
 }
 
 function orderWithJoins(nodes: readonly ActionNode[], isAfterJoin: (node: ActionNode) => boolean): ActionNode[] {

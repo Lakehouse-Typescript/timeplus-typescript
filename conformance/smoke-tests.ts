@@ -153,6 +153,9 @@ const FAILED = "failed";
 /** The rows by the ids of queries. */
 type Results = Record<string, string[]>;
 
+/** Python takes its time too. Without that, rows and the timers of queries would meet at the same moment. */
+const pause = (seconds: number): Promise<void> => sleep(seconds < 1 ? seconds : seconds + 0.15);
+
 /** Runs the steps of a test on a server, with the same pauses as Proton's own runner. */
 class TestRun {
 	readonly #test: SmokeTest;
@@ -202,11 +205,10 @@ class TestRun {
 		}
 		for (const id of listOf(depends_on)) {
 			await this.#until(async () => this.#done.has(id) || (await this.#server.isRunning(this.#ownId(id))));
-			// Python takes its time too. Without that, rows and timers would meet at the same moment.
-			await sleep(1.15);
+			await pause(1);
 		}
 		for (const id of listOf(depends_on_done)) await this.#until(async () => this.#done.has(id));
-		if (!ignoresWait) await sleep(Number(wait ?? 0) + Number(rest ?? 0));
+		if (!ignoresWait) await pause(Number(wait ?? 0) + Number(rest ?? 0));
 	}
 
 	async #after(conditions: Conditions): Promise<void> {
@@ -279,7 +281,7 @@ class TestRun {
 		for (const step of this.#test.setup) await this.#step(step, 0);
 		let waits = 0;
 		for (const step of this.#test.steps) waits = await this.#step(step, waits);
-		// Those that start late are waited for.
+		await this.#until(async () => this.#live.length === this.#starting.length, waits + 2);
 		await sleep(waits > 0 ? 0.5 : 0.1);
 		for (let i = 0; i < this.#live.length; i++) {
 			const { statement, id, query } = this.#live[i]!;

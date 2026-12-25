@@ -92,7 +92,8 @@ export class StreamingAggregatingStep extends TransformStep {
 	}
 
 	get traits() {
-		return { distinct: false, sorting: false, singleStream: false, streams: false, rows: false };
+		const { hasSubstreams } = this;
+		return { distinct: false, sorting: false, singleStream: !hasSubstreams, streams: hasSubstreams, shuffling: hasSubstreams, rows: false };
 	}
 
 	protected override computeOutput([input]: readonly PlanOutput[]): PlanOutput {
@@ -152,7 +153,11 @@ export class StreamingAggregatingStep extends TransformStep {
 	}
 
 	get #processor(): string {
-		return `${this.#kind.replace("StreamingAggregating", "Aggregating")}Transform`;
+		const { grouping, emit, hybrid, emitChangelog } = this.params;
+		if (grouping === "other" && emit.mode === "after session close") return "HybridGlobalAggregatingTransformWithSessionKey";
+		const kind = grouping === "user defined" ? "UserDefinedEmitStrategy" : grouping === "other" ? "Global" : titles[emit.window!.kind];
+		if (this.hasSubstreams) return `${kind}AggregatingTransformWithSubstream`;
+		return `${emitChangelog ? "Changelog" : ""}${hybrid ? "Hybrid" : ""}${kind}AggregatingTransform`;
 	}
 
 	override describeActions(): string[] {
@@ -164,7 +169,8 @@ export class StreamingAggregatingStep extends TransformStep {
 		explainAggregationJson(this.params, map);
 	}
 
-	override modelPipeline([input]: readonly PipelineModel[]): PipelineModel {
-		return input!.simple(this.#processor, this.header);
+	override modelPipeline([input]: readonly PipelineModel[], context: QueryContext): PipelineModel {
+		const model = input!.dropTotals().dropExtremes().simple(this.#processor, this.header);
+		return this.hasSubstreams || this.#isApart(context) ? model : model.resize(1);
 	}
 }

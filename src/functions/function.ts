@@ -44,11 +44,16 @@ export interface FunctionContext {
 	readonly storage: Map<string, unknown>;
 	/** Values that belong to one call in the text of the query, and live as long as the query. */
 	readonly call?: Map<string, unknown>;
+	/** What a stateful function has to remember of earlier blocks. Checkpoints of streaming queries save it. */
+	readonly memory?: FunctionMemory;
 	/** Lets the query rest for so many milliseconds once the running block is done. Without it functions block the thread. */
 	pause?(milliseconds: number): void;
 	/** Things of the server that some functions reach for, such as dictionaries. Absent in the plain engine. */
 	readonly services?: FunctionServices;
 }
+
+/** Numbers and columns that a stateful function keeps under names of its own. */
+export type FunctionMemory = Map<string, number | bigint | { readonly type: DataType; readonly column: Column }>;
 
 /** Filled in by the parts of the server that own these things. */
 // biome-ignore lint/suspicious/noEmptyInterface: other modules add members by declaration merging

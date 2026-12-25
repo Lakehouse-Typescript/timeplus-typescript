@@ -23,6 +23,8 @@ export class PipelineModel {
 	/** There is an output for the row of `WITH TOTALS`. */
 	totals = false;
 	extremes = false;
+	/** The rows come from a stream and do not end. */
+	streaming = false;
 	/** Processors in the order in which they were added since the last {@link take}. */
 	#added: ProcessorModel[] = [];
 
@@ -66,10 +68,19 @@ export class PipelineModel {
 		return this;
 	}
 
+	/** One processor in each stream that spreads the rows over so many others. */
+	shuffle(name: string, streams: number): this {
+		for (let i = 0; i < this.streams; i++) this.#added.push({ name, inputs: 1, outputs: new Array(streams).fill(this.header) });
+		this.streams = streams;
+		return this;
+	}
+
 	resize(streams: number, force = false, strict = false): this {
 		if (this.streams === 0) throw new DbError("LOGICAL_ERROR", "Cannot resize an empty Pipe");
 		if (!force && streams === this.streams) return this;
-		return this.transform(strict ? "StrictResize" : "Resize", streams);
+		if (!this.streaming) return this.transform(strict ? "StrictResize" : "Resize", streams);
+		const kind = streams === this.streams ? "Strict" : streams === 1 ? "Shrink" : "Expand";
+		return this.transform(`Streaming${kind}Resize`, streams);
 	}
 
 	dropTotals(): this {
@@ -117,8 +128,10 @@ export class PipelineModel {
 
 /** The pipeline of a step and all that is below it. */
 export function modelOf(step: PlanStep, context: QueryContext): PipelineModel {
-	return step.modelPipeline(
+	const model = step.modelPipeline(
 		step.inputs.map((input) => modelOf(input, context)),
 		context,
 	);
+	model.streaming = step.streaming;
+	return model;
 }

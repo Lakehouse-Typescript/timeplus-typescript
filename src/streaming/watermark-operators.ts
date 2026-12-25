@@ -22,11 +22,13 @@ export interface WatermarkOptions {
 abstract class StampingOperator extends QueueOperator {
 	readonly rules: StampingRules;
 	readonly skipsHistory: boolean;
+	readonly name: string;
 	/** Position of the column with the time of events, or -1. */
 	readonly #time: number;
 
-	constructor(input: Operator, { emit, skipsHistory, clock = steadyClock, report }: WatermarkOptions) {
+	constructor(name: string, input: Operator, { emit, skipsHistory, clock = steadyClock, report }: WatermarkOptions) {
 		super(input.header, input);
+		this.name = name;
 		this.rules = new StampingRules(emit, clock, report);
 		this.skipsHistory = skipsHistory;
 		this.#time = emit.window ? input.header.findIndex(({ name }) => name === emit.window!.timeColumn) : -1;
@@ -65,11 +67,10 @@ interface InputTime {
 
 /** Leaves late rows out, and marks chunks with the time up to which all rows have come, or with the moments at which results are wanted. */
 export class WatermarkOperator extends StampingOperator {
-	readonly name = "WatermarkTransform";
 	readonly #inputs: InputTime[];
 
-	constructor(input: Operator, options: WatermarkOptions) {
-		super(input, options);
+	constructor(name: string, input: Operator, options: WatermarkOptions) {
+		super(name, input, options);
 		const { rules } = this;
 		this.#inputs = Array.from({ length: input.streams }, () => {
 			return { stamper: new WatermarkStamper(rules), muted: false, consecutive: false };
@@ -148,12 +149,11 @@ class GroupTimes {
 
 /** {@link WatermarkOperator} with a watermark for each group of `PARTITION BY`. */
 export class SubstreamWatermarkOperator extends StampingOperator {
-	readonly name = "WatermarkTransformWithSubstream";
 	readonly #inputs: GroupTimes[];
 	readonly #isOnUpdate: boolean;
 
-	constructor(input: Operator, options: WatermarkOptions) {
-		super(input, options);
+	constructor(name: string, input: Operator, options: WatermarkOptions) {
+		super(name, input, options);
 		this.#inputs = Array.from({ length: input.streams }, () => new GroupTimes(this.rules));
 		this.#isOnUpdate = options.emit.mode === "on update";
 	}

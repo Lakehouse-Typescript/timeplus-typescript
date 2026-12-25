@@ -31,7 +31,7 @@ export class SubstreamShufflingStep extends TransformStep {
 	}
 
 	override modelPipeline([input]: readonly PipelineModel[]): PipelineModel {
-		return input!.transform("SubstreamShufflingTransform", Math.min(input!.streams, this.#streams));
+		return input!.shuffle("SubstreamShufflingTransform", Math.min(input!.streams, this.#streams));
 	}
 }
 
@@ -62,6 +62,6 @@ export class LightShufflingStep extends TransformStep {
 
 	override modelPipeline([input]: readonly PipelineModel[]): PipelineModel {
 		const streams = shuffledStreams(this.#streams);
-		return input!.streams === 1 && streams === 1 ? input! : input!.transform("LightShufflingTransform", streams);
+		return input!.streams === 1 && streams === 1 ? input! : input!.shuffle("LightShufflingTransform", streams);
 	}
 }

@@ -108,7 +108,7 @@ export class LimitByStep extends TransformStep {
 	}
 
 	build([input]: readonly Operator[]): Operator {
-		return new LimitByTransform(input!, this.length, this.offset, this.columns);
+		return new LimitByTransform(input!, this.length, this.offset, this.columns, this.streaming);
 	}
 
 	override describeActions(): string[] {
@@ -193,7 +193,7 @@ export class DistinctStep extends TransformStep {
 
 	build([input]: readonly Operator[]): Operator {
 		if (this.#alreadyDistinct(this.input.output)) return input!;
-		return new DistinctTransform(input!, this.columns, this.limits, this.#limitHint);
+		return new DistinctTransform(input!, this.columns, this.limits, this.#limitHint, this.streaming);
 	}
 
 	override describeActions(): string[] {

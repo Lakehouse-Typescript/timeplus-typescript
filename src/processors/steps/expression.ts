@@ -2,6 +2,7 @@ import type { Header, NameAndType } from "../../common/block.ts";
 import { DbError } from "../../common/errors.ts";
 import { type ActionsDag, arrayJoinElement } from "../../interpreter/actions.ts";
 import type { QueryContext } from "../../interpreter/context.ts";
+import { ExpressionTransformWithSubstream } from "../../streaming/substream-expression.ts";
 import { describeActions, describeActionsJson } from "../explain-actions.ts";
 import { rowFilter } from "../filter.ts";
 import type { JsonMap } from "../json-text.ts";
@@ -37,8 +38,13 @@ export class ExpressionStep extends TransformStep {
 		return { ...output, shuffledBy: shuffledBy && keepsKeys(this.actions, shuffledBy.columns) ? shuffledBy : undefined };
 	}
 
+	/** Behind `PARTITION BY` each group has expressions of its own. */
+	get #isSubstream(): boolean {
+		return this.input.output.shuffledBy?.kind === "substream";
+	}
+
 	build([input]: readonly Operator[], _context: QueryContext): Operator {
-		return new ExpressionTransform(input!, this.actions);
+		return this.#isSubstream ? new ExpressionTransformWithSubstream(input!, this.actions) : new ExpressionTransform(input!, this.actions);
 	}
 
 	override describeActions(): string[] {
@@ -50,7 +56,10 @@ export class ExpressionStep extends TransformStep {
 	}
 
 	override modelPipeline([input]: readonly PipelineModel[]): PipelineModel {
-		return input!.simple("ExpressionTransform", this.header);
+		const stateful = this.actions.nodes.flatMap((node) => (node.function?.stateful ? [node.function.name] : []));
+		const description = stateful.length > 0 ? `stateful_funcs=${stateful.join(",")}` : undefined;
+		const name = `ExpressionTransform${this.#isSubstream ? "WithSubstream" : ""}`;
+		return input!.simple(name, this.header, description ? { description } : {});
 	}
 }
 

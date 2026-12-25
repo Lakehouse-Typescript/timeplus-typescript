@@ -1,11 +1,14 @@
 import type { Column } from "../../columns/index.ts";
 import type { Header } from "../../common/block.ts";
+import type { ByteReader, ByteWriter } from "../../common/bytes.ts";
+import { loadColumn, saveColumn } from "../../streaming/state-columns.ts";
 import type { Chunk } from "../chunk.ts";
 import type { SizeLimits } from "../descriptions.ts";
 import { distinctTable } from "../hash-table/choose.ts";
-import type { KeyTable } from "../hash-table/key-table.ts";
+import { KeyColumns, type KeyTable } from "../hash-table/key-table.ts";
 import { checkSize } from "../limits.ts";
-import { type Operator, Transform } from "../operator.ts";
+import type { Operator } from "../operator.ts";
+import { StatefulTransform } from "../stateful-transform.ts";
 
 /** Finds rows by the values in some of their columns. */
 export class KeyFinder {
@@ -14,6 +17,8 @@ export class KeyFinder {
 	readonly #header: Header;
 	#table: KeyTable | undefined;
 	#groups = new Uint32Array(0);
+	/** The keys themselves, if they have to be saved. */
+	#kept: KeyColumns | undefined;
 
 	/** Without names all columns are keys. */
 	constructor(header: Header, names?: readonly string[], keepConstants = false) {
@@ -44,17 +49,25 @@ export class KeyFinder {
 		return { keys, table: this.#table, groups: this.#groups };
 	}
 
+	/** Must be called before the first rows if {@link save} will be. */
+	keepKeys(): void {
+		this.#kept = new KeyColumns();
+	}
+
 	/** Adds the keys of all rows. Gives the first row of each key that is new, in the order of the rows. */
 	insert(columns: readonly Column[], rows: number): Uint32Array {
 		const { keys, table, groups } = this.#prepare(columns, rows);
 		table.insert(keys, rows, groups);
-		return table.fresh.subarray(0, table.added);
+		const fresh = table.fresh.subarray(0, table.added);
+		this.#kept?.append(keys, fresh);
+		return fresh;
 	}
 
 	/** Adds the keys of all rows and gives the number of the key of each row. */
 	groups(columns: readonly Column[], rows: number): Uint32Array {
 		const { keys, table, groups } = this.#prepare(columns, rows);
 		table.insert(keys, rows, groups);
+		this.#kept?.append(keys, table.fresh.subarray(0, table.added));
 		return groups;
 	}
 
@@ -64,25 +77,58 @@ export class KeyFinder {
 		table.find(keys, rows, groups);
 		return groups;
 	}
+
+	save(output: ByteWriter): void {
+		const { size } = this;
+		output.varUInt(size);
+		if (size === 0) return;
+		for (const [i, position] of this.#positions.entries()) saveColumn(output, this.#header[position]!.type, this.#kept!.columns![i]!);
+	}
+
+	/** Adds the keys that {@link save} has written; they get the same numbers. */
+	load(input: ByteReader): void {
+		const size = input.varUInt();
+		if (size === 0) return;
+		const columns: Column[] = [];
+		for (const position of this.#positions) columns[position] = loadColumn(input, this.#header[position]!.type, size);
+		this.insert(columns, size);
+	}
 }
 
 /** `DISTINCT`: lets the first row with each key pass. */
-export class DistinctTransform extends Transform {
+export class DistinctTransform extends StatefulTransform {
 	readonly name = "DistinctTransform";
 	readonly #finder: KeyFinder;
 	readonly #limits: SizeLimits;
 	readonly #limitHint: number;
+	readonly #streaming: boolean;
 	#only = false;
 
 	/** `limitHint` is the number of rows that are enough, or 0. */
-	constructor(input: Operator, columns: readonly string[], limits: SizeLimits, limitHint: number) {
+	constructor(input: Operator, columns: readonly string[], limits: SizeLimits, limitHint: number, streaming = false) {
 		super(input.header, input);
 		this.#finder = new KeyFinder(input.header, columns);
 		this.#limits = limits;
 		this.#limitHint = limitHint;
+		this.#streaming = streaming;
+		if (streaming) this.#finder.keepKeys();
 	}
 
-	protected transform(chunk: Chunk): Chunk | undefined {
+	override get hasState(): boolean {
+		return this.#streaming;
+	}
+
+	protected save(output: ByteWriter): void {
+		output.u8(this.#only ? 1 : 0);
+		this.#finder.save(output);
+	}
+
+	protected load(input: ByteReader): void {
+		this.#only = input.u8() === 1;
+		this.#finder.load(input);
+	}
+
+	protected compute(chunk: Chunk): Chunk | undefined {
 		const { columns, rows } = chunk;
 		const finder = this.#finder;
 		if (this.#only || (this.#limitHint > 0 && finder.size >= this.#limitHint)) {

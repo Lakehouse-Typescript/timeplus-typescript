@@ -52,7 +52,7 @@ export class StreamingSortingStep extends TransformStep {
 	}
 
 	get traits() {
-		return { distinct: true, sorting: false, singleStream: true, streams: false, rows: this.#limit === 0 };
+		return { distinct: true, sorting: false, singleStream: true, streams: false, shuffling: true, rows: this.#limit === 0 };
 	}
 
 	protected override computeOutput([input]: readonly PlanOutput[]): PlanOutput {
@@ -104,7 +104,7 @@ export class StreamingLimitStep extends TransformStep {
 	}
 
 	build([input]: readonly Operator[]): Operator {
-		return new LimitTransform(input!, this.limit, this.offset, this.#behavior);
+		return new LimitTransform(input!, this.limit, this.offset, this.#behavior, this.name);
 	}
 
 	override describeActions(): string[] {
@@ -122,7 +122,7 @@ export class StreamingLimitStep extends TransformStep {
 	}
 
 	override modelPipeline([input]: readonly PipelineModel[]): PipelineModel {
-		return input!.transform("Limit", input!.streams);
+		return input!.transform("StreamingLimit", input!.streams);
 	}
 }
 
@@ -140,7 +140,7 @@ export class StreamingOffsetStep extends TransformStep {
 	}
 
 	build([input]: readonly Operator[]): Operator {
-		return new OffsetTransform(input!, this.#offset);
+		return new OffsetTransform(input!, this.#offset, this.name);
 	}
 
 	override describeActions(): string[] {
@@ -152,6 +152,6 @@ export class StreamingOffsetStep extends TransformStep {
 	}
 
 	override modelPipeline([input]: readonly PipelineModel[]): PipelineModel {
-		return input!.transform("Offset", input!.streams);
+		return input!.transform("StreamingOffset", input!.streams);
 	}
 }
