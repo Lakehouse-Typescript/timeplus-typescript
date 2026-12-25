@@ -1,9 +1,10 @@
-import type { NameAndType } from "../../common/block.ts";
+import type { Header, NameAndType } from "../../common/block.ts";
 import type { Settings } from "../../common/settings.ts";
 import type { ActionsDag } from "../../interpreter/actions.ts";
 import type { SizeLimits, SortDescription, WindowDescription } from "../descriptions.ts";
 import type { JsonMap } from "../json-text.ts";
 import type { Operator } from "../operator.ts";
+import { ColumnsTransform } from "../operators/columns.ts";
 import { FillingTransform } from "../operators/filling.ts";
 import { MergingSortedOperator } from "../operators/merging.ts";
 import { SortingTransform } from "../operators/sorting.ts";
@@ -39,6 +40,12 @@ export function sortingSettings(settings: Settings): SortingSettings {
 		remergeFrom: settings.number("max_bytes_before_remerge_sort"),
 		remergeRatio: settings.number("remerge_sort_lowered_memory_bytes_ratio"),
 	};
+}
+
+/** A filter that was moved below a sort can give its condition twice, of which the sort passes on the first. */
+function withoutRepeats(header: Header): Header {
+	const names = new Set(header.map(({ name }) => name));
+	return names.size === header.length ? header : [...names].map((name) => header.find((column) => column.name === name)!);
 }
 
 /** `ORDER BY`. */
@@ -111,7 +118,7 @@ export class SortingStep extends TransformStep {
 	}
 
 	protected override computeOutput([input]: readonly PlanOutput[]): PlanOutput {
-		return { ...this.derive(input!, input!.header), sorted: { columns: this.order, scope: "global" } };
+		return { ...this.derive(input!, withoutRepeats(input!.header)), sorted: { columns: this.order, scope: "global" } };
 	}
 
 	/** How much of the order the input has. */
@@ -121,17 +128,22 @@ export class SortingStep extends TransformStep {
 	}
 
 	build([input]: readonly Operator[]): Operator {
-		if (this.#kind !== "finish" && this.#inputOrder === "global") return input!;
+		const sorted = this.#sorted(input!);
+		return sorted.header.length > this.header.length ? new ColumnsTransform(sorted, this.header) : sorted;
+	}
+
+	#sorted(input: Operator): Operator {
+		if (this.#kind !== "finish" && this.#inputOrder === "global") return input;
 		if (this.#kind === "finish") {
 			const several = input instanceof UnionOperator && input.inputs.length > 1;
-			const sorted = several ? new MergingSortedOperator(input.header, input.inputs, this.#prefix, this.settings.maxBlockSize) : input!;
+			const sorted = several ? new MergingSortedOperator(input.header, input.inputs, this.#prefix, this.settings.maxBlockSize) : input;
 			if (this.#prefix.length >= this.order.length) return sorted;
 			return new SortingTransform(sorted, this.order, this.#prefix, this.#limit, this.settings);
 		}
 		// Streams that are sorted come one after the other here, so that they are sorted runs like any others.
 		const isMerge = this.#kind === "merge" || this.#inputOrder === "stream";
 		const settings = isMerge ? { ...this.settings, limits: { ...this.settings.limits, maxRows: 0, maxBytes: 0 } } : this.settings;
-		return new SortingTransform(input!, this.order, [], this.#limit, settings);
+		return new SortingTransform(input, this.order, [], this.#limit, settings);
 	}
 
 	override describeActions(): string[] {
