@@ -18,6 +18,7 @@ export const expressions: Expressions = {
 		"format('{', 'a')",
 		"substring('hello', number)",
 		"substring('hello', -number - 1, 2)",
+		"substring('hello', -9223372036854775808, -number)",
 		"substring(materialize('hello'), number, number)",
 		"substring_utf8('привет', number + 1, 2)",
 		"mid('hello', 2, -1)",

@@ -10,6 +10,7 @@ format('{1} {}', 'a', 'b')	36	Cannot switch from automatic field numbering to ma
 format('{', 'a')	36	Last open curly brace is not closed
 substring('hello', number)	string		hello	ello	llo
 substring('hello', -number - 1, 2)	string	o	lo	ll	el
+substring('hello', -9223372036854775808, -number)	string		hell	hel	he
 substring(materialize('hello'), number, number)	string		h	el	llo
 substring_utf8('привет', number + 1, 2)	string	пр	ри	ив	ве
 mid('hello', 2, -1)	string	ell
