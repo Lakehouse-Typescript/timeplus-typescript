@@ -3,11 +3,12 @@ import { type Column, type ColumnVector, concatColumns } from "../columns/index.
 import type { ByteReader, ByteWriter } from "../common/bytes.ts";
 import { DbError } from "../common/errors.ts";
 import { Chunk, type Watermark } from "../processors/chunk.ts";
-import { aggregationTable } from "../processors/hash-table/choose.ts";
+import { streamingTable } from "../processors/hash-table/choose.ts";
 import { KeyColumns } from "../processors/hash-table/key-table.ts";
 import { type AggregationLayout, AggregationState } from "./aggregation-states.ts";
 import type { Clock } from "./clock.ts";
 import type { GroupRows } from "./groups.ts";
+import type { SavedLayout } from "./saved-layout.ts";
 import { loadColumn, saveColumn } from "./state-columns.ts";
 
 /** A session that waits to be closed by the timeout. */
@@ -64,7 +65,7 @@ export class SessionKeyState extends AggregationState {
 	constructor(layout: AggregationLayout, now: Clock) {
 		super(layout);
 		this.#now = now;
-		this.#table = aggregationTable(layout.groups.keyTypes.length > 0 ? layout.groups.keyTypes : [layout.input[0]!.type]);
+		this.#table = streamingTable(layout.groups.keyTypes.length > 0 ? layout.groups.keyTypes : [layout.input[0]!.type]);
 		this.#states = layout.functions.map(createGroups);
 	}
 
@@ -257,7 +258,7 @@ export class SessionKeyState extends AggregationState {
 
 	#fill(keys: readonly Column[], count: number): void {
 		const { keyTypes } = this.layout.groups;
-		this.#table = aggregationTable(keyTypes);
+		this.#table = streamingTable(keyTypes);
 		this.#keys = new KeyColumns();
 		this.#states = this.layout.functions.map(createGroups);
 		if (count === 0) return;
@@ -266,8 +267,7 @@ export class SessionKeyState extends AggregationState {
 		for (const states of this.#states) states.ensure(count);
 	}
 
-	override save(output: ByteWriter): void {
-		super.save(output);
+	protected saveGroups(output: ByteWriter): void {
 		const groups = [...this.#sessions.keys()].filter((group) => this.#sessions[group]);
 		output.varUInt(groups.length);
 		if (groups.length === 0) return;
@@ -284,8 +284,7 @@ export class SessionKeyState extends AggregationState {
 		}
 	}
 
-	override load(input: ByteReader): void {
-		super.load(input);
+	protected loadGroups(input: ByteReader, saved: SavedLayout): void {
 		const count = input.varUInt();
 		if (count === 0) return;
 		this.#fill(
@@ -302,7 +301,7 @@ export class SessionKeyState extends AggregationState {
 				order.push({ place, entry: session.waiting });
 			}
 			this.#sessions[group] = session;
-			for (const [i, call] of this.layout.functions.entries()) this.#states[i]!.merge(group, call.deserialize(input));
+			for (let i = 0; i < saved.functions; i++) this.#states[i]!.merge(group, this.layout.functions[i]!.deserialize(input));
 		}
 		this.#open = count;
 		this.#waiting = order.sort((a, b) => a.place - b.place).map(({ entry }) => entry);

@@ -1,6 +1,6 @@
+import type { Header } from "../common/block.ts";
 import type { ByteReader, ByteWriter } from "../common/bytes.ts";
 import { DbError } from "../common/errors.ts";
-import type { Header } from "../common/block.ts";
 import type { CheckpointStates } from "../processors/checkpoint.ts";
 import { Chunk, emptyChunk, MIN_WATERMARK, TIMEOUT_WATERMARK, type Watermark } from "../processors/chunk.ts";
 import type { Operator } from "../processors/operator.ts";
@@ -14,13 +14,30 @@ import type { WindowOfBuckets } from "./window-times.ts";
 
 type State = GlobalState | WindowState | OwnEmitState | SessionKeyState;
 
-function makeState(layout: AggregationLayout, isMerged: boolean, clock: Clock): State {
+function makeState(layout: AggregationLayout, inputs: number, clock: Clock): State {
 	const { grouping, emit } = layout.params;
 	if (grouping === "user defined") return new OwnEmitState(layout);
 	if (emit.mode === "after session close") return new SessionKeyState(layout, clock);
-	if (grouping === "other") return new GlobalState(layout, isMerged);
-	return emit.window!.kind === "session" ? new SessionState(layout) : new WindowState(layout);
+	if (grouping === "other") return new GlobalState(layout, inputs);
+	return emit.window!.kind === "session" ? new SessionState(layout) : new WindowState(layout, inputs);
 }
+
+/** Version of the saved states. */
+const VERSION = 2;
+
+function checkVersion(version: number): void {
+	if (version === VERSION) return;
+	throw new DbError(
+		"BAD_VERSION",
+		`Failed to recover aggregation function checkpoint, incompatible version: ${version}, expected version: ${VERSION}`,
+	);
+}
+
+const otherInputs = (saved: number, current: number): DbError =>
+	new DbError(
+		"RECOVER_CHECKPOINT_FAILED",
+		`Failed to recover aggregation checkpoint. Number of data variants are not the same, checkpointed=${saved}, current=${current}`,
+	);
 
 /** Results come only if something has changed, and not at each interval. */
 const waitsForRows = ({ emit }: StreamingAggregationParams): boolean => emit.mode === "periodic" || emit.mode === "on update with batch";
@@ -43,7 +60,7 @@ class SharedGroups {
 	constructor(layout: AggregationLayout, header: Header, inputs: number, clock: Clock) {
 		this.#layout = layout;
 		this.#header = header;
-		this.#state = makeState(layout, inputs > 1, clock);
+		this.#state = makeState(layout, inputs, clock);
 		this.#watermarks = new Array<Watermark>(inputs).fill(NO_WATERMARK);
 		this.#hadRows = new Array<boolean>(inputs).fill(false);
 	}
@@ -60,7 +77,7 @@ class SharedGroups {
 			const found = state instanceof SessionKeyState ? state.addAll(chunk) : rows > 0 ? new Chunk(state.addEach(chunk), rows) : undefined;
 			if (found) results = [found];
 		} else if (rows > 0) {
-			watermark = state.add(chunk);
+			watermark = state.add(chunk, input);
 			const own = state instanceof OwnEmitState ? state.results() : undefined;
 			if (own) results = [own];
 		}
@@ -96,7 +113,7 @@ class SharedGroups {
 			return last.context?.watermark === undefined ? [...results.slice(0, -1), last.withContext({ watermark: next })] : results;
 		}
 		return this.#state instanceof WindowState
-			? this.#closeWindows(this.#state, next)
+			? this.#closeWindows(this.#state, input, next)
 			: this.#state instanceof GlobalState
 				? this.#giveAll(this.#state, next)
 				: results;
@@ -115,14 +132,16 @@ class SharedGroups {
 		return this.#marked(state.results(), watermark);
 	}
 
-	#closeWindows(state: WindowState, watermark: Watermark): Chunk[] {
+	#closeWindows(state: WindowState, input: number, watermark: Watermark): Chunk[] {
 		const { params } = this.#layout;
 		const { mode, repeat } = params.emit;
 		const onlyClosed = mode === "after window close";
 		if (onlyClosed && watermark <= this.#finalized) return [];
+		const isWanted = ({ end }: WindowOfBuckets): boolean => end > this.#finalizedEnd && !(onlyClosed && end > watermark);
+		// Proton first looks at the windows of the input that has brought the watermark. If none of them is due, others have to wait too.
+		if (this.#watermarks.length > 1 && !state.windows(input).some(isWanted)) return [];
 		if (waitsForRows(params) && !(repeat && mode === "periodic") && !state.hasNewRows) return [];
-		const windows = state.windows().filter(({ end }) => end > this.#finalizedEnd && !(onlyClosed && end > watermark));
-		if (windows.length === 0) return [];
+		const windows = state.windows().filter(isWanted);
 		let reached = laterOf(watermark, MIN_WATERMARK);
 		const results = state.results(windows);
 		state.settle(windows);
@@ -151,7 +170,9 @@ class SharedGroups {
 	}
 
 	load(input: ByteReader): void {
-		for (let i = 0, count = input.varUInt(); i < count; i++) {
+		const count = input.varUInt();
+		if (count !== this.#watermarks.length) throw otherInputs(count, this.#watermarks.length);
+		for (let i = 0; i < count; i++) {
 			this.#watermarks[i] = input.i64();
 			this.#hadRows[i] = input.u8() === 1;
 		}
@@ -184,7 +205,7 @@ export class StreamingAggregatingOperator extends QueueOperator {
 	protected take(chunk: Chunk): void {
 		const { context, rows } = chunk;
 		if (context?.checkpoint) {
-			context.checkpoint.save(this.node, 1, (output) => {
+			context.checkpoint.save(this.node, VERSION, (output) => {
 				for (const part of this.#parts) part.save(output);
 			});
 			this.push(emptyChunk(this.header, { checkpoint: context.checkpoint }));
@@ -213,7 +234,8 @@ export class StreamingAggregatingOperator extends QueueOperator {
 	}
 
 	override restore(states: CheckpointStates): void {
-		states.load(this.node, (input) => {
+		states.load(this.node, (input, version) => {
+			checkVersion(version);
 			for (const part of this.#parts) part.load(input);
 		});
 	}
@@ -245,7 +267,7 @@ export class SubstreamAggregatingOperator extends QueueOperator {
 	}
 
 	#make(): Substream {
-		return { state: makeState(this.#layout, false, this.#clock) as Substream["state"], finalized: NO_WATERMARK };
+		return { state: makeState(this.#layout, 1, this.#clock) as Substream["state"], finalized: NO_WATERMARK };
 	}
 
 	protected take(chunk: Chunk): void {
@@ -255,7 +277,7 @@ export class SubstreamAggregatingOperator extends QueueOperator {
 			return;
 		}
 		if (context?.checkpoint) {
-			context.checkpoint.save(this.node, 1, (output) => this.#save(output));
+			context.checkpoint.save(this.node, VERSION, (output) => this.#save(output));
 			this.push(emptyChunk(this.header, { checkpoint: context.checkpoint }));
 			return;
 		}
@@ -295,7 +317,7 @@ export class SubstreamAggregatingOperator extends QueueOperator {
 		const windows = state.windows();
 		const isWanted = ({ end }: WindowOfBuckets): boolean =>
 			(before === undefined || end > before) && !(params.emit.mode === "after window close" && end > watermark);
-		const results = state.results(windows.filter(isWanted));
+		const results = state.results(windows.filter(isWanted), true);
 		state.settle(windows);
 		own.finalized = watermark === TIMEOUT_WATERMARK && windows.length > 0 ? windows.at(-1)!.end : watermark;
 		return results;
@@ -318,10 +340,10 @@ export class SubstreamAggregatingOperator extends QueueOperator {
 	}
 
 	override restore(states: CheckpointStates): void {
-		states.load(this.node, (input) => {
+		states.load(this.node, (input, version) => {
+			checkVersion(version);
 			const count = input.varUInt();
-			if (count !== this.#inputs.length)
-				throw new DbError("LOGICAL_ERROR", `The saved state has ${count} inputs and not ${this.#inputs.length}`);
+			if (count !== this.#inputs.length) throw otherInputs(count, this.#inputs.length);
 			for (const groups of this.#inputs) {
 				for (let left = input.varUInt(); left > 0; left--) {
 					const own = this.#make();

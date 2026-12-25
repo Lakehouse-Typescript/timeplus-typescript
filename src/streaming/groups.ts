@@ -1,9 +1,11 @@
 import { type AggregateFunction, createGroups, type GroupedStates } from "../aggregates/aggregate-function.ts";
+import { checkNoneRemoved } from "../aggregates/support.ts";
 import { type Column, ColumnConst } from "../columns/index.ts";
 import type { ByteReader, ByteWriter } from "../common/bytes.ts";
-import { aggregationTable } from "../processors/hash-table/choose.ts";
-import { KeyColumns, type KeyTable } from "../processors/hash-table/key-table.ts";
+import { streamingTable } from "../processors/hash-table/choose.ts";
+import { KeyColumns, type KeyTable, NO_GROUP } from "../processors/hash-table/key-table.ts";
 import type { DataType } from "../types/index.ts";
+import type { SavedLayout } from "./saved-layout.ts";
 import { loadColumn, saveColumn } from "./state-columns.ts";
 
 /** What all {@link Groups} of a query have in common. */
@@ -15,8 +17,12 @@ export interface GroupLayout {
 	readonly functions: readonly AggregateFunction[];
 	/** `updates` remembers which groups have changed since the last result, `retractions` also what they were before. */
 	readonly tracking: "none" | "updates" | "retractions";
+	/** Count the rows of each group, to know which have none left. `retractions` need it. */
+	readonly counts: boolean;
 	/** At most so many rows and one more go into a chunk. */
 	readonly maxBlockSize: number;
+	/** The keys only keep groups apart, and are not among the columns of results. */
+	readonly hidesKeys?: boolean;
 }
 
 /** Rows whose keys and arguments were taken out of a chunk. */
@@ -72,13 +78,17 @@ export class Groups {
 	constructor(layout: GroupLayout, window: readonly Column[] = []) {
 		this.#layout = layout;
 		this.#window = window;
-		this.#table = layout.keyTypes.length > 0 ? aggregationTable(layout.keyTypes) : undefined;
+		this.#table = layout.keyTypes.length > 0 ? streamingTable(layout.keyTypes) : undefined;
 		this.#states = layout.functions.map(createGroups);
 	}
 
 	/** Number of groups. Without keys there is one as soon as there are rows. */
 	get size(): number {
 		return this.#size;
+	}
+
+	get keepsPrevious(): boolean {
+		return this.#keepsPrevious;
 	}
 
 	/** From now on the states of groups are copied before they change. */
@@ -100,10 +110,10 @@ export class Groups {
 	#grow(size: number): void {
 		this.#size = size;
 		for (const states of this.#states) states.ensure(size);
+		if (this.#layout.counts) this.#counts = grown(this.#counts, size);
 		if (this.#layout.tracking === "none") return;
 		this.#isChanged = grown(this.#isChanged, size);
 		this.#changed = grown(this.#changed, size);
-		if (this.#layout.tracking === "retractions") this.#counts = grown(this.#counts, size);
 	}
 
 	add(input: GroupRows): void {
@@ -126,6 +136,7 @@ export class Groups {
 		const groups = this.#table ? this.#find(input) : new Uint32Array(rows);
 		if (this.#size === 0 && rows > 0) this.#grow(1);
 		const results = this.#layout.functions.map((call, i) => {
+			if (delta && call.negatesOnlyBlocks) checkNoneRemoved(call.name, delta, 0, rows);
 			const output = call.resultType.builder(rows);
 			const states = this.#states[i]!;
 			for (let row = 0; row < rows; row++) {
@@ -139,20 +150,21 @@ export class Groups {
 
 	/** Remembers which groups are about to change. */
 	#note(groups: Uint32Array | undefined, rows: number, delta: Int8Array | undefined): void {
-		const { tracking } = this.#layout;
-		if (tracking === "none") return;
-		const isChanged = this.#isChanged;
-		const before = this.#changes;
-		let changes = before;
-		for (let row = 0; row < (groups ? rows : 1); row++) {
-			const group = groups ? groups[row]! : 0;
-			if (isChanged[group] !== 0) continue;
-			isChanged[group] = 1;
-			this.#changed[changes++] = group;
+		const { tracking, counts: isCounted } = this.#layout;
+		if (tracking !== "none") {
+			const isChanged = this.#isChanged;
+			const before = this.#changes;
+			let changes = before;
+			for (let row = 0; row < (groups ? rows : 1); row++) {
+				const group = groups ? groups[row]! : 0;
+				if (isChanged[group] !== 0) continue;
+				isChanged[group] = 1;
+				this.#changed[changes++] = group;
+			}
+			this.#changes = changes;
+			if (this.#keepsPrevious) this.#copy(this.#changed.subarray(before, changes));
 		}
-		this.#changes = changes;
-		if (tracking !== "retractions") return;
-		if (this.#keepsPrevious) this.#copy(this.#changed.subarray(before, changes));
+		if (!isCounted) return;
 		const counts = this.#counts;
 		for (let row = 0; row < rows; row++) counts[groups ? groups[row]! : 0]! += delta ? delta[row]! : 1;
 	}
@@ -165,35 +177,67 @@ export class Groups {
 			states.ensure(this.#size);
 			for (const group of groups) {
 				states.reset(group);
-				states.merge(group, this.#states[i]!.get(group));
+				// Without rows it is a new state, which has no value for `max` of nulls where the old one still has 0.
+				if (this.#counts[group] !== 0) states.merge(group, this.#states[i]!.get(group));
 			}
 		}
 	}
 
-	/** Takes some groups of others in. Their window does not count any more, as they become a part of a larger one. */
-	merge(others: Groups, picked: Uint32Array): void {
-		const groups = this.#table ? this.#find({ keys: others.#keysOf(picked), args: [], rows: picked.length, delta: undefined }) : undefined;
+	/** Finds groups of others by their keys, or by their window if they have none, and makes those that are new. */
+	#findOf(others: Groups, picked: Uint32Array): Uint32Array | undefined {
+		const rows = picked.length;
+		if (rows === 0) return undefined;
+		if (this.#table)
+			return this.#find({ keys: others.#table ? others.#keysOf(picked) : others.#windowOf(rows), args: [], rows, delta: undefined });
 		if (this.#size === 0) this.#grow(1);
-		for (const [i, states] of this.#states.entries()) {
-			for (let row = 0; row < picked.length; row++) states.merge(groups ? groups[row]! : 0, others.#states[i]!.get(picked[row]!));
-		}
+		return undefined;
 	}
 
-	/** The groups for which others, which are parts of the same window, have changes. */
-	pickChangedIn(others: readonly Groups[]): Uint32Array {
-		if (!this.#table) return others.some((part) => part.#changes > 0) ? this.order() : new Uint32Array(0);
-		const isChanged = new Uint8Array(this.#size);
-		for (const part of others) {
-			if (part.#changes === 0) continue;
-			const found = new Uint32Array(part.#changes);
-			this.#table.find(part.#keysOf(part.#changed.subarray(0, part.#changes)), part.#changes, found);
-			for (const group of found) isChanged[group] = 1;
-		}
-		return this.order().filter((group) => isChanged[group] === 1);
+	/** Makes the same groups as others have, without what is in them. */
+	addKeysOf(others: Groups, picked: Uint32Array): void {
+		this.#findOf(others, picked);
+	}
+
+	/** Takes some groups of others in. Their window does not count any more, as they become a part of a larger one. */
+	merge(others: Groups, picked: Uint32Array): void {
+		const groups = this.#findOf(others, picked);
+		for (let row = 0; row < picked.length; row++) this.mergeOne(groups ? groups[row]! : 0, others, picked[row]!, false);
+	}
+
+	/** Takes in what others know about the groups that are here; or, with `previous`, what they knew at the last result. */
+	mergeKnown(others: Groups, previous = false): void {
+		for (const [group, own] of others.numbersOf(this).entries()) if (own !== NO_GROUP) this.mergeOne(group, others, own, previous);
+	}
+
+	/** For each group of others the number of the group with the same keys here, or {@link NO_GROUP}. */
+	numbersOf(others: Groups): Uint32Array {
+		const size = others.#size;
+		const numbers = new Uint32Array(size);
+		if (this.#size === 0) return numbers.fill(NO_GROUP);
+		if (this.#table && size > 0) this.#table.find(others.#keysOf(countUp(size)), size, numbers);
+		return numbers;
+	}
+
+	mergeOne(group: number, others: Groups, other: number, previous: boolean): void {
+		// Groups without changes are still what they were.
+		const isOld = previous && others.hasOld(other);
+		const from = isOld ? others.#previous! : others.#states;
+		for (const [i, states] of this.#states.entries()) states.merge(group, from[i]!.get(other));
+		if (this.#layout.counts) this.#counts[group]! += (isOld ? others.#previousCounts : others.#counts)[other]!;
+	}
+
+	/** Whether the state of the last result was kept for a group, as it has changed since. */
+	hasOld(group: number): boolean {
+		return this.#keepsPrevious && this.#isChanged[group] !== 0;
 	}
 
 	#keysOf(groups: Uint32Array): Column[] {
 		return this.#table ? this.#keys.columns!.map((column) => column.gather(groups)) : [];
+	}
+
+	/** The window of all groups as columns. */
+	#windowOf(rows: number): Column[] {
+		return this.#window.map((value) => new ColumnConst(value, rows).full());
 	}
 
 	/** All groups in the order in which Proton gives them. */
@@ -203,13 +247,12 @@ export class Groups {
 		if (!table) return new Uint32Array(1);
 		const { windowTypes } = this.#layout;
 		if (windowTypes.length === 0) return table.order();
-		this.#ordered ??= aggregationTable([...windowTypes, ...this.#layout.keyTypes]);
+		this.#ordered ??= streamingTable([...windowTypes, ...this.#layout.keyTypes]);
 		const known = this.#ordered.size;
 		if (known < this.#size) {
 			const rows = this.#size - known;
-			const window = this.#window.map((value) => new ColumnConst(value, rows).full());
 			const keys = this.#keys.columns!.map((column) => column.slice(known, this.#size));
-			this.#ordered.insert([...window, ...keys], rows, new Uint32Array(rows));
+			this.#ordered.insert([...this.#windowOf(rows), ...keys], rows, new Uint32Array(rows));
 		}
 		return this.#ordered.order();
 	}
@@ -224,12 +267,12 @@ export class Groups {
 		return this.#changed.slice(0, this.#changes);
 	}
 
-	/** Changed groups as they would lie in a new table that has nothing else. */
-	changedAmongThemselves(): Uint32Array {
-		const groups = this.changedInTurn();
-		if (!this.#table || groups.length === 0) return groups;
-		const table = aggregationTable(this.#layout.keyTypes);
-		table.insert(this.#keysOf(groups), groups.length, new Uint32Array(groups.length));
+	/** Some groups in the order in which they would lie in a new table that has nothing else. */
+	inNewTable(groups: Uint32Array): Uint32Array {
+		if (!this.#table || groups.length < 2) return groups;
+		const { keyTypes, windowTypes } = this.#layout;
+		const table = streamingTable([...windowTypes, ...keyTypes]);
+		table.insert([...this.#windowOf(groups.length), ...this.#keysOf(groups)], groups.length, new Uint32Array(groups.length));
 		return table.order().map((i) => groups[i]!);
 	}
 
@@ -261,7 +304,7 @@ export class Groups {
 	/** Keys, without those of the window, and results of some groups; or the results that they had before they changed. */
 	columns(groups: Uint32Array, previous = false): Column[] {
 		const states = previous ? this.#previous! : this.#states;
-		return [...this.#keysOf(groups), ...states.map((own) => own.results(groups))];
+		return [...(this.#layout.hidesKeys ? [] : this.#keysOf(groups)), ...states.map((own) => own.results(groups))];
 	}
 
 	/**
@@ -286,19 +329,19 @@ export class Groups {
 	}
 
 	save(output: ByteWriter): void {
-		const { keyTypes, functions, tracking } = this.#layout;
+		const { keyTypes, functions, tracking, counts } = this.#layout;
 		const size = this.#size;
 		output.varUInt(size);
 		if (size === 0) return;
 		for (const [i, type] of keyTypes.entries()) saveColumn(output, type, this.#keys.columns![i]!);
 		const all = countUp(size);
 		saveStates(output, functions, this.#states, all);
+		if (counts) for (const group of all) output.i32(this.#counts[group]!);
 		if (tracking === "none") return;
 		const changed = this.changedInTurn();
 		output.varUInt(changed.length);
 		for (const group of changed) output.varUInt(group);
 		if (tracking !== "retractions") return;
-		for (const group of all) output.i32(this.#counts[group]!);
 		output.u8(this.#keepsPrevious ? 1 : 0);
 		output.u8(this.#previous ? 1 : 0);
 		if (!this.#previous) return;
@@ -306,9 +349,11 @@ export class Groups {
 		saveStates(output, functions, this.#previous, changed);
 	}
 
-	/** Fills new groups with what {@link save} has written. */
-	load(input: ByteReader): void {
-		const { keyTypes, functions, tracking } = this.#layout;
+	/** Fills new groups with what {@link save} has written; `saved` tells how the groups were then. */
+	load(input: ByteReader, saved: SavedLayout): void {
+		const { keyTypes, functions, counts } = this.#layout;
+		const { tracking } = saved;
+		const known = functions.slice(0, saved.functions);
 		const size = input.varUInt();
 		if (size === 0) return;
 		if (this.#table) {
@@ -316,12 +361,12 @@ export class Groups {
 			this.#find({ keys, args: [], rows: size, delta: undefined });
 		} else this.#grow(1);
 		const all = countUp(size);
-		loadStates(input, functions, this.#states, all);
+		loadStates(input, known, this.#states, all);
+		if (counts) for (const group of all) this.#counts[group] = input.i32();
 		if (tracking === "none") return;
 		this.#changes = input.varUInt();
 		for (let i = 0; i < this.#changes; i++) this.#isChanged[(this.#changed[i] = input.varUInt())] = 1;
 		if (tracking !== "retractions") return;
-		for (const group of all) this.#counts[group] = input.i32();
 		this.#keepsPrevious = input.u8() === 1;
 		if (input.u8() === 0) return;
 		const changed = this.changedInTurn();
@@ -329,7 +374,7 @@ export class Groups {
 		for (const group of changed) this.#previousCounts[group] = input.i32();
 		this.#previous = functions.map(createGroups);
 		for (const states of this.#previous) states.ensure(size);
-		loadStates(input, functions, this.#previous, changed);
+		loadStates(input, known, this.#previous, changed);
 	}
 }
 

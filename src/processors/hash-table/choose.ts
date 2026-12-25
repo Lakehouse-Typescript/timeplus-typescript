@@ -66,6 +66,16 @@ export function aggregationTable(keys: readonly DataType[], better = false): Key
 	return serializedTable(keys, better);
 }
 
+/** The table for keys of `GROUP BY` over streams, where Proton has no method for a single nullable key and packs or serializes it. */
+export function streamingTable(keys: readonly DataType[]): KeyTable {
+	const [type] = keys;
+	if (keys.length > 1 || type!.id !== "nullable") return aggregationTable(keys);
+	const width = fixedWidth(removeNullable(type!).createColumn());
+	if (width > 0 && width <= 14) return packedTable(4, { nullBytes: 2, order: [0] });
+	if (width > 0 && width <= 28) return packedTable(8, { nullBytes: 4, order: [0] });
+	return serializedTable(keys);
+}
+
 /** The table for `DISTINCT` and the like, where only the rows of new keys matter and not their order in the table. */
 export function distinctTable(columns: readonly Column[], types?: readonly DataType[]): KeyTable {
 	const [first] = columns;

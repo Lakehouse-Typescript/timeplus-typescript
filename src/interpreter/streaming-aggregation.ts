@@ -72,10 +72,7 @@ export function streamingAggregationParams({
 		tracking: emitChangelog ? "retractions" : onlyUpdates(emit) ? "updates" : "none",
 		emitVersion,
 		emitChangelog,
-		keepWindows: settings.number("keep_windows"),
 		onlyRealUpdates: settings.bool("optimize_aggregation_emit_on_updates"),
-		historyIsUnique: settings.bool("aggregation_backfill_key_unique"),
-		stateTtl: settings.number("aggregate_state_ttl_sec"),
 		hybrid,
 		sessionKey: emit.session && sessionKeyOf(emit.session, input, settings),
 	};

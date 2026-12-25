@@ -10,9 +10,21 @@ import { plainColumn } from "../processors/plain-column.ts";
 import type { StreamingAggregationParams } from "./aggregation.ts";
 import { onlyUpdates } from "./emit-params.ts";
 import { type GroupLayout, type GroupRows, Groups } from "./groups.ts";
+import { checkHybridKeys, hybridKeys } from "./hybrid-limits.ts";
+import {
+	joinAll,
+	joinChanged,
+	joinInputs,
+	joinOwnChanges,
+	joinPiecesApart,
+	joinPrevious,
+	joinUntilChanged,
+	keepsPiecesApart,
+} from "./joined-groups.ts";
 import { sessionEnd, sessionStart, windowStart } from "./names.ts";
+import { loadLayout, type SavedLayout, saveLayout } from "./saved-layout.ts";
 import { Sessions } from "./sessions.ts";
-import { pickRows, timeColumn, WindowGroups } from "./window-groups.ts";
+import { type Bucket, pickRows, timeColumn, WindowGroups } from "./window-groups.ts";
 import { type TimeRange, type WindowOfBuckets, type WindowRule, windowRule } from "./window-times.ts";
 
 export const laterOf = (a: Watermark, b: Watermark): Watermark => (a > b ? a : b);
@@ -26,9 +38,11 @@ export class AggregationLayout {
 	readonly #window: readonly number[];
 	readonly #keys: readonly number[];
 	readonly #args: readonly (readonly number[])[];
+	/** The types of keys were found to be good, for which Proton waits until there are rows. */
+	#isChecked = false;
 
 	constructor(input: Header, params: StreamingAggregationParams) {
-		const { keys, windowKeys, aggregates, maxBlockSize, tracking, grouping } = params;
+		const { keys, windowKeys, aggregates, maxBlockSize, tracking, grouping, hybrid, delta } = params;
 		this.input = input;
 		this.params = params;
 		this.functions = aggregates.map((aggregate) => aggregate.function);
@@ -41,6 +55,7 @@ export class AggregationLayout {
 			windowTypes: this.#window.map((position) => input[position]!.type),
 			functions: this.functions,
 			tracking: grouping === "user defined" ? "updates" : tracking,
+			counts: tracking === "retractions" || (hybrid && delta !== undefined && keys.length > 0),
 			maxBlockSize,
 		};
 	}
@@ -51,15 +66,20 @@ export class AggregationLayout {
 	}
 
 	rowsOf({ columns, rows }: Chunk): GroupRows {
+		const { delta, hybrid } = this.params;
+		if (hybrid && !this.#isChecked) {
+			checkHybridKeys(this.groups);
+			this.#isChecked = true;
+		}
 		const plain = new Map<number, Column>();
 		const argument = (position: number): Column => {
 			let column = plain.get(position);
 			if (!column) plain.set(position, (column = plainColumn(columns[position]!)));
 			return column;
 		};
-		const { delta } = this.params;
+		const keys = this.#keys.map((position) => columns[position]!.full());
 		return {
-			keys: this.#keys.map((position) => columns[position]!.full()),
+			keys: hybrid ? hybridKeys(this.groups, keys) : keys,
 			args: this.#args.map((list) => list.map(argument)),
 			rows,
 			delta: delta === undefined ? undefined : ((columns[delta]!.full() as ColumnVector).data as Int8Array),
@@ -91,8 +111,8 @@ export abstract class AggregationState {
 		this.layout = layout;
 	}
 
-	/** Takes the rows of a chunk in. Returns the watermark to go on with, which most kinds leave as it is. */
-	abstract add(chunk: Chunk): Watermark | undefined;
+	/** Takes the rows of a chunk of an input in. Returns the watermark to go on with, which most kinds leave as it is. */
+	abstract add(chunk: Chunk, input?: number): Watermark | undefined;
 
 	/** Takes rows in one by one, and gives the keys and results after each of them. */
 	abstract addEach(chunk: Chunk): Column[];
@@ -107,6 +127,10 @@ export abstract class AggregationState {
 		return chunks.map((chunk) => chunk.with([...chunk.columns, new ColumnConst(version, chunk.rows)]));
 	}
 
+	protected skipVersion(): void {
+		this.#version++;
+	}
+
 	/** Adds versions to rows that are a result each. */
 	protected versionedEach(columns: readonly Column[], rows: number): Column[] {
 		if (!this.layout.params.emitVersion) return [...columns];
@@ -116,45 +140,72 @@ export abstract class AggregationState {
 	}
 
 	save(output: ByteWriter): void {
+		const { groups, params } = this.layout;
 		output.u8(this.hasNewRows ? 1 : 0);
 		output.u64(this.#version);
+		output.u8(this.isEmpty ? 0 : 1);
+		if (this.isEmpty) return;
+		saveLayout(output, groups, params.hybrid);
+		this.saveGroups(output);
 	}
 
 	load(input: ByteReader): void {
+		const { groups, params } = this.layout;
 		this.hasNewRows = input.u8() === 1;
 		this.#version = input.u64();
+		// Without groups any other query can go on.
+		if (input.u8() === 1) this.loadGroups(input, loadLayout(input, groups, params.hybrid));
 	}
+
+	protected abstract saveGroups(output: ByteWriter): void;
+
+	/** Fills a new state with what {@link saveGroups} has written. */
+	protected abstract loadGroups(input: ByteReader, saved: SavedLayout): void;
+}
+
+/** Groups for a result, and which of them it has. */
+interface PickedGroups {
+	readonly groups: Groups;
+	readonly picked: Uint32Array;
+}
+
+const allOf = (groups: Groups): PickedGroups => ({ groups, picked: groups.order() });
+
+const filledOf = (groups: Groups): PickedGroups => ({ groups, picked: groups.filled(groups.order()) });
+
+/** Results of some groups, or those that they had before they changed. */
+function* chunksOf(groups: Groups, picked: Uint32Array, previous = false): Generator<Chunk> {
+	for (const piece of groups.pieces(picked)) yield new Chunk(groups.columns(piece, previous), piece.length);
 }
 
 const deltaColumn = (delta: number, rows: number): Column => new ColumnConst(ColumnVector.of("i8", [delta]), rows);
 
 /** Groups without windows, which live as long as the query. */
 export class GlobalState extends AggregationState {
-	/** Rows come from several inputs, which Proton groups apart and then puts together for each result. */
-	readonly #isMerged: boolean;
-	#groups: Groups;
+	/** One for each input: Proton groups them apart and puts them together for each result. */
+	#parts: Groups[];
 	/** After the first result groups come in the order in which they changed. */
 	#isInTurn = false;
 
-	constructor(layout: AggregationLayout, isMerged: boolean) {
+	constructor(layout: AggregationLayout, inputs: number) {
 		super(layout);
-		this.#isMerged = isMerged;
-		this.#groups = new Groups(layout.groups);
+		this.#parts = Array.from({ length: inputs }, () => new Groups(layout.groups));
 	}
 
 	get isEmpty(): boolean {
-		return this.#groups.size === 0;
+		return this.#parts.every((part) => part.size === 0);
 	}
 
-	add(chunk: Chunk): Watermark | undefined {
+	add(chunk: Chunk, input = 0): Watermark | undefined {
 		this.hasNewRows = true;
-		this.#groups.add(this.layout.rowsOf(chunk));
-		this.layout.checkSize(this.#groups.size);
+		const part = this.#parts[input]!;
+		part.add(this.layout.rowsOf(chunk));
+		this.layout.checkSize(part.size);
 		return chunk.context?.watermark;
 	}
 
 	addEach(chunk: Chunk): Column[] {
-		return this.versionedEach(this.#groups.addEach(this.layout.rowsOf(chunk)), chunk.rows);
+		return this.versionedEach(this.#parts[0]!.addEach(this.layout.rowsOf(chunk)), chunk.rows);
 	}
 
 	/** The rows of the next result. */
@@ -162,61 +213,95 @@ export class GlobalState extends AggregationState {
 		this.hasNewRows = false;
 		const { emitChangelog, emit } = this.layout.params;
 		if (emitChangelog) return this.#changelog();
-		if (!onlyUpdates(emit)) {
-			const chunks = this.versioned([...this.#chunksOf(this.#groups.order())]);
-			if (emit.delta) this.#groups = new Groups(this.layout.groups);
-			return chunks;
-		}
-		const chunks = this.versioned([...this.#chunksOf(this.#changedGroups())]);
-		this.#settle();
+		const isUpdate = onlyUpdates(emit);
+		const { groups, picked } = isUpdate ? this.#changed() : this.#all();
+		const chunks = this.versioned([...chunksOf(groups, picked)]);
+		if (isUpdate) this.#settle();
+		else if (emit.delta) this.#parts = this.#parts.map(() => new Groups(this.layout.groups));
 		return chunks;
 	}
 
-	#changedGroups(): Uint32Array {
-		const groups = this.#groups;
-		if (this.#isMerged) return groups.changedAmongThemselves();
-		return this.#isInTurn ? groups.changedInTurn() : groups.changedInOrder();
+	/** The hybrid table of Proton gives only groups that have rows, except for changes of a single input. */
+	get #leavesEmptyOut(): boolean {
+		return this.layout.params.hybrid && this.layout.groups.counts;
+	}
+
+	#all(): PickedGroups {
+		const filled = this.#parts.filter((part) => part.size > 0);
+		const groups = filled.length > 1 ? joinAll(this.layout.groups, [], filled) : (filled[0] ?? this.#parts[0]!);
+		return this.#leavesEmptyOut ? filledOf(groups) : allOf(groups);
+	}
+
+	#changed(): PickedGroups {
+		const [groups] = this.#parts;
+		if (this.#parts.length === 1) return { groups: groups!, picked: this.#isInTurn ? groups!.changedInTurn() : groups!.changedInOrder() };
+		const { keys, hybrid } = this.layout.params;
+		if (hybrid && keys.length > 0) {
+			const joined = joinOwnChanges(this.layout.groups, this.#parts);
+			return this.#leavesEmptyOut ? filledOf(joined) : allOf(joined);
+		}
+		return allOf(joinChanged(this.layout.groups, [], this.#parts, this.#isInTurn));
 	}
 
 	#settle(): void {
 		const { keys, onlyRealUpdates } = this.layout.params;
 		this.#isInTurn = keys.length > 0 && onlyRealUpdates;
-		this.#groups.settle();
+		for (const part of this.#parts) part.settle();
 	}
 
 	/** First what the last result said about the changed groups, to be taken back, and then what is true now. */
 	#changelog(): Chunk[] {
-		const groups = this.#groups;
-		const changed = this.#changedGroups();
-		const hasKeys = this.layout.params.keys.length > 0;
-		// Without keys the one group is there even if it has no rows.
-		const isTakenBack = groups.hasPrevious && changed.length > 0;
-		const before = hasKeys || this.#isMerged ? groups.filledBefore(changed) : isTakenBack ? changed : new Uint32Array(0);
-		const now = hasKeys ? groups.filled(changed) : changed;
+		const { before, now } = this.#parts.length > 1 ? this.#joinedChanges() : this.#changes();
 		const chunks: Chunk[] = [];
-		for (const { columns, rows } of this.#chunksOf(before, true)) {
+		for (const { columns, rows } of before) {
 			chunks.push(new Chunk([...columns, deltaColumn(-1, rows)], rows, { consecutive: true, avoidWatermark: true }));
 		}
-		for (const { columns, rows } of this.#chunksOf(now)) chunks.push(new Chunk([...columns, deltaColumn(1, rows)], rows));
-		if (chunks.length > 0) groups.keepPrevious();
+		for (const { columns, rows } of now) chunks.push(new Chunk([...columns, deltaColumn(1, rows)], rows));
+		if (chunks.length > 0) for (const part of this.#parts) part.keepPrevious();
 		this.#settle();
 		return chunks;
 	}
 
-	*#chunksOf(picked: Uint32Array, previous = false): Generator<Chunk> {
-		for (const piece of this.#groups.pieces(picked)) yield new Chunk(this.#groups.columns(piece, previous), piece.length);
+	#changes(): { before: Iterable<Chunk>; now: Iterable<Chunk> } {
+		const { keys, hybrid } = this.layout.params;
+		const { groups, picked } = this.#changed();
+		if (keys.length === 0) {
+			// The one group is there even if it has no rows.
+			return { before: groups.hasPrevious ? chunksOf(groups, picked, true) : [], now: chunksOf(groups, picked) };
+		}
+		const filled = groups.filled(picked);
+		// The hybrid table of Proton says nothing at all if none of the changed groups has rows any more.
+		if (hybrid && filled.length === 0) return { before: [], now: [] };
+		return { before: chunksOf(groups, groups.filledBefore(picked), true), now: chunksOf(groups, filled) };
 	}
 
-	override save(output: ByteWriter): void {
-		super.save(output);
+	#joinedChanges(): { before: Iterable<Chunk>; now: Iterable<Chunk> } {
+		const { groups } = this.layout;
+		const { keys, hybrid } = this.layout.params;
+		const parts = this.#parts;
+		const chunks = ({ groups: joined, picked }: PickedGroups): Iterable<Chunk> => chunksOf(joined, picked);
+		if (hybrid && keys.length > 0) {
+			const { before, now } = parts.some((part) => part.keepsPrevious)
+				? joinUntilChanged(groups, parts)
+				: { before: new Groups(groups), now: joinAll(groups, [], parts) };
+			return { before: chunks(filledOf(before)), now: chunks(filledOf(now)) };
+		}
+		const before = joinPrevious(groups, parts, this.#isInTurn);
+		// Groups that have lost all their rows are not left out of what is true now.
+		return {
+			before: chunks(hybrid ? allOf(before) : filledOf(before)),
+			now: chunks(allOf(joinChanged(groups, [], parts, this.#isInTurn))),
+		};
+	}
+
+	protected saveGroups(output: ByteWriter): void {
 		output.u8(this.#isInTurn ? 1 : 0);
-		this.#groups.save(output);
+		for (const part of this.#parts) part.save(output);
 	}
 
-	override load(input: ByteReader): void {
-		super.load(input);
+	protected loadGroups(input: ByteReader, saved: SavedLayout): void {
 		this.#isInTurn = input.u8() === 1;
-		this.#groups.load(input);
+		for (const part of this.#parts) part.load(input, saved);
 	}
 }
 
@@ -258,44 +343,103 @@ export class OwnEmitState extends AggregationState {
 		return rows > 0 ? new Chunk(this.versionedEach(columns, rows), rows) : undefined;
 	}
 
-	override save(output: ByteWriter): void {
-		super.save(output);
+	protected saveGroups(output: ByteWriter): void {
 		this.#groups.save(output);
 	}
 
-	override load(input: ByteReader): void {
-		super.load(input);
-		this.#groups.load(input);
+	protected loadGroups(input: ByteReader, saved: SavedLayout): void {
+		this.#groups.load(input, saved);
 	}
+}
+
+/**
+ * Proton merges the groups of a window that have changed into empty states for each result. Most functions give the same without that, but
+ * others, such as `top_k`, take values that are equally good in another order then.
+ */
+const isSameWhenMerged = ({ name }: AggregateFunction): boolean =>
+	/^(count|sum|avg|min|max|any|earliest|latest|arg_min|arg_max)(_if|_null)*$/.test(name);
+
+/** The groups of a window or only those that have changed, and the values of `window_start` and `window_end`; nothing if there are none. */
+function pickWindow(
+	{ groups: layout, params }: AggregationLayout,
+	inputs: readonly WindowGroups[],
+	{ buckets: names }: WindowOfBuckets,
+	onlyChanged: boolean,
+): (PickedGroups & { values: readonly Column[] }) | undefined {
+	const bucketsOf = (input: WindowGroups): Bucket[] => names.flatMap((name) => input.bucket(name) ?? []);
+	const pieces = inputs.map((input) => bucketsOf(input).map(({ groups }) => groups));
+	const [some] = inputs.flatMap(bucketsOf);
+	if (!some || (onlyChanged && !pieces.flat().some((piece) => piece.hasChanges))) return undefined;
+	const { window: values } = some;
+	const [only] = pieces;
+	if (inputs.length === 1 && only!.length === 1 && (!onlyChanged || params.hybrid || layout.functions.every(isSameWhenMerged))) {
+		const [groups] = only!;
+		return { groups: groups!, picked: onlyChanged ? groups!.inNewTable(groups!.changedInOrder()) : groups!.order(), values };
+	}
+	const isWhole = names.length === 1;
+	if (!isWhole && !params.hybrid && keepsPiecesApart(layout)) {
+		const found = names.map((name) => inputs.flatMap((input) => input.bucket(name) ?? []));
+		const wanted = found.filter((parts) => parts.length > 0 && (!onlyChanged || parts.some(({ groups }) => groups.hasChanges)));
+		const apart = wanted.map((parts) => ({ window: parts[0]!.window, parts: parts.map(({ groups }) => groups) }));
+		return { ...allOf(joinPiecesApart(layout, apart)), values };
+	}
+	// A piece alone says nothing about the window, so that its times do not count.
+	const window = isWhole ? values : layout.windowTypes.map((type) => timeColumn(type, 0n));
+	if (onlyChanged) {
+		if (params.hybrid && inputs.length > 1) return { ...allOf(joinInputs(layout, window, pieces)), values };
+		const all = names.flatMap((name) => inputs.flatMap((input) => input.bucket(name)?.groups ?? []));
+		return { ...allOf(joinChanged(layout, window, all, false)), values };
+	}
+	const filled = inputs.filter((input) => input.buckets.length > 0);
+	if (inputs.length === 1 || params.hybrid) return { ...allOf(joinAll(layout, window, pieces.flat())), values };
+	const joined = names.flatMap((name) => {
+		const parts = filled.flatMap((input) => input.bucket(name) ?? []);
+		if (parts.length === 0) return [];
+		return isWhole && filled.length === 1
+			? parts[0]!.groups
+			: joinAll(
+					layout,
+					parts[0]!.window,
+					parts.map(({ groups }) => groups),
+				);
+	});
+	return { ...allOf(isWhole ? joined[0]! : joinAll(layout, window, joined)), values };
 }
 
 /** Groups by the windows of `tumble` and `hop`. */
 export class WindowState extends AggregationState {
-	protected readonly groups: WindowGroups;
+	/** One for each input, like those of {@link GlobalState}. */
+	readonly #parts: readonly WindowGroups[];
 	readonly #rule: WindowRule | undefined;
 	readonly #onlyUpdates: boolean;
 
-	constructor(layout: AggregationLayout) {
+	constructor(layout: AggregationLayout, inputs = 1) {
 		super(layout);
 		const { emit, grouping } = layout.params;
-		this.groups = new WindowGroups(layout.groups);
+		this.#parts = Array.from({ length: inputs }, () => new WindowGroups(layout.groups));
 		this.#rule = emit.window!.kind === "session" ? undefined : windowRule(emit.window!, grouping === "window start");
 		this.#onlyUpdates = onlyUpdates(emit);
 	}
 
 	get isEmpty(): boolean {
-		return this.groups.buckets.length === 0;
+		return this.#parts.every((part) => part.buckets.length === 0);
 	}
 
-	add(chunk: Chunk): Watermark | undefined {
+	/** The groups if there is only one input. */
+	protected get groups(): WindowGroups {
+		return this.#parts[0]!;
+	}
+
+	add(chunk: Chunk, input = 0): Watermark | undefined {
 		this.hasNewRows = true;
-		this.groups.add(this.layout.windowOf(chunk), this.layout.rowsOf(chunk));
-		this.checkSize();
+		const part = this.#parts[input]!;
+		part.add(this.layout.windowOf(chunk), this.layout.rowsOf(chunk));
+		this.checkSize(part);
 		return chunk.context?.watermark;
 	}
 
-	protected checkSize(): void {
-		if (this.layout.params.maxRowsToGroupBy > 0) this.layout.checkSize(this.groups.size);
+	protected checkSize(part: WindowGroups): void {
+		if (this.layout.params.maxRowsToGroupBy > 0) this.layout.checkSize(part.size);
 	}
 
 	addEach(chunk: Chunk): Column[] {
@@ -320,9 +464,11 @@ export class WindowState extends AggregationState {
 		);
 	}
 
-	/** All windows that have rows, oldest first. */
-	windows(): WindowOfBuckets[] {
-		return this.#rule!.windows(this.groups.buckets);
+	/** All windows that have rows, or have them from one input; oldest first. */
+	windows(input?: number): WindowOfBuckets[] {
+		if (input !== undefined || this.#parts.length === 1) return this.#rule!.windows(this.#parts[input ?? 0]!.buckets);
+		const names = new Set(this.#parts.flatMap((part) => part.buckets));
+		return this.#rule!.windows([...names].sort((a, b) => (a < b ? -1 : 1)));
 	}
 
 	/** The last window that has ended at a watermark. */
@@ -330,39 +476,41 @@ export class WindowState extends AggregationState {
 		return this.#rule!.lastClosed(watermark);
 	}
 
-	/** The results of windows, one chunk for each that has any. */
-	results(windows: readonly WindowOfBuckets[]): Chunk[] {
+	/** The results of windows, one chunk for each that has any. With `countsAll` those without take a version too. */
+	results(windows: readonly WindowOfBuckets[], countsAll = false): Chunk[] {
 		this.hasNewRows = false;
 		const isTumble = this.layout.params.emit.window!.kind === "tumble";
 		const chunks: Chunk[] = [];
 		for (const window of windows) {
-			const found = this.groups.columns(window, this.#onlyUpdates);
-			if (!found) continue;
-			const { columns, rows } = found;
-			const count = this.layout.groups.windowTypes.length;
-			const all = isTumble ? columns : [...this.layout.windowColumns(window, rows), ...columns.slice(count)];
-			chunks.push(...this.versioned([new Chunk(all, rows)]));
+			const found = pickWindow(this.layout, this.#parts, window, this.#onlyUpdates);
+			if (!found || found.picked.length === 0) {
+				if (countsAll) this.skipVersion();
+				continue;
+			}
+			const { groups, picked, values } = found;
+			const rows = picked.length;
+			const times = isTumble ? values.map((value) => new ColumnConst(value, rows)) : this.layout.windowColumns(window, rows);
+			chunks.push(...this.versioned([new Chunk([...times, ...groups.columns(picked)], rows)]));
 		}
 		return chunks;
 	}
 
 	settle(windows: readonly WindowOfBuckets[]): void {
-		if (this.#onlyUpdates) this.groups.settle(windows);
+		if (this.#onlyUpdates) for (const part of this.#parts) part.settle(windows);
 	}
 
 	/** Forgets what no window needs any more after all that ended by the watermark were given. */
 	removeExpired(watermark: Watermark): void {
-		this.groups.removeUpTo(watermark === TIMEOUT_WATERMARK ? watermark : this.#rule!.lastExpired(watermark));
+		const last = watermark === TIMEOUT_WATERMARK ? watermark : this.#rule!.lastExpired(watermark);
+		for (const part of this.#parts) part.removeUpTo(last);
 	}
 
-	override save(output: ByteWriter): void {
-		super.save(output);
-		this.groups.save(output);
+	protected saveGroups(output: ByteWriter): void {
+		for (const part of this.#parts) part.save(output);
 	}
 
-	override load(input: ByteReader): void {
-		super.load(input);
-		this.groups.load(input);
+	protected loadGroups(input: ByteReader, saved: SavedLayout): void {
+		for (const part of this.#parts) part.load(input, saved);
 	}
 }
 
@@ -400,7 +548,7 @@ export class SessionState extends WindowState {
 			const window = () => this.layout.groups.windowTypes.map((type) => timeColumn(type, id));
 			this.groups.addToBucket(id, window, picked.length === rows ? all : pickRows(all, picked));
 		}
-		this.checkSize();
+		this.checkSize(this.groups);
 		if (watermark === TIMEOUT_WATERMARK) this.#sessions.endLast();
 		const { lastEnd } = this.#sessions;
 		if (lastEnd !== undefined) return lastEnd;
@@ -421,13 +569,13 @@ export class SessionState extends WindowState {
 		this.groups.removeUpTo(this.#sessions.removeExpired(watermark));
 	}
 
-	override save(output: ByteWriter): void {
-		super.save(output);
+	protected override saveGroups(output: ByteWriter): void {
+		super.saveGroups(output);
 		this.#sessions.save(output);
 	}
 
-	override load(input: ByteReader): void {
-		super.load(input);
+	protected override loadGroups(input: ByteReader, saved: SavedLayout): void {
+		super.loadGroups(input, saved);
 		this.#sessions.load(input);
 	}
 }

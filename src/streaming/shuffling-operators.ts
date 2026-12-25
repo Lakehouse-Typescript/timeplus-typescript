@@ -113,8 +113,10 @@ export class SubstreamShufflingOperator extends QueueOperator {
 		);
 		const groups = new Uint32Array(rows);
 		table.insert(keys, rows, groups);
-		for (const [group, list] of listRows(groups, rows, table.size).entries()) {
-			const { substream, input } = this.#nameOf(keys, table.fresh[group]!);
+		// The table may give null a number before those of values that came earlier.
+		const lists = listRows(groups, rows, table.size).sort((a, b) => a[0]! - b[0]!);
+		for (const list of lists) {
+			const { substream, input } = this.#nameOf(keys, list[0]!);
 			this.push(pick(chunk, list).withContext({ substream, input: this.#streams === 1 ? undefined : input }));
 		}
 	}

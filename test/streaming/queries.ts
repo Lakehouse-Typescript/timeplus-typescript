@@ -183,6 +183,7 @@ export class TestStreams {
 		let count = 0;
 		const prepare = (operator: Operator): void => {
 			for (const input of operator.inputs) prepare(input);
+			if (!operator.hasState) return;
 			operator.node = count++;
 			if (states) operator.restore(states);
 		};

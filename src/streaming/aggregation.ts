@@ -10,6 +10,7 @@ import { TransformStep } from "../processors/steps/step.ts";
 import { types } from "../types/index.ts";
 import { StreamingAggregatingOperator, SubstreamAggregatingOperator } from "./aggregating-operators.ts";
 import type { EmitParams } from "./emit-params.ts";
+import { checkHybridFunctions } from "./hybrid-limits.ts";
 import { emitVersionColumn } from "./names.ts";
 
 /** What makes groups come out: the end of a window, the time or changes, or the aggregate function itself. */
@@ -30,14 +31,8 @@ export interface StreamingAggregationParams extends AggregationParams {
 	readonly emitVersion: boolean;
 	/** Give a changelog with `_tp_delta`. */
 	readonly emitChangelog: boolean;
-	/** `keep_windows`: results are given for so many windows that have closed before too. */
-	readonly keepWindows: number;
 	/** `optimize_aggregation_emit_on_updates`: leave groups out whose results are the same as before. */
 	readonly onlyRealUpdates: boolean;
-	/** `aggregation_backfill_key_unique`: the history has no key twice. */
-	readonly historyIsUnique: boolean;
-	/** `aggregate_state_ttl_sec`: groups without rows for so many seconds are forgotten; -1 for never. */
-	readonly stateTtl: number;
 	/** `default_hash_table = 'hybrid'` */
 	readonly hybrid: boolean;
 	/** `EMIT AFTER SESSION CLOSE` */
@@ -141,6 +136,7 @@ export class StreamingAggregatingStep extends TransformStep {
 				if (grouping === "user defined") unsupported(shufflingError("user-defined emit strategy"));
 			}
 		}
+		if (hybrid) checkHybridFunctions(this.params.aggregates.map((aggregate) => aggregate.function));
 		if (emitChangelog && this.params.emitVersion) unsupported("'emit_version()' is not supported in global aggregation emit changelog");
 	}
 
@@ -170,7 +166,9 @@ export class StreamingAggregatingStep extends TransformStep {
 	}
 
 	override modelPipeline([input]: readonly PipelineModel[], context: QueryContext): PipelineModel {
+		const isApart = this.#isApart(context);
+		this.#check(input!.streams > 1 && !isApart);
 		const model = input!.dropTotals().dropExtremes().simple(this.#processor, this.header);
-		return this.hasSubstreams || this.#isApart(context) ? model : model.resize(1);
+		return this.hasSubstreams || isApart ? model : model.resize(1);
 	}
 }

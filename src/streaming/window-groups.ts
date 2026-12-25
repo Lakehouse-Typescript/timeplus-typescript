@@ -1,8 +1,9 @@
-import { type Column, ColumnConst, ColumnVector } from "../columns/index.ts";
+import { type Column, ColumnVector } from "../columns/index.ts";
 import type { ByteReader, ByteWriter } from "../common/bytes.ts";
 import { NumberMap } from "../processors/hash-table/maps.ts";
 import type { DataType } from "../types/index.ts";
 import { type GroupLayout, type GroupRows, Groups } from "./groups.ts";
+import type { SavedLayout } from "./saved-layout.ts";
 import { loadColumn, saveColumn } from "./state-columns.ts";
 import type { WindowOfBuckets } from "./window-times.ts";
 
@@ -71,7 +72,7 @@ export function timeColumn(type: DataType, time: bigint): ColumnVector {
 	return ColumnVector.of(kind, [kind === "i64" || kind === "u64" ? time : Number(time)]);
 }
 
-interface Bucket {
+export interface Bucket {
 	readonly groups: Groups;
 	/** Values of the keys `window_start` and `window_end`. */
 	readonly window: readonly Column[];
@@ -142,27 +143,9 @@ export class WindowGroups {
 		return bucket;
 	}
 
-	/** Keys and results of the groups of a window, or only of those that have changed. Nothing if there are none. */
-	columns({ buckets }: WindowOfBuckets, onlyChanged: boolean): { columns: Column[]; rows: number } | undefined {
-		const parts = buckets.map((name) => this.#buckets.get(name)!).filter((bucket) => bucket !== undefined);
-		if (parts.length === 0 || (onlyChanged && !parts.some(({ groups }) => groups.hasChanges))) return undefined;
-		let { groups } = parts[0]!;
-		let picked: Uint32Array;
-		if (parts.length === 1) picked = onlyChanged ? groups.changedInOrder() : groups.order();
-		else {
-			// A piece alone says nothing about the window, so that its times do not count.
-			const { windowTypes } = this.#layout;
-			groups = new Groups(
-				{ ...this.#layout, tracking: "none" },
-				windowTypes.map((type) => timeColumn(type, 0n)),
-			);
-			const lists = parts.map((part) => part.groups);
-			for (const list of lists) groups.merge(list, list.order());
-			picked = onlyChanged ? groups.pickChangedIn(lists) : groups.order();
-		}
-		if (picked.length === 0) return undefined;
-		const window = parts[0]!.window.map((value) => new ColumnConst(value, picked.length));
-		return { columns: [...window, ...groups.columns(picked)], rows: picked.length };
+	/** The groups of a bucket, and the values of its keys `window_start` and `window_end`. */
+	bucket(name: bigint): Bucket | undefined {
+		return this.#buckets.get(name);
 	}
 
 	/** After a result: nothing has changed in these windows any more. */
@@ -187,11 +170,11 @@ export class WindowGroups {
 		}
 	}
 
-	load(input: ByteReader): void {
+	load(input: ByteReader, saved: SavedLayout): void {
 		for (let left = input.varUInt(); left > 0; left--) {
 			const name = input.i64();
 			const window = this.#layout.windowTypes.map((type) => loadColumn(input, type, 1));
-			this.#bucket(name, () => window).groups.load(input);
+			this.#bucket(name, () => window).groups.load(input, saved);
 		}
 	}
 }
