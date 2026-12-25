@@ -4,12 +4,15 @@ import { type ErrorCodeName, ErrorCodes } from "./error-codes.ts";
 export class DbError extends Error {
 	readonly code: number;
 	readonly codeName: ErrorCodeName;
+	/** Set for errors in the text of data: says where it stands. Comes last, whatever is added to the message later. */
+	place?: string;
 
-	constructor(codeName: ErrorCodeName, message: string, options?: { cause?: unknown }) {
+	/** `code` may be any number for errors that a query defines itself. */
+	constructor(code: ErrorCodeName | number, message: string, options?: { cause?: unknown }) {
 		super(message, options);
 		this.name = "DbError";
-		this.codeName = codeName;
-		this.code = ErrorCodes[codeName];
+		this.codeName = typeof code === "number" ? (errorCodeName(code) ?? ("" as ErrorCodeName)) : code;
+		this.code = typeof code === "number" ? code : ErrorCodes[code];
 	}
 
 	/** Puts text in front of the message, or behind it with `after`. */
@@ -20,7 +23,9 @@ export class DbError extends Error {
 
 	/** The text clients print: `Code: 62. DB::Exception: … (SYNTAX_ERROR)`. */
 	display(): string {
-		return `Code: ${this.code}. DB::Exception: ${this.message}${/[.!?]$/.test(this.message) ? "" : "."} (${this.codeName})`;
+		const kind = this.place === undefined ? "Exception" : "ParsingException";
+		const text = this.message + (this.place ?? "");
+		return `Code: ${this.code}. DB::${kind}: ${text}${/[.!?]$/.test(text) ? "" : "."} (${this.codeName})`;
 	}
 }
 

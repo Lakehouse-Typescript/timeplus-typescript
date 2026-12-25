@@ -59,6 +59,7 @@ const general = {
 	nullAsDefault: flag("input_format_null_as_default"),
 	decimalTrailingZeros: flag("output_format_decimal_trailing_zeros"),
 	defaultsForOmittedFields: flag("input_format_defaults_for_omitted_fields"),
+	maxInsertBlockSize: number("max_insert_block_size"),
 	maxRowsForSchemaInference: number("input_format_max_rows_to_read_for_schema_inference"),
 	columnNamesForSchemaInference: text("column_names_for_schema_inference"),
 	schemaInferenceHints: text("schema_inference_hints"),

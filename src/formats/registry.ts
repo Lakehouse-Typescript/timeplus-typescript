@@ -1,7 +1,9 @@
 import type { Header } from "../common/block.ts";
 import { DbError } from "../common/errors.ts";
 import type { FormatSettings } from "../serialization/index.ts";
+import type { InputFormat, InputParams } from "./input-format.ts";
 import type { OutputFormat } from "./output-format.ts";
+import type { SchemaReader } from "./schema-reader.ts";
 
 /** What a format can do. */
 export interface Format {
@@ -9,6 +11,12 @@ export interface Format {
 	readonly createOutput?: (header: Header, settings: FormatSettings) => OutputFormat;
 	/** False if nothing can be written behind a finished output, for example because it is one document. */
 	readonly canAppend?: (settings: FormatSettings) => boolean;
+	readonly createInput?: (header: Header, settings: FormatSettings, params: InputParams) => InputFormat;
+	/** Finds the end of the last whole row in the first `end` bytes, or 0 if there is none. Formats without it are read as a whole. */
+	readonly findRowsEnd?: (bytes: Uint8Array, end: number, settings: FormatSettings, isFirst: boolean) => number;
+	readonly createSchemaReader?: (settings: FormatSettings) => SchemaReader;
+	/** True if the input can find columns by their names, so that it need not be asked for all of them. */
+	readonly canReadSomeColumns?: (settings: FormatSettings) => boolean;
 }
 
 const formats = new Map<string, Format>();
@@ -39,6 +47,17 @@ export function createOutput(name: string, header: Header, settings: FormatSetti
 	const { createOutput: create } = findFormat(name);
 	if (!create) throw new DbError("FORMAT_IS_NOT_SUITABLE_FOR_OUTPUT", `Format ${name} is not suitable for output (with processors)`);
 	return create(header, settings);
+}
+
+export function isInputFormat(name: string): boolean {
+	return formats.get(name)?.createInput !== undefined;
+}
+
+/** Makes an input that turns bytes into blocks with this header. Most callers want `readBlocks` instead. */
+export function createInput(name: string, header: Header, settings: FormatSettings, params: InputParams = {}): InputFormat {
+	const { createInput: create } = findFormat(name);
+	if (!create) throw new DbError("FORMAT_IS_NOT_SUITABLE_FOR_INPUT", `Format ${name} is not suitable for input (with processors)`);
+	return create(header, settings, params);
 }
 
 /** What an answer over HTTP says about its content. */

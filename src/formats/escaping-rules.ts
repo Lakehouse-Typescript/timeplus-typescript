@@ -1,7 +1,9 @@
 import { stringToBytes } from "../common/bstr.ts";
-import type { ByteWriter } from "../common/bytes.ts";
+import type { ByteReader, ByteWriter } from "../common/bytes.ts";
 import { DbError } from "../common/errors.ts";
 import type { EscapingRule, FormatSettings, TextMode } from "../serialization/index.ts";
+import { readJsonField, readQuotedField, readTsvField, skipJsonField } from "../serialization/read-field.ts";
+import { type Piece, readCsvString, readEscaped, readJsonString, readQuoted, readUntilTab } from "../serialization/read-text.ts";
 import { writeCsvString, writeEscaped, writeJsonString, writeQuoted, writeXmlText } from "../serialization/write-text.ts";
 
 const modes: Readonly<Record<EscapingRule, TextMode | undefined>> = {
@@ -53,4 +55,53 @@ export function writeStringByRule(output: ByteWriter, text: string, rule: Escapi
 		default:
 			throw new DbError("BAD_ARGUMENTS", "Cannot serialize string with None escaping rule");
 	}
+}
+
+function readByRule(input: ByteReader, rule: EscapingRule, settings: FormatSettings, asText: boolean): string {
+	const { csv, json } = settings;
+	let piece: Piece | undefined;
+	switch (rule) {
+		case "Quoted":
+			piece = asText ? readQuoted(input) : readQuotedField(input);
+			break;
+		case "JSON":
+			piece = asText ? readJsonString(input, json) : readJsonField(input, json);
+			break;
+		case "Raw":
+			piece = readUntilTab(input);
+			break;
+		case "CSV":
+			piece = readCsvString(input, csv, !asText);
+			break;
+		case "Escaped":
+			piece = asText ? readEscaped(input) : readTsvField(input);
+			break;
+		default:
+			throw new DbError("BAD_ARGUMENTS", `Cannot read value with ${rule} escaping rule`);
+	}
+	return piece!.toString();
+}
+
+/** Reads text, for example a name, without what a rule puts around it. */
+export function readStringByRule(input: ByteReader, rule: EscapingRule, settings: FormatSettings): string {
+	return readByRule(input, rule, settings, true);
+}
+
+/** Reads a field as it stands there. */
+export function readFieldByRule(input: ByteReader, rule: EscapingRule, settings: FormatSettings): string {
+	return readByRule(input, rule, settings, false);
+}
+
+/** Reads text, or a field as it is if it is not text. */
+export function readStringOrFieldByRule(input: ByteReader, rule: EscapingRule, settings: FormatSettings): string {
+	const quote = rule === "Quoted" ? 39 : rule === "JSON" ? 34 : -1;
+	return readByRule(input, rule, settings, quote < 0 || input.atEnd || input.peek() === quote);
+}
+
+export function skipFieldByRule(input: ByteReader, rule: EscapingRule, settings: FormatSettings): void {
+	if (rule === "Quoted") readQuotedField(input);
+	else if (rule === "CSV") readCsvString(input, settings.csv);
+	else if (rule === "JSON") skipJsonField(input, "<SKIPPED COLUMN>", settings.json);
+	else if (rule === "Raw") readUntilTab(input);
+	else readEscaped(input);
 }

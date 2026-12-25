@@ -1,0 +1,98 @@
+import type { Header } from "../common/block.ts";
+import { ByteReader } from "../common/bytes.ts";
+import { DbError } from "../common/errors.ts";
+import type { FormatSettings } from "../serialization/index.ts";
+import type { InputBlock, InputFormat, InputParams } from "./input-format.ts";
+import { createInput, findFormat } from "./registry.ts";
+
+export interface ReadOptions extends InputParams {
+	/** How many bytes are gathered before they are read. */
+	readonly pieceSize?: number;
+}
+
+/** 1 MiB. */
+const usualPiece = 1 << 20;
+
+export function joinBytes(parts: readonly Uint8Array[]): Uint8Array {
+	if (parts.length === 1) return parts[0]!;
+	let size = 0;
+	for (const part of parts) size += part.length;
+	const joined = new Uint8Array(size);
+	let at = 0;
+	for (const part of parts) {
+		joined.set(part, at);
+		at += part.length;
+	}
+	return joined;
+}
+
+/**
+ * Reads data in a format. They can be there as a whole, or come in chunks that end anywhere, from the network or from files.
+ * Only what one block needs is kept in memory, except for formats that are one document. The blocks get `max_insert_block_size` rows.
+ */
+export async function* readBlocks(
+	name: string,
+	header: Header,
+	source: Uint8Array | Iterable<Uint8Array> | AsyncIterable<Uint8Array>,
+	settings: FormatSettings,
+	options: ReadOptions = {},
+): AsyncGenerator<InputBlock, void, undefined> {
+	const format = createInput(name, header, settings, options);
+	const { findRowsEnd } = findFormat(name);
+	if (source instanceof Uint8Array) {
+		yield* readPiece(format, new ByteReader(source), true);
+		return;
+	}
+	const { pieceSize = usualPiece } = options;
+	let parts: Uint8Array[] = [];
+	let size = 0;
+	let wanted = pieceSize;
+	let isFirst = true;
+	for await (const chunk of source) {
+		if (chunk.length === 0) continue;
+		parts.push(chunk);
+		size += chunk.length;
+		if (size < wanted || !(findRowsEnd || format.isPartial)) continue;
+		const bytes = joinBytes(parts);
+		let end = findRowsEnd ? findRowsEnd(bytes, size, settings, isFirst) : size;
+		if (end > 0) {
+			const input = new ByteReader(bytes, 0, end);
+			yield* readPiece(format, input, false);
+			if (format.isPartial) end = input.position;
+		}
+		if (end > 0) isFirst = false;
+		parts = end < size ? [bytes.subarray(end)] : [];
+		// Without a whole row in it the piece has to become larger.
+		wanted = end > 0 ? Math.max(pieceSize, 2 * (size - end)) : 2 * size;
+		size -= end;
+	}
+	yield* readPiece(format, new ByteReader(joinBytes(parts)), true);
+}
+
+async function* readPiece(format: InputFormat, input: ByteReader, isLast: boolean): AsyncGenerator<InputBlock, void, undefined> {
+	format.feed(input, isLast);
+	for (;;) {
+		const result = format.read();
+		const block = result instanceof Promise ? await result : result;
+		if (!block) return;
+		yield block;
+	}
+}
+
+/** Reads data that are in memory. Expressions in `VALUES` work only if the function that computes them does not wait for anything. */
+export function* readBlocksSync(
+	name: string,
+	header: Header,
+	data: Uint8Array,
+	settings: FormatSettings,
+	params: InputParams = {},
+): Generator<InputBlock, void, undefined> {
+	const format = createInput(name, header, settings, params);
+	format.feed(new ByteReader(data));
+	for (;;) {
+		const block = format.read();
+		if (block instanceof Promise) throw new DbError("NOT_IMPLEMENTED", `Expressions in format ${name} cannot be computed here`);
+		if (!block) return;
+		yield block;
+	}
+}
