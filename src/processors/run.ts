@@ -26,6 +26,19 @@ const nextTurn: () => Promise<void> =
 					port2.postMessage(undefined);
 				});
 
+/** Waits for some milliseconds, or until the query is cancelled. */
+function waitFor(milliseconds: number, signal: AbortSignal): Promise<void> {
+	return new Promise((resolve) => {
+		const end = () => {
+			clearTimeout(timer);
+			signal.removeEventListener("abort", end);
+			resolve();
+		};
+		const timer = setTimeout(end, milliseconds);
+		signal.addEventListener("abort", end);
+	});
+}
+
 /** When something other than a query had the thread for the last time, as far as queries know. */
 let turnStart = 0;
 
@@ -52,14 +65,16 @@ class QueryPace implements Pace {
 
 	due(): boolean {
 		this.#context.checkCancelled();
-		return this.#wait > 0 || performance.now() - turnStart > TURN;
+		return this.#wait > 0 || this.#context.root.restTime > 0 || performance.now() - turnStart > TURN;
 	}
 
 	async rest(): Promise<void> {
-		if (this.#wait > 0) {
-			const wait = this.#wait;
+		const { root } = this.#context;
+		const wait = this.#wait * 1000 + root.restTime;
+		if (wait > 0) {
 			this.#wait = 0;
-			await new Promise((resolve) => setTimeout(resolve, wait * 1000));
+			root.restTime = 0;
+			await waitFor(wait, this.#context.abort.signal);
 		} else await nextTurn();
 		turnStart = performance.now();
 		this.#context.checkCancelled();
@@ -99,7 +114,7 @@ function prepare(operator: Operator, pace: QueryPace, blamed: WeakSet<object>): 
 		const error = toDbError(thrown);
 		if (!blamed.has(error)) {
 			blamed.add(error);
-			if (!plainErrors.has(error.codeName)) error.addMessage(`While executing ${operator.name}`);
+			if (operator.isNamedInErrors && !plainErrors.has(error.codeName)) error.addMessage(`While executing ${operator.name}`);
 		}
 		throw error;
 	};

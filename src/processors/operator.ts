@@ -20,6 +20,8 @@ export interface Pace {
 export abstract class Operator {
 	/** Name in `EXPLAIN PIPELINE`, for example `AggregatingTransform`. */
 	abstract readonly name: string;
+	/** Its errors get "While executing …" added. */
+	readonly isNamedInErrors: boolean = true;
 	readonly header: Header;
 	readonly inputs: readonly Operator[];
 	/** Number within the query, given when the query starts; names the state in checkpoints. */

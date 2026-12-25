@@ -96,7 +96,9 @@ export class TotalsHavingTransform extends Transform {
 			const column = chunk.columns[i]!.full();
 			if (!call || !(column instanceof ColumnAggregateState)) continue;
 			const total = this.#states[i];
-			for (const [row, { state }] of column.states.entries()) if (!mask || mask[row] !== 0) call.merge(total, state);
+			column.states.forEach(({ state }, row) => {
+				if (mask?.[row] !== 0) call.merge(total, state);
+			});
 		}
 	}
 

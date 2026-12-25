@@ -141,15 +141,19 @@ export function* mergeRunsUnordered(keys: readonly SortKey[], ends: readonly num
 	const rows = ends[ends.length - 1] ?? 0;
 	const order = new Uint32Array(limit > 0 ? Math.min(limit, rows) : rows);
 	const compare = rowsCompare(keys);
-	const runs = ends.map((end, i) => ({ at: i === 0 ? 0 : ends[i - 1]!, end }));
+	const runs = ends.map((end, i) => ({ at: i === 0 ? 0 : ends[i - 1]!, start: i === 0 ? 0 : ends[i - 1]!, end }));
 	const queue = new MergeQueue(runs, (a, b) => compare(a.at, b.at) > 0);
 	let count = 0;
 	let pause = 1 << 16;
 	while (queue.size > 0 && count < order.length) {
 		const { top } = queue;
-		const bound = queue.size > 1 ? queue.second.at : -1;
-		do order[count++] = top.at++;
-		while (count < order.length && top.at < top.end && (bound < 0 || compare(bound, top.at) > 0));
+		const next = queue.size > 1 ? queue.second : undefined;
+		order[count++] = top.at++;
+		if (!next || (top.at < top.end && compare(next.at, top.at) > 0 && compare(top.end - 1, next.start) <= 0)) {
+			while (count < order.length && top.at < top.end) order[count++] = top.at++;
+		} else {
+			while (count < order.length && top.at < top.end && compare(next.at, top.at) > 0) order[count++] = top.at++;
+		}
 		if (top.at === top.end) queue.remove();
 		else queue.update();
 		if (count > pause) {
