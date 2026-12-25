@@ -7,6 +7,13 @@ npx timeplus-ts server
 The server keeps its data in `./proton-data` and opens the ports of Proton.
 Programs that work with Proton find everything in its place.
 
+It listens to other machines too, and the user `default` has no password. To keep
+it to this machine:
+
+```sh
+npx timeplus-ts server -- --listen_host=127.0.0.1
+```
+
 | Port | | Queries on streams |
 |---|---|---|
 | 8463 | Native protocol, for `proton client` and the drivers | go on |
@@ -140,6 +147,36 @@ and the server renews them two minutes before they end. `role_session_name` says
 how the role is called in the logs of Amazon, and the variable
 `AWS_ENDPOINT_URL_STS` names another address for STS. Databases of Iceberg, disks
 and `python_requirements` take the same two values.
+
+## In a container
+
+This `Dockerfile` makes an image with the server. The first stage has git, which
+npm needs to get the code:
+
+```dockerfile
+FROM node:24 AS build
+WORKDIR /app
+RUN npm install github:Lakehouse-Typescript/timeplus-typescript
+
+FROM node:24-slim
+COPY --from=build /app /app
+WORKDIR /app
+RUN mkdir /data && chown node /data
+USER node
+VOLUME /data
+EXPOSE 8463 7587 3218 8123 5432 9363
+CMD ["node_modules/.bin/timeplus-ts", "server", "--", "--path=/data"]
+```
+
+```sh
+docker build -t timeplus-ts .
+docker run -d --name timeplus -p 8463:8463 -p 3218:3218 -p 8123:8123 -v timeplus-data:/data timeplus-ts
+docker exec timeplus npx timeplus-ts client -q "SELECT version()"
+docker stop timeplus
+```
+
+`docker stop` lets queries end and writes down what is in memory. The data stays
+in the volume.
 
 ## The client
 

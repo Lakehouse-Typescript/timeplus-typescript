@@ -25,7 +25,12 @@ Use Node.js 22.15 or later.
 npm install github:Lakehouse-Typescript/timeplus-typescript
 ```
 
-npm gets the code from GitHub and builds it, which takes about a minute.
+npm gets the code from GitHub with git and builds it, which takes about a minute.
+npm 12 does that if the file `.npmrc` of your project has the line
+`allow-git=root`. pnpm tells which line it wants in `pnpm-workspace.yaml`.
+
+Save this as `first.mts`, and run it with `node first.mts`. Node.js before 22.18
+wants `node --experimental-strip-types first.mts`.
 
 ```ts
 import { Timeplus } from "timeplus-typescript";
@@ -60,6 +65,9 @@ Ada: 46.5
 
 `Timeplus.open({ path: "./data" })` keeps everything in a folder and goes on
 where it was the next time.
+
+The types are for TypeScript 5.2 or later. `require("timeplus-typescript")`
+works too.
 
 ### Let a view do the work
 
@@ -102,7 +110,8 @@ The first reading of 12:01 completes the minute before it.
 
 The same import works in a web page. Bundlers pick the build for browsers by
 themselves; it keeps its data in memory and has everything of the engine:
-streams, views, functions, formats.
+streams, views, functions, formats. The [browser guide](docs/browser.md) has a
+page to start with, a worker, and what bundlers and policies need.
 
 ```ts check
 import { Timeplus } from "timeplus-typescript";
@@ -134,13 +143,16 @@ proton client -q "SELECT version()"
 curl http://localhost:3218 -d "SELECT 1 + 1"
 ```
 
-A program can also open these ports for the database that it uses itself. See
-the [server guide](docs/server.md).
+The server listens to other machines too, and the user `default` has no password.
+`npx timeplus-ts server -- --listen_host=127.0.0.1` keeps it to this machine. A
+program can also open these ports for the database that it uses itself. See the
+[server guide](docs/server.md).
 
 ## Guides
 
 - [Programming interface](docs/api.md): opening, queries, live streams, types,
   users, errors
+- [In the browser](docs/browser.md): a first page, workers, bundlers, policies
 - [Streaming SQL](docs/sql.md): streams, windows, joins, views, changelogs,
   functions of your own
 - [Server and command line](docs/server.md): ports, clients, configuration

@@ -158,8 +158,8 @@ of these are kept. `SYSTEM SET LOG LEVEL 'debug'` changes the level until the
 next start. The server also reads its configuration and the file with the users
 again when they change.
 
-Without a configuration they are in `./proton-data/var/log/proton-server`. Queries
-can read them too:
+Without a configuration they are in `var/log/proton-server` in the folder of the
+data. Queries can read them too:
 
 ```sql ignore
 SELECT _tp_time, level, message FROM table(system.proton_err_log)

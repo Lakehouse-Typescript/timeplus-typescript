@@ -34,6 +34,19 @@ queries and writes down what is in memory. The database has
 `Symbol.asyncDispose`, so `await using db = await Timeplus.open()` closes it at
 the end of the block.
 
+### A program in one file
+
+A bundler can put the program and the library into one file. The code of the
+worker threads becomes a second file next to it:
+
+```sh
+npx esbuild app=src/app.ts merge-worker=timeplus-typescript/merge-worker \
+	--bundle --platform=node --format=esm --out-extension:.js=.mjs --outdir=dist
+node dist/app.mjs
+```
+
+With `workers: false` the first file is enough.
+
 ## Run statements
 
 ```ts
