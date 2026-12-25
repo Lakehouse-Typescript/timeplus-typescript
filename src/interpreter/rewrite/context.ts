@@ -1,3 +1,4 @@
+import type { AggregateFunctionFamily } from "../../aggregates/aggregate-function.ts";
 import type { NameAndType } from "../../common/block.ts";
 import type { Settings } from "../../common/settings.ts";
 import type { FunctionDefinition } from "../../functions/function.ts";
@@ -17,14 +18,16 @@ export interface Counters {
 	subquery: number;
 }
 
+export type AggregateTraits = Pick<AggregateFunctionFamily, "defaultWhenEmpty" | "dependsOnOrder">;
+
 /** What the rewriting of a query asks the rest of the engine. */
 export interface RewriteContext {
 	readonly settings: Settings;
 	readonly counters: Counters;
 	/** An ordinary or user-defined function. Knows aliases and names that may be written in any case. */
 	findFunction(name: string): FunctionDefinition | undefined;
-	/** True for aggregate functions, with combinators such as `sum_if` and user-defined ones too. */
-	isAggregateFunction(name: string): boolean;
+	/** What is known about an aggregate function, given its name with combinators such as `sum_if`. User-defined ones are found too. */
+	findAggregateFunction(name: string): AggregateTraits | undefined;
 	/** The lambda of a function made with `CREATE FUNCTION name AS (x) -> …`. */
 	sqlFunction?(name: string): FunctionCall | undefined;
 	/** Computes an expression without columns. Throws if it is not constant. */

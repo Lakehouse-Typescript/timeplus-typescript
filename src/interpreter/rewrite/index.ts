@@ -13,11 +13,12 @@
  *
  * Trees are changed in place. A function that may have to replace the whole tree gives the new one back.
  */
-export { type Constant, type Counters, newCounters, type Rewritable, type RewriteContext } from "./context.ts";
-export { applyWithGlobal, normalizeUnions, queryParameters, replaceQueryParameters, separateIntersectExcept } from "./statement.ts";
+export { type AggregateTraits, type Constant, type Counters, newCounters, type Rewritable, type RewriteContext } from "./context.ts";
+export { applyWithGlobal, normalizeUnions, separateIntersectExcept } from "./statement.ts";
+export { type ParseValue, queryParameters, replaceQueryParameters } from "./parameters.ts";
 export { applyWithAlias, applyWithSubquery, unnestSubqueries } from "./with.ts";
 export { crossToInnerJoin, joinsToSubqueries, needsJoinRewrite, resolveJoinStrictness } from "./joins.ts";
-export { translateQualifiedNames } from "./names.ts";
+export { expandColumnList, translateQualifiedNames } from "./names.ts";
 export { markLegacyTuples, type NormalizeOptions, normalizeQuery } from "./normalize.ts";
 export {
 	type ArrayJoinNames,

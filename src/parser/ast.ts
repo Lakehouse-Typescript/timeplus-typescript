@@ -1,4 +1,5 @@
 import type { TypeNode } from "../types/factory.ts";
+import type { ExplainQuery } from "./ast-statements.ts";
 
 /**
  * The syntax tree of queries; statements other than `SELECT` are in `ast-statements.ts`, which this file exports too.
@@ -34,6 +35,12 @@ export interface Identifier extends WithAlias {
 	uuid?: string;
 	/** Parts given as `{name:identifier}`, by position. */
 	parameters?: Record<number, QueryParameter>;
+	/** It names a table and not a column. The names of `FROM` do not need this. */
+	isTable?: boolean;
+	/** For columns with one part: the name of the table that stood in front. Printed (`table.column`), but not part of the name. */
+	table?: string;
+	/** For columns: position of the table in `FROM`, once it is known. Such a name cannot stand for an alias. */
+	membership?: number;
 }
 
 export interface Literal extends WithAlias {
@@ -65,18 +72,24 @@ export interface FunctionCall extends WithAlias {
 	codeName?: string;
 	/** Text to name the column with instead of the name of the function. */
 	coveredName?: string;
+	/** The name was written with a dot, as `database.view(…)`. */
+	compoundName?: boolean;
 	/** Set by the planner: this call has to run after window functions. */
 	afterWindow?: boolean;
 }
 
 export interface Asterisk extends WithAlias {
 	kind: "asterisk";
+	/** What stands in front of the dot of `(expression).*`. */
+	expression?: Expression;
 	transformers?: ColumnsTransformer[];
 }
 
 export interface QualifiedAsterisk extends WithAlias {
 	kind: "qualified_asterisk";
 	qualifier: string[];
+	/** Parts of the qualifier given as `{name:identifier}`, by position. */
+	qualifierParameters?: Record<number, QueryParameter>;
 	transformers?: ColumnsTransformer[];
 }
 
@@ -85,14 +98,24 @@ export interface ColumnsMatcher extends WithAlias {
 	kind: "columns";
 	pattern?: string;
 	list?: Expression[];
+	/** What stands in front of the dot of `(expression).COLUMNS(…)`. */
+	expression?: Expression;
 	qualifier?: string[];
+	qualifierParameters?: Record<number, QueryParameter>;
 	transformers?: ColumnsTransformer[];
 }
 
 export type ColumnsTransformer =
 	| { kind: "apply"; functionName: string; parameters?: Expression[]; prefix?: string }
 	| { kind: "apply_lambda"; parameter: string; body: Expression; prefix?: string }
-	| { kind: "except"; strict: boolean; names?: string[]; pattern?: string }
+	| {
+			kind: "except";
+			strict: boolean;
+			names?: string[];
+			/** By position of the name: given as `{name:identifier}`. */
+			parameters?: (QueryParameter | undefined)[];
+			pattern?: string;
+	  }
 	| { kind: "replace"; strict: boolean; replacements: { name: string; expression: Expression }[] };
 
 export interface Subquery extends WithAlias {
@@ -115,9 +138,19 @@ export interface SettingsArgument extends WithAlias {
 	changes: SettingChange[];
 }
 
+/** `[start, end)` as an argument of the table function `session`; a square bracket includes the row, a round one does not. */
+export interface SessionRange extends WithAlias {
+	kind: "session_range";
+	start: Expression;
+	end: Expression;
+	includeStart: boolean;
+	includeEnd: boolean;
+}
+
 /**
  * A query can be an argument without brackets of its own: `view(SELECT 1)`, `exists(SELECT 1)`.
- * Settings are only found among the arguments of table functions and engines.
+ * Settings are only found among the arguments of table functions and engines,
+ * and ranges only among those of `session`. `EXPLAIN` is the argument of `viewExplain`.
  */
 export type Expression =
 	| Identifier
@@ -129,7 +162,9 @@ export type Expression =
 	| Subquery
 	| QueryParameter
 	| (SelectUnion & WithAlias)
-	| SettingsArgument;
+	| SettingsArgument
+	| SessionRange
+	| (ExplainQuery & WithAlias);
 
 export interface WindowDefinition {
 	kind: "window_definition";
