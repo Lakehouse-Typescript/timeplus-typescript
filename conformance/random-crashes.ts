@@ -464,7 +464,8 @@ if (options.file) {
 			const isCopy = (sql: string): boolean => views.some((name) => new RegExp(`(FROM|AS|JOIN|table\\() ?(\\S+\\.)?${name}\\b`).test(sql));
 			// Tasks run when they want to, and merges take away rows that are too old.
 			const isLater = (sql: string): boolean => /\bTASK\b|INTERVAL 1 DAY/.test(sql);
-			const isWanted = (sql: string): boolean => isMade(sql) && !isCopy(sql) && !isLater(sql) && !/^(DETACH|ATTACH)/.test(sql);
+			// A paused view runs again after a start.
+			const isWanted = (sql: string): boolean => isMade(sql) && !isCopy(sql) && !isLater(sql) && !/^(DETACH|ATTACH|SYSTEM PAUSE)/.test(sql);
 			let sql = maker.make();
 			while (!isWanted(sql)) sql = maker.make();
 			return sql;
