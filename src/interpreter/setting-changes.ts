@@ -1,4 +1,5 @@
 import { DbError } from "../common/errors.ts";
+import type { Settings } from "../common/settings.ts";
 import type { LiteralValue, SettingChange } from "../parser/ast.ts";
 import { formatLiteral } from "../parser/index.ts";
 import type { QueryContext } from "./context.ts";
@@ -17,10 +18,16 @@ export function settingText(value: LiteralValue): string {
 	}
 }
 
+/** Carries out `a = 1, b = DEFAULT`. */
+export function changeSettings(settings: Settings, changes: readonly SettingChange[]): void {
+	for (const { name, value, isDefault } of changes) {
+		if (isDefault) settings.reset(name);
+		else if (value.type === "float64") settings.setFloat(name, value.value, settingText(value));
+		else settings.set(name, settingText(value));
+	}
+}
+
 /** Carries out `SETTINGS a = 1, b = DEFAULT` for the rest of a query. */
 export function applySettings(changes: readonly SettingChange[] | undefined, context: QueryContext): void {
-	for (const { name, value, isDefault } of changes ?? []) {
-		if (isDefault) context.settings.reset(name);
-		else context.settings.set(name, settingText(value));
-	}
+	if (changes) changeSettings(context.settings, changes);
 }

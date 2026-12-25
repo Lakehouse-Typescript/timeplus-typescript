@@ -55,6 +55,20 @@ function normalize(info: SettingInfo, text: string): string {
 	return text;
 }
 
+const largest: Readonly<Record<string, number>> = { Bool: 1, Int64: 2 ** 63 };
+
+/** Text of a number with a fraction, or of an infinite one, for a setting that is a whole number or a flag. */
+function wholeText({ type }: SettingInfo, value: number): string {
+	if (type === "Bool" && !Number.isFinite(value)) return "1";
+	if (!Number.isFinite(value)) throw new DbError("CANNOT_CONVERT_TYPE", "Cannot convert infinite value to integer type");
+	if (value > (largest[type] ?? 2 ** 64) || value < (type === "Int64" ? -(2 ** 63) : 0)) {
+		throw new DbError("CANNOT_CONVERT_TYPE", "Cannot convert out of range floating point value to integer type");
+	}
+	return type === "Bool" ? (value === 0 ? "0" : "1") : String(BigInt(Math.trunc(value)));
+}
+
+const wholeTypes = new Set(["Bool", "Int64", ...unsignedTypes]);
+
 /** How many threads the machine runs at once: the meaning of `max_threads = auto`. */
 export function threadCount(): number {
 	const { navigator } = globalThis as { navigator?: { hardwareConcurrency?: number } };
@@ -64,9 +78,12 @@ export function threadCount(): number {
 /** Values of settings: those that were changed, on top of the defaults. */
 export class Settings {
 	readonly #changed: Map<string, string>;
+	/** Names of settings that somebody has set back to the default. */
+	readonly #reset: Set<string>;
 
-	constructor(changed?: Iterable<readonly [string, string]>) {
+	constructor(changed?: Iterable<readonly [string, string]>, reset?: Iterable<string>) {
 		this.#changed = new Map(changed);
+		this.#reset = new Set(reset);
 	}
 
 	/** Sets a value from its text. */
@@ -82,10 +99,19 @@ export class Settings {
 		this.#changed.set(info.name, normalize(info, value));
 	}
 
+	/** Sets a value from a number that was written with a fraction or an exponent. */
+	setFloat(name: string, value: number, text: string): void {
+		const info = known.get(name);
+		const isWhole = info && wholeTypes.has(info.type) && !(info.type === "Seconds" && Number.isFinite(value));
+		this.set(name, isWhole ? wholeText(info, value) : text);
+	}
+
 	/** Goes back to the default. */
 	reset(name: string): void {
 		if (!known.has(name) && !this.#changed.has(name)) throw new DbError("UNKNOWN_SETTING", `Unknown setting ${name}`);
-		this.#changed.delete(known.get(name)?.name ?? name);
+		const own = known.get(name)?.name ?? name;
+		this.#changed.delete(own);
+		this.#reset.add(own);
 	}
 
 	/** The value as text. */
@@ -115,12 +141,17 @@ export class Settings {
 		return this.#changed.has(known.get(name)?.name ?? name);
 	}
 
+	/** Whether the default was asked for by name. */
+	isReset(name: string): boolean {
+		return this.#reset.has(known.get(name)?.name ?? name);
+	}
+
 	/** Names and values that were set. */
 	changes(): ReadonlyMap<string, string> {
 		return this.#changed;
 	}
 
 	clone(): Settings {
-		return new Settings(this.#changed);
+		return new Settings(this.#changed, this.#reset);
 	}
 }

@@ -55,7 +55,8 @@ function* settings(): Generator<SettingItem, void> {
 /** Settings that count threads tell how many there are if nobody set them. */
 const shown = (type: string, value: string): string => (type === "MaxThreads" && value === "0" ? `'auto(${threadCount()})'` : value);
 const valueOf = (info: SettingInfo, values: Settings): string => shown(info.type, values.string(info.name));
-const isChanged = ({ name }: SettingInfo, values: Settings): boolean => values.isChanged(name) || name in profileSettings;
+const isChanged = ({ name }: SettingInfo, values: Settings): boolean =>
+	values.isChanged(name) || (name in profileSettings && !values.isReset(name));
 
 /** What the default configuration sets for all streams. */
 const configured: Readonly<Record<string, string>> = {
