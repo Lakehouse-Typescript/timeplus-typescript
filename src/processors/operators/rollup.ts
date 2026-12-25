@@ -10,6 +10,8 @@ abstract class SupergroupTransform extends GeneratorOperator {
 	readonly #input: Operator;
 	readonly #params: AggregationParams;
 	readonly #final: boolean;
+	/** Whether the states of the input are still needed when its results have been given. */
+	protected readonly keepsStates: boolean = false;
 	#set = 0;
 
 	constructor(input: Operator, header: Header, params: AggregationParams, final: boolean) {
@@ -33,7 +35,7 @@ abstract class SupergroupTransform extends GeneratorOperator {
 		for await (const chunk of this.chunks(this.#input)) if (chunk.rows > 0) chunks.push(chunk);
 		if (chunks.length === 0) return;
 		const first = chunks.length === 1 ? chunks[0]! : this.#merge(chunks);
-		yield this.#give(first);
+		yield this.#give(first, this.keepsStates);
 		for (const chunk of this.supergroups(first, this.#params.keys.length)) {
 			yield this.#give(chunk);
 			await this.breathe();
@@ -62,10 +64,10 @@ abstract class SupergroupTransform extends GeneratorOperator {
 		return block.with(this.#input.header.map(({ name }) => block.columns[names.indexOf(name)]!));
 	}
 
-	#give(chunk: Chunk): Chunk {
+	#give(chunk: Chunk, copies: boolean): Chunk {
 		const set = groupingSetColumn(this.#set++, chunk.rows);
 		const functions = functionsOf(this.#input.header, this.#params.aggregates);
-		return chunk.with([set, ...(this.#final ? finalizeStates(chunk.columns, functions) : chunk.columns)]);
+		return chunk.with([set, ...(this.#final ? finalizeStates(chunk.columns, functions, copies) : chunk.columns)]);
 	}
 }
 
@@ -85,6 +87,7 @@ export class RollupTransform extends SupergroupTransform {
 /** `CUBE(a, b)`: groups by all subsets of the keys. */
 export class CubeTransform extends SupergroupTransform {
 	readonly name = "CubeTransform";
+	protected override readonly keepsStates = true;
 
 	protected *supergroups(first: Chunk, keys: number): Generator<Chunk> {
 		for (let mask = 2 ** keys - 2; mask >= 0; mask--) {

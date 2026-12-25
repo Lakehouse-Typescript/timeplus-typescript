@@ -198,6 +198,11 @@ export class QueryContext implements FunctionContext {
 	readonly pause = (milliseconds: number): void => {
 		this.root.restTime += milliseconds;
 	};
+	/** What has to be done before the query goes on. */
+	readonly unsettled: Promise<unknown>[] = [];
+	readonly settle = (work: Promise<unknown>): void => {
+		this.root.unsettled.push(work);
+	};
 	/** 0 for the query itself. */
 	readonly depth: number;
 	readonly #parent: QueryContext | undefined;

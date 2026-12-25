@@ -27,6 +27,8 @@ export interface CodeFunction extends Typed {
 	readonly source: string;
 	/** The last argument of these is `_tp_delta`: 1 for a row, and -1 for one that is taken back. */
 	readonly isAggregate: boolean;
+	/** An aggregate function that says itself when it has results. */
+	readonly ownEmit?: boolean;
 	/** A function in the source that is called once before all others. */
 	readonly init?: {
 		readonly name: string;

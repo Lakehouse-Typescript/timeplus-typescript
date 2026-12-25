@@ -76,7 +76,8 @@ class QueryPace implements Pace {
 
 	due(): boolean {
 		this.#context.checkCancelled();
-		return this.#wait > 0 || this.#context.root.restTime > 0 || performance.now() - turnStart > TURN;
+		const { restTime, unsettled } = this.#context.root;
+		return this.#wait > 0 || restTime > 0 || unsettled.length > 0 || performance.now() - turnStart > TURN;
 	}
 
 	async rest(): Promise<void> {
@@ -86,7 +87,8 @@ class QueryPace implements Pace {
 			this.#wait = 0;
 			root.restTime = 0;
 			await waitFor(wait, this.#context.abort.signal);
-		} else await nextTurn();
+		} else if (root.unsettled.length > 0) await Promise.all(root.unsettled.splice(0));
+		else await nextTurn();
 		turnStart = performance.now();
 		this.#context.checkCancelled();
 	}

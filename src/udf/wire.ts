@@ -38,10 +38,12 @@ export type CodeRequest =
 	/** Rows come in the order of the states; those of state `i` end at `ends[i]`. */
 	| { readonly do: "process"; readonly states: Uint32Array; readonly ends: Uint32Array; readonly args: readonly Wire[] }
 	| { readonly do: "finalize"; readonly states: Uint32Array }
-	| { readonly do: "serialize"; readonly states: Uint32Array }
+	| { readonly do: "serialize"; readonly states: Uint32Array; readonly isForMerge?: boolean }
 	| { readonly do: "deserialize"; readonly states: Uint32Array; readonly data: Wire }
 	/** Adds each state of `from` to the one of `states` at the same place. */
 	| { readonly do: "merge"; readonly states: Uint32Array; readonly from: Uint32Array }
+	/** The same with states from elsewhere, as `serialize` has given them. */
+	| { readonly do: "mergeSaved"; readonly states: Uint32Array; readonly data: Wire }
 	| { readonly do: "drop"; readonly states: Uint32Array };
 
 export interface CodeResponse {
@@ -50,7 +52,7 @@ export interface CodeResponse {
 	readonly data?: Wire;
 	/** Of `process`: how many results each state has ready. Of `finalize`: how many rows each state has given. */
 	readonly counts?: Uint32Array;
-	/** Of `load`: the function says itself when it has results. */
+	/** Of `check`: the function says itself when it has results. */
 	readonly ownEmit?: boolean;
 	/** What the code has written with `console.log`. */
 	readonly log?: readonly string[];

@@ -506,7 +506,7 @@ export function javascriptKernel(host: KernelHost): (request: CodeRequest) => Co
 		blueprint = found as State;
 		if (isCheck) {
 			checkMembers();
-			return {};
+			return { ownEmit: blueprint.has_customized_emit === true };
 		}
 		for (let i = 0; i < members.length; i++) {
 			const member = blueprint[members[i]!];
@@ -525,7 +525,7 @@ export function javascriptKernel(host: KernelHost): (request: CodeRequest) => Co
 			const { get, set, enumerable } = descriptors[keys[i]!]!;
 			if (get || set || !enumerable) isPlain = false;
 		}
-		return { ownEmit };
+		return {};
 	}
 
 	function newState(): State {
@@ -598,13 +598,18 @@ export function javascriptKernel(host: KernelHost): (request: CodeRequest) => Co
 		return typeof text === "string" ? text : mismatch("String", text);
 	}
 
+	const savedForMerge = (id: number): string => savedState(id, "UDF_INTERNAL_ERROR", " in 'merge' function");
+
 	const notImplemented = (functions: string, action: string): never =>
 		fail("NOT_IMPLEMENTED", `JavaScript UDA doesn't define ${functions} function. Can't do proper state ${action}`);
 
-	function serialize(ids: Uint32Array): CodeResponse {
+	function serialize(ids: Uint32Array, isForMerge: boolean): CodeResponse {
+		if (isForMerge && !methods.serialize) notImplemented("'serialize' or 'merge'", "merge");
 		if (!methods.serialize) notImplemented("'serialize'", "serialization");
 		const strings: string[] = [];
-		for (let i = 0; i < ids.length; i++) strings[i] = savedState(ids[i]!, "AGGREGATE_FUNCTION_THROW", "");
+		for (let i = 0; i < ids.length; i++) {
+			strings[i] = isForMerge ? savedForMerge(ids[i]!) : savedState(ids[i]!, "AGGREGATE_FUNCTION_THROW", "");
+		}
 		const { offsets, chars } = host.encode(strings);
 		return { data: { kind: "text", offsets, chars } };
 	}
@@ -618,12 +623,14 @@ export function javascriptKernel(host: KernelHost): (request: CodeRequest) => Co
 		return {};
 	}
 
-	function merge(ids: Uint32Array, from: Uint32Array): CodeResponse {
+	/** Merges states that are here, or those that were saved elsewhere. */
+	function merge(ids: Uint32Array, from: Uint32Array | undefined, data?: Wire): CodeResponse {
 		if (!methods.serialize || !methods.merge) notImplemented("'serialize' or 'merge'", "merge");
+		const saved = data && toList(data, 0, ids.length);
 		const what = "Failed to invoke 'merge' function of JavaScript UDA";
 		for (let i = 0; i < ids.length; i++) {
-			const saved = savedState(from[i]!, "UDF_INTERNAL_ERROR", " in 'merge' function");
-			invoke(methods.merge!, states[ids[i]!], [saved], "UDF_INTERNAL_ERROR", what);
+			const text = saved ? saved[i] : savedForMerge(from![i]!);
+			invoke(methods.merge!, states[ids[i]!], [text], "UDF_INTERNAL_ERROR", what);
 		}
 		return {};
 	}
@@ -649,11 +656,13 @@ export function javascriptKernel(host: KernelHost): (request: CodeRequest) => Co
 			case "finalize":
 				return finalize(request.states);
 			case "serialize":
-				return serialize(request.states);
+				return serialize(request.states, request.isForMerge === true);
 			case "deserialize":
 				return deserialize(request.states, request.data);
 			case "merge":
 				return merge(request.states, request.from);
+			case "mergeSaved":
+				return merge(request.states, undefined, request.data);
 			case "drop":
 				for (let i = 0; i < request.states.length; i++) states[request.states[i]!] = blueprint;
 				return {};

@@ -152,7 +152,10 @@ function resolveCall(
 	const types = args.map(({ type }) => type);
 	return {
 		name: columnName(node),
-		function: getAggregateFunction(name, types, parameters, context.settings, { changelog }),
+		function: getAggregateFunction(name, types, parameters, context.settings, {
+			changelog,
+			findUserDefined: (...call) => context.services?.userFunctions?.findAggregate(...call, changelog, context),
+		}),
 		parameters,
 		arguments: args.map((arg) => arg.name),
 		argumentTypes: types,

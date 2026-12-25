@@ -92,6 +92,13 @@ export interface PreparedSelect {
 /** If the storage of a context has a list under this name, all queries of a statement are added to it after their analysis. */
 export const analyzedKey = "analyzed queries";
 
+/** Only over streams there is something to say about when results are given. */
+function noOwnEmit({ aggregates }: QueryAnalyzer): undefined {
+	if (!aggregates.some((aggregate) => aggregate.function.ownEmit)) return undefined;
+	const message = "User Defined Aggregate function with own emit strategy cannot be used in non-streaming query";
+	throw new DbError("UDA_NOT_APPLICABLE", message);
+}
+
 /** What is known of a query that reads a stream. */
 export interface StreamingSelect {
 	readonly semantics: QuerySemantics;
@@ -583,7 +590,7 @@ class SelectAnalysis {
 		const analysis = analyzer.analyze({
 			neededAfterPrewhere,
 			...(joinPlan && { convertLeft: (header: Header) => joinPlan.convert(header) }),
-			streaming: streaming ? this.#streamingAnalysis(analyzer) : undefined,
+			streaming: streaming ? this.#streamingAnalysis(analyzer) : noOwnEmit(analyzer),
 		});
 		const header = analysis.projection.outputs.map(({ name, type, constant }): NameAndType => {
 			return constant && constant.kind !== "set" ? { name, type, constant } : { name, type };

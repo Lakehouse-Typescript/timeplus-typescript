@@ -7,6 +7,7 @@ import {
 } from "../../aggregates/index.ts";
 import { floatReader } from "../../aggregates/numbers.ts";
 import { RegressionFunction } from "../../aggregates/regression.ts";
+import { resultsOfStates } from "../../aggregates/support.ts";
 import { type AggregateStateValue, type Column, ColumnArray, type ColumnTuple, ColumnVector } from "../../columns/index.ts";
 import { DbError } from "../../common/errors.ts";
 import { aggregateParameters } from "../../interpreter/aggregate-calls.ts";
@@ -237,11 +238,9 @@ const finalizeAggregation: FunctionDefinition = {
 			`Argument for function 'finalize_aggregation' must have type AggregateFunction - state of aggregate function. Got '${type.name}' instead`,
 		);
 	},
-	execute([states], resultType, rows) {
-		const aggregate = (states!.type as AggregateFunctionType).function;
-		const result = resultType.builder(rows);
-		for (let row = 0; row < rows; row++) aggregate.result(stateAt(states!.column, row), result);
-		return result.finish();
+	execute([states], _type, rows) {
+		const list = Array.from({ length: rows }, (_, row) => stateAt(states!.column, row));
+		return resultsOfStates((states!.type as AggregateFunctionType).function, list);
 	},
 };
 

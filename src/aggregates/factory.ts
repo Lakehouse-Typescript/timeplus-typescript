@@ -34,6 +34,7 @@ interface Combinator {
 
 interface Context {
 	readonly settings: Settings | undefined;
+	readonly findUserDefined?: AggregateOptions["findUserDefined"];
 	/** The innermost function, set as soon as it is found. */
 	family: AggregateFunctionFamily | undefined;
 }
@@ -244,6 +245,12 @@ export function withoutLowCardinality(type: DataType): DataType {
 export interface AggregateOptions {
 	/** The rows come with a change of 1 or -1 as their last argument. */
 	readonly changelog?: boolean;
+	/** The function of a user, which may have any name that is not known here. */
+	readonly findUserDefined?: (
+		name: string,
+		argumentTypes: readonly DataType[],
+		parameters: readonly Value[],
+	) => AggregateFunction | undefined;
 }
 
 /**
@@ -255,13 +262,15 @@ export function getAggregateFunction(
 	argumentTypes: readonly DataType[],
 	parameters: readonly Value[] = [],
 	settings?: Settings,
-	_options: AggregateOptions = {},
+	{ findUserDefined }: AggregateOptions = {},
 ): AggregateFunction {
-	return find(name, argumentTypes, parameters, { settings, family: undefined });
+	return find(name, argumentTypes, parameters, { settings, findUserDefined, family: undefined });
 }
 
 function find(name: string, argumentTypes: readonly DataType[], parameters: readonly Value[], context: Context): AggregateFunction {
 	const list = argumentTypes.map(withoutLowCardinality);
+	const userDefined = context.findUserDefined?.(name, list, parameters);
+	if (userDefined) return userDefined;
 	if (list.some((type) => type instanceof NullableType)) {
 		const nested = findPlain(
 			name,

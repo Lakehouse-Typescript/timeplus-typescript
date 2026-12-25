@@ -222,6 +222,14 @@ export function grown<T extends { length: number; set(source: T): void; construc
 	if (data.length >= length) return data;
 	const result = new (data.constructor as new (length: number) => T)(Math.max(length, data.length * 2, 16));
 	result.set(data);
+/** The results of states. `copies` is false if nobody needs the states any more, which only the code of users can see. */
+export function resultsOfStates<S>(aggregate: AggregateFunction<S>, states: readonly S[], copies = true): Column {
+	if (copies && aggregate.resultsOfCopies) return aggregate.resultsOfCopies(states);
+	const output = aggregate.resultType.builder(states.length);
+	for (const state of states) aggregate.result(state, output);
+	return output.finish();
+}
+
 	return result;
 }
 

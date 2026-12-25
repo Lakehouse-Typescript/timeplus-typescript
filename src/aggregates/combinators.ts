@@ -142,7 +142,7 @@ class ArrayGroups<S> implements GroupedStates<S> {
 
 	constructor(aggregate: ArrayFunction<S>) {
 		this.#name = aggregate.name;
-		this.#nested = nestedGroups(aggregate.nested);
+		this.#nested = aggregate.nested.isUserDefined ? createGroups(aggregate.nested) : nestedGroups(aggregate.nested);
 	}
 
 	ensure(count: number): void {
@@ -213,7 +213,7 @@ export class StateFunction<S> extends SameStateFunction<S> {
 	}
 
 	result(state: S, output: ColumnBuilder): void {
-		output.append(wrapState(this.nested.clone(state)));
+		output.append(wrapState(this.nested.giveAway?.(state) ?? this.nested.clone(state)));
 	}
 
 	override createGroups(): GroupedStates<S> {
@@ -299,6 +299,10 @@ export class MergeFunction<S> extends SameStateFunction<S> {
 
 	result(state: S, output: ColumnBuilder): void {
 		this.nested.result(state, output);
+	}
+
+	giveAway(state: S): S {
+		return this.nested.giveAway?.(state) ?? this.nested.clone(state);
 	}
 
 	override createGroups(): GroupedStates<S> {

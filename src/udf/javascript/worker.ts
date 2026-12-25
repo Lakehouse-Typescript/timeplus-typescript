@@ -212,7 +212,7 @@ class WorkerHost implements CodeHost {
 		const buffers: ArrayBuffer[] = [];
 		let own = request;
 		if ("args" in request) own = { ...request, args: request.args.map((column) => ownCopy(column, buffers)) };
-		else if (request.do === "deserialize") own = { ...request, data: ownCopy(request.data, buffers) };
+		else if ("data" in request) own = { ...request, data: ownCopy(request.data, buffers) };
 		const id = this.#requests++;
 		const answer = new PendingAnswer((one) => this.#block(one));
 		this.#pending.set(id, answer);

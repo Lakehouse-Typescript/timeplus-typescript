@@ -1,12 +1,15 @@
+import type { Column } from "../columns/index.ts";
 import { decodeUtf8, encodeUtf8 } from "../common/bstr.ts";
 import type { ErrorCodeName } from "../common/error-codes.ts";
 import { DbError } from "../common/errors.ts";
 import type { FunctionContext } from "../functions/function.ts";
-import type { CodeHost, CodeHostFactory, CodeProgram } from "./code-host.ts";
+import type { DataType } from "../types/index.ts";
+import type { Answer, CodeHost, CodeHostFactory, CodeProgram } from "./code-host.ts";
 import type { CodeFunction } from "./definition.ts";
+import { fromJavaScript, shapeOf, toJavaScript } from "./javascript/convert.ts";
 import { inlineHost } from "./javascript/inline.ts";
 import { workerHosts } from "./javascript/worker.ts";
-import type { CodeResponse } from "./wire.ts";
+import type { CodeRequest, CodeResponse, Wire } from "./wire.ts";
 
 type Language = CodeFunction["language"];
 
@@ -15,6 +18,17 @@ export interface CodeOptions {
 	readonly enabled?: Partial<Readonly<Record<Language, boolean>>>;
 	/** Writes down what a function says. */
 	readonly log?: (source: string, message: string) => void;
+}
+
+/** A function in a query. */
+export interface CodeRunner {
+	send(request: CodeRequest): Answer;
+	/** Throws the error of the code. */
+	read(answer: Answer): CodeResponse;
+	/** Takes a column that is neither constant nor of low cardinality. */
+	toWire(column: Column, type: DataType): Wire;
+	/** Results as a column. */
+	toColumn(wire: Wire): Column;
 }
 
 /** A function whose code is to be looked at. */
@@ -56,20 +70,20 @@ export class UserCode {
 		return factory;
 	}
 
-	/** Throws if the code is no function of the kind. */
-	async check({ language, ...code }: CodeToCheck): Promise<void> {
+	/** Throws if the code is no function of the kind. Tells whether an aggregate function says itself when it has results. */
+	async check({ language, ...code }: CodeToCheck): Promise<boolean> {
 		const host = this.#factory(language)({ maxMemory: DEFAULT_MEMORY });
 		try {
 			const answer = host.open().send({ do: "check", ...code, source: decodeUtf8(code.source) });
 			await answer.arrival;
-			this.dataOf(answer.get(), language, code.name);
+			return this.#read(answer, language, code.name).ownEmit ?? false;
 		} finally {
 			host.close();
 		}
 	}
 
 	/** A place for one function in a query. All of them end with the query. */
-	open(language: Language, { settings, storage, onEnd }: FunctionContext): CodeProgram {
+	#open(language: Language, { settings, storage, onEnd }: FunctionContext): CodeProgram {
 		const key = `code in ${language}`;
 		let host = storage.get(key) as CodeHost | undefined;
 		if (!host) {
@@ -82,8 +96,21 @@ export class UserCode {
 		return host.open();
 	}
 
+	/** Loads a function for a query. Its first answer tells if that has failed. */
+	run({ name, language, source, isAggregate }: CodeFunction, resultType: DataType, context: FunctionContext): CodeRunner {
+		const program = this.#open(language, context);
+		program.send({ do: "load", name, source: decodeUtf8(source), isAggregate, result: shapeOf(resultType) });
+		return {
+			send: (request) => program.send(request),
+			read: (answer) => this.#read(answer, language, name),
+			toWire: (column, type) => toJavaScript(column, type, context),
+			toColumn: (wire) => fromJavaScript(wire, resultType),
+		};
+	}
+
 	/** Passes on what the code has written, and throws its error. */
-	dataOf(response: CodeResponse, language: Language, name: string): CodeResponse {
+	#read(answer: Answer, language: Language, name: string): CodeResponse {
+		const response = answer.get();
 		const { error, log = [] } = response;
 		for (const line of log) this.#options.log?.(`${languageNames[language]}UDF(${name})`, encodeUtf8(line));
 		if (error) throw new DbError(error.code as ErrorCodeName, encodeUtf8(error.message));

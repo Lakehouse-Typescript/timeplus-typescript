@@ -56,10 +56,11 @@ export async function checkCode(config: FunctionConfig, context: QueryContext): 
 	}
 	const isAggregate = config.flag("is_aggregation");
 	const init = config.text("init_function_name");
-	await code.check({ name, language, source: config.text("source"), isAggregate, ...(init && { init: { name: init } }) });
+	const ownEmit = await code.check({ name, language, source: config.text("source"), isAggregate, ...(init && { init: { name: init } }) });
 	const args = config.list("arguments") ?? [];
-	if (!isAggregate || args.some((argument) => (argument as UserFunctionArgument)?.name === DELTA)) return config;
-	return config.with({ arguments: [...args, { name: DELTA, type: "int8" }] });
+	const checked = config.with({ has_customized_emit: ownEmit });
+	if (!isAggregate || args.some((argument) => (argument as UserFunctionArgument)?.name === DELTA)) return checked;
+	return checked.with({ arguments: [...args, { name: DELTA, type: "int8" }] });
 }
 
 /** Throws unless a statement gives a lambda that does not call itself, and writes it down as it is kept. */
@@ -129,7 +130,9 @@ type Payload<Kind extends UserFunction> = Omit<Kind, "name" | "arguments" | "ret
 function codePayload(config: FunctionConfig, language: CodeFunction["language"], context: QueryContext): Payload<CodeFunction> {
 	const source = config.needed("source");
 	const isAggregate = config.flag("is_aggregation");
-	if (language === "javascript") return { language, source, isAggregate };
+	const ownEmit = config.flag("has_customized_emit");
+	const common = { language, source, isAggregate, ...(ownEmit && { ownEmit }) };
+	if (language === "javascript") return common;
 	const name = config.text("init_function_name");
 	const parameters = config.text("init_function_parameters");
 	const collection = config.text("named_collection");
@@ -142,7 +145,7 @@ function codePayload(config: FunctionConfig, language: CodeFunction["language"],
 	}
 	if (collection && !context.engine.namedCollections.find(collection)) throw invalid(`Named collection '${collection}' does not exist`);
 	const init = { name, ...(parameters && { parameters }), ...(collection && { collection }) };
-	return { language, source, isAggregate, usesNumpy: config.flag("numpy_optimize_enable"), ...(name && { init }) };
+	return { ...common, usesNumpy: config.flag("numpy_optimize_enable"), ...(name && { init }) };
 }
 
 function remotePayload(config: FunctionConfig): Payload<RemoteFunction> {

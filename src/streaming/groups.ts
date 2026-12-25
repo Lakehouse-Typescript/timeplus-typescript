@@ -269,18 +269,14 @@ export class Groups {
 	 * many results the state of a group has.
 	 */
 	columnsOfEach(groups: Uint32Array, sizeOf: (state: unknown) => number): { columns: Column[]; rows: number } {
-		const [call] = this.#layout.functions;
 		const states = this.#states[0]!;
-		const output = call!.resultType.builder(groups.length);
 		const repeated: number[] = [];
-		for (const group of groups) {
-			const state = states.get(group);
-			const size = sizeOf(state);
-			if (size === 0) continue;
-			call!.result(state, output);
+		const ready = groups.filter((group) => {
+			const size = sizeOf(states.get(group));
 			for (let i = 0; i < size; i++) repeated.push(group);
-		}
-		return { columns: [...this.#keysOf(Uint32Array.from(repeated)), output.finish()], rows: repeated.length };
+			return size > 0;
+		});
+		return { columns: [...this.#keysOf(Uint32Array.from(repeated)), states.results(ready)], rows: repeated.length };
 	}
 
 	/** Splits groups into the pieces that make one chunk each. */

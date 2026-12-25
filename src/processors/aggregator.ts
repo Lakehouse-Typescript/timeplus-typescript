@@ -5,6 +5,7 @@ import {
 	type GroupedStates,
 	wrapState,
 } from "../aggregates/aggregate-function.ts";
+import { resultsOfStates } from "../aggregates/support.ts";
 import { type AggregateStateValue, type Column, ColumnAggregateState, ColumnConst, ColumnVector } from "../columns/index.ts";
 import type { Header } from "../common/block.ts";
 import { DbError } from "../common/errors.ts";
@@ -28,14 +29,13 @@ export function positionsOf(header: Header, names: readonly string[]): number[] 
 }
 
 /** Makes results out of the columns with states. */
-export function finalizeStates(columns: readonly Column[], functions: readonly (AggregateFunction | undefined)[]): Column[] {
+export function finalizeStates(columns: readonly Column[], functions: readonly (AggregateFunction | undefined)[], copies = true): Column[] {
 	return columns.map((column, i) => {
 		const call = functions[i];
 		const full = column.full();
 		if (!call || !(full instanceof ColumnAggregateState)) return column;
-		const builder = call.resultType.builder(full.size);
-		for (const { state } of full.states) call.result(state, builder);
-		return builder.finish();
+		const states = full.states.map(({ state }) => state);
+		return resultsOfStates(call, states, copies);
 	});
 }
 

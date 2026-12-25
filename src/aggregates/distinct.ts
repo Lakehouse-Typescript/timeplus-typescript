@@ -9,6 +9,7 @@ import { type RowKey, type RowSets, rowSets } from "./value-tables.ts";
 
 /** Hands rows on to a function in one go, as Proton does for the values of a set, and returns the state with them. */
 function withRows<S>(nested: AggregateFunction<S>, state: S, columns: readonly Column[], delta?: Int8Array): S {
+	if (nested.isUserDefined) return state;
 	const groups = nestedGroups(nested);
 	groups.ensure(1);
 	groups.merge(0, state);

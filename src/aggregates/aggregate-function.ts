@@ -30,6 +30,12 @@ export interface AggregateFunction<S = unknown> {
 	createGroups?(): GroupedStates<S>;
 	/** The result for no rows at all is null, as for `sum_or_null`. */
 	readonly nullForEmpty?: boolean;
+	/** It takes all rows of a block at once, and has its states elsewhere. */
+	readonly isUserDefined?: boolean;
+	/** The results of many states at once, which stay as they are. */
+	resultsOfCopies?(states: readonly S[]): Column;
+	/** Gives a state away for good, where others give a copy. */
+	giveAway?(state: S): S;
 	/** The function says itself when a query over a stream gives results; only functions of users do. */
 	readonly ownEmit?: boolean;
 	/**

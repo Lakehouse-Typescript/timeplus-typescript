@@ -1,13 +1,16 @@
-import { aggregateCombinators } from "../aggregates/index.ts";
+import { type AggregateFunction, aggregateCombinators } from "../aggregates/index.ts";
+import type { Value } from "../columns/index.ts";
 import { bytesToString, stringToBytes } from "../common/bstr.ts";
 import { DbError } from "../common/errors.ts";
-import type { FunctionDefinition } from "../functions/function.ts";
+import type { FunctionContext, FunctionDefinition } from "../functions/function.ts";
 import type { QueryContext } from "../interpreter/context.ts";
 import type { UserFunctions } from "../interpreter/expression.ts";
 import type { StoredObject } from "../interpreter/stored-objects.ts";
 import type { FunctionCall } from "../parser/ast.ts";
 import { parseStatement } from "../parser/index.ts";
 import type { Files } from "../storage/files.ts";
+import type { DataType } from "../types/index.ts";
+import { userAggregate } from "./aggregate.ts";
 import { type CodeOptions, UserCode } from "./code.ts";
 import type { FunctionConfig } from "./config.ts";
 import { builtInKind, checkCode, checkName, checkNotBuiltIn, checkSql, definitionFrom } from "./create.ts";
@@ -150,6 +153,18 @@ export class UserFunctionStore implements UserFunctions {
 		if (this.#entries.size === 0) return false;
 		const suffix = aggregateCombinators().find((combinator) => name.endsWith(combinator.name))?.name;
 		return suffix !== undefined && this.isAggregate(name.slice(0, -suffix.length));
+	}
+
+	findAggregate(
+		name: string,
+		argumentTypes: readonly DataType[],
+		parameters: readonly Value[],
+		isChangelog: boolean,
+		context: FunctionContext,
+	): AggregateFunction | undefined {
+		const definition = this.get(name);
+		if (!definition || !("isAggregate" in definition) || !definition.isAggregate) return undefined;
+		return userAggregate(definition, { argumentTypes, parameters, isChangelog }, this.code, context);
 	}
 
 	find(name: string): FunctionDefinition | undefined {
