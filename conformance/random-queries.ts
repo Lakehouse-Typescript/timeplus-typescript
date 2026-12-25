@@ -72,6 +72,8 @@ const message = (text: string): string =>
 const mistakes: readonly (readonly [RegExp, string])[] = [
 	[/Unknown identifier: __grouping_set/, "grouping() of a column of a table"],
 	[/Bool type can only serialize columns of type uint8/, "a key like `x IN (…)` where x has a dictionary"],
+	[/Unknown function \w+__or_(null|default)_if/, "`x_if` with aggregate_functions_null_for_empty"],
+	[/is not a contiguous block of memory: While executing IntersectOrExcept/, "EXCEPT and INTERSECT of sparse columns"],
 	[/Invalid number of rows in Chunk/, "ANTI JOIN with a constant or a dictionary"],
 	[/\(result column not found\): /, "a constant of WITH FILL that is in a window too"],
 	[/Unknown column: .*there are only columns/, "GROUP BY a constant that is an argument too"],

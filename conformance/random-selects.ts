@@ -21,6 +21,9 @@ const nameOf = (kind: Kind): string => kind.slice(0, 3);
 /** Tables and a stream with a column of each kind, in several parts. */
 const stored = ["table(random_stream)", "random_tree", "random_sorted", "random_memory"];
 
+/** Sparse columns are sorted in another way in Proton, so rows with equal keys come in another order there. */
+const noSparse = "ratio_of_defaults_for_sparse_serialization = 1";
+
 function* definitions(): Generator<string> {
 	const random = new Random(5);
 	const types: Readonly<Record<Kind, string>> = {
@@ -40,9 +43,9 @@ function* definitions(): Generator<string> {
 		rare: "low_cardinality(nullable(string))",
 	};
 	const columns = ["n int32", ...kinds.map((kind) => `${nameOf(kind)} ${types[kind]}`)].join(", ");
-	yield `CREATE STREAM random_stream (${columns})`;
-	yield `CREATE STREAM random_tree (${columns}) ENGINE = MergeTree ORDER BY n SETTINGS index_granularity = 16`;
-	yield `CREATE STREAM random_sorted (${columns}) ENGINE = MergeTree PARTITION BY boo ORDER BY (int, str) SETTINGS index_granularity = 8`;
+	yield `CREATE STREAM random_stream (${columns}) SETTINGS ${noSparse}`;
+	yield `CREATE STREAM random_tree (${columns}) ENGINE = MergeTree ORDER BY n SETTINGS index_granularity = 16, ${noSparse}`;
+	yield `CREATE STREAM random_sorted (${columns}) ENGINE = MergeTree PARTITION BY boo ORDER BY (int, str) SETTINGS index_granularity = 8, ${noSparse}`;
 	yield `CREATE STREAM random_memory (${columns}) ENGINE = Memory`;
 	for (const name of ["random_tree", "random_sorted"]) yield `SYSTEM STOP MERGES ${name}`;
 	for (const name of ["random_stream", "random_tree", "random_sorted", "random_memory"]) {
