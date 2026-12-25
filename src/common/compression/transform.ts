@@ -57,7 +57,7 @@ export class OutputWindow {
 		// Moving the bytes only pays if the room it gives lasts for a while.
 		if (first >= this.bytes.length >> 1 && needed <= this.bytes.length) this.bytes.copyWithin(0, first, this.end);
 		else {
-			const bytes = new Uint8Array(Math.max(needed, Math.min(this.bytes.length * 2, needed + keep + (1 << 20))));
+			const bytes = new Uint8Array(needed + (needed >> 1));
 			bytes.set(this.bytes.subarray(first, this.end));
 			this.bytes = bytes;
 		}
