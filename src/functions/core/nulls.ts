@@ -97,6 +97,11 @@ export function withoutNulls(column: Column): Column {
 	return column.isConst ? new ColumnConst(data.nested, column.size) : data.nested;
 }
 
+/** Unlike {@link makeNullable}, refuses types that cannot be nullable, such as variant, which holds null anyway. */
+function nullableOf(type: DataType): DataType {
+	return isNullable(type) ? type : new NullableType(type);
+}
+
 const toNullable: FunctionDefinition = {
 	name: "to_nullable",
 	arity: 1,
@@ -105,8 +110,7 @@ const toNullable: FunctionDefinition = {
 	cheap: true,
 	returnType([arg]) {
 		const { type } = arg!;
-		if (isLowCardinality(type)) return new LowCardinalityType(makeNullable(type.nested));
-		return isNullable(type) ? type : new NullableType(type);
+		return isLowCardinality(type) ? new LowCardinalityType(nullableOf(type.nested)) : nullableOf(type);
 	},
 	execute([arg], resultType, rows, context) {
 		const { column, type } = arg!;
@@ -148,7 +152,7 @@ const nullIf: FunctionDefinition = {
 	arity: 2,
 	ownNulls: true,
 	cheap: true,
-	returnType: ([arg]) => makeNullable(arg!.type),
+	returnType: ([arg]) => nullableOf(arg!.type),
 	execute(args, resultType, rows, context) {
 		// If the condition were constant as well, the value would not be kept under the null.
 		const sides = args.every(({ column }) => column.isConst) ? args.map((arg) => ({ ...arg, column: arg.column.full() })) : args;

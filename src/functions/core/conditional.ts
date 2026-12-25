@@ -12,6 +12,7 @@ import {
 	ArrayType,
 	type DataType,
 	DecimalType,
+	DynamicType,
 	getLeastSupertype,
 	getLeastSupertypeOrVariant,
 	isDecimal,
@@ -22,7 +23,7 @@ import {
 import type { Argument, FunctionContext, FunctionDefinition } from "../function.ts";
 import { castColumn } from "./cast.ts";
 import { dataOf, register } from "./define.ts";
-import { computedWhere, isLazy } from "./lazy.ts";
+import { computed, computedWhere, isLazy } from "./lazy.ts";
 import { withoutNulls } from "./nulls.ts";
 import { selectRows } from "./select.ts";
 
@@ -168,8 +169,11 @@ function pick(
 	}
 	if (isNullable(resultType) && isAlwaysNull(then) !== isAlwaysNull(otherwise))
 		return pickOrNull(holds, then, otherwise, resultType, context);
-	const isPlain =
-		branches.some(({ type, column }) => isNullable(type) && !column.isConst) || !branches.some(({ type }) => isNullable(type));
+	const hasNullMap = branches.some((branch) => isNullable(branch.type) && !branch.column.isConst && !isAlwaysNull(branch));
+	if (hasNullMap && resultType instanceof DynamicType) {
+		throw new DbError("ILLEGAL_COLUMN", `dynamic(max_types=${resultType.maxTypes}) cannot be inside Nullable column`);
+	}
+	const isPlain = hasNullMap || !branches.some(({ type }) => isNullable(type));
 	const [a, b] = branches.map(({ type }) => removeNullable(type)) as [DataType, DataType];
 	if (isPlain && isDecimal(a) && isDecimal(b) && a.scale !== b.scale) {
 		throw new DbError("NOT_IMPLEMENTED", "Conditional functions with different decimal scales");
@@ -223,10 +227,12 @@ const ifFunction: FunctionDefinition = {
 		return branchType([then, otherwise], context);
 	},
 	execute(args, resultType, rows, context) {
-		const [condition, then, otherwise] = args as [Argument, Argument, Argument];
+		const [, then, otherwise] = args as [Argument, Argument, Argument];
+		const condition = computed(args[0]!);
 		if (condition.column instanceof ColumnConst || onlyNull(condition.type)) return choose(args, resultType, rows, context);
 		const holds = conditionMask(condition);
-		const choice = holds.some((value) => value > 1) ? holds.map((value) => (value === 0 ? 0 : 1)) : holds;
+		const isOdd = removeNullable(condition.type).id !== "bool" && holds.some((value) => value > 1);
+		const choice = isOdd ? holds.map((value) => (value === 0 ? 0 : 1)) : holds;
 		const [first, second] = [then, otherwise].map((branch, i) => {
 			if (!isLazy(branch.column)) return branch;
 			const mask = i === 0 ? choice : choice.map((value) => value ^ 1);

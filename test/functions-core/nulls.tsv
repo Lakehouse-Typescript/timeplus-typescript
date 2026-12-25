@@ -23,3 +23,4 @@ is_zero_or_null(to_decimal32(number, 2))	44	The argument of function is_zero_or_
 assume_not_null(materialize(null))	43	Cannot create column of type nothing
 assume_not_null(null_if(5, 5))	uint8	5
 coalesce(null_if('a', 'a'), cast('ab', 'fixed_string(4)'))	string	ab
+null_if(number::dynamic, 1)	43	Nested type dynamic cannot be inside Nullable type

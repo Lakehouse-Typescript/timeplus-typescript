@@ -121,6 +121,9 @@ export const expressions: Readonly<Record<string, readonly string[]>> = {
 		"if(number % 2, to_decimal32(1, 2), to_decimal64(1, 4))",
 		"if(number % 2, [to_decimal32(1, 2)], [to_decimal64(1, 4)])",
 		"if(number % 2, (cast('ab', 'fixed_string(4)'), 1), ('x', 2))",
+		"if(number % 2, to_nullable(number), 1::dynamic)",
+		"if(to_uint8(number + 1), to_nullable(number), null)",
+		"number >= 0 and if(number != 0, int_div(1, number), 1)",
 	],
 	nulls: [
 		"is_null(null_if(number, 1))",
@@ -148,6 +151,7 @@ export const expressions: Readonly<Record<string, readonly string[]>> = {
 		"assume_not_null(materialize(null))",
 		"assume_not_null(null_if(5, 5))",
 		"coalesce(null_if('a', 'a'), cast('ab', 'fixed_string(4)'))",
+		"null_if(number::dynamic, 1)",
 	],
 	conversions: [
 		"cast(number, 'int8')",

@@ -20,3 +20,6 @@ if(to_uint8(number + 1), (materialize(5.5), 1), (0.1, 2))	tuple(float64, uint8)	
 if(number % 2, to_decimal32(1, 2), to_decimal64(1, 4))	48	Conditional functions with different decimal scales
 if(number % 2, [to_decimal32(1, 2)], [to_decimal64(1, 4)])	array(decimal(18, 4))	[1]	[0.01]	[1]	[0.01]
 if(number % 2, (cast('ab', 'fixed_string(4)'), 1), ('x', 2))	tuple(string, uint8)	('x',2)	('ab\0\0',1)	('x',2)	('ab\0\0',1)
+if(number % 2, to_nullable(number), 1::dynamic)	44	dynamic(max_types=32) cannot be inside Nullable column
+if(to_uint8(number + 1), to_nullable(number), null)	nullable(uint64)	0	\N	\N	\N
+number >= 0 and if(number != 0, int_div(1, number), 1)	bool	true	true	false	false
