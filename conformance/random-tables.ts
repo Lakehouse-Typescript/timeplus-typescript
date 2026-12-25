@@ -197,9 +197,11 @@ export class StatementMaker {
 	/** The definition of a column behind its name. */
 	#definition(type: string, columns: readonly TableColumn[]): { text: string; kind: string } {
 		const random = this.#random;
-		let text = random.once(25) ? "" : type;
+		// Proton makes a column for each part of these, and cannot load the table again if there is an expression for the whole.
+		const isNested = type.startsWith("array(tuple(");
+		let text = random.once(25) && !isNested ? "" : type;
 		let kind = "";
-		if (random.once(4) || text === "") {
+		if ((random.once(4) && !isNested) || text === "") {
 			kind = random.pick(["DEFAULT", "DEFAULT", "MATERIALIZED", "ALIAS"]);
 			text += ` ${kind} ${this.#default(type, columns)}`;
 		}

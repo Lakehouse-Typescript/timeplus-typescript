@@ -92,6 +92,10 @@ class Turn {
 }
 
 const allNames = ["t1", "t2", "t3"] as const;
+
+/** What is there of each INSERT, and by how many updates its rows differ. Threads may count that. */
+const countsOf = (from: string): string =>
+	`SELECT batch, any(tab), count(), any(n), max(a) - min(a) FROM ${from} GROUP BY batch, tab ORDER BY batch`;
 let problems = 0;
 let statementCount = 0;
 const counts = new Map<string, number>();
@@ -107,6 +111,8 @@ class Round {
 	readonly #running = new Map<string, string>();
 	readonly #lives = new Set<Promise<void>>();
 	#numbers = 0;
+	/** Statements that changed or deleted old rows, or gave one of their columns another name. */
+	readonly #changes: Span[] = [];
 	#ids = 0;
 	#isOver = false;
 
@@ -279,12 +285,12 @@ class Round {
 	#check(what: string, text: string, table: Table | undefined, seen: Span, options: { all: boolean; whole: boolean }): void {
 		const found = new Map<number, string[]>();
 		for (const line of text === "" ? [] : text.split("\n")) {
-			const [batch, tab, count, n, different] = line.split("\t") as [string, string, string, string, string];
+			const [batch, tab, count, n, updates] = line.split("\t") as [string, string, string, string, string];
 			found.set(Number(batch), [...(found.get(Number(batch)) ?? []), tab]);
 			const place = `INSERT ${batch} with ${n} rows into table ${tab}`;
 			if (Number(count) > Number(n)) this.#complain(`${what}: ${place} is there with ${count} rows`);
 			else if (Number(count) < Number(n) && options.whole) this.#complain(`${what}: ${place} is there with ${count} rows only`);
-			if (Number(different) > 1) this.#complain(`${what}: ${place} has seen an UPDATE only in some of its rows`);
+			if (Number(updates) > 0) this.#complain(`${what}: ${place} has seen an UPDATE only in some of its rows`);
 			if (table && Number(tab) !== table.number) this.#complain(`${what}: ${place} is in table ${table.number}`);
 		}
 		if (!options.all || !table) return;
@@ -299,9 +305,7 @@ class Round {
 		const random = this.#random;
 		const name = random.pick(allNames);
 		const isMerging = random.once(6);
-		const answer = await this.#ask(
-			`SELECT batch, any(tab), count(), any(n), uniq_exact(a) FROM ${name} GROUP BY batch, tab ORDER BY batch SETTINGS query_mode = 'table'`,
-		);
+		const answer = await this.#ask(`${countsOf(name)} SETTINGS query_mode = 'table'`);
 		if (answer.code !== 0) return;
 		const tables = this.#candidates(name, answer);
 		const [table] = tables;
@@ -314,31 +318,33 @@ class Round {
 	async #alter(): Promise<void> {
 		const random = this.#random;
 		const name = random.pick(allNames);
-		const alter = (command: string) => this.#ask(`ALTER STREAM ${name} ${command}`);
+		const change = async (sql: string): Promise<void> => {
+			const span = { start: performance.now(), end: Number.POSITIVE_INFINITY };
+			this.#changes.push(span);
+			span.end = (await this.#ask(sql)).end;
+		};
 		if (random.once(4)) {
 			// It has to be known before that the rows can go away.
 			const { number } = this.#inserts.length > 0 ? random.pick(this.#inserts) : { number: 0 };
 			for (const table of this.#tables) table.deleted.add(number);
-			await this.#ask(
-				random.once(2) ? `ALTER STREAM ${name} DELETE WHERE batch = ${number}` : `DELETE FROM ${name} WHERE batch = ${number}`,
-			);
+			await change(random.once(2) ? `ALTER STREAM ${name} DELETE WHERE batch = ${number}` : `DELETE FROM ${name} WHERE batch = ${number}`);
 			return;
 		}
-		await alter(
-			random.pick([
-				"UPDATE a = a + 1 WHERE 1",
-				"UPDATE a = a + 1 WHERE 1",
-				"ADD COLUMN IF NOT EXISTS c int32 DEFAULT 7",
-				"DROP COLUMN IF EXISTS c",
-				"RENAME COLUMN IF EXISTS b TO d",
-				"RENAME COLUMN IF EXISTS d TO b",
-				"MODIFY COLUMN b low_cardinality(string)",
-				"MODIFY COLUMN b string",
-				"ADD INDEX IF NOT EXISTS i batch TYPE minmax",
-				"DROP INDEX IF EXISTS i",
-				"MODIFY COMMENT 'other'",
-			]),
-		);
+		const command = random.pick([
+			"UPDATE a = a + 1 WHERE 1",
+			"UPDATE a = a + 1 WHERE 1",
+			"ADD COLUMN IF NOT EXISTS c int32 DEFAULT 7",
+			"DROP COLUMN IF EXISTS c",
+			"RENAME COLUMN IF EXISTS b TO d",
+			"RENAME COLUMN IF EXISTS d TO b",
+			"MODIFY COLUMN b low_cardinality(string)",
+			"MODIFY COLUMN b string",
+			"ADD INDEX IF NOT EXISTS i batch TYPE minmax",
+			"DROP INDEX IF EXISTS i",
+			"MODIFY COMMENT 'other'",
+		]);
+		const sql = `ALTER STREAM ${name} ${command}`;
+		await (/^(UPDATE|RENAME)/.test(command) ? change(sql) : this.#ask(sql));
 	}
 
 	/** Reads a stream for a while. */
@@ -400,11 +406,12 @@ class Round {
 		this.#running.delete(id);
 		this.#note(id, `< ${hadEnded ? "ended" : "left"} ${error}`);
 		if (inside.test(error)) this.#complain(`an error of the inside: ${error.slice(0, 1500)}\n   <- ${sql}`);
+		const times = isFromStart ? this.#timesOfOld(this.#candidates(name, { start, end: ready }), start) : 1;
 		const found = new Map<number, number>();
 		for (const [line, count] of rows) {
 			const [batch, tab, n] = line.split("\t").map(Number) as [number, number, number];
 			found.set(batch, count);
-			if (count > n) this.#complain(`live query ${id} gave ${count} rows of INSERT ${batch} with ${n} rows into table ${tab}`);
+			if (count > n * times) this.#complain(`live query ${id} gave ${count} rows of INSERT ${batch} with ${n} rows into table ${tab}`);
 		}
 		const [table, ...others] = this.#candidates(name, { start, end: ready });
 		if (hadEnded || !table?.isStream || others.length > 0) return;
@@ -412,8 +419,19 @@ class Round {
 			const isMeant = tables.length === 1 && tables[0] === table && isAnswered && end < until && (isFromStart || sent > ready);
 			if (!isMeant || table.wipes.some((wipe) => wipe.end >= start) || table.wipes.some((wipe) => wipe.end >= end)) continue;
 			const count = found.get(number) ?? 0;
-			if (count !== n) this.#complain(`live query ${id} gave ${count} rows of INSERT ${number} with ${n} rows into table ${table.number}`);
+			if (count < n) this.#complain(`live query ${id} gave ${count} rows of INSERT ${number} with ${n} rows into table ${table.number}`);
 		}
+	}
+
+	/** How often a query that begins now can give old rows: as in Proton from the parts and the log after a change, until newer rows are in the parts. */
+	#timesOfOld(tables: readonly Table[], start: number): number {
+		const last = Math.max(...this.#changes.filter((change) => change.start < start + PATIENCE).map(({ end }) => end));
+		const isOver = tables.every(
+			(table) =>
+				table.shards === 1 &&
+				this.#inserts.some((insert) => insert.tables[0] === table && insert.isAnswered && insert.start > last && insert.end < start - 5000),
+		);
+		return last === Number.NEGATIVE_INFINITY || isOver ? 1 : 2;
 	}
 
 	async #kill(): Promise<void> {
@@ -474,9 +492,7 @@ class Round {
 		for (const table of this.#tables.filter(({ isGone }) => !isGone)) {
 			const { name } = table.names.at(-1)!;
 			const from = table.isStream ? `table(${name})` : name;
-			const answer = await this.#ask(
-				`SELECT batch, any(tab), count(), any(n), uniq_exact(a) FROM ${from} GROUP BY batch, tab ORDER BY batch`,
-			);
+			const answer = await this.#ask(countsOf(from));
 			if (answer.code !== 0) this.#complain(`${when}: ${name} cannot be read: ${answer.text}`);
 			else this.#check(`${when}, table ${table.number}`, answer.text, table, answer, { all: true, whole: true });
 		}

@@ -138,16 +138,16 @@ const general: Readonly<Record<string, string>> = {
 	[USER_GRANTS]: "SHOW GRANTS FOR {db}_u",
 };
 
-/** Groups by one of the columns. Threads may do that, while they do not read rows for other questions. */
+/** Groups by one of the columns. Threads may do that with these functions, while they do not read rows for other questions. */
 function groupsOf(columns: readonly TableColumn[], from: string): string {
-	const known = columns.filter(({ name }) => name !== "_tp_time");
+	const known = columns.filter(({ name }) => name !== "_tp_time" && name !== "_tp_sn");
 	// The names have numbers, so this takes other columns for other tables.
 	const first = Number(/\d+/.exec(from)?.[0] ?? 0);
 	const [key, value, other] = [0, 1, 2].map((i) => known[(first + i) % known.length]!) as [TableColumn, TableColumn, TableColumn];
 	const text = `to_string(${quoted(value.name)})`;
 	const most = /^(nullable\()?(u?int|decimal|date|string)/.test(other.type) ? `, max(${quoted(other.name)}) AS most` : "";
 	return (
-		`SELECT ${quoted(key.name)} AS k, count() AS n, uniq_exact(${text}) AS u, min(${text}) AS least${most} FROM ${from} ` +
+		`SELECT ${quoted(key.name)} AS k, count() AS n, sum(length(${text})) AS size, min(${text}) AS least${most} FROM ${from} ` +
 		`WHERE length(to_string(${quoted(other.name)})) != 3 GROUP BY k`
 	);
 }
@@ -163,8 +163,8 @@ export async function look(server: Asked, database: string, tables: readonly Tab
 	for (const { name, engine, columns } of tables) {
 		const from = engine === "Stream" || engine === "MaterializedView" || engine === "View" ? `table(${quoted(name)})` : quoted(name);
 		const others = columns.some((column) => column.name === "_tp_time") ? "* EXCEPT _tp_time" : "*";
-		const sorted = async (sql: string): Promise<string> => {
-			const text = await ask(server, sql, database, { default_format: "TSVWithNamesAndTypes" });
+		const sorted = async (sql: string, threads = "1"): Promise<string> => {
+			const text = await ask(server, sql, database, { default_format: "TSVWithNamesAndTypes", max_threads: threads });
 			const [names, types, ...lines] = text.split("\n");
 			// The answer has lost the empty cells at its end, and the servers need not have the same row there.
 			return [names, types, ...lines.map((line) => line.trimEnd()).sort()].join("\n");
@@ -181,7 +181,7 @@ export async function look(server: Asked, database: string, tables: readonly Tab
 		);
 		const computed = columns.filter(({ kind }) => kind === "ALIAS" || kind === "MATERIALIZED").map((column) => quoted(column.name));
 		if (computed.length > 0) questions.push([`computed columns of ${name}`, rows(computed.join(", "))]);
-		if (engine === "Stream" || engine.endsWith("MergeTree")) questions.push([`groups of ${name}`, sorted(groupsOf(columns, from))]);
+		if (engine === "Stream" || engine.endsWith("MergeTree")) questions.push([`groups of ${name}`, sorted(groupsOf(columns, from), "4")]);
 	}
 	return new Map(await Promise.all(questions.map(async ([name, answer]) => [name, await answer] as const)));
 }

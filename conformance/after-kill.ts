@@ -40,6 +40,8 @@ function comparable(view: View, other: View, tables: readonly Table[]): View {
 	});
 	result.set("tables", [head, ...masked].join("\n"));
 	for (const { name } of tables.filter(isView)) {
+		// They have counts.
+		result.delete(`groups of ${name}`);
 		for (const kind of ["rows of", "computed columns of"]) {
 			const rows = result.get(`${kind} ${name}`);
 			if (rows !== undefined) result.set(`${kind} ${name}`, [...new Set(rows.split("\n"))].join("\n"));

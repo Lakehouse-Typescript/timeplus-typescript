@@ -43,7 +43,7 @@ const servers = [ours, real] as const;
 const errors = new Map<string, number>();
 
 /** Answers that can still change when a statement has ended. */
-const comesLate = /^(rows|computed|parts|columns of|mutations|tables|detached)/;
+const comesLate = /^(rows|groups|computed|parts|columns of|mutations|tables|detached)/;
 
 interface Difference {
 	/** What was asked, and the kind of the statement before it. */
