@@ -29,7 +29,7 @@ test("hashes of 0 to 1400 bytes", () => {
 		[hashes.murmurHash3With32, 6122343190642265257n],
 		[hashes.murmurHash3With128Into, 15936199508675776629n],
 		[hashes.sipHash128Into, 14829739721478610795n],
-		[hashes.wyHash64Into, 2571945832421599563n],
+		[hashes.wyHash64Into, 11559183656375999527n],
 		[hashes.xxHash32, 7557618913342961298n],
 		[hashes.xxHash64Into, 13299556089513527971n],
 		[hashes.xxh3Into, 11758196507509449288n],

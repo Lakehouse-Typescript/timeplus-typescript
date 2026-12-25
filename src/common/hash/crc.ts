@@ -61,6 +61,11 @@ export function crc32c(bytes: Uint8Array, start = 0, end: number = bytes.length,
 	return ~crcBytes(castagnoli, ~crc, bytes, start, end) >>> 0;
 }
 
+/** Goes on with a CRC-32C over bytes, without the inversions at the start and the end. */
+export function crc32cUpdate(crc: number, bytes: Uint8Array, start: number, end: number): number {
+	return crcBytes(castagnoli, crc, bytes, start, end);
+}
+
 /** One step over a 64-bit number, as the `crc32` instruction of x86 does it. Nothing is inverted. */
 export function crc32cWords(crc: number, low: number, high: number): number {
 	return crcWords(castagnoli, crc, low, high);

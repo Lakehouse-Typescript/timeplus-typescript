@@ -46,7 +46,7 @@ function weakHashSmall(data: Uint8Array | Uint16Array | Int32Array | Uint32Array
 
 /**
  * Mixes the value of each row into `hash`, which has one word for each row and starts with 0xffffffff. This is `weak_hash32`, which also
- * chooses the shard of a row. Give the type if the column can hold states of aggregate functions, or decimals.
+ * chooses the shard of a row. Give the type if the column can hold states of aggregate functions or decimals.
  */
 export function updateWeakHash(column: Column, hash: Uint32Array, type?: DataType): void {
 	switch (column.kind) {
@@ -184,7 +184,7 @@ export function weakHash(column: Column, type?: DataType): Uint32Array {
 	return hash;
 }
 
-/** Adds the value of one row to a SipHash so that rows with different values give different bytes. */
+/** Adds the value of one row to a SipHash so that rows with different values give different bytes. The type matters as above. */
 export function updateSipHash(column: Column, row: number, hash: SipHash, type?: DataType): void {
 	switch (column.kind) {
 		case "u8":

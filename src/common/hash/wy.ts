@@ -1,5 +1,5 @@
-/** wyhash, final version 3, with seed 0 and the default secret. */
-import { type HashInto, high, mulFold, viewOf } from "./words.ts";
+/** wyhash, final version 4, with seed 0 and the default secret. */
+import { type HashInto, high, mulFold, mulWide, product, viewOf } from "./words.ts";
 
 const S0L = 0x78bd642f;
 const S0H = 0xa0761d64 | 0;
@@ -9,12 +9,15 @@ const S2L = 0x9c88c6e3 | 0;
 const S2H = 0x8ebc6af0 | 0;
 const S3L = 0x75374cc3;
 const S3H = 0x589965cc;
+/** The seed 0 after its first step. */
+const SEED_LOW = 0x3a788d2c | 0;
+const SEED_HIGH = 0x1ff5c292 | 0;
 
 export const wyHash64Into: HashInto = (bytes, start, end, out, at) => {
 	const view = viewOf(bytes);
 	const length = end - start;
-	let sl = S0L;
-	let sh = S0H;
+	let sl = SEED_LOW;
+	let sh = SEED_HIGH;
 	let al = 0;
 	let ah = 0;
 	let bl = 0;
@@ -54,8 +57,8 @@ export const wyHash64Into: HashInto = (bytes, start, end, out, at) => {
 		bl = view.getInt32(end - 8, true);
 		bh = view.getInt32(end - 4, true);
 	}
-	const mixed = mulFold(al ^ S1L, ah ^ S1H, bl ^ sl, bh ^ sh);
-	out[at] = mulFold(S1L ^ length, S1H, mixed, high);
+	mulWide(al ^ S1L, ah ^ S1H, bl ^ sl, bh ^ sh);
+	out[at] = mulFold(product[0]! ^ S0L ^ length, product[1]! ^ S0H, product[2]! ^ S1L, product[3]! ^ S1H);
 	out[at + 1] = high;
 };
 
