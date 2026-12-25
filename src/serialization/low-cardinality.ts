@@ -174,7 +174,7 @@ export class LowCardinalitySerialization extends Base {
 		}
 		if (additional) this.#writeKeys(additional, output, options);
 		output.u64(BigInt(values.length));
-		output.raw(width === 0 ? Uint8Array.from(values) : width === 1 ? Uint16Array.from(values) : values);
+		output.raw(width === 0 ? new Uint8Array(values) : width === 1 ? new Uint16Array(values) : values);
 	}
 
 	override writeSuffix(path: SubstreamPath, options: BulkWriteOptions, state: unknown): void {

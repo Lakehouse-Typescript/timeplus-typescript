@@ -1,5 +1,7 @@
 import { DbError } from "../common/errors.ts";
 import { type AggregateStateValue, Column, type ColumnBuilder, type RowIndexes, type Value } from "./column.ts";
+import type { ColumnNullable } from "./nested.ts";
+import { type ColumnString, numberTexts } from "./string.ts";
 
 /** One value for any number of rows. {@link data} has exactly one row. */
 export class ColumnConst extends Column {
@@ -36,6 +38,7 @@ export class ColumnConst extends Column {
 
 	override full(): Column {
 		if (this.size === 1) return this.data;
+		if (this.data.kind === "string") return (this.data as ColumnString).repeat(this.size);
 		return this.data.gather(new Uint32Array(this.size));
 	}
 
@@ -150,11 +153,16 @@ export class ColumnLowCardinality extends Column {
 	constructor(dictionary: Column, indexes: Uint32Array | Indexes) {
 		super();
 		this.dictionary = dictionary;
-		this.indexes = indexes instanceof Uint32Array ? indexes : Uint32Array.from(indexes);
+		this.indexes = indexes instanceof Uint32Array ? indexes : new Uint32Array(indexes);
 	}
 
 	/** Makes a dictionary out of a plain column. */
 	static encode(column: Column): ColumnLowCardinality {
+		const { nested = column, nulls } = column.kind === "nullable" ? (column as ColumnNullable) : {};
+		if (nested.kind === "string") {
+			const { numbers, firstRows } = numberTexts(nested as ColumnString, nulls);
+			return new ColumnLowCardinality(column.gather(firstRows), numbers);
+		}
 		const builder = new LowCardinalityBuilder(column.builder(16));
 		for (let row = 0; row < column.size; row++) builder.appendPlain(column, row);
 		return builder.finish();
@@ -299,14 +307,20 @@ export class LowCardinalityBuilder implements ColumnBuilder {
 
 	appendRange(source: Column, start: number, end: number): void {
 		const column = source as ColumnLowCardinality;
-		const translated = new Map<number, number>();
+		const { dictionary, indexes } = column;
+		if (dictionary.size > 2 * (end - start) + 1024) {
+			for (let row = start; row < end; row++) this.appendFrom(source, row);
+			return;
+		}
+		/** Places in this dictionary plus 1. */
+		const translated = new Uint32Array(dictionary.size);
 		for (let row = start; row < end; row++) {
-			const index = column.indexes[row]!;
-			const known = translated.get(index);
-			if (known !== undefined) this.#push(known);
+			const index = indexes[row]!;
+			const known = translated[index]!;
+			if (known !== 0) this.#push(known - 1);
 			else {
-				this.append(column.dictionary.get(index));
-				translated.set(index, this.#indexes[this.size - 1]!);
+				this.append(dictionary.get(index));
+				translated[index] = this.#indexes[this.size - 1]! + 1;
 			}
 		}
 	}

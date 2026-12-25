@@ -59,6 +59,17 @@ export class ColumnString extends Column {
 		return this.gather(rows);
 	}
 
+	/** The first row many times. */
+	repeat(count: number): ColumnString {
+		const text = this.chars.subarray(this.offsets[0]!, this.offsets[1]!);
+		const chars = new Uint8Array(text.length * count);
+		if (count > 0) chars.set(text);
+		for (let done = text.length; done > 0 && done < chars.length; done *= 2) chars.copyWithin(done, 0, Math.min(done, chars.length - done));
+		const offsets = new Uint32Array(count + 1);
+		for (let i = 1; i <= count; i++) offsets[i] = i * text.length;
+		return new ColumnString(offsets, chars);
+	}
+
 	gather(rows: RowIndexes): ColumnString {
 		const { offsets, chars } = this;
 		const newOffsets = new Uint32Array(rows.length + 1);
@@ -303,4 +314,75 @@ export class FixedStringBuilder implements ColumnBuilder {
 		this.size = 0;
 		return column;
 	}
+}
+
+/** Numbers the different texts of a column in the order in which they come. Nulls are one more text. */
+export function numberTexts({ offsets, chars, size }: ColumnString, nulls?: Uint8Array): { numbers: Uint32Array; firstRows: Uint32Array } {
+	const numbers = new Uint32Array(size);
+	let firstRows = new Uint32Array(64);
+	let hashes = new Int32Array(64);
+	/** Numbers plus 1, by the hash of the text. */
+	let table = new Int32Array(256);
+	let count = 0;
+	let nullNumber = -1;
+
+	const add = (row: number, hash: number): number => {
+		if (count === firstRows.length) {
+			const [rows, all] = [new Uint32Array(count * 2), new Int32Array(count * 2)];
+			rows.set(firstRows);
+			all.set(hashes);
+			[firstRows, hashes] = [rows, all];
+		}
+		firstRows[count] = row;
+		hashes[count] = hash;
+		return count++;
+	};
+	const grow = (): void => {
+		const mask = table.length * 2 - 1;
+		table = new Int32Array(mask + 1);
+		for (let i = 0; i < count; i++) {
+			if (i === nullNumber) continue;
+			let place = hashes[i]! & mask;
+			while (table[place] !== 0) place = (place + 1) & mask;
+			table[place] = i + 1;
+		}
+	};
+	const isSame = (row: number, start: number, length: number): boolean => {
+		const other = offsets[row]!;
+		if (offsets[row + 1]! - other !== length) return false;
+		for (let i = 0; i < length; i++) if (chars[other + i] !== chars[start + i]) return false;
+		return true;
+	};
+
+	for (let row = 0; row < size; row++) {
+		if (nulls && nulls[row] !== 0) {
+			if (nullNumber < 0) nullNumber = add(row, 0);
+			numbers[row] = nullNumber;
+			continue;
+		}
+		const start = offsets[row]!;
+		const end = offsets[row + 1]!;
+		// Equal texts often follow each other.
+		if (row > 0 && numbers[row - 1] !== nullNumber && isSame(row - 1, start, end - start)) {
+			numbers[row] = numbers[row - 1]!;
+			continue;
+		}
+		let hash = end - start;
+		for (let i = start; i < end; i++) hash = Math.imul(hash ^ chars[i]!, 0x01000193);
+		hash ^= hash >>> 15;
+		const mask = table.length - 1;
+		let place = hash & mask;
+		let known = table[place]!;
+		while (known !== 0 && (hashes[known - 1] !== hash || !isSame(firstRows[known - 1]!, start, end - start))) {
+			place = (place + 1) & mask;
+			known = table[place]!;
+		}
+		if (known === 0) {
+			known = add(row, hash) + 1;
+			table[place] = known;
+			if (count * 2 > table.length) grow();
+		}
+		numbers[row] = known - 1;
+	}
+	return { numbers, firstRows: firstRows.slice(0, count) };
 }

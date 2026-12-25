@@ -1,6 +1,15 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { appendMany, type Column, ColumnConst, concatColumns, type Value } from "../../src/columns/index.ts";
+import {
+	appendMany,
+	type Column,
+	ColumnConst,
+	ColumnLowCardinality,
+	ColumnNullable,
+	ColumnString,
+	concatColumns,
+	type Value,
+} from "../../src/columns/index.ts";
 import { ByteReader } from "../../src/common/bytes.ts";
 import { Settings } from "../../src/common/settings.ts";
 import { formatSettingsFrom, getSerialization } from "../../src/serialization/index.ts";
@@ -153,4 +162,32 @@ test("texts are compared as bytes", () => {
 	const texts = columnOf("string", ["a", "ab", "b", "\u00e9"]);
 	const order = [3, 1, 2, 0].sort((a, b) => texts.compare(a, texts, b, 1));
 	assert.deepEqual(order, [0, 1, 2, 3]);
+});
+
+test("constant texts become full columns", () => {
+	for (const text of ["", "a", "abc"]) {
+		for (const size of [0, 1, 2, 7, 1000]) {
+			const column = new ColumnConst(ColumnString.of([text]), size).full();
+			if (size !== 1) assert.equal(column.size, size);
+			for (let row = 0; row < size; row++) assert.equal(column.get(row), text);
+		}
+	}
+});
+
+test("dictionaries of texts have each text once, in the order in which they come", () => {
+	const words = Array.from({ length: 5000 }, (_, i) => (i % 3 === 0 ? "" : `w${(i * 7919) % 1000}`.repeat(1 + (i % 2))));
+	const nulls = Uint8Array.from(words, (_, i) => (i % 11 === 0 ? 1 : 0));
+	for (const column of [ColumnString.of(words), new ColumnNullable(ColumnString.of(words), nulls)]) {
+		const { dictionary, indexes } = ColumnLowCardinality.encode(column);
+		const values = Array.from(words, (_, row) => column.get(row));
+		const different = [...new Set(values)];
+		assert.deepEqual(
+			Array.from({ length: dictionary.size }, (_, i) => dictionary.get(i)),
+			different,
+		);
+		assert.deepEqual(
+			Array.from(indexes, (index) => different[index]),
+			values,
+		);
+	}
 });
