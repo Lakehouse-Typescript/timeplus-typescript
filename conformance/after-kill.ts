@@ -92,7 +92,8 @@ export function isPart(sql: string, tables: readonly Table[], before: View, now:
 			JSON.stringify([...view].flatMap(([key, text]) => (key.startsWith("rows of ") ? [text] : [])).sort());
 		return rows(now) === rows(before);
 	}
-	const [, inserted] = /^INSERT INTO (\w+)/.exec(sql) ?? [];
+	// A table that is made with the rows of a query is there before they are.
+	const [, inserted] = /^(?:INSERT INTO|CREATE STREAM(?=.* AS SELECT)) (\w+)/.exec(sql) ?? [];
 	const [, cleared] = /^(?:TRUNCATE|OPTIMIZE) STREAM (?:IF EXISTS )?(\w+)/.exec(sql) ?? [];
 	const [, changed, target] = /^ALTER STREAM (\w+) (?=.*(?:DROP|DETACH|DETACHED|REPLACE|MOVE) PARTITION)(?:.* TO TABLE (\w+))?/.exec(sql) ?? [];
 	// Each shard is told on its own.
