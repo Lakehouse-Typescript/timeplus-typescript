@@ -60,7 +60,7 @@ test("aggregate functions keep a state for each group", async () => {
 test("states of aggregate functions are in checkpoints", async () => {
 	const client = await StreamClient.start();
 	await client.run(collector, "CREATE STREAM s (x int32)");
-	const sql = "CREATE MATERIALIZED VIEW v AS SELECT collected(x) AS log FROM s EMIT ON UPDATE";
+	const sql = "CREATE MATERIALIZED VIEW v AS SELECT collected(x) AS log FROM s EMIT PERIODIC 50ms";
 	assert.equal(await client.run(sql), "");
 	const until = async (last: string): Promise<void> => {
 		for (let i = 0; i < 500; i++) {
