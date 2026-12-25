@@ -152,11 +152,11 @@ export class PreparedSet implements SetTarget, PlanSet, RowSet {
 	async forIndex(settings: Settings, run: (step: PlanStep, target: PreparedSet) => Promise<void>): Promise<PreparedSet | undefined> {
 		if (this.future && !settings.bool("use_index_for_in_with_subqueries")) return undefined;
 		if (!this.ready) {
-			const source = this.plan();
-			if (!source) return undefined;
-			if (source.streaming) {
+			if (this.#source?.streaming) {
 				throw new DbError("NOT_IMPLEMENTED", "Building ordered set for subquery in streaming mode is not supported");
 			}
+			const source = this.plan();
+			if (!source) return undefined;
 			this.keepElements();
 			await run(source, this);
 		}

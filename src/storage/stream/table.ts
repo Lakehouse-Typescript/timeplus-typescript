@@ -163,9 +163,9 @@ export class StreamTable extends Table {
 		return this.#storages[0]?.virtuals ?? this.virtuals;
 	}
 
-	override read(request: ReadRequest): PlanStep {
+	override async read(request: ReadRequest): Promise<PlanStep> {
 		const { id, metadata, semantic, schemas, shards } = this;
-		const wanted = shardsToRead(this.#sharding, request.query, request.streaming !== undefined, request.context);
+		const wanted = await shardsToRead(this.#sharding, request);
 		const step = readStream({ id, metadata, semantic, version: this.#version, schemas, shards, wanted }, request);
 		if (step) return step;
 		const { header } = this.#storages[0]?.read(request) ?? new LogColumns(request.columns, metadata.columns);

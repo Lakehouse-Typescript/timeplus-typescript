@@ -1,7 +1,7 @@
 import { DbError } from "../../common/errors.ts";
 import type { QueryContext } from "../../interpreter/context.ts";
 import type { ColumnsDefinition, Expression, StorageDefinition } from "../../parser/index.ts";
-import { type DataType, isDateOrDateTime, isInteger } from "../../types/index.ts";
+import { type DataType, isDateOrDateTime, isInteger, isLowCardinality } from "../../types/index.ts";
 import type { ColumnsDescription } from "../columns.ts";
 import { TableDescriber } from "../describe.ts";
 import { checkDefinition } from "../mergetree/check-definition.ts";
@@ -69,7 +69,9 @@ function rulesOf(semantic: StorageSemantic, settings: StorageSettings): MergingR
 
 /** Whether values of the type are kept as whole numbers, so that they can say which shard a row belongs to. */
 const isLikeInteger = (type: DataType): boolean =>
-	isInteger(type) || isDateOrDateTime(type) || ["bool", "enum8", "enum16", "ipv4"].includes(type.id);
+	isLowCardinality(type)
+		? isLikeInteger(type.nested)
+		: isInteger(type) || isDateOrDateTime(type) || ["bool", "enum8", "enum16", "ipv4"].includes(type.id);
 
 function shardingOf(input: StreamDefinitionInput, describer: TableDescriber): Sharding {
 	const [shards, expression] = input.args;

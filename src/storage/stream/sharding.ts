@@ -1,4 +1,4 @@
-import { type Column, ColumnNullable, ColumnString, ColumnVector } from "../../columns/index.ts";
+import { type Column, ColumnLowCardinality, ColumnNullable, ColumnString, ColumnVector } from "../../columns/index.ts";
 import { Block, type Header } from "../../common/block.ts";
 import { DbError } from "../../common/errors.ts";
 import type { ActionsDag } from "../../interpreter/actions.ts";
@@ -169,7 +169,8 @@ export class Sharding {
 
 	/** The shard of each value of the expression. */
 	shardsOf(values: Column): Uint32Array {
-		return remainders(values.full(), this.count);
+		const full = values.full();
+		return remainders(full instanceof ColumnLowCardinality ? full.decode() : full, this.count);
 	}
 
 	split(block: Block, limits: RecordLimits): ShardedBlock[] {

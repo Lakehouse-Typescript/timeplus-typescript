@@ -1,17 +1,28 @@
 import type { Column } from "../../columns/index.ts";
 import { Block, type NamedColumn } from "../../common/block.ts";
 import { DbError } from "../../common/errors.ts";
-import { castColumn } from "../../interpreter/cast.ts";
 import { evaluateSync } from "../../interpreter/constant.ts";
 import type { QueryContext } from "../../interpreter/context.ts";
+import { convertValue } from "../../interpreter/convert-value.ts";
+import { setKey } from "../../interpreter/expression.ts";
 import { literalToValue, literalType, valueToLiteral } from "../../interpreter/literal.ts";
-import { cloneNode, type Expression, type LiteralValue, type SelectQuery } from "../../parser/index.ts";
+import { inFunctions, type PreparedSet, type PreparedSets } from "../../interpreter/set.ts";
+import { cloneNode, type Expression, formatNode, type LiteralValue } from "../../parser/index.ts";
+import { fillSet } from "../mergetree/filter-tree.ts";
+import type { ReadRequest } from "../table.ts";
 import type { Sharding } from "./sharding.ts";
 
 /** Which shards of a stream a query has to read. */
 
-/** Values of columns that a row must have to meet a condition. */
-type Conjunction = ReadonlyMap<string, Column>;
+/** A value that a column must have. */
+interface Equality {
+	readonly name: string;
+	/** Has one row. */
+	readonly value: Column;
+}
+
+/** What a row must have to meet a condition. */
+type Conjunction = readonly Equality[];
 
 /** Reads the setting `shards`, such as `0,2`. */
 export function parseShards(setting: string, count: number): number[] {
@@ -35,7 +46,7 @@ const isLiteral = (node: Expression): boolean => node.kind === "literal";
 /** Puts values in the place of parts that do not depend on any row. */
 function foldConstants(node: Expression, context: QueryContext): Expression {
 	if (node.kind !== "function") return node;
-	node.args = node.args.map((argument) => foldConstants(argument, context));
+	node.args = node.args.map((argument, i) => (i === 1 && inFunctions.has(node.name) ? argument : foldConstants(argument, context)));
 	if (!node.args.every(isLiteral) || node.args.length === 0) return node;
 	try {
 		const { value, type } = evaluateSync(cloneNode(node), context);
@@ -46,15 +57,42 @@ function foldConstants(node: Expression, context: QueryContext): Expression {
 	}
 }
 
+/** The value of a literal, also if it is cast to a type and `casts` allows that. */
+function literalOf(node: Expression, casts: boolean): LiteralValue | undefined {
+	if (node.kind === "literal") return node.value;
+	const isCast = casts && node.kind === "function" && (node.name === "cast" || node.name === "_cast");
+	return isCast && node.args[0]?.kind === "literal" ? node.args[0].value : undefined;
+}
+
+function literalsOf(nodes: readonly Expression[], casts: boolean): LiteralValue[] | undefined {
+	const values = nodes.map((node) => literalOf(node, casts));
+	return values.every((value) => value !== undefined) ? (values as LiteralValue[]) : undefined;
+}
+
+/** Elements of the right side of `IN`, or nothing if they are not all plain values. */
+function elementsOf(node: Expression): readonly LiteralValue[] | undefined {
+	if (node.kind === "literal") return node.value.type === "tuple" ? node.value.value : [node.value];
+	return node.kind === "function" && node.name === "tuple_cast" ? literalsOf(node.args, false) : undefined;
+}
+
+/** The same for rows with several values. */
+function rowsOf(node: Expression, size: number): (readonly LiteralValue[])[] | undefined {
+	let rows: (readonly LiteralValue[] | undefined)[] = [];
+	if (node.kind === "literal" && node.value.type === "tuple") {
+		rows = node.value.value.map((row) => (row.type === "tuple" ? row.value : undefined));
+	} else if (node.kind === "function" && node.name === "tuple_cast") {
+		rows = node.args.map((row) => (row.kind === "function" && row.name === "tuple_cast" ? literalsOf(row.args, true) : undefined));
+	}
+	return rows.every((row) => row?.length === size) ? (rows as LiteralValue[][]) : undefined;
+}
+
 class ConditionReader {
 	readonly #sharding: Sharding;
-	readonly #context: QueryContext;
 	/** How many more conjunctions there may be. */
 	left: number;
 
-	constructor(sharding: Sharding, context: QueryContext, most: number) {
+	constructor(sharding: Sharding, most: number) {
 		this.#sharding = sharding;
-		this.#context = context;
 		this.left = most;
 	}
 
@@ -64,38 +102,30 @@ class ConditionReader {
 		const column = this.#sharding.required.find((one) => one.name === name.parts.join("."));
 		if (!column) return [];
 		const from = literalType(literal);
-		const value = from.columnOf([literalToValue(literal, from)]);
-		try {
-			const cast = castColumn(value, from, column.type, this.#context, "accurate_or_null").full();
-			const plain = cast.get(0);
-			return plain === null ? [] : [new Map([[column.name, column.type.columnOf([plain])]])];
-		} catch {
-			return [];
-		}
-	}
-
-	/** Elements of the right side of `IN`, or nothing if they are not all plain values. */
-	#elements(node: Expression): LiteralValue[] | undefined {
-		if (node.kind === "literal") return node.value.type === "tuple" ? [...node.value.value] : [node.value];
-		if (node.kind !== "function" || node.name !== "tuple_cast") return undefined;
-		const values = node.args.map((argument) => (argument.kind === "literal" ? argument.value : undefined));
-		return values.every((value) => value !== undefined) ? (values as LiteralValue[]) : undefined;
+		const value = convertValue(literalToValue(literal, from), from, column.type);
+		return value === null ? [] : [[{ name: column.name, value: column.type.columnOf([value]) }]];
 	}
 
 	#in(left: Expression, right: Expression): Conjunction[] {
-		const elements = this.#elements(right);
-		if (!elements) return [];
 		const names = left.kind === "function" && left.name === "tuple_cast" ? left.args : undefined;
+		const elements = names ? rowsOf(right, names.length) : elementsOf(right)?.map((element) => [element]);
+		if (!elements) return [];
 		const found: Conjunction[] = [];
-		for (const element of elements) {
+		const seen = new Set<string>();
+		for (const values of elements) {
 			let row: Conjunction[];
 			if (names) {
-				const values = element.type === "tuple" ? element.value : [];
-				if (values.length !== names.length) return [];
+				const texts = values.map((value) => (value.type === "null" ? undefined : formatNode({ kind: "literal", value })));
+				// A null is like any other value here.
+				const isKnown = texts.includes(undefined)
+					? [...seen].some((known) => (JSON.parse(known) as string[]).every((text, i) => text === (texts[i] ?? text)))
+					: seen.has(JSON.stringify(texts));
+				if (isKnown) continue;
+				seen.add(JSON.stringify(texts));
 				const parts = names.map((name, i) => this.#equals(name, values[i]));
 				if (parts.some((part) => part.length === 0)) return [];
-				row = [new Map(parts.flatMap(([part]) => [...part!]))];
-			} else row = this.#equals(left, element);
+				row = [parts.flatMap(([part]) => part!)];
+			} else row = this.#equals(left, values[0]);
 			if (row.length === 0 || this.left < 1) return [];
 			this.left--;
 			found.push(...row);
@@ -124,8 +154,7 @@ class ConditionReader {
 				for (const argument of node.args) {
 					const part = this.read(argument);
 					if (part.length === 0) continue;
-					// The first condition on a column counts. The query checks the others.
-					result = result.length === 0 ? part : result.flatMap((one) => part.map((other) => new Map([...other, ...one])));
+					result = result.length === 0 ? part : result.flatMap((one) => part.map((other) => [...one, ...other]));
 				}
 				return result;
 			}
@@ -135,8 +164,47 @@ class ConditionReader {
 	}
 }
 
+/** The values of a set as they would be written in brackets. Undefined if there are too many of them or any is null. */
+async function listOf(set: PreparedSet, most: number, context: QueryContext): Promise<LiteralValue[] | undefined> {
+	let filled: PreparedSet | undefined;
+	try {
+		filled = await set.forIndex(context.settings, (step, target) => fillSet(step, target, context));
+	} catch (error) {
+		if (error instanceof DbError && error.name === "NOT_IMPLEMENTED") return undefined;
+		throw error;
+	}
+	const elements = filled?.elements;
+	if (!filled || !elements || filled.size > most) return undefined;
+	if (filled.size === 0) return [];
+	const [column] = elements;
+	if (elements.length !== 1) return undefined;
+	const values = Array.from({ length: column!.size }, (_, row) => valueToLiteral(column!.get(row), filled.types[0]!));
+	return values.every((value) => value && value.type !== "null") ? (values as LiteralValue[]) : undefined;
+}
+
+/**
+ * Puts lists of values in the place of subqueries on the right of `IN`. Returns true if one of them is empty, so that no row can meet
+ * the condition; `decides` says that the condition is false whenever this part of it is.
+ */
+async function readSubqueries(node: Expression, sets: PreparedSets, most: number, context: QueryContext, decides = true): Promise<boolean> {
+	if (node.kind !== "function") return false;
+	let isEmpty = false;
+	for (const argument of node.args) {
+		if (await readSubqueries(argument, sets, most, context, decides && node.name === "and")) isEmpty = true;
+	}
+	const [, right] = node.args;
+	if (node.name !== "in" || right?.kind !== "subquery") return isEmpty;
+	const set = sets.find(setKey(right));
+	const values = set && (await listOf(set, most, context));
+	if (values?.length === 0) return isEmpty || decides;
+	if (values) node.args[1] = { kind: "literal", value: { type: "tuple", value: values } };
+	return isEmpty;
+}
+
 /** Leaves out shards that cannot have rows for a query. */
-function skipUnused(sharding: Sharding, all: readonly number[], query: SelectQuery, context: QueryContext): readonly number[] {
+async function skipUnused(sharding: Sharding, all: readonly number[], request: ReadRequest): Promise<readonly number[]> {
+	const { query, sets, streaming, context } = request;
+	if (!query) return all;
 	// Conditions may be about the other side of a join.
 	if (query.from?.some((element) => element.kind === "table" && element.join)) return all;
 	const conditions = [query.prewhere, query.where].filter((condition) => condition !== undefined);
@@ -146,34 +214,40 @@ function skipUnused(sharding: Sharding, all: readonly number[], query: SelectQue
 		throw new DbError("ARGUMENT_OUT_OF_BOUND", "optimize_skip_unused_shards_limit out of range (0, 9223372036854775807]");
 	}
 	const condition: Expression = conditions.length === 1 ? conditions[0]! : { kind: "function", name: "and", args: conditions };
-	const folded = foldConstants(cloneNode(condition), context);
+	const own = cloneNode(condition);
+	if (sets && context.settings.bool("optimize_skip_unused_shards_with_subqueries")) {
+		if ((await readSubqueries(own, sets, most, context)) && !streaming) return [];
+	}
+	const folded = foldConstants(own, context);
 	if (folded.kind === "literal") return folded.value.type === "uint64" && folded.value.value === 0n ? [] : all;
-	const reader = new ConditionReader(sharding, context, most + 1);
+	const reader = new ConditionReader(sharding, most + 1);
 	const found = reader.read(folded);
 	if (found.length === 0 || reader.left < 1) return all;
 	const { required } = sharding;
-	if (found.some((one) => required.some(({ name }) => !one.has(name)))) return all;
 	const shards = new Set<number>();
 	for (const one of found) {
-		const columns = required.map(({ name, type }): NamedColumn => ({ name, type, column: one.get(name)! }));
+		const values = new Map<string, Column>();
+		const canBeTrue = one.every(({ name, value }) => {
+			const known = values.get(name);
+			values.set(name, known ?? value);
+			return !known || known.compare(0, value, 0, 1) === 0;
+		});
+		if (!canBeTrue) continue;
+		if (required.some(({ name }) => !values.has(name))) return all;
+		const columns = required.map(({ name, type }): NamedColumn => ({ name, type, column: values.get(name)! }));
 		shards.add(sharding.shardsOf(sharding.evaluate(new Block(columns, 1)))[0]!);
 	}
 	return [...shards].sort((a, b) => a - b);
 }
 
 /** Numbers of the shards that a query reads. None at all if there cannot be a row, which only happens if the query ends. */
-export function shardsToRead(
-	sharding: Sharding,
-	query: SelectQuery | undefined,
-	isStreaming: boolean,
-	context: QueryContext,
-): readonly number[] {
-	const { settings } = context;
+export async function shardsToRead(sharding: Sharding, request: ReadRequest): Promise<readonly number[]> {
+	const { settings } = request.context;
 	const setting = settings.string("shards");
 	if (setting) return parseShards(setting, sharding.count);
 	const all = Array.from({ length: sharding.count }, (_, shard) => shard);
-	if (sharding.count === 1 || !query || !settings.bool("optimize_skip_unused_shards")) return all;
+	if (sharding.count === 1 || !settings.bool("optimize_skip_unused_shards")) return all;
 	if (!sharding.isDeterministic && !settings.bool("allow_nondeterministic_optimize_skip_unused_shards")) return all;
-	const shards = skipUnused(sharding, all, query, context);
-	return shards.length === 0 && isStreaming ? all : shards;
+	const shards = await skipUnused(sharding, all, request);
+	return shards.length === 0 && request.streaming ? all : shards;
 }
