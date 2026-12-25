@@ -686,7 +686,7 @@ function objectInserter(type: JsonType, source: string, lookup: Lookup): JsonIns
 		let isDone = false;
 		try {
 			if (!insertAt(root, builder, document, index, options, settings, problem, shared)) return false;
-			if (shared.length > 1) shared.sort((a, b) => comparePaths(a[0], b[0]));
+			if (shared.length > 1) shared.sort((a, b) => comparePaths(a[0], b[0]) || compareValues(a[1], b[1]));
 			for (const [i, [path, value]] of shared.entries()) {
 				if (i === 0 || path !== shared[i - 1]![0]) builder.appendShared(path, value);
 				else if (!settings.json.skipDuplicatedPaths) return fail(problem, duplicate(path));
@@ -698,6 +698,13 @@ function objectInserter(type: JsonType, source: string, lookup: Lookup): JsonIns
 			if (!isDone) builder.dropRow();
 		}
 	});
+}
+
+/** Of several values of the same path the first one in this order stays. */
+function compareValues(a: Uint8Array, b: Uint8Array): number {
+	const length = Math.min(a.length, b.length);
+	for (let i = 0; i < length; i++) if (a[i] !== b[i]) return a[i]! - b[i]!;
+	return a.length - b.length;
 }
 
 /** The way to put JSON values into columns of a type. `source` names who asks if there is none. */
