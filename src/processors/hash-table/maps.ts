@@ -245,6 +245,8 @@ export class NumberMap {
 	#addBatch(words: Int32Array, start: number, end: number, groups: Uint32Array, next: number, fresh: Uint32Array, added: number): number {
 		const cells = this.#cells;
 		const places = this.#touch(words, start, end);
+		let lastLow = 0;
+		let lastHigh = 0;
 		for (let row = start; row < end; row++) {
 			const low = words[2 * row]!;
 			const high = words[2 * row + 1]!;
@@ -253,6 +255,12 @@ export class NumberMap {
 				if (groups[row] === next + added) fresh[added++] = row;
 				continue;
 			}
+			if (low === lastLow && high === lastHigh && row > start) {
+				groups[row] = groups[row - 1]!;
+				continue;
+			}
+			lastLow = low;
+			lastHigh = high;
 			for (let cell = places[row - start]!; ; cell = cell + 3 === cells.length ? 0 : cell + 3) {
 				const known = cells[cell + 2]!;
 				if (known === 0) {
@@ -280,7 +288,20 @@ export class NumberMap {
 		const mask = (1 << this.#degree) - 1;
 		if (this.#better)
 			for (let row = start; row < end; row++) places[row - start] = 3 * (intHash64Words(words[2 * row]!, words[2 * row + 1]!) & mask);
-		else for (let row = start; row < end; row++) places[row - start] = 3 * (crc32cWords(-1, words[2 * row]!, words[2 * row + 1]!) & mask);
+		else {
+			// Often the same key comes many times in a row.
+			let low = words[2 * start]!;
+			let high = words[2 * start + 1]!;
+			let place = 3 * (crc32cWords(-1, low, high) & mask);
+			for (let row = start; row < end; row++) {
+				if (words[2 * row] !== low || words[2 * row + 1] !== high) {
+					low = words[2 * row]!;
+					high = words[2 * row + 1]!;
+					place = 3 * (crc32cWords(-1, low, high) & mask);
+				}
+				places[row - start] = place;
+			}
+		}
 		let read = 0;
 		for (let i = 0; i < end - start; i++) read ^= cells[places[i]!]!;
 		this.readAhead = read;
@@ -336,6 +357,13 @@ export class NumberMap {
 	reserve(count: number): void {
 		const degree = degreeFor(count, this.#growth);
 		if (degree > this.#degree) this.#grow(degree);
+	}
+
+	/** Calls something with the two words of each key. */
+	forEachKey(visit: (low: number, high: number) => void): void {
+		if (this.#zero >= 0) visit(0, 0);
+		const cells = this.#cells;
+		for (let i = 0; i < cells.length; i += 3) if (cells[i + 2] !== 0) visit(cells[i]!, cells[i + 1]!);
 	}
 
 	/** Writes the groups in the order of the table to `out`, beginning at `at`. Returns the place after the last. */

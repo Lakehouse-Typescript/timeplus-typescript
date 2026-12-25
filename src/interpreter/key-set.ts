@@ -9,6 +9,7 @@ import {
 	type Value,
 	VariantValue,
 } from "../columns/index.ts";
+import { NumberMap } from "../processors/hash-table/maps.ts";
 
 /** Different keys, each with one value per column. Values are the same if their bytes are, so `nan` is in a set that has it. */
 export interface KeySet {
@@ -69,7 +70,7 @@ function pack(column: Column, target: Int32Array, width: number, at: number, row
 	else for (let row = 0; row < rows; row++) for (let i = 0; i < words; i++) target[row * width + at + i] = source[row * words + i]!;
 }
 
-/** Keys of a fixed width in one table of words with open addressing. */
+/** Keys of three words and more, all of the same width, in one table of words with open addressing. */
 class FixedKeySet implements KeySet {
 	size = 0;
 	readonly #width: number;
@@ -87,9 +88,6 @@ class FixedKeySet implements KeySet {
 	}
 
 	#pack(columns: readonly Column[], rows: number): Int32Array {
-		const first = columns[0]!;
-		if (columns.length === 1 && this.#width === 2 && first instanceof ColumnVector) return toWords(first.data);
-		if (columns.length === 1 && first instanceof ColumnVector && first.data instanceof Int32Array) return first.data;
 		const packed = new Int32Array(rows * this.#width);
 		let at = 0;
 		for (const column of columns) {
@@ -144,28 +142,113 @@ class FixedKeySet implements KeySet {
 		const width = this.#width;
 		const words = this.#pack(columns, rows);
 		const places = this.#places;
-		if (width === 1) {
-			const keys = this.#keys;
-			const mask = places.length - 1;
-			for (let row = 0; row < rows; row++) {
-				const word = words[row]!;
-				const hash = Math.imul(word, 0x9e3779b1);
-				let place = (hash ^ (hash >>> 15)) & mask;
-				let key = places[place]!;
-				while (key !== 0 && keys[key - 1] !== word) {
-					place = (place + 1) & mask;
-					key = places[place]!;
-				}
-				found[row] = key === 0 ? 0 : 1;
-			}
-			return;
-		}
 		for (let row = 0; row < rows; row++) found[row] = places[this.#seek(words, row * width)] === 0 ? 0 : 1;
 	}
 }
 
-const bits = new Float64Array(1);
-const bitWords = new Uint32Array(bits.buffer);
+/** Up to this number of bits for each key, or this number for all, a set of numbers keeps one bit for each number of its range. */
+const BITS_PER_KEY = 64;
+const FEW_BITS = 1 << 16;
+
+/** Keys of one or two words. */
+class NumberKeySet implements KeySet {
+	readonly #width: 1 | 2;
+	readonly #map = new NumberMap();
+	/** Room for the numbers of keys. */
+	#groups = new Uint32Array(0);
+	/** One bit for each number from `#least` on, if all keys are below 2^32 and close to each other. False if they are not. */
+	#bits: Uint32Array | false | undefined;
+	#least = 0;
+
+	constructor(width: 1 | 2) {
+		this.#width = width;
+	}
+
+	get size(): number {
+		return this.#map.size;
+	}
+
+	get byteSize(): number {
+		return this.#map.byteSize;
+	}
+
+	#pack(columns: readonly Column[], rows: number): Int32Array {
+		const [first] = columns;
+		if (this.#width === 2 && columns.length === 1 && first instanceof ColumnVector) return toWords(first.data);
+		const packed = new Int32Array(rows * 2);
+		let at = 0;
+		for (const column of columns) {
+			pack(column, packed, 2, at, rows);
+			at += wordsOf(column);
+		}
+		return packed;
+	}
+
+	#room(rows: number): Uint32Array {
+		if (this.#groups.length < rows) this.#groups = new Uint32Array(rows);
+		return this.#groups;
+	}
+
+	insert(columns: readonly Column[], rows: number, skip?: Uint8Array, added?: Uint8Array): void {
+		const words = this.#pack(columns, rows);
+		this.#bits = undefined;
+		if (skip) {
+			for (let row = 0; row < rows; row++) {
+				if (skip[row] !== 0) continue;
+				const next = this.size;
+				if (this.#map.add(words[2 * row]!, words[2 * row + 1]!, next) === next && added) added[row] = 1;
+			}
+			return;
+		}
+		const fresh = new Uint32Array(rows);
+		const count = this.#map.addAll(words, rows, this.#room(rows), this.size, fresh);
+		if (added) for (let i = 0; i < count; i++) added[fresh[i]!] = 1;
+	}
+
+	#makeBits(): Uint32Array | false {
+		let least = 0xffffffff;
+		let greatest = 0;
+		let isWide = false;
+		this.#map.forEachKey((low, high) => {
+			if (high !== 0) isWide = true;
+			least = Math.min(least, low >>> 0);
+			greatest = Math.max(greatest, low >>> 0);
+		});
+		const count = greatest - least + 1;
+		if (isWide || count > Math.max(FEW_BITS, BITS_PER_KEY * this.size)) return false;
+		const bits = new Uint32Array(Math.ceil(count / 32));
+		this.#map.forEachKey((low) => {
+			const bit = (low >>> 0) - least;
+			bits[bit >>> 5]! |= 1 << bit;
+		});
+		this.#least = least;
+		return bits;
+	}
+
+	find(columns: readonly Column[], rows: number, found: Uint8Array): void {
+		const words = this.#pack(columns, rows);
+		if (this.size === 0) {
+			found.fill(0, 0, rows);
+			return;
+		}
+		const bits = (this.#bits ??= this.#makeBits());
+		if (bits) {
+			const least = this.#least | 0;
+			for (let row = 0; row < rows; row++) {
+				const bit = (words[2 * row]! - least) >>> 0;
+				const place = bit >>> 5;
+				found[row] = words[2 * row + 1] === 0 && place < bits.length ? (bits[place]! >>> bit) & 1 : 0;
+			}
+			return;
+		}
+		const groups = this.#room(rows);
+		this.#map.findAll(words, rows, groups);
+		for (let row = 0; row < rows; row++) found[row] = groups[row] === 0xffffffff ? 0 : 1;
+	}
+}
+
+const float = new Float64Array(1);
+const floatWords = new Uint32Array(float.buffer);
 
 /** Text that is the same just for the same values of one type. */
 function valueText(value: Value): string {
@@ -175,8 +258,8 @@ function valueText(value: Value): string {
 			return `${value.length}:${value}`;
 		case "number":
 			if (Number.isInteger(value) && !Object.is(value, -0)) return `${value};`;
-			bits[0] = value;
-			return `f${bitWords[0]},${bitWords[1]};`;
+			float[0] = value;
+			return `f${floatWords[0]},${floatWords[1]};`;
 		case "bigint":
 		case "boolean":
 			return `${value};`;
@@ -232,5 +315,6 @@ export function createKeySet(columns: readonly Column[]): KeySet {
 		if (words === 0) return new TextKeySet();
 		width += words;
 	}
+	if (width === 1 || width === 2) return new NumberKeySet(width);
 	return width > 0 && width <= 16 ? new FixedKeySet(width) : new TextKeySet();
 }
