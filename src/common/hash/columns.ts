@@ -9,6 +9,7 @@ import {
 	type ColumnLowCardinality,
 	type ColumnMap,
 	type ColumnNullable,
+	type ColumnObject,
 	type ColumnString,
 	type ColumnTuple,
 	type ColumnVariant,
@@ -17,7 +18,16 @@ import {
 	NULL_DISCRIMINATOR,
 	type NumberArray,
 } from "../../columns/index.ts";
-import type { ArrayType, DataType, LowCardinalityType, MapType, NullableType, TupleType, VariantType } from "../../types/index.ts";
+import type {
+	ArrayType,
+	DataType,
+	JsonType,
+	LowCardinalityType,
+	MapType,
+	NullableType,
+	TupleType,
+	VariantType,
+} from "../../types/index.ts";
 import { ByteWriter } from "../bytes.ts";
 import { DbError } from "../errors.ts";
 import { crc32cWords, weakHashBytes } from "./crc.ts";
@@ -271,6 +281,15 @@ export function updateSipHash(column: Column, row: number, hash: SipHash, type?:
 			else hash.updateU8(index);
 			const inner = (type as VariantType | undefined)?.variants?.find((variant) => variant.name === types[index]);
 			updateSipHash(variants[index]!, offsets[row]!, hash, inner);
+			return;
+		}
+		case "object": {
+			const paths = (type as JsonType | undefined)?.typedPaths;
+			for (const [path, values] of (column as ColumnObject).typedPaths) updateSipHash(values, row, hash, paths?.get(path));
+			for (const [path, values, at] of (column as ColumnObject).untypedAt(row)) {
+				hash.updateText(path);
+				updateSipHash(values, at, hash);
+			}
 			return;
 		}
 		case "aggregate_state":

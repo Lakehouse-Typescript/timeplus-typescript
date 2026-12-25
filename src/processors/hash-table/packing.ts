@@ -9,18 +9,29 @@ import {
 	type ColumnLowCardinality,
 	type ColumnMap,
 	ColumnNullable,
+	type ColumnObject,
 	ColumnString,
 	type ColumnTuple,
 	type ColumnVariant,
 	ColumnVector,
 	ColumnWide,
+	dynamicBytes,
 	NULL_DISCRIMINATOR,
 	vectorWidth,
 } from "../../columns/index.ts";
-import { writeString } from "../../common/bstr.ts";
+import { stringToBytes } from "../../common/bstr.ts";
 import { ByteWriter } from "../../common/bytes.ts";
 import { DbError } from "../../common/errors.ts";
-import type { ArrayType, DataType, LowCardinalityType, MapType, NullableType, TupleType, VariantType } from "../../types/index.ts";
+import type {
+	ArrayType,
+	DataType,
+	JsonType,
+	LowCardinalityType,
+	MapType,
+	NullableType,
+	TupleType,
+	VariantType,
+} from "../../types/index.ts";
 
 /** Bytes that a value takes in columns whose values are all of one size, or 0 for others. */
 export function fixedWidth(column: Column): number {
@@ -131,6 +142,27 @@ function stateBytes(column: ColumnAggregateState, row: number, type: DataType | 
 	return writer.view();
 }
 
+/** The values of paths with a type, and then the number of other paths, each with its name and its value with the type of that. */
+function objectBytes(column: ColumnObject, row: number, type: DataType | undefined): Uint8Array {
+	const writer = new ByteWriter();
+	const paths = (type as JsonType | undefined)?.typedPaths;
+	for (const [path, values] of column.typedPaths) {
+		const bytes = new Uint8Array(valueSize(values, row, paths?.get(path)));
+		writeValue(values, row, bytes, 0, paths?.get(path));
+		writer.append(bytes);
+	}
+	const others = column.untypedAt(row);
+	writer.u64(BigInt(others.length));
+	for (const [path, values, at] of others) {
+		const value = dynamicBytes(values, at);
+		writer.u64(BigInt(path.length));
+		writer.append(stringToBytes(path));
+		writer.u64(BigInt(value.length));
+		writer.append(value);
+	}
+	return writer.view();
+}
+
 /** Bytes that {@link writeValue} needs. */
 function valueSize(column: Column, row: number, type: DataType | undefined): number {
 	const width = fixedWidth(column);
@@ -169,14 +201,17 @@ function valueSize(column: Column, row: number, type: DataType | undefined): num
 		}
 		case "const":
 			return valueSize((column as ColumnConst).data, 0, type);
-		case "variant":
-		case "dynamic": {
-			const { variants, discriminators, offsets, types, kind } = column as ColumnVariant;
+		case "variant": {
+			const { variants, discriminators, offsets, types } = column as ColumnVariant;
 			const index = discriminators[row]!;
 			if (index === NULL_DISCRIMINATOR) return 1;
 			const inner = (type as VariantType | undefined)?.variants?.find((variant) => variant.name === types[index]);
-			return 1 + (kind === "dynamic" ? 8 + types[index]!.length : 0) + valueSize(variants[index]!, offsets[row]!, inner);
+			return 1 + valueSize(variants[index]!, offsets[row]!, inner);
 		}
+		case "dynamic":
+			return column.isNullAt(row) ? 1 : 9 + dynamicBytes(column as ColumnVariant, row).length;
+		case "object":
+			return objectBytes(column as ColumnObject, row, type).length;
 		case "aggregate_state":
 			return 8 + stateBytes(column as ColumnAggregateState, row, type).length;
 		default:
@@ -248,22 +283,25 @@ function writeValue(column: Column, row: number, bytes: Uint8Array, at: number, 
 		}
 		case "const":
 			return writeValue((column as ColumnConst).data, 0, bytes, at, type);
-		case "variant":
-		case "dynamic": {
-			const { variants, discriminators, offsets, types, kind } = column as ColumnVariant;
+		case "variant": {
+			const { variants, discriminators, offsets, types } = column as ColumnVariant;
 			const index = discriminators[row]!;
-			if (index === NULL_DISCRIMINATOR) {
-				bytes[at] = kind === "dynamic" ? 1 : NULL_DISCRIMINATOR;
-				return at + 1;
-			}
-			bytes[at++] = kind === "dynamic" ? 0 : index;
-			if (kind === "dynamic") {
-				at = writeLength(bytes, at, types[index]!.length);
-				writeString(bytes, at, types[index]!);
-				at += types[index]!.length;
-			}
+			bytes[at++] = index;
+			if (index === NULL_DISCRIMINATOR) return at;
 			const inner = (type as VariantType | undefined)?.variants?.find((variant) => variant.name === types[index]);
 			return writeValue(variants[index]!, offsets[row]!, bytes, at, inner);
+		}
+		case "dynamic": {
+			if (column.isNullAt(row)) {
+				bytes[at] = 1;
+				return at + 1;
+			}
+			const value = dynamicBytes(column as ColumnVariant, row);
+			return copyBytes(value, 0, value.length, bytes, writeLength(bytes, at + 1, value.length));
+		}
+		case "object": {
+			const values = objectBytes(column as ColumnObject, row, type);
+			return copyBytes(values, 0, values.length, bytes, at);
 		}
 		case "aggregate_state": {
 			const state = stateBytes(column as ColumnAggregateState, row, type);

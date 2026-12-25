@@ -24,6 +24,13 @@ function sharedValues(): SharedValueCodec {
 	return codec;
 }
 
+/** The type and the value of one row of a dynamic column that is not null. */
+export function dynamicBytes(column: ColumnVariant, row: number): Uint8Array {
+	const output = new StringBuilder(64);
+	sharedValues().write(column, row, output);
+	return output.finish().bytesAt(0);
+}
+
 export interface ObjectLimits {
 	/** Paths beyond this number go to the shared data. */
 	readonly maxPaths: number;
@@ -108,6 +115,16 @@ export class ColumnObject extends Column {
 			values.push([sharedPaths.get(i), this.sharedValueAt(i).get(0)]);
 		}
 		return new JsonObjectValue(sortedPaths(values));
+	}
+
+	/** The paths of a row that have no type of their own, sorted, each with the dynamic column and the row in it that has its value. */
+	untypedAt(row: number): [path: ByteString, column: ColumnVariant, row: number][] {
+		const found: [ByteString, ColumnVariant, number][] = [];
+		for (const [path, column] of this.dynamicPaths) if (!column.isNullAt(row)) found.push([path, column, row]);
+		const { offsets } = this.sharedData;
+		if (offsets[row] === offsets[row + 1]) return found;
+		for (let i = offsets[row]!; i < offsets[row + 1]!; i++) found.push([this.sharedPaths.get(i), this.sharedValueAt(i), 0]);
+		return found.sort((a, b) => comparePaths(a[0], b[0]));
 	}
 
 	/** Entry `index` of the shared data as a column of one row. */

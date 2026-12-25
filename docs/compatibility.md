@@ -9,7 +9,7 @@ types, the same column names and the same errors.
 | | |
 |---|---|
 | Proton's SQL tests | 1,771 of 1,773 give the same output |
-| The same tests in Chromium | 1,746 of 1,755, see [In the browser](#in-the-browser) |
+| The same tests in Chromium | 1,764 of 1,773, see [In the browser](#in-the-browser) |
 | Proton's tests with shell scripts | 254 of 257, run with the real `proton client` |
 | Proton's streaming tests | 820 of 828: the same rows, rows in another order where the order is free, or the rows that the test expects |
 | Examples in the documentation of Timeplus | 1,285 of 1,291, not counting what differs by nature: random values, times, paths |
@@ -74,6 +74,8 @@ of streams and tables are SQL in text files, which you can read: in
   Proton they get none if the key has 8 bits, as `bool` or `number % 3` have.
 - `role_arn` works for tables and disks in S3 and for databases of Iceberg. In
   Proton only `python_requirements` takes it.
+- `IN`, `JOIN` and `DISTINCT` find equal values of type `json`. In Proton values
+  that have paths without a type are equal only within one block of rows.
 - Files for rows with errors (`input_format_record_errors_file_path`) stay inside
   the folder for the files of users.
 - Passwords and keys in the settings of streams, tables, disks and named
