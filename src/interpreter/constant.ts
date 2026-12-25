@@ -2,11 +2,13 @@ import type { Column, Value } from "../columns/index.ts";
 import { DbError } from "../common/errors.ts";
 import type { FunctionContext } from "../functions/function.ts";
 import { cloneNode, type Expression, type LiteralValue } from "../parser/ast.ts";
+import { formatNode } from "../parser/index.ts";
 import { ColumnSet } from "../processors/sets.ts";
 import { type DataType, types } from "../types/index.ts";
 import { ActionsDag } from "./actions.ts";
 import { ExpressionBuilder } from "./expression.ts";
 import { literalToValue, literalType, valueToLiteral } from "./literal.ts";
+import { collectRequiredColumns } from "./rewrite/collect.ts";
 import { PreparedSets } from "./set.ts";
 
 export interface ConstantResult {
@@ -26,9 +28,17 @@ export function evaluateSync(node: Expression, context: FunctionContext): Consta
 		const value = literalToValue(node.value, type);
 		return { value, type, column: type.columnOf([value]) };
 	}
+	const copy = cloneNode(node);
+	const { names } = collectRequiredColumns(copy);
+	if (names.size > 0) {
+		const required = [...names].map((name) => `'${name}'`).join(" ");
+		throw new DbError(
+			"UNKNOWN_IDENTIFIER",
+			`Missing columns: ${required} while processing query: '${formatNode(node, { multiline: true })}', required columns: ${required} ${required}`,
+		);
+	}
 	const dag = new ActionsDag(context, dummy);
 	const builder = new ExpressionBuilder(dag, { sourceColumns: dummy, sets: new PreparedSets(), noSubqueries: true, onlyConstants: true });
-	const copy = cloneNode(node);
 	builder.visit(copy);
 	const found = builder.find(copy);
 	if (!found?.constant || found.constant instanceof ColumnSet) {
