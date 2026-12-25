@@ -37,8 +37,9 @@ function hadoopLz4(source: Uint8Array, out: Uint8Array): boolean {
 function lz4(source: Uint8Array, size: number, triesHadoop: boolean): Uint8Array {
 	const out = new Uint8Array(size);
 	if (triesHadoop && hadoopLz4(source, out)) return out;
-	if (lz4Decode(source, 0, source.length, out, 0, size, 0) < 0) throw corrupt("Lz4")();
-	return out;
+	const end = lz4Decode(source, 0, source.length, out, 0, size, 0);
+	if (end < 0) throw corrupt("Lz4")();
+	return out.subarray(0, end);
 }
 
 function guard(run: () => Uint8Array, error: () => ArrowError): Uint8Array {
@@ -51,11 +52,14 @@ function guard(run: () => Uint8Array, error: () => ArrowError): Uint8Array {
 
 /** Decompresses a page that has `size` bytes. */
 export function decompressPage(codec: number, source: Uint8Array, size: number): Uint8Array {
-	const name: Codec | undefined = codecs[codec];
-	if (source.length === 0 && size === 0) return source;
+	if (codec === 0 || (source.length === 0 && size === 0)) return source;
+	const page = decompressWith(codecs[codec], source, size);
+	if (page.length !== size) throw parquetError(`Page didn't decompress to expected size, expected: ${size}, but got:${page.length}`);
+	return page;
+}
+
+function decompressWith(name: Codec | undefined, source: Uint8Array, size: number): Uint8Array {
 	switch (name) {
-		case "UNCOMPRESSED":
-			return source;
 		case "SNAPPY":
 			return guard(() => snappyDecompress(source), corrupt("snappy"));
 		case "GZIP":

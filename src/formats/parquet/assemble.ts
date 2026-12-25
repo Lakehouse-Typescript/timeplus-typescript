@@ -1,5 +1,6 @@
 import { type Column, ColumnFixedString, ColumnString, ColumnVector, ColumnWide } from "../../columns/index.ts";
 import { DecimalType } from "../../types/index.ts";
+import { floatOfHalf } from "../arrow/array-data.ts";
 import { ArrowError, invalid } from "../arrow/errors.ts";
 import { type ArrowArray, type ArrowType, describeArrow } from "../arrow/types.ts";
 import type { LeafRows } from "./leaf-reader.ts";
@@ -138,6 +139,8 @@ function toColumn(type: ArrowType, leaf: Leaf, { values, slots, nulls }: LeafRow
 		case "timestamp":
 			if (leaf.physical === "INT96") return julianTimes(words, slots, nulls);
 			return new ColumnVector("i64", new BigInt64Array(buffer, 0, slots));
+		case "halffloat":
+			return new ColumnVector("f32", Float32Array.from(new Uint16Array(buffer, 0, slots), floatOfHalf));
 		case "float":
 			return new ColumnVector("f32", new Float32Array(buffer, 0, slots));
 		case "double":

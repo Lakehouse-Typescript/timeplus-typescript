@@ -2,7 +2,7 @@ import type { Header } from "../../common/block.ts";
 import { ByteReader } from "../../common/bytes.ts";
 import { DbError } from "../../common/errors.ts";
 import type { FormatSettings } from "../../serialization/index.ts";
-import { libraryError, withStatus } from "../arrow/errors.ts";
+import { libraryError, unreadable, withStatus } from "../arrow/errors.ts";
 import { ArrowConverter, headerFromArrow, lower } from "../arrow/from-arrow.ts";
 import { type ArrowField, describeField } from "../arrow/types.ts";
 import { type InputBlock, InputFormat, type InputParams } from "../input-format.ts";
@@ -12,7 +12,7 @@ import { LeafReader, type LeafRows } from "./leaf-reader.ts";
 import { type FileMetadata, fileMetadata } from "./metadata.ts";
 import { PageReader } from "./pages.ts";
 import { type FileSchema, type Leaf, readSchema, type SchemaField, toArrowFields } from "./schema.ts";
-import { readStruct } from "./thrift.ts";
+import { readThrift } from "./thrift.ts";
 
 const MAGIC = "PAR1";
 
@@ -33,7 +33,7 @@ function paddingOf(createdBy = ""): number {
 	return major < 1 || (major === 1 && (minor < 2 || (minor === 2 && patch < 9))) ? 100 : 0;
 }
 
-const badFile = (text: string): DbError => libraryError("parquet::ParquetInvalidOrCorruptedFileException", text);
+const badFile = (text: string): DbError => libraryError("parquet::ParquetInvalidOrCorruptedFileException", `Invalid: ${text}`);
 const badArguments = (status: string): DbError => new DbError("BAD_ARGUMENTS", status);
 
 function openFile(input: ByteReader): ParquetFile {
@@ -54,7 +54,7 @@ function openFile(input: ByteReader): ParquetFile {
 	}
 	let metadata: FileMetadata;
 	try {
-		metadata = readStruct(new ByteReader(bytes, length - 8 - size, length - 8), fileMetadata);
+		metadata = readThrift(new ByteReader(bytes, length - 8 - size, length - 8), fileMetadata);
 	} catch (error) {
 		throw libraryError("parquet::ParquetException", `Couldn't deserialize thrift: ${error instanceof Error ? error.message : error}\n`);
 	}
@@ -102,7 +102,7 @@ interface OpenGroup {
 	left: number;
 }
 
-const readingFailed = (status: string): DbError => new DbError("CANNOT_READ_ALL_DATA", `Error while reading Parquet data: ${status}`);
+const readingFailed = (status: string): DbError => unreadable(`Error while reading Parquet data: ${status}`);
 
 export class ParquetInput extends InputFormat {
 	readonly #converter: ArrowConverter;

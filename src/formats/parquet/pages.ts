@@ -1,12 +1,11 @@
 import { ByteReader } from "../../common/bytes.ts";
-import { DbError } from "../../common/errors.ts";
-import { parquetError } from "../arrow/errors.ts";
+import { endOfStream, parquetError } from "../arrow/errors.ts";
 import { bitWidth, RunDecoder } from "./bits.ts";
 import { decompressPage } from "./codecs.ts";
 import { type Decoder, type Dictionary, newDecoder, readDictionary } from "./decoders.ts";
 import { type ColumnChunk, DATA_PAGE, DATA_PAGE_V2, DICTIONARY_PAGE, encodings, pageHeader } from "./metadata.ts";
 import type { Leaf } from "./schema.ts";
-import { readStruct, ThriftError } from "./thrift.ts";
+import { readThrift, ThriftError } from "./thrift.ts";
 
 /** The values of a page, and the levels that say which of them are there. */
 export interface DataPage {
@@ -18,9 +17,9 @@ export interface DataPage {
 	readonly decoder: Decoder;
 }
 
-function checkLevels(levels: Uint8Array, count: number, max: number): void {
+function checkLevels(levels: Uint8Array, count: number, max: number, repeated: number): void {
 	// All levels of the bits that are used are fine then.
-	if ((max & (max + 1)) === 0) return;
+	if ((max & (max + 1)) === 0 && repeated <= max) return;
 	let highest = 0;
 	let lowest = 255;
 	for (let i = 0; i < count; i++) {
@@ -33,9 +32,10 @@ function checkLevels(levels: Uint8Array, count: number, max: number): void {
 
 function runLevels(bytes: Uint8Array, start: number, end: number, count: number, max: number): Uint8Array {
 	const levels = new Uint8Array(count);
-	const done = new RunDecoder(bytes, start, end, bitWidth(max)).readBytes(count, levels, 0);
-	if (done !== count) throw parquetError(`Unexpected end of stream: Decoded values ${done} does not match expected ${count}`);
-	checkLevels(levels, count, max);
+	const runs = new RunDecoder(bytes, start, end, bitWidth(max));
+	const done = runs.readBytes(count, levels, 0);
+	if (done !== count) throw endOfStream(`Decoded values ${done} does not match expected ${count}`);
+	checkLevels(levels, count, max, runs.highest);
 	return levels;
 }
 
@@ -49,7 +49,7 @@ function packedLevels(bytes: Uint8Array, start: number, count: number, max: numb
 		for (let k = 0; k < width; k++, bit++) level |= ((bytes[bit >> 3]! >> (bit & 7)) & 1) << k;
 		levels[i] = level;
 	}
-	checkLevels(levels, count, max);
+	checkLevels(levels, count, max, 0);
 	return levels;
 }
 
@@ -79,13 +79,12 @@ export class PageReader {
 	next(): DataPage | undefined {
 		const input = this.#input;
 		while (this.#seen < this.#total && !input.atEnd) {
-			let header: ReturnType<typeof readStruct<typeof pageHeader>>;
+			let header: ReturnType<typeof readThrift<typeof pageHeader>>;
 			try {
-				header = readStruct(input, pageHeader);
+				header = readThrift(input, pageHeader);
 			} catch (error) {
-				if (!(error instanceof ThriftError || error instanceof DbError)) throw error;
-				const reason = error instanceof ThriftError ? error.message : "No more data to read.";
-				throw parquetError(`Couldn't deserialize thrift: ${reason}\nDeserializing page header failed.\n`);
+				if (!(error instanceof ThriftError)) throw error;
+				throw parquetError(`Couldn't deserialize thrift: ${error.message}\nDeserializing page header failed.\n`);
 			}
 			const { type, compressedSize = 0, uncompressedSize = 0 } = header;
 			if (compressedSize < 0 || uncompressedSize < 0) throw parquetError("Invalid page header");
@@ -95,7 +94,7 @@ export class PageReader {
 				(type === DATA_PAGE ? header.dataPage : type === DATA_PAGE_V2 ? header.dataPageV2 : header.dictionaryPage)?.valueCount ?? 0;
 			if (isKnown && count < 0) throw parquetError("Invalid page header (negative number of values)");
 			if (isKnown && available < compressedSize) {
-				throw parquetError(`Unexpected end of stream: Page was smaller (${available}) than expected (${compressedSize})`);
+				throw endOfStream(`Page was smaller (${available}) than expected (${compressedSize})`);
 			}
 			const bytes = input.take(available);
 			if (type === DICTIONARY_PAGE) {

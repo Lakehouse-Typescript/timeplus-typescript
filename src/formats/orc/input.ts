@@ -2,7 +2,7 @@ import type { Header } from "../../common/block.ts";
 import type { ByteReader } from "../../common/bytes.ts";
 import { DbError } from "../../common/errors.ts";
 import type { FormatSettings } from "../../serialization/index.ts";
-import { ArrowError, libraryError, withStatus } from "../arrow/errors.ts";
+import { ArrowError, libraryError, unreadable, withStatus } from "../arrow/errors.ts";
 import { ArrowConverter, headerFromArrow, lower, splitName } from "../arrow/from-arrow.ts";
 import type { ArrowField } from "../arrow/types.ts";
 import { type InputBlock, InputFormat, type InputParams } from "../input-format.ts";
@@ -21,7 +21,7 @@ function fromStripe<T>(read: () => T): T {
 		const { status, message } = error;
 		if (status.startsWith("IOError")) throw libraryError("orc::ParseError", message);
 		if (status.startsWith("Unknown error")) throw libraryError("std::logic_error", message);
-		throw new DbError("CANNOT_READ_ALL_DATA", `Failed to create batch reader: ${status}`);
+		throw unreadable(`Failed to create batch reader: ${status}`);
 	}
 }
 

@@ -14,7 +14,10 @@ export class ArrowError extends Error {
 export const invalid = (text: string): ArrowError => new ArrowError("Invalid", text);
 /** What Parquet complains about while reading pages. */
 export const parquetError = (text: string): ArrowError => new ArrowError("IOError", text);
-export const endOfStream = (): ArrowError => parquetError("Unexpected end of stream");
+export const endOfStream = (reason = ""): ArrowError => parquetError(`Unexpected end of stream${reason && `: ${reason}`}`);
+
+/** An error of reading, which the server calls a `ParsingException`. */
+export const unreadable = (text: string): DbError => Object.assign(new DbError("CANNOT_READ_ALL_DATA", text), { place: "" });
 
 /** Runs a step whose errors Proton passes on with a code of its own. */
 export function withStatus<T>(run: () => T, fail: (status: string) => DbError): T {

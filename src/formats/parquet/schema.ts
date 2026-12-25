@@ -17,7 +17,7 @@ import {
 
 /** What a logical type or an old converted type says about a field. */
 type Meaning =
-	| { readonly kind: "none" | "string" | "map" | "list" | "enum" | "date" | "interval" | "null" | "json" | "bson" | "uuid" }
+	| { readonly kind: "none" | "string" | "map" | "list" | "enum" | "date" | "interval" | "null" | "json" | "bson" | "uuid" | "float16" }
 	| { readonly kind: "decimal"; readonly precision: number; readonly scale: number }
 	| { readonly kind: "time" | "timestamp"; readonly unit: TimeUnit | undefined; readonly isUtc: boolean; readonly isConverted: boolean }
 	| { readonly kind: "int"; readonly width: number; readonly isSigned: boolean };
@@ -156,6 +156,7 @@ function fromLogical(type: LogicalType): Meaning {
 	if (type.json) return { kind: "json" };
 	if (type.bson) return { kind: "bson" };
 	if (type.uuid) return { kind: "uuid" };
+	if (type.float16) return { kind: "float16" };
 	return fail("Metadata contains Thrift LogicalType that is not recognized");
 }
 
@@ -195,6 +196,8 @@ function canStandOn(meaning: Meaning, physical: PhysicalType, width: number): bo
 			return physical === "FIXED_LEN_BYTE_ARRAY" && width === 12;
 		case "uuid":
 			return physical === "FIXED_LEN_BYTE_ARRAY" && width === 16;
+		case "float16":
+			return physical === "FIXED_LEN_BYTE_ARRAY" && width === 2;
 		case "int":
 			return (physical === "INT32" && meaning.width <= 32) || (physical === "INT64" && meaning.width === 64);
 		case "time":
@@ -234,8 +237,8 @@ export function readSchema(elements: readonly SchemaElement[]): FileSchema {
 			if (logicalType) {
 				meaning = fromLogical(logicalType);
 				if (meaning.kind === "list" || meaning.kind === "map")
-					fail(`Nested logical type ${describe(meaning)} can not be applied to non-group node`);
-				if (!canStandOn(meaning, physical, typeLength)) fail(`${describe(meaning)} can not be applied to primitive type ${physical}`);
+					fail(`Nested logical type ${describe(meaning)} cannot be applied to non-group node`);
+				if (!canStandOn(meaning, physical, typeLength)) fail(`${describe(meaning)} cannot be applied to primitive type ${physical}`);
 			} else if (convertedType) meaning = fromConverted(convertedType, element, physical);
 			if (physical === "FIXED_LEN_BYTE_ARRAY" && typeLength <= 0) fail(`Invalid FIXED_LEN_BYTE_ARRAY length: ${typeLength}`);
 			const leaf: Leaf = { index: leaves.length, path: own, physical, width: typeLength, maxDefinition, maxRepetition };
@@ -246,7 +249,7 @@ export function readSchema(elements: readonly SchemaElement[]): FileSchema {
 		if (logicalType) meaning = fromLogical(logicalType);
 		else if (convertedType) meaning = converted[convertedType];
 		if (meaning.kind !== "none" && meaning.kind !== "list" && meaning.kind !== "map") {
-			fail(`Logical type ${describe(meaning)} can not be applied to group node`);
+			fail(`Logical type ${describe(meaning)} cannot be applied to group node`);
 		}
 		const children: SchemaNode[] = [];
 		for (let i = 0; i < childCount; i++) children.push(next(own, maxDefinition, maxRepetition, false));
@@ -259,7 +262,7 @@ export function readSchema(elements: readonly SchemaElement[]): FileSchema {
 }
 
 const notAnnotating = (meaning: Meaning, physical: string): never => {
-	throw new ArrowError("Type error", `${describe(meaning)} can not annotate physical type ${physical}`);
+	throw new ArrowError("Type error", `${describe(meaning)} cannot annotate physical type ${physical}`);
 };
 const unhandled = (meaning: Meaning, place: string): never => {
 	throw new ArrowError(
@@ -308,6 +311,7 @@ function typeOf({ meaning, leaf }: SchemaNode): ArrowType {
 			return unhandled(meaning, " for binary array");
 		default:
 			if (meaning.kind === "decimal") return arrow.decimal(meaning.precision, meaning.scale);
+			if (meaning.kind === "float16") return { id: "halffloat" };
 			if (meaning.kind === "none" || meaning.kind === "interval" || meaning.kind === "uuid") return arrow.fixedBinary(width);
 			return unhandled(meaning, " for fixed-length binary array");
 	}

@@ -150,7 +150,8 @@ function readTexts(data: ArrayData, nulls: Uint8Array | undefined): ColumnString
 	return new ColumnString(offsets, chars.slice(first, last));
 }
 
-function toFloat(half: number): number {
+/** The number that 16 bits stand for. */
+export function floatOfHalf(half: number): number {
 	const sign = half & 0x8000 ? -1 : 1;
 	const exponent = (half >> 10) & 31;
 	const fraction = half & 1023;
@@ -197,7 +198,7 @@ const vectors: Partial<Record<ArrowType["id"], readonly [kind: VectorKind, make:
 	uint16: ["u16", (bytes) => new Uint16Array(bytes)],
 	uint32: ["u32", (bytes) => new Uint32Array(bytes)],
 	uint64: ["u64", (bytes) => new BigUint64Array(bytes)],
-	halffloat: ["f32", (bytes) => Float32Array.from(new Uint16Array(bytes), toFloat)],
+	halffloat: ["f32", (bytes) => Float32Array.from(new Uint16Array(bytes), floatOfHalf)],
 	float: ["f32", (bytes) => new Float32Array(bytes)],
 	double: ["f64", (bytes) => new Float64Array(bytes)],
 	date32: ["i32", (bytes) => new Int32Array(bytes)],

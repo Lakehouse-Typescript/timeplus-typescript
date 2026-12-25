@@ -4,15 +4,14 @@ import { DbError } from "../../common/errors.ts";
 import type { FormatSettings } from "../../serialization/index.ts";
 import { type InputBlock, InputFormat, type InputParams } from "../input-format.ts";
 import type { SchemaReader } from "../schema-reader.ts";
-import { withStatus } from "./errors.ts";
+import { unreadable, withStatus } from "./errors.ts";
 import { ArrowConverter, headerFromArrow } from "./from-arrow.ts";
 import { ArrowFileReader, ArrowStreamReader } from "./ipc-reader.ts";
 import type { ArrowSchema } from "./messages.ts";
 import type { ArrowBatch } from "./types.ts";
 
 const openingFailed = (status: string): DbError => new DbError("UNKNOWN_EXCEPTION", `Error while opening a table: ${status}`);
-const readingFailed = (status: string): DbError =>
-	new DbError("CANNOT_READ_ALL_DATA", `Error while reading batch of Arrow data: ${status}`);
+const readingFailed = (status: string): DbError => unreadable(`Error while reading batch of Arrow data: ${status}`);
 
 const magic = "ARROW1";
 

@@ -1,4 +1,5 @@
 /** Reads the data of a case with our own code. */
+import { createHash } from "node:crypto";
 import type { Header } from "../src/common/block.ts";
 import { bytesToString, decodeUtf8, encodeUtf8 } from "../src/common/bstr.ts";
 import { DbError, toDbError } from "../src/common/errors.ts";
@@ -57,6 +58,10 @@ export async function readLocally(
 		return decodeUtf8(failure.display());
 	}
 }
+
+/** The start of a long text, its size and its hash. */
+export const shortened = (text: string): string =>
+	text.length < 3000 ? text : `${text.slice(0, 500)}… ${text.length} ${createHash("sha256").update(text).digest("hex")}`;
 
 /** Takes out what depends on the way that data went through the server. */
 export const cleaned = (text: string): string =>

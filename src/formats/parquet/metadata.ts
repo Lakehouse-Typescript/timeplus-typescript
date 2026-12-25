@@ -70,29 +70,30 @@ const statistics = {
 } as const;
 
 const timeUnit = { millis: [1, none], micros: [2, none], nanos: [3, none] } as const;
-const timeType = { isAdjustedToUtc: [1, "bool"], unit: [2, structOf(timeUnit)] } as const;
+const timeType = { isAdjustedToUtc: [1, "bool", true], unit: [2, structOf(timeUnit), true] } as const;
 
 const logicalType = {
 	string: [1, none],
 	map: [2, none],
 	list: [3, none],
 	enum: [4, none],
-	decimal: [5, structOf({ scale: [1, "i32"], precision: [2, "i32"] } as const)],
+	decimal: [5, structOf({ scale: [1, "i32", true], precision: [2, "i32", true] } as const)],
 	date: [6, none],
 	time: [7, structOf(timeType)],
 	timestamp: [8, structOf(timeType)],
-	integer: [10, structOf({ bitWidth: [1, "i8"], isSigned: [2, "bool"] } as const)],
+	integer: [10, structOf({ bitWidth: [1, "i8", true], isSigned: [2, "bool", true] } as const)],
 	unknown: [11, none],
 	json: [12, none],
 	bson: [13, none],
 	uuid: [14, none],
+	float16: [15, none],
 } as const;
 
 const schemaElement = {
 	type: [1, "i32"],
 	typeLength: [2, "i32"],
 	repetition: [3, "i32"],
-	name: [4, "text"],
+	name: [4, "text", true],
 	childCount: [5, "i32"],
 	convertedType: [6, "i32"],
 	scale: [7, "i32"],
@@ -101,18 +102,18 @@ const schemaElement = {
 	logicalType: [10, structOf(logicalType)],
 } as const;
 
-const keyValue = { key: [1, "text"], value: [2, "text"] } as const;
+const keyValue = { key: [1, "text", true], value: [2, "text"] } as const;
 
 const columnMetadata = {
-	type: [1, "i32"],
-	encodings: [2, listOf("i32")],
-	path: [3, listOf("text")],
-	codec: [4, "i32"],
-	valueCount: [5, "i64"],
-	uncompressedSize: [6, "i64"],
-	compressedSize: [7, "i64"],
+	type: [1, "i32", true],
+	encodings: [2, listOf("i32"), true],
+	path: [3, listOf("text"), true],
+	codec: [4, "i32", true],
+	valueCount: [5, "i64", true],
+	uncompressedSize: [6, "i64", true],
+	compressedSize: [7, "i64", true],
 	keyValues: [8, listOf(structOf(keyValue))],
-	dataPageOffset: [9, "i64"],
+	dataPageOffset: [9, "i64", true],
 	indexPageOffset: [10, "i64"],
 	dictionaryPageOffset: [11, "i64"],
 	statistics: [12, structOf(statistics)],
@@ -120,53 +121,53 @@ const columnMetadata = {
 
 const columnChunk = {
 	filePath: [1, "text"],
-	fileOffset: [2, "i64"],
+	fileOffset: [2, "i64", true],
 	metadata: [3, structOf(columnMetadata)],
 } as const;
 
 const rowGroup = {
-	columns: [1, listOf(structOf(columnChunk))],
-	byteSize: [2, "i64"],
-	rowCount: [3, "i64"],
+	columns: [1, listOf(structOf(columnChunk)), true],
+	byteSize: [2, "i64", true],
+	rowCount: [3, "i64", true],
 	fileOffset: [5, "i64"],
 	compressedSize: [6, "i64"],
 } as const;
 
 export const fileMetadata = {
-	version: [1, "i32"],
-	schema: [2, listOf(structOf(schemaElement))],
-	rowCount: [3, "i64"],
-	rowGroups: [4, listOf(structOf(rowGroup))],
+	version: [1, "i32", true],
+	schema: [2, listOf(structOf(schemaElement)), true],
+	rowCount: [3, "i64", true],
+	rowGroups: [4, listOf(structOf(rowGroup)), true],
 	keyValues: [5, listOf(structOf(keyValue))],
 	createdBy: [6, "text"],
 	columnOrders: [7, listOf(structOf({ typeOrder: [1, none] } as const))],
 } as const;
 
 const dataPageHeader = {
-	valueCount: [1, "i32"],
-	encoding: [2, "i32"],
-	definitionEncoding: [3, "i32"],
-	repetitionEncoding: [4, "i32"],
+	valueCount: [1, "i32", true],
+	encoding: [2, "i32", true],
+	definitionEncoding: [3, "i32", true],
+	repetitionEncoding: [4, "i32", true],
 	statistics: [5, structOf(statistics)],
 } as const;
 
-const dictionaryPageHeader = { valueCount: [1, "i32"], encoding: [2, "i32"], isSorted: [3, "bool"] } as const;
+const dictionaryPageHeader = { valueCount: [1, "i32", true], encoding: [2, "i32", true], isSorted: [3, "bool"] } as const;
 
 const dataPageHeaderV2 = {
-	valueCount: [1, "i32"],
-	nullCount: [2, "i32"],
-	rowCount: [3, "i32"],
-	encoding: [4, "i32"],
-	definitionSize: [5, "i32"],
-	repetitionSize: [6, "i32"],
+	valueCount: [1, "i32", true],
+	nullCount: [2, "i32", true],
+	rowCount: [3, "i32", true],
+	encoding: [4, "i32", true],
+	definitionSize: [5, "i32", true],
+	repetitionSize: [6, "i32", true],
 	isCompressed: [7, "bool"],
 	statistics: [8, structOf(statistics)],
 } as const;
 
 export const pageHeader = {
-	type: [1, "i32"],
-	uncompressedSize: [2, "i32"],
-	compressedSize: [3, "i32"],
+	type: [1, "i32", true],
+	uncompressedSize: [2, "i32", true],
+	compressedSize: [3, "i32", true],
 	crc: [4, "i32"],
 	dataPage: [5, structOf(dataPageHeader)],
 	dictionaryPage: [7, structOf(dictionaryPageHeader)],

@@ -110,6 +110,8 @@ export class RunDecoder {
 	#value = 0;
 	/** Where the packed values go on. */
 	#bit = 0;
+	/** The highest value of all repeated ones, which can have more bits than it should. */
+	highest = 0;
 
 	constructor(bytes: Uint8Array, start: number, end: number, width: number) {
 		this.#bytes = bytes;
@@ -148,6 +150,7 @@ export class RunDecoder {
 		let value = 0;
 		for (let i = 0; i < size; i++) value |= bytes[this.#position++]! << (8 * i);
 		this.#value = value;
+		if (value > this.highest) this.highest = value;
 		return true;
 	}
 

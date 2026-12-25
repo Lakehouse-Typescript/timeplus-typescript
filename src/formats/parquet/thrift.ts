@@ -1,4 +1,5 @@
 import type { ByteReader, ByteWriter } from "../../common/bytes.ts";
+import { DbError } from "../../common/errors.ts";
 
 /**
  * The compact protocol of Thrift, in which Parquet writes its metadata. Structs are described by tables of their fields, from which
@@ -6,7 +7,8 @@ import type { ByteReader, ByteWriter } from "../../common/bytes.ts";
  */
 
 type Scalar = "bool" | "i8" | "i16" | "i32" | "i64" | "double" | "text" | "binary";
-export type Fields = { readonly [name: string]: readonly [id: number, kind: Kind] };
+/** Reading fails if a field with `isRequired` is not there. */
+export type Fields = { readonly [name: string]: readonly [id: number, kind: Kind, isRequired?: true] };
 export type Kind = Scalar | { readonly list: Kind } | { readonly struct: Fields };
 
 type ValueOf<K> = K extends "bool"
@@ -24,7 +26,7 @@ type ValueOf<K> = K extends "bool"
 						: never;
 
 /** The object that a table of fields describes. Any field may be left out. */
-export type Struct<F> = { -readonly [N in keyof F]?: F[N] extends readonly [number, infer K] ? ValueOf<K> : never };
+export type Struct<F> = { -readonly [N in keyof F]?: F[N] extends readonly [number, infer K, ...unknown[]] ? ValueOf<K> : never };
 
 const TRUE = 1;
 const FALSE = 2;
@@ -38,14 +40,23 @@ const wireTypeOf = (kind: Kind): number => (typeof kind === "string" ? wireTypes
 
 export class ThriftError extends Error {}
 
-/** Names and kinds by the number of the field. */
-const byNumber = new WeakMap<Fields, Map<number, readonly [name: string, kind: Kind]>>();
+interface Layout {
+	/** Names and kinds by the number of the field. */
+	readonly byNumber: Map<number, readonly [name: string, kind: Kind]>;
+	readonly required: readonly string[];
+}
 
-function fieldsByNumber(fields: Fields): Map<number, readonly [string, Kind]> {
-	let found = byNumber.get(fields);
+const layouts = new WeakMap<Fields, Layout>();
+
+function layoutOf(fields: Fields): Layout {
+	let found = layouts.get(fields);
 	if (!found) {
-		found = new Map(Object.entries(fields).map(([name, [id, kind]]) => [id, [name, kind]]));
-		byNumber.set(fields, found);
+		const all = Object.entries(fields);
+		found = {
+			byNumber: new Map(all.map(([name, [id, kind]]) => [id, [name, kind]])),
+			required: all.filter(([, [, , isRequired]]) => isRequired).map(([name]) => name),
+		};
+		layouts.set(fields, found);
 	}
 	return found;
 }
@@ -54,6 +65,8 @@ function readZigzag(input: ByteReader): number {
 	const value = input.varUInt();
 	return value % 2 === 0 ? value / 2 : -(value + 1) / 2;
 }
+
+const unknownType = (wire: number): ThriftError => new ThriftError(`don't know what type: ${String.fromCharCode(wire)}`);
 
 function skip(input: ByteReader, wire: number, depth: number): void {
 	if (depth > 64) throw new ThriftError("TProtocolException: Exceeded size limit");
@@ -102,13 +115,14 @@ function skip(input: ByteReader, wire: number, depth: number): void {
 				skip(input, head & 15, depth + 1);
 			}
 		default:
-			throw new ThriftError("don't know what type: ");
+			throw unknownType(wire);
 	}
 }
 
 function readListHead(input: ByteReader): [size: number, element: number] {
 	const head = input.u8();
 	const size = head >> 4 === 15 ? input.varUInt() : head >> 4;
+	if ((head & 15) > STRUCT) throw unknownType(head & 15);
 	return [size, head & 15];
 }
 
@@ -137,19 +151,32 @@ function readValue(input: ByteReader, kind: Kind, wire: number): unknown {
 	}
 }
 
-export function readStruct<F extends Fields>(input: ByteReader, fields: F): Struct<F> {
-	const known = fieldsByNumber(fields);
+function readStruct<F extends Fields>(input: ByteReader, fields: F): Struct<F> {
+	const { byNumber: known, required } = layoutOf(fields);
 	const result: Record<string, unknown> = {};
 	let id = 0;
 	for (;;) {
 		const head = input.u8();
 		const wire = head & 15;
-		if (wire === 0) return result as Struct<F>;
+		if (wire === 0) {
+			for (const name of required) if (result[name] === undefined) throw new ThriftError("TProtocolException: Invalid data");
+			return result as Struct<F>;
+		}
 		id = head >> 4 === 0 ? readZigzag(input) : id + (head >> 4);
 		const field = known.get(id);
 		if (field && (wireTypeOf(field[1]) === wire || (field[1] === "bool" && wire === FALSE)))
 			result[field[0]] = readValue(input, field[1], wire);
 		else skip(input, wire, 0);
+	}
+}
+
+/** Reads a struct. Throws a {@link ThriftError} if something is wrong with it. */
+export function readThrift<F extends Fields>(input: ByteReader, fields: F): Struct<F> {
+	try {
+		return readStruct(input, fields);
+	} catch (error) {
+		if (error instanceof DbError) throw new ThriftError("No more data to read.");
+		throw error;
 	}
 }
 
@@ -198,7 +225,7 @@ function writeValue(output: ByteWriter, kind: Kind, value: unknown): void {
 /** Writes the fields that are there, in the order of their numbers. */
 export function writeStruct<F extends Fields>(output: ByteWriter, fields: F, struct: Struct<F>): void {
 	let last = 0;
-	for (const [id, [name, kind]] of fieldsByNumber(fields)) {
+	for (const [id, [name, kind]] of layoutOf(fields).byNumber) {
 		const value = (struct as Record<string, unknown>)[name];
 		if (value === undefined) continue;
 		const wire = kind === "bool" ? (value ? TRUE : FALSE) : wireTypeOf(kind);

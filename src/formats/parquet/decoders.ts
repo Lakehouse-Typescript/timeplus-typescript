@@ -1,4 +1,4 @@
-import { endOfStream, invalid, parquetError } from "../arrow/errors.ts";
+import { type ArrowError, endOfStream, invalid, parquetError } from "../arrow/errors.ts";
 import { RunDecoder, unpackBits, unpackBytes } from "./bits.ts";
 import { encodings } from "./metadata.ts";
 import type { Leaf } from "./schema.ts";
@@ -10,6 +10,9 @@ export interface Decoder<V extends Values = Values> {
 	/** Reads the next `count` values to the slots from `at` on. */
 	read(count: number, out: V, at: number): void;
 }
+
+const wrongCount = (found: number, expected: number): ArrowError =>
+	endOfStream(`Decoded values ${found} does not match expected ${expected}`);
 
 /** The bytes per value; undefined for texts. */
 export function widthOf({ physical, width }: Leaf): number | undefined {
@@ -244,7 +247,7 @@ class DeltaPacked {
 		const size = this.#varUInt();
 		this.#blocks = this.#varUInt();
 		this.left = this.#varUInt();
-		this.#lastLow = this.#zigzag();
+		this.#lastLow = this.#zigzag("InitHeader EOF");
 		this.#lastHigh = this.#zigzagHigh;
 		if (size === 0) throw parquetError("cannot have zero value per block");
 		if (size % 128 !== 0) throw parquetError(`the number of values in a block must be multiple of 128, but it's ${size}`);
@@ -266,15 +269,15 @@ class DeltaPacked {
 			if (byte < 128) return value;
 			factor *= 128;
 		}
-		throw endOfStream();
+		throw endOfStream("InitHeader EOF");
 	}
 
 	/** Gives the low word and leaves the high one behind. */
-	#zigzag(): number {
+	#zigzag(place: string): number {
 		let low = 0;
 		let high = 0;
 		for (let shift = 0; ; shift += 7) {
-			if (this.position >= this.#end || shift >= 70) throw endOfStream();
+			if (this.position >= this.#end || shift >= 70) throw endOfStream(place);
 			const byte = this.#bytes[this.position++]!;
 			const bits = byte & 127;
 			if (shift < 32) low |= bits << shift;
@@ -288,22 +291,18 @@ class DeltaPacked {
 	}
 
 	#startBlock(): void {
-		this.#minLow = this.#zigzag();
+		this.#minLow = this.#zigzag("InitBlock EOF");
 		this.#minHigh = this.#zigzagHigh;
 		this.#widths = this.position;
 		this.position += this.#blocks;
-		if (this.position > this.#end) throw endOfStream();
-		const most = this.#isLong ? 64 : 32;
-		for (let i = this.#widths; i < this.position; i++) {
-			const width = this.#bytes[i]!;
-			if (width > most) throw parquetError(`delta bit width ${width} larger than integer bit width ${most}`);
-		}
+		if (this.position > this.#end) throw endOfStream("Decode bit-width EOF");
 		this.#block = 0;
 		this.#openSmallBlock();
 	}
 
 	#openSmallBlock(): void {
 		this.#width = this.#bytes[this.#widths + this.#block]!;
+		if (this.#width > (this.#isLong ? 64 : 32)) throw parquetError("delta bit width larger than integer bit width");
 		this.#blockLeft = this.#perBlock;
 		this.#bit = this.position * 8;
 		this.position += (this.#perBlock / 8) * this.#width;
@@ -338,6 +337,8 @@ class DeltaPacked {
 			done += step;
 		}
 		this.left -= total;
+		// What is left of the last small block has to be there.
+		if (this.left === 0 && this.position > this.#end) throw endOfStream();
 		return total;
 	}
 
@@ -394,7 +395,7 @@ class DeltaNumbers implements Decoder<FixedValues> {
 
 	read(count: number, out: FixedValues, at: number): void {
 		const done = this.#deltas.read(count, out.words, at);
-		if (done !== count) throw parquetError(`Unexpected end of stream: Decoded values ${done} does not match expected ${count}`);
+		if (done !== count) throw wrongCount(done, count);
 	}
 }
 
@@ -405,6 +406,41 @@ function readLengths(bytes: Uint8Array, start: number, end: number): [lengths: I
 	const lengths = new Int32Array(deltas.left);
 	deltas.read(lengths.length, lengths, 0);
 	return [lengths, deltas.position];
+}
+
+/** All lengths of a page, and then the texts one behind the other. */
+class DeltaLengthTexts implements Decoder<TextValues> {
+	readonly #bytes: Uint8Array;
+	readonly #lengths: Int32Array;
+	#position: number;
+	readonly #end: number;
+	#next = 0;
+
+	constructor(bytes: Uint8Array, start: number, end: number) {
+		this.#bytes = bytes;
+		this.#end = end;
+		[this.#lengths, this.#position] = readLengths(bytes, start, end);
+	}
+
+	read(count: number, out: TextValues, at: number): void {
+		const known = Math.min(count, this.#lengths.length - this.#next);
+		const { offsets } = out;
+		const start = offsets[at]!;
+		let total = start;
+		for (let i = 0; i < known; i++) {
+			const length = this.#lengths[this.#next + i]!;
+			if (length < 0) throw parquetError("negative string delta length");
+			total += length;
+			offsets[at + i + 1] = total;
+		}
+		const size = total - start;
+		if (this.#position + size > this.#end) throw endOfStream();
+		if (known < count) throw parquetError(`Expected to decode ${count} values, but decoded ${known} values.`);
+		out.reserveChars(total);
+		out.chars.set(this.#bytes.subarray(this.#position, this.#position + size), start);
+		this.#position += size;
+		this.#next += count;
+	}
 }
 
 /** Texts of which each repeats the start of the one before. */
@@ -429,22 +465,24 @@ class DeltaTexts implements Decoder<TextValues> {
 		const from = this.#next;
 		const available = Math.min(count, this.#prefixes.length - from);
 		const known = Math.min(available, this.#suffixes.length - from);
-		if (known < available) throw parquetError(`Unexpected end of stream: Read ${known}, expecting ${available} from suffix decoder`);
-		if (available < count) throw parquetError(`Unexpected end of stream: Decoded values ${available} does not match expected ${count}`);
-		if (count === 0) return;
 		const { offsets } = out;
 		let total = offsets[at]!;
 		let size = 0;
-		for (let i = 0; i < count; i++) {
+		for (let i = 0; i < known; i++) {
 			const prefix = this.#prefixes[from + i]!;
 			const suffix = this.#suffixes[from + i]!;
 			if (suffix < 0) throw parquetError("negative string delta length");
-			if (prefix < 0) throw parquetError("negative prefix length in DELTA_BYTE_ARRAY");
 			total += prefix + suffix;
 			size += suffix;
 			offsets[at + i + 1] = total;
 		}
 		if (this.#position + size > this.#end) throw endOfStream();
+		if (known < available) throw endOfStream(`Read ${known}, expecting ${available} from suffix decoder`);
+		if (available < count) throw wrongCount(available, count);
+		if (count === 0) return;
+		for (let i = 0; i < count; i++) {
+			if (this.#prefixes[from + i]! < 0) throw parquetError("negative prefix length in DELTA_BYTE_ARRAY");
+		}
 		out.reserveChars(total);
 		const { chars } = out;
 		let before = this.#last;
@@ -467,27 +505,53 @@ class DeltaTexts implements Decoder<TextValues> {
 	}
 }
 
-/** The first bytes of all numbers, then their second bytes, and so on. */
-class SplitBytes implements Decoder<FixedValues> {
-	readonly #bytes: Uint8Array;
-	#position: number;
-	readonly #count: number;
-	#left: number;
+/** The same for texts that all have the same length. */
+class DeltaFixedTexts implements Decoder<FixedValues> {
+	readonly #texts: DeltaTexts;
 
-	constructor(bytes: Uint8Array, start: number, end: number, count: number, width: number) {
-		if (count * width > end - start) throw parquetError("Data size too small for number of values (corrupted file?)");
-		this.#bytes = bytes;
-		this.#position = start;
-		this.#count = count;
-		this.#left = count;
+	constructor(bytes: Uint8Array, start: number, end: number) {
+		this.#texts = new DeltaTexts(bytes, start, end);
 	}
 
 	read(count: number, out: FixedValues, at: number): void {
-		if (count > this.#left) throw endOfStream();
+		const { width } = out;
+		const texts = new TextValues(count);
+		this.#texts.read(count, texts, 0);
+		const { offsets, chars } = texts;
+		for (let i = 1; i <= count; i++) if (offsets[i] !== i * width) throw parquetError("Fixed length byte array length mismatch");
+		out.bytes.set(chars.subarray(0, count * width), at * width);
+	}
+}
+
+/** The first bytes of all values, then their second bytes, and so on. */
+class SplitBytes implements Decoder<FixedValues> {
+	readonly #bytes: Uint8Array;
+	#position: number;
+	/** The number of values, which is that of the page without nulls. */
+	readonly #count: number;
+	#left: number;
+
+	constructor(bytes: Uint8Array, start: number, end: number, count: number, width: number, typeName: string) {
+		const size = end - start;
+		if (count * width < size) {
+			throw parquetError(`Data size (${size}) is too small for the number of values in in BYTE_STREAM_SPLIT (${count})`);
+		}
+		if (size % width !== 0)
+			throw parquetError(`ByteStreamSplit data size ${size} not aligned with type ${typeName} and byte_width: ${width}`);
+		this.#bytes = bytes;
+		this.#position = start;
+		this.#count = size / width;
+		this.#left = this.#count;
+	}
+
+	read(count: number, out: FixedValues, at: number): void {
+		const known = Math.min(count, this.#left);
+		if (known < count) throw wrongCount(known, count);
 		const { width, bytes: to } = out;
+		const bytes = this.#bytes;
 		for (let k = 0; k < width; k++) {
 			let from = this.#position + k * this.#count;
-			for (let i = at * width + k, stop = i + count * width; i < stop; i += width) to[i] = this.#bytes[from++]!;
+			for (let i = at * width + k, stop = i + count * width; i < stop; i += width) to[i] = bytes[from++]!;
 		}
 		this.#position += count;
 		this.#left -= count;
@@ -523,14 +587,16 @@ export function newDecoder(
 			return new DeltaNumbers(bytes, start, end, physical === "INT64") as Decoder;
 		case encodings.DELTA_LENGTH_BYTE_ARRAY:
 			if (!isText) throw parquetError("DELTA_LENGTH_BYTE_ARRAY only supports BYTE_ARRAY");
-			// The library that Proton reads Parquet with has nothing for whole columns of these.
-			throw parquetError("Not yet implemented: DecodeArrow for DeltaLengthByteArrayDecoder.");
+			return new DeltaLengthTexts(bytes, start, end) as Decoder;
 		case encodings.DELTA_BYTE_ARRAY:
-			if (!isText) throw parquetError("DELTA_BYTE_ARRAY only supports BYTE_ARRAY");
+			if (physical === "FIXED_LEN_BYTE_ARRAY") return new DeltaFixedTexts(bytes, start, end) as Decoder;
+			if (!isText) throw parquetError("DELTA_BYTE_ARRAY only supports BYTE_ARRAY and FIXED_LEN_BYTE_ARRAY");
 			return new DeltaTexts(bytes, start, end) as Decoder;
 		case encodings.BYTE_STREAM_SPLIT:
-			if (physical !== "FLOAT" && physical !== "DOUBLE") throw parquetError("BYTE_STREAM_SPLIT only supports FLOAT and DOUBLE");
-			return new SplitBytes(bytes, start, end, count, physical === "FLOAT" ? 4 : 8) as Decoder;
+			if (isText || physical === "BOOLEAN" || physical === "INT96") {
+				throw parquetError("BYTE_STREAM_SPLIT only supports FLOAT, DOUBLE, INT32, INT64 and FIXED_LEN_BYTE_ARRAY");
+			}
+			return new SplitBytes(bytes, start, end, count, widthOf(leaf)!, physical) as Decoder;
 		default:
 			throw parquetError("Unknown encoding type.");
 	}
