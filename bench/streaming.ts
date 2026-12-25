@@ -18,6 +18,11 @@ interface Case {
 
 const cases: readonly Case[] = [
 	{
+		name: "global, count and sum by a string",
+		query: "select k, count() as c, sum(i) from events group by k emit changelog periodic 50ms",
+	},
+	{ name: "global, count and sum", query: "select count() as c, sum(i) from events emit changelog periodic 50ms" },
+	{
 		name: "tumble, count and sum by a string",
 		query: "select window_start, k, count() as c, sum(i) from tumble(events, 1s) group by window_start, k",
 	},
