@@ -6,8 +6,11 @@ import { join, resolve } from "node:path";
 import { after, describe, test } from "node:test";
 import { promisify } from "node:util";
 import type { LocalEngine } from "../../src/engine.ts";
+import { backgroundContext } from "../../src/storage/background-context.ts";
+import type { DataPart } from "../../src/storage/mergetree/part.ts";
+import type { WriteRequest } from "../../src/storage/stream/records.ts";
 import { MergeThreads, type MergeThreadsOptions } from "../../src/storage/threads/merge-threads.ts";
-import { openOnDisk, run, storeOf } from "./engine.ts";
+import { openOnDisk, recordsOf, run, storeOf } from "./engine.ts";
 
 const folder = mkdtempSync(join(tmpdir(), "timeplus-threads-"));
 after(() => rmSync(folder, { recursive: true, force: true }));
@@ -44,6 +47,23 @@ const fill = async (engine: LocalEngine, rows = 1000, blocks = 3): Promise<void>
 		await run(engine, `INSERT INTO t SELECT number, to_string(number * ${block}) FROM numbers(${rows})`);
 	}
 };
+
+/** The rows of the table again, as if they came from the log. */
+async function newRows(engine: LocalEngine, names?: readonly string[]): Promise<WriteRequest> {
+	const store = storeOf(engine, "t");
+	const header = store.physicalHeader.filter(({ name }) => !names || names.includes(name));
+	const records = await recordsOf(engine, header, false);
+	return { store, context: backgroundContext(engine), batch: { version: 1, start: 5, end: 9, keys: [], indexTime: 0, records, header } };
+}
+
+async function commit(engine: LocalEngine, part: DataPart): Promise<void> {
+	const store = storeOf(engine, "t");
+	store.assignBlock(part);
+	store.commit(part);
+}
+
+/** Only a merge starts a thread. What becomes of the merge does not matter. */
+const startThread = (engine: LocalEngine): Promise<unknown> => run(engine, "OPTIMIZE STREAM t FINAL").catch(() => {});
 
 const foldersOf = (engine: LocalEngine): string[] => {
 	const { files, folder: path } = storeOf(engine, "t");
@@ -221,6 +241,85 @@ console.log(await run(engine, "SELECT to_int32(count()) FROM t"));`,
 			assert.equal(before, "warning: Merges go on without threads of their own: ");
 			assert.match(after!, reason);
 		}
+	});
+
+	test("fill columns that rows of the log do not have", async (t) => {
+		const { engine, threads, messages } = await openWith(t);
+		await fill(engine, 500, 2);
+		await run(engine, "OPTIMIZE STREAM t FINAL", "ALTER STREAM t ADD COLUMN c string DEFAULT concat(b, '!'), ADD COLUMN d array(int8)");
+		const [part] = (await threads.write(await newRows(engine, ["a", "b"])))!;
+		await commit(engine, part!);
+		assert.deepEqual(await run(engine, "SELECT to_int32(count()), to_int32(count_if(c = concat(b, '!') AND d = [])) FROM t"), [
+			[2000, 2000],
+		]);
+		assert.deepEqual(messages, []);
+	});
+
+	const real = resolve(import.meta.dirname, "../../src/storage/threads/merge-worker.ts");
+	const begin = `import { parentPort } from "node:worker_threads";
+const post = parentPort.postMessage.bind(parentPort);
+const noMerge = ({ kind, task }) => kind === "merge" ? post({ kind: "failed", id: task.id, memory: 0, code: 1, message: "no" }) ?? true : undefined;`;
+	for (const [what, code, expected] of [
+		[
+			"before it begins",
+			`post({ kind: "ready" }); parentPort.on("message", (message) => noMerge(message) ?? process.exit(1));`,
+			"the thread has ended",
+		],
+		[
+			"between two files",
+			`import fs from "node:fs"; import { syncBuiltinESMExports } from "node:module";
+const open = fs.openSync; let count = 0;
+fs.openSync = (...args) => (String(args[0]).includes("tmp_insert") && ++count === 4 ? process.exit(1) : open(...args));
+syncBuiltinESMExports(); await import(${JSON.stringify(real)});`,
+			"the thread has ended",
+		],
+		[
+			"before it can say that it is done",
+			`parentPort.postMessage = (message) => (message.kind === "done" && !message.progress ? process.exit(1) : post(message)); await import(${JSON.stringify(real)});`,
+			"the thread has ended",
+		],
+		[
+			"with an error in the middle",
+			`parentPort.postMessage = (message) => post(message.kind === "done" && !message.progress ? { ...message, kind: "failed", code: 243, message: "No room" } : message);
+await import(${JSON.stringify(real)});`,
+			"No room",
+		],
+	] as const) {
+		test(`leave nothing of new rows behind if one ends ${what}`, async (t) => {
+			const file = join(folder, `writes-${what.replaceAll(" ", "-")}.ts`);
+			writeFileSync(file, `${begin}\n${code}`);
+			const { engine, threads, messages } = await openWith(t, { file });
+			await fill(engine);
+			await startThread(engine);
+			assert.equal(await threads.write(await newRows(engine)), undefined);
+			assert.deepEqual(foldersOf(engine), []);
+			assert.equal(messages.at(-1), `debug: Writing records from 5 on without a thread, since ${expected}`);
+		});
+	}
+
+	test("give new rows back if they cannot begin with them soon", async (t) => {
+		const code = `post({ kind: "ready" }); parentPort.on("message", (message) => noMerge(message) ?? setTimeout(() => {
+	const { task } = message;
+	const isTaken = Atomics.compareExchange(task.state, 0, 0, 1) !== 0;
+	post({ kind: "failed", id: task.id, memory: 0, code: 1, message: isTaken ? "was taken" : "was not taken" });
+}, 100));`;
+		const file = join(folder, "late.ts");
+		writeFileSync(file, `${begin}\n${code}`);
+		const { engine, threads, messages } = await openWith(t, { file, patience: 20 });
+		await fill(engine);
+		await startThread(engine);
+		assert.equal(await threads.write(await newRows(engine)), undefined);
+		assert.equal(messages.at(-1), "debug: Writing records from 5 on without a thread, since the thread did not begin within 20 ms");
+	});
+
+	test("leave alone new rows that need the engine", async (t) => {
+		const { engine, threads, messages } = await openWith(t);
+		await fill(engine, 500, 2);
+		await run(engine, "OPTIMIZE STREAM t FINAL", "ALTER STREAM t ADD COLUMN host string DEFAULT hostname()");
+		for (let i = 0; i < 2; i++) assert.equal(await threads.write(await newRows(engine, ["a", "b"])), undefined);
+		// The second time nobody asks a thread.
+		assert.deepEqual(messages, ["debug: Writing records from 5 on without a thread, since services.server"]);
+		assert.deepEqual(foldersOf(engine), []);
 	});
 
 	test("do not keep a program alive", async () => {

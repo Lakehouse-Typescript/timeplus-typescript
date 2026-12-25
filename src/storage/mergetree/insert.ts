@@ -4,6 +4,7 @@ import { Block, type Header } from "../../common/block.ts";
 import { dayIndex, TimeZone } from "../../common/calendar.ts";
 import { DbError } from "../../common/errors.ts";
 import type { Settings } from "../../common/settings.ts";
+import { randomUuid } from "../../common/uuid.ts";
 import type { QueryContext } from "../../interpreter/context.ts";
 import { aggregationParams } from "../../processors/aggregation-params.ts";
 import { Aggregator } from "../../processors/aggregator.ts";
@@ -196,6 +197,34 @@ export function writeNewPart({ block, partition }: PartitionedBlock, options: Ne
 	const filesOnDisk = () => options.choose?.(bytes, moveTimes(rows, metadata, context.engine.timeZone)) ?? files;
 	const place = { files: inMemory ? memory : filesOnDisk(), path, name, inMemory };
 	return writeRows(rows, { ...place, schema, context, columns, partition, ranges, order, uuid, sequences, codec });
+}
+
+/** Where new parts go, and the table that they are for. */
+export type PartsTarget = Pick<NewPartOptions, "files" | "choose" | "memory" | "folder" | "prefix" | "schema" | "rules" | "dateColumn">;
+
+let temporaryNumber = 0;
+
+/** Writes the rows of a block, with all physical columns, into new parts: one for each partition. */
+export function writePartitions(
+	block: Block,
+	target: PartsTarget,
+	context: QueryContext,
+	/** Content of `sn.txt` for the part at `index` of `count`: which records of a log the rows are from. */
+	sequences?: (index: number, count: number) => Uint8Array,
+): DataPart[] {
+	const { schema } = target;
+	const partitions = splitByPartition(block, schema, context.settings.number("max_partitions_per_insert_block"));
+	const hasUuids = schema.settings.bool("assign_part_uuids");
+	const parts = partitions.map((rows, index) =>
+		writeNewPart(rows, {
+			...target,
+			context,
+			blockNumber: ++temporaryNumber,
+			uuid: hasUuids ? randomUuid() : undefined,
+			sequences: sequences?.(index, partitions.length),
+		}),
+	);
+	return parts.filter((part) => part !== undefined);
 }
 
 interface RowsOptions extends Pick<NewPartOptions, "files" | "schema" | "context" | "sequences" | "uuid" | "codec"> {

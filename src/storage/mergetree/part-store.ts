@@ -94,7 +94,7 @@ export class PartStore {
 	readonly dateColumn: string | undefined;
 	readonly parts = new PartSet();
 	readonly deduplication: DeduplicationLog;
-	/** Folders of parts that are being written. */
+	/** Folders of parts that are being written, or what their names begin with. */
 	readonly temporary = new Set<string>();
 	schema: PartSchema;
 	readonly #id: () => TableId;
@@ -517,7 +517,7 @@ export class PartStore {
 		let removed = 0;
 		for (const { files } of places.writable) {
 			for (const entry of files.list(folder)) {
-				if (!prefixes.some((prefix) => entry.startsWith(prefix)) || this.temporary.has(entry)) continue;
+				if (!prefixes.some((prefix) => entry.startsWith(prefix)) || this.#isInUse(entry)) continue;
 				const path = `${folder}/${entry}`;
 				if (!files.isFolder(path) || files.modified(path) > deadline) continue;
 				this.log("warning", `Removing temporary directory ${path}`);
@@ -526,6 +526,11 @@ export class PartStore {
 			}
 		}
 		return removed;
+	}
+
+	#isInUse(entry: string): boolean {
+		for (const start of this.temporary) if (entry.startsWith(start)) return true;
+		return false;
 	}
 
 	/** Removes parts that broke long ago. */
@@ -652,7 +657,8 @@ function hasSameChecksums(files: Files, path: string, otherFiles: Files, otherPa
 	return one.length === other.length && one.every((byte, i) => byte === other[i]);
 }
 
-const folderOf = (path: string): string => path.slice(path.lastIndexOf("/") + 1);
+/** Name of the folder of a part. */
+export const folderOf = (path: string): string => path.slice(path.lastIndexOf("/") + 1);
 
 /** The partition with the most parts. */
 function largestPartition(parts: readonly DataPart[]): { count: number; bytes: number } {

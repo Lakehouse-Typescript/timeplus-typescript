@@ -1,4 +1,4 @@
-import type { LocalEngine } from "../../src/engine.ts";
+import type { EngineOptions, LocalEngine } from "../../src/engine.ts";
 import { type Files, MemoryFiles } from "../../src/storage/files.ts";
 import type { StreamTable } from "../../src/storage/stream/table.ts";
 import { TestClient } from "../system/support.ts";
@@ -6,15 +6,18 @@ import { TestClient } from "../system/support.ts";
 /** An engine with streams that can end and start again on the same files. */
 export class StreamClient {
 	readonly files: Files;
+	readonly #options: () => EngineOptions;
 	#client: TestClient;
 
-	private constructor(files: Files) {
+	private constructor(files: Files, options: () => EngineOptions) {
 		this.files = files;
-		this.#client = new TestClient({ files });
+		this.#options = options;
+		this.#client = new TestClient({ ...options(), files });
 	}
 
-	static async start(files: Files = new MemoryFiles()): Promise<StreamClient> {
-		const client = new StreamClient(files);
+	/** `options` gives those of each engine besides the files. */
+	static async start(files: Files = new MemoryFiles(), options: () => EngineOptions = () => ({})): Promise<StreamClient> {
+		const client = new StreamClient(files, options);
 		await client.engine.start();
 		return client;
 	}
@@ -45,7 +48,7 @@ export class StreamClient {
 	async restart(change?: (files: Files) => void): Promise<void> {
 		await this.engine.stop();
 		change?.(this.files);
-		this.#client = new TestClient({ files: this.files });
+		this.#client = new TestClient({ ...this.#options(), files: this.files });
 		await this.engine.start();
 	}
 }

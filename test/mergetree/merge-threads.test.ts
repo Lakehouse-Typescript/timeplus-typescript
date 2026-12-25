@@ -6,14 +6,18 @@ import { backgroundContext } from "../../src/storage/background-context.ts";
 import { TableDescriber } from "../../src/storage/describe.ts";
 import type { Files } from "../../src/storage/files.ts";
 import { writePartCodec } from "../../src/storage/mergetree/codecs.ts";
+import { writePartitions } from "../../src/storage/mergetree/insert.ts";
 import { mergesHere } from "../../src/storage/mergetree/merge-runner.ts";
 import { mergedName } from "../../src/storage/mergetree/merge-task.ts";
 import type { DataPart } from "../../src/storage/mergetree/part.ts";
 import { newProgress } from "../../src/storage/mergetree/part-log.ts";
+import { PartName } from "../../src/storage/mergetree/part-name.ts";
 import { PartSchema } from "../../src/storage/mergetree/schema.ts";
+import { RecordReader } from "../../src/storage/nativelog/record.ts";
+import { RecordJoiner, sequencesOf } from "../../src/storage/stream/records.ts";
 import { StreamTable } from "../../src/storage/stream/table.ts";
 import { MergeThreads } from "../../src/storage/threads/merge-threads.ts";
-import { openOnDisk, run, storeOf } from "./engine.ts";
+import { openOnDisk, recordsOf, run, storeOf } from "./engine.ts";
 
 // A thread writes the same files as the engine does itself, to the last byte.
 
@@ -313,7 +317,22 @@ function contentOf(part: DataPart): unknown {
 	};
 }
 
-describe("merges in a thread", () => {
+interface Written {
+	readonly files: ReadonlyMap<string, string>;
+	readonly content: unknown;
+}
+
+function assertSame(there: Written, here: Written): void {
+	assert.ok(here.files.size > 5);
+	assert.deepEqual([...there.files.keys()], [...here.files.keys()]);
+	assert.deepEqual(
+		[...there.files].filter(([file, bytes]) => here.files.get(file) !== bytes).map(([file]) => file),
+		[],
+	);
+	assert.deepEqual(there.content, here.content);
+}
+
+describe("parts from a thread", () => {
 	const threads = new MergeThreads({ startSize: 0, leastSize: 0, most: 1 });
 	after(() => threads.close());
 
@@ -344,15 +363,41 @@ describe("merges in a thread", () => {
 				return { progress, files: filesIn(store.files, part.path), content: contentOf(part) };
 			}),
 		);
-		assert.ok(here!.files.size > 5);
-		assert.deepEqual([...there!.files.keys()], [...here!.files.keys()]);
-		assert.deepEqual(
-			[...there!.files].filter(([file, bytes]) => here!.files.get(file) !== bytes).map(([file]) => file),
-			[],
-		);
-		assert.deepEqual(there!.content, here!.content);
+		assertSame(there!, here!);
 		assert.ok(there!.progress.thread > 1);
 		assert.deepEqual({ ...there!.progress, thread: 1 }, here!.progress);
+	}
+
+	/** Writes the rows of the table once more, as if they came from the log. */
+	async function writeTwice(engine: LocalEngine, isStream: boolean): Promise<void> {
+		const store = storeOf(engine, "t");
+		const { schema, folder, rules, dateColumn } = store;
+		const context = backgroundContext(engine);
+		context.settings.set("max_partitions_per_insert_block", "0");
+		const header = store.physicalHeader;
+		const records = await recordsOf(engine, header, isStream);
+		const keys = [{ time: 5, name: "first" }];
+		const batch = { version: 1, start: 5, end: 2 * records.length + 6, keys, indexTime: 1767000000123, records, header };
+		const there = await threads.write({ store, context, batch });
+		if (store.places.disks.length > 1 || schema.metadata.ttl?.moves?.length) {
+			assert.equal(there, undefined);
+			return;
+		}
+		const reader = new RecordReader(() => header);
+		const block = new RecordJoiner(schema.metadata.columns, context).join(
+			records.map(({ sn, data }) => ({ sn, block: reader.read(data).block })),
+			batch,
+		);
+		const target = { files: store.files, folder, prefix: "tmp_here_", schema, rules, dateColumn };
+		const here = writePartitions(block, target, context, sequencesOf(batch));
+		assert.ok(here.length > 0);
+		assert.equal(there!.length, here.length);
+		const written = (part: DataPart): Written => {
+			// Blocks get their numbers later.
+			part.name = new PartName(part.name.partition, 1, 1, 0, 0, part.name.days);
+			return { files: filesIn(store.files, part.path), content: contentOf(part) };
+		};
+		for (const [i, part] of here.entries()) assertSame(written(there![i]!), written(part));
 	}
 
 	for (const one of tables) {
@@ -374,6 +419,7 @@ describe("merges in a thread", () => {
 			}
 			await run(engine, ...(one.changes ?? []));
 			await mergeTwice(engine, one);
+			await writeTwice(engine, table instanceof StreamTable);
 			assert.deepEqual(messages, []);
 			assert.equal(threads.threads, 1);
 		});

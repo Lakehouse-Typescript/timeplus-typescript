@@ -1,12 +1,11 @@
 import { Block, type Header } from "../../common/block.ts";
-import { randomUuid } from "../../common/uuid.ts";
 import type { QueryContext } from "../../interpreter/context.ts";
 import type { Chunk } from "../../processors/chunk.ts";
 import type { Sink } from "../table.ts";
 import { blockIdOf } from "./dedup-log.ts";
-import { splitByPartition, writeNewPart } from "./insert.ts";
+import { type PartsTarget, writePartitions } from "./insert.ts";
 import type { DataPart } from "./part.ts";
-import type { PartStore } from "./part-store.ts";
+import { folderOf, type PartStore } from "./part-store.ts";
 import type { PartSchema } from "./schema.ts";
 
 interface WrittenPart {
@@ -17,35 +16,18 @@ interface WrittenPart {
 	readonly token: string;
 }
 
-let temporaryNumber = 0;
-
 /** Writes the rows of a block, with all physical columns, into parts that nobody sees until they are committed: one for each partition. */
 export function writeParts(
 	store: PartStore,
 	block: Block,
 	context: QueryContext,
-	/** Content of `sn.txt` for the part at `index` of `count`: which records of a log the rows are from. */
-	sequences?: (index: number, count: number) => Uint8Array,
+	sequences?: Parameters<typeof writePartitions>[3],
 	schema: PartSchema = store.schema,
 ): DataPart[] {
-	const partitions = splitByPartition(block, schema, context.settings.number("max_partitions_per_insert_block"));
-	const parts = partitions.map((rows, index) =>
-		writeNewPart(rows, {
-			files: store.files,
-			choose: (bytes, moves) => store.reserve({ bytes, moves, isInsert: true }).files,
-			memory: store.memory,
-			folder: store.folder,
-			schema,
-			context,
-			rules: store.rules,
-			blockNumber: ++temporaryNumber,
-			dateColumn: store.dateColumn,
-			uuid: schema.settings.bool("assign_part_uuids") ? randomUuid() : undefined,
-			sequences: sequences?.(index, partitions.length),
-		}),
-	);
-	const written = parts.filter((part) => part !== undefined);
-	for (const part of written) store.temporary.add(part.path.slice(part.path.lastIndexOf("/") + 1));
+	const { files, memory, folder, rules, dateColumn } = store;
+	const choose: PartsTarget["choose"] = (bytes, moves) => store.reserve({ bytes, moves, isInsert: true }).files;
+	const written = writePartitions(block, { files, choose, memory, folder, schema, rules, dateColumn }, context, sequences);
+	for (const part of written) store.temporary.add(folderOf(part.path));
 	return written;
 }
 

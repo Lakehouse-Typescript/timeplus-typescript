@@ -18,17 +18,29 @@ import { Settings } from "../../common/settings.ts";
 import { type FunctionServices, findFunction } from "../../functions/function.ts";
 import { type Engine, QueryContext, Session } from "../../interpreter/context.ts";
 import { nextTurn } from "../../processors/turns.ts";
-import { setServerTimeZone } from "../../types/index.ts";
+import { parseType, setServerTimeZone } from "../../types/index.ts";
 import { DiskFiles } from "../disk-files.ts";
+import { writePartitions } from "../mergetree/insert.ts";
 import { mergeParts } from "../mergetree/merge-task.ts";
 import { loadPart } from "../mergetree/part.ts";
 import { newProgress } from "../mergetree/part-log.ts";
 import { PartName } from "../mergetree/part-name.ts";
 import { schemaOfPlain } from "../mergetree/plain-schema.ts";
 import type { PartSchema } from "../mergetree/schema.ts";
-import type { FromThread, MergeTask, PlainContext, ThreadStart, ToThread } from "./messages.ts";
+import { RecordReader } from "../nativelog/record.ts";
+import { RecordJoiner, sequencesOf } from "../stream/records.ts";
+import {
+	type FromThread,
+	type MergeTask,
+	type PlainContext,
+	type Task,
+	type ThreadStart,
+	type ToThread,
+	taskStates,
+	type WriteTask,
+} from "./messages.ts";
 
-/** A thread that merges parts on the disk. It knows nothing of the engine but what comes with each merge. */
+/** A thread that writes parts on the disk. It knows nothing of the engine but what comes with each task. */
 
 /** Milliseconds of work before messages are looked at. */
 const TURN = 10;
@@ -37,7 +49,7 @@ const REPORT = 50;
 /** Schemas that are kept for the next merges of the same tables. */
 const KEPT_SCHEMAS = 32;
 
-/** The merge has to be done where the engine is. */
+/** The task has to be done where the engine is. */
 class NeedsEngine extends Error {}
 
 /** An object that has only some of what its type promises. Who asks for more needs the engine. */
@@ -87,7 +99,7 @@ function diskOf(root: string): DiskFiles {
 
 const schemas = new Map<number, PartSchema>();
 
-function schemaOf({ schemaId, schema: plain, schemaContext }: MergeTask): PartSchema {
+function schemaOf({ schemaId, schema: plain, schemaContext }: Task): PartSchema {
 	const known = schemas.get(schemaId);
 	if (known) return known;
 	let schema: PartSchema | undefined;
@@ -130,6 +142,7 @@ async function merge(task: MergeTask): Promise<void> {
 	// This number begins at 0, for the thread of the engine.
 	const progress = newProgress(threadId + 1);
 	const report = () => ({ id, progress, memory: memoryInUse() });
+	const read = (name: string): PartName => PartName.parse(name, task.schema.onlyKeys);
 	let turnStart = performance.now();
 	let reported = turnStart;
 	const check = (): void => {
@@ -150,7 +163,6 @@ async function merge(task: MergeTask): Promise<void> {
 	};
 	try {
 		const schema = schemaOf(task);
-		const read = (name: string): PartName => PartName.parse(name, task.schema.onlyKeys);
 		const sources = parts.map(({ root, path, name }) => loadPart(diskOf(root), path, read(name), schema));
 		const { content } = await mergeParts({
 			files: diskOf(target.root),
@@ -168,21 +180,49 @@ async function merge(task: MergeTask): Promise<void> {
 			progress,
 			pause,
 		});
-		send({ kind: "done", ttl: content.ttl, ...report() });
+		send({ kind: "done", parts: [{ ...target, ttl: content.ttl }], ...report() });
 	} catch (error) {
-		if (error instanceof NeedsEngine) {
-			send({ kind: "refused", reason: error.message, ...report() });
-			return;
-		}
-		const { code, message } = toDbError(error);
-		send({ kind: "failed", code, message, ...report() });
+		send({ ...failure(error), ...report() });
 	} finally {
 		running.delete(id);
 	}
 }
 
+function failure(error: unknown) {
+	if (error instanceof NeedsEngine) return { kind: "refused", reason: error.message } as const;
+	const { code, message } = toDbError(error);
+	return { kind: "failed", code, message } as const;
+}
+
+/** What makes blocks out of records, for each schema. */
+const joiners = new WeakMap<PartSchema, RecordJoiner>();
+
+function write(task: WriteTask): void {
+	const { id, target, prefix, dateColumn, batch, header, rules, state } = task;
+	if (Atomics.compareExchange(state, 0, taskStates.waiting, taskStates.begun) !== taskStates.waiting) return;
+	const report = () => ({ id, memory: memoryInUse() });
+	try {
+		const schema = schemaOf(task);
+		const context = contextOf(task.context);
+		let joiner = joiners.get(schema);
+		if (!joiner) joiners.set(schema, (joiner = new RecordJoiner(schema.metadata.columns, context)));
+		const columns = header.map(({ name, type }) => ({ name, type: parseType(type) }));
+		const reader = new RecordReader(() => columns);
+		const block = joiner.join(
+			batch.records.map(({ sn, data }) => ({ sn, block: reader.read(data).block })),
+			batch,
+		);
+		const place = { files: diskOf(target.root), folder: target.path, prefix, schema, rules, dateColumn };
+		const parts = writePartitions(block, place, context, sequencesOf(batch));
+		send({ kind: "done", parts: parts.map(({ name, path, content }) => ({ name: String(name), path, ttl: content.ttl })), ...report() });
+	} catch (error) {
+		send({ ...failure(error), ...report() });
+	}
+}
+
 port.on("message", (message: ToThread) => {
 	if (message.kind === "merge") void merge(message.task);
+	else if (message.kind === "write") write(message.task);
 	else {
 		const state = running.get(message.id);
 		if (state) state.isStopped = true;

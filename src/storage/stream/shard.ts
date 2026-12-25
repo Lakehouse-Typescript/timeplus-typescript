@@ -1,21 +1,19 @@
-import { ColumnVector } from "../../columns/index.ts";
-import { Block, type Header } from "../../common/block.ts";
-import { bytesToString, stringToBytes } from "../../common/bstr.ts";
+import { bytesToString } from "../../common/bstr.ts";
 import { DbError } from "../../common/errors.ts";
 import type { QueryContext } from "../../interpreter/context.ts";
-import { DefaultsFiller } from "../defaults.ts";
-import { concatBlocks } from "../mergetree/blocks.ts";
 import { writeParts } from "../mergetree/insert-sink.ts";
-import { formatSequenceInfo, type IdempotentKey, isValidRange, parseSequenceInfo, type SequenceInfo } from "../mergetree/sequence-info.ts";
+import type { DataPart } from "../mergetree/part.ts";
+import { type IdempotentKey, isValidRange, parseSequenceInfo, type SequenceInfo } from "../mergetree/sequence-info.ts";
 import type { StorageSettings } from "../mergetree/settings.ts";
 import { MergeTreeTable } from "../mergetree/table.ts";
 import type { LogEntry } from "../nativelog/entry.ts";
 import type { LogOptions, LogReader, StreamLog } from "../nativelog/log.ts";
 import type { LogStore } from "../nativelog/log-store.ts";
-import { type LogRecord, operations, RecordReader } from "../nativelog/record.ts";
+import { headOf, type LogRecord, operations, RecordReader } from "../nativelog/record.ts";
 import type { TableId } from "../table.ts";
 import { runCommand } from "./commands.ts";
 import type { StreamDefinition } from "./definition.ts";
+import { type RecordBatch, RecordJoiner, sequencesOf } from "./records.ts";
 import type { SchemaHistory } from "./schemas.ts";
 import { CommittedSequence, type MissingRange, missingRanges, newestKeys, SeenKeys } from "./sequences.ts";
 
@@ -70,7 +68,7 @@ export function logOptions(settings: StorageSettings, defaults: LogOptions, kind
 interface Batch {
 	readonly start: number;
 	readonly version: number;
-	readonly blocks: { readonly sn: number; readonly block: Block }[];
+	readonly entries: LogEntry[];
 	readonly keys: IdempotentKey[];
 }
 
@@ -88,7 +86,8 @@ export class StreamShard {
 	#log: StreamLog | undefined;
 	#reader: LogReader | undefined;
 	#records: { readonly version: number; readonly reader: RecordReader } | undefined;
-	readonly #fillers = new Map<string, DefaultsFiller>();
+	/** Makes blocks for the parts out of records. Absent if the definition has changed. */
+	#joiner: RecordJoiner | undefined;
 	#seen: SeenKeys;
 	/** The rows of all records up to this one are in parts, except for those that are {@link StreamShard.#left}. */
 	#committed = 0;
@@ -313,7 +312,7 @@ export class StreamShard {
 	change(work: () => Promise<void>): Promise<void> {
 		return this.#exclusive(async () => {
 			await work();
-			this.#fillers.clear();
+			this.#joiner = undefined;
 		});
 	}
 
@@ -409,6 +408,16 @@ export class StreamShard {
 		return this.#records.reader.readEntry(entry);
 	}
 
+	/** What `read` says about an entry, or nothing if it is broken. */
+	#readable<T>(entry: LogEntry, read: (entry: LogEntry) => T): T | undefined {
+		try {
+			return read(entry);
+		} catch (error) {
+			this.#logMessage("error", `Cannot read record ${entry.sn}, which is left out: ${error}`);
+			return undefined;
+		}
+	}
+
 	/** Moves records to the parts. With a `range` they are those of parts that are gone, and those that cannot be written are given back. */
 	async #commit(entries: readonly LogEntry[], range?: MissingRange & { readonly skipsCommands: boolean }): Promise<MissingRange[]> {
 		const left: MissingRange[] = [];
@@ -426,25 +435,20 @@ export class StreamShard {
 		let last = 0;
 		for (const entry of entries) {
 			const { sn } = entry;
-			let record: LogRecord;
-			try {
-				record = this.#read(entry);
-			} catch (error) {
-				this.#logMessage("error", `Cannot read record ${sn}, which is left out: ${error}`);
-				continue;
-			}
-			const { idempotentKey, operation, schemaVersion, block } = record;
+			const head = this.#readable(entry, headOf);
+			if (!head) continue;
+			const { idempotentKey, operation, schemaVersion } = head;
 			if (idempotentKey !== "" && !this.#seen.add(idempotentKey, sn)) continue;
 			if (operation !== operations.insert) {
 				await finish(last || sn - 1);
 				// Parts that come after a command show that it was carried out.
-				if (!range?.skipsCommands) await this.#runCommand(record, sn);
+				if (!range?.skipsCommands) await this.#runCommand(entry);
 				last = sn;
 				continue;
 			}
 			if (batch && batch.version !== schemaVersion) await finish(last);
-			batch ??= { start: sn, version: schemaVersion, blocks: [], keys: [] };
-			batch.blocks.push({ sn, block });
+			batch ??= { start: sn, version: schemaVersion, entries: [], keys: [] };
+			batch.entries.push(entry);
 			if (idempotentKey !== "") batch.keys.push({ time: sn, name: idempotentKey });
 			last = sn;
 		}
@@ -455,10 +459,12 @@ export class StreamShard {
 		return left;
 	}
 
-	async #runCommand(record: LogRecord, sn: number): Promise<void> {
+	async #runCommand(entry: LogEntry): Promise<void> {
 		// It is about the rows that came before.
 		if (this.hasRowsLeft) await this.#writeLeft();
+		const { sn } = entry;
 		try {
+			const record = this.#read(entry);
 			await runCommand(this.storage!, record, this.#context);
 			if (record.operation === operations.truncate) this.#left = [];
 		} catch (error) {
@@ -470,7 +476,7 @@ export class StreamShard {
 	}
 
 	/** Writes the rows of some records as new parts. If that does not work, it says what is missing. */
-	async #write({ start, version, blocks, keys }: Batch, end: number, range?: MissingRange): Promise<MissingRange | undefined> {
+	async #write({ start, version, entries, keys }: Batch, end: number, range?: MissingRange): Promise<MissingRange | undefined> {
 		const { store, maintenance } = this.storage!;
 		const [first, last] = range?.parts ? [range.start, range.end] : [start, end];
 		const done = new Set<number>();
@@ -478,11 +484,11 @@ export class StreamShard {
 		for (let tries = 0; ; tries++) {
 			await this.#waitForMerges();
 			const started = performance.now();
+			const batch = { version, start: first, end: last, keys, indexTime: Date.now() };
 			try {
-				const block = this.#complete(blocks, version);
-				const sequences = (index: number, parts: number): Uint8Array =>
-					stringToBytes(formatSequenceInfo({ ranges: [{ start: first, end: last, index, parts }], keys }));
-				const written = writeParts(store, block, this.#context, sequences);
+				// Another thread is only asked once, for rows that just came.
+				const isNew = !range && tries === 0;
+				const written = (isNew && (await this.#writeElsewhere(batch, entries))) || this.#writeHere(batch, entries);
 				await store.settled(written);
 				count = written.length;
 				for (const part of written) {
@@ -537,39 +543,22 @@ export class StreamShard {
 		});
 	}
 
-	/** Puts the rows of records with the same columns together, and adds what the parts have besides. */
-	#complete(blocks: Batch["blocks"], version: number): Block {
-		const all = blocks.length === 1 ? blocks[0]!.block : concatBlocks(blocks.map(({ block }) => block));
-		const filled = this.#fill(all, version);
-		const { rows } = filled;
-		const columns = filled.columns.map((column) => {
-			if (column.name === "_tp_sn") {
-				const numbers = new BigInt64Array(rows);
-				let row = 0;
-				for (const { sn, block } of blocks) numbers.fill(BigInt(sn), row, (row += block.rows));
-				return { ...column, column: new ColumnVector("i64", numbers) };
-			}
-			if (column.name === "_tp_index_time") {
-				const now = new BigInt64Array(rows).fill(BigInt(Date.now()));
-				return { ...column, column: new ColumnVector("i64", now) };
-			}
-			return { ...column, column: column.column.full() };
-		});
-		return new Block(columns, rows);
+	/** Writes parts in another thread, if there is one that can. */
+	#writeElsewhere(batch: RecordBatch, records: readonly LogEntry[]): Promise<DataPart[] | undefined> {
+		const { schemas, context } = this.#options;
+		// Records without a version say themselves which columns they have.
+		const header = batch.version === 0 ? [] : schemas.view()(batch.version);
+		return context.engine.merges.write({ store: this.storage!.store, context: this.#context, batch: { ...batch, records, header } });
 	}
 
-	/** Gives rows that were written with another definition the columns that they do not have. */
-	#fill(block: Block, version: number): Block {
-		const wanted = this.storage!.store.physicalHeader;
-		const { header } = block;
-		if (sameColumns(header, wanted)) return block;
-		const key = `${version} ${header.map(({ name }) => name).join(" ")}`;
-		let filler = this.#fillers.get(key);
-		if (!filler) {
-			filler = new DefaultsFiller(header, wanted, this.storage!.metadata.columns, this.#context, { fillers: true });
-			this.#fillers.set(key, filler);
-		}
-		return filler.fill(block);
+	#writeHere(batch: RecordBatch, entries: readonly LogEntry[]): DataPart[] {
+		const records = entries.flatMap((entry) => {
+			const record = this.#readable(entry, () => this.#read(entry));
+			return record ? [{ sn: entry.sn, block: record.block }] : [];
+		});
+		if (records.length === 0) return [];
+		this.#joiner ??= new RecordJoiner(this.storage!.metadata.columns, this.#context);
+		return writeParts(this.storage!.store, this.#joiner.join(records, batch), this.#context, sequencesOf(batch));
 	}
 
 	/** The parts have all rows of the records up to this one. */
@@ -618,5 +607,3 @@ export class StreamShard {
 		this.storage?.drop();
 	}
 }
-
-const sameColumns = (a: Header, b: Header): boolean => a.length === b.length && a.every(({ name }, i) => name === b[i]!.name);

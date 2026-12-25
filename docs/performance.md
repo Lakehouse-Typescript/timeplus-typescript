@@ -50,6 +50,11 @@ default of Proton than the time of the processor does.
 | stream: windows of a minute | 463 | 147 | 109 | 530 | 150 | 360 |
 | insert: 1,000,000 rows | 1,290 | 567 | 545 | 1,770 | 1,310 | 1,470 |
 
+A thread that merges also writes the rows of streams from their log to the disk.
+With 65,000 new rows every 250 ms, that takes a third off the main thread (407
+ms of its time for a million rows, not 614), and the longest time in which it
+does not answer goes from 52 ms to 20 ms.
+
 ## How it was measured
 
 - `conformance/benchmark.ts` makes the data, runs the queries and shows the

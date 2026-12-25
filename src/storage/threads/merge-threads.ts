@@ -2,22 +2,36 @@ import { availableParallelism } from "node:os";
 import { fileURLToPath } from "node:url";
 import { getHeapStatistics } from "node:v8";
 import { Worker } from "node:worker_threads";
-import { DbError, toDbError } from "../../common/errors.ts";
+import { DbError } from "../../common/errors.ts";
 import type { FunctionContext } from "../../functions/function.ts";
 import type { Engine, QueryContext } from "../../interpreter/context.ts";
 import { getServerTimeZone } from "../../types/index.ts";
 import { DiskFiles } from "../disk-files.ts";
+import type { Files } from "../files.ts";
 import type { MergeRunner } from "../mergetree/merge-runner.ts";
 import { type MergeRequest, mergeParts } from "../mergetree/merge-task.ts";
 import { type DataPart, loadPart } from "../mergetree/part.ts";
-import { newProgress, type PartProgress } from "../mergetree/part-log.ts";
+import { newProgress } from "../mergetree/part-log.ts";
+import { PartName } from "../mergetree/part-name.ts";
+import { isMemorySize } from "../mergetree/part-output.ts";
+import { folderOf } from "../mergetree/part-store.ts";
 import { type PlainSchema, plainSchemaOf } from "../mergetree/plain-schema.ts";
 import { poolThreads } from "../mergetree/pool.ts";
 import type { PartSchema } from "../mergetree/schema.ts";
-import type { PartTtl } from "../mergetree/ttl-info.ts";
-import type { FromThread, MergeTask, Place, PlainContext, ThreadStart, ToThread } from "./messages.ts";
+import type { WriteRequest } from "../stream/records.ts";
+import {
+	type FromThread,
+	type MergeTask,
+	type NewPart,
+	type Place,
+	type PlainContext,
+	type ThreadStart,
+	type ToThread,
+	taskStates,
+	type WriteTask,
+} from "./messages.ts";
 
-/** Merges in other threads of Node.js, so that queries and inserts go on meanwhile. */
+/** Merges parts and writes new ones in other threads of Node.js, so that queries and inserts go on meanwhile. */
 
 export interface MergeThreadsOptions {
 	/** The file with the code of a thread, instead of the one next to this file. */
@@ -31,6 +45,8 @@ export interface MergeThreadsOptions {
 	readonly idleTime?: number;
 	/** Megabytes that the objects of a thread may take. */
 	readonly memory?: number;
+	/** Milliseconds that new rows wait for a thread to begin with them. */
+	readonly patience?: number;
 }
 
 /** After so many threads have ended by themselves, no more are started. */
@@ -38,7 +54,7 @@ const MOST_DEATHS = 3;
 /** Milliseconds between looks at whether merges have to stop. */
 const WATCH = 50;
 /** Milliseconds that a thread has for stopping a merge before the thread is ended. */
-const PATIENCE = 5000;
+const STOP_TIME = 5000;
 
 /** The code of a thread stands next to this file, unless somebody has put all code into one file. */
 function usualFile(): string | undefined {
@@ -47,12 +63,18 @@ function usualFile(): string | undefined {
 	return fileURLToPath(new URL(own.endsWith(".ts") ? "./merge-worker.ts" : "./merge-worker.js", own));
 }
 
-/** The merge cannot be done in a thread, but it can here. */
+/** The task cannot be done in a thread, but it can here. */
 class NotInThread extends Error {}
 
+/** The task needs the engine. */
+class Refused extends NotInThread {}
+
+/** What a merge needs while it runs. */
+type Watched = Pick<MergeRequest, "progress" | "pause">;
+
 interface Running {
-	readonly request: MergeRequest;
-	readonly resolve: (ttl: PartTtl) => void;
+	readonly watched: Watched | undefined;
+	readonly resolve: (parts: readonly NewPart[]) => void;
 	readonly reject: (error: unknown) => void;
 	/** Set when the merge has to stop, to the reason. */
 	stopReason?: unknown;
@@ -65,7 +87,7 @@ const contextOf = ({ settings }: FunctionContext | QueryContext, user: string, d
 	database,
 });
 
-/** One thread and the merges that it has to do. */
+/** One thread and the tasks that it has. */
 class MergeThread {
 	readonly running = new Map<number, Running>();
 	/** Bytes that it has said to use. */
@@ -100,24 +122,43 @@ class MergeThread {
 		return this.#hasEnded;
 	}
 
-	/** Gives what is known about the `TTL` of the new part. */
-	run(task: MergeTask, request: MergeRequest): Promise<PartTtl> {
+	merge(task: MergeTask, request: MergeRequest): Promise<readonly NewPart[]> {
+		return this.#run({ kind: "merge", task }, request);
+	}
+
+	/** Takes the task back if the thread has not begun after `patience` milliseconds. */
+	write(task: WriteTask, patience: number): Promise<readonly NewPart[]> {
+		const result = this.#run(
+			{ kind: "write", task },
+			undefined,
+			task.batch.records.map(({ data }) => data.buffer as ArrayBuffer),
+		);
+		const { waiting, takenBack } = taskStates;
+		const timer = setTimeout(() => {
+			if (Atomics.compareExchange(task.state, 0, waiting, takenBack) !== waiting) return;
+			this.running.get(task.id)?.reject(new NotInThread(`the thread did not begin within ${patience} ms`));
+			this.#forget(task.id);
+		}, patience);
+		return result.finally(() => clearTimeout(timer));
+	}
+
+	#run(
+		message: Exclude<ToThread, { readonly kind: "stop" }>,
+		watched?: Watched,
+		transferred: ArrayBuffer[] = [],
+	): Promise<readonly NewPart[]> {
 		return new Promise((resolve, reject) => {
 			try {
-				this.#send({ kind: "merge", task });
+				this.#worker.postMessage(message, transferred);
 			} catch (error) {
 				reject(new NotInThread(String(error)));
 				return;
 			}
-			this.running.set(task.id, { request, resolve, reject });
+			this.running.set(message.task.id, { watched, resolve, reject });
+			if (watched) this.#watch ??= setInterval(() => this.#look(), WATCH);
 			// A program does not end while it merges, but it may while a thread waits.
 			this.#worker.ref();
-			this.#watch ??= setInterval(() => this.#look(), WATCH);
 		});
-	}
-
-	#send(message: ToThread): void {
-		this.#worker.postMessage(message);
 	}
 
 	/** Passes on that merges have to stop. */
@@ -125,16 +166,16 @@ class MergeThread {
 		const now = performance.now();
 		for (const [id, one] of this.running) {
 			if (one.stoppedAt !== undefined) {
-				if (now - one.stoppedAt > PATIENCE) this.end();
+				if (now - one.stoppedAt > STOP_TIME) this.end();
 				continue;
 			}
 			const stop = (error: unknown): void => {
 				one.stopReason = error;
 				one.stoppedAt = performance.now();
-				this.#send({ kind: "stop", id });
+				this.#worker.postMessage({ kind: "stop", id } satisfies ToThread);
 			};
 			try {
-				const wait = one.request.pause();
+				const wait = one.watched?.pause();
 				if (wait instanceof Promise) wait.catch(stop);
 			} catch (error) {
 				stop(error);
@@ -150,12 +191,12 @@ class MergeThread {
 		this.memory = message.memory;
 		const one = this.running.get(message.id);
 		if (!one) return;
-		Object.assign(one.request.progress, message.progress satisfies PartProgress);
+		if (one.watched) Object.assign(one.watched.progress, message.progress);
 		if (message.kind === "progress") return;
 		this.#forget(message.id);
 		if (message.kind === "failed") one.reject(one.stopReason ?? new DbError(message.code, message.message));
-		else if (message.kind === "refused") one.reject(new NotInThread(message.reason));
-		else one.resolve(message.ttl);
+		else if (message.kind === "refused") one.reject(new Refused(message.reason));
+		else one.resolve(message.parts);
 	}
 
 	#forget(id: number): void {
@@ -188,8 +229,23 @@ class MergeThread {
 	}
 }
 
+const messageOf = (error: unknown): string => (error instanceof Error ? error.message : String(error));
 const outOfMemory = (reason: string): DbError => new DbError("MEMORY_LIMIT_EXCEEDED", `Memory limit exceeded: ${reason}`);
 const sizeOf = ({ parts }: MergeRequest): number => parts.reduce((sum, part) => sum + part.totalSize.uncompressed, 0);
+
+interface KnownSchema {
+	readonly id: number;
+	readonly plain: PlainSchema;
+}
+
+/** Where a folder is, if other threads can get at the disk. */
+const placeOf = (files: Files, path: string): Place | undefined => (files instanceof DiskFiles ? { root: files.root, path } : undefined);
+
+function load(files: Files, { path, ttl }: NewPart, name: PartName, schema: PartSchema): DataPart {
+	const part = loadPart(files, path, name, schema);
+	part.content.ttl.take(ttl);
+	return part;
+}
 
 export class MergeThreads implements MergeRunner {
 	readonly #file: string | undefined;
@@ -198,11 +254,14 @@ export class MergeThreads implements MergeRunner {
 	readonly #most: number;
 	readonly #idleTime: number;
 	readonly #memory: number;
+	readonly #patience: number;
 	readonly #threads = new Set<MergeThread>();
 	/** Threads that will end if they get nothing to do. */
 	readonly #idle = new Map<MergeThread, ReturnType<typeof setTimeout>>();
 	/** What threads get to know of schemas. Undefined for those that need the engine. */
-	readonly #schemas = new WeakMap<PartSchema, { readonly id: number; readonly plain: PlainSchema } | undefined>();
+	readonly #schemas = new WeakMap<PartSchema, KnownSchema | undefined>();
+	/** Those whose new rows need the engine, for example for the default of a column. */
+	readonly #unwritable = new WeakSet<PartSchema>();
 	/** Sizes of merges that ran out of memory. Without a thread, they would take the engine with them. */
 	readonly #tooLarge = new WeakMap<PartSchema, number>();
 	#schemaCount = 0;
@@ -216,6 +275,7 @@ export class MergeThreads implements MergeRunner {
 		this.#leastSize = options.leastSize ?? 2 ** 18;
 		this.#most = options.most ?? Math.max(1, Math.trunc(availableParallelism() / 2));
 		this.#idleTime = options.idleTime ?? 60_000;
+		this.#patience = options.patience ?? 200;
 		this.#memory = options.memory ?? Math.ceil(getHeapStatistics().heap_size_limit / 2 ** 20);
 	}
 
@@ -238,10 +298,8 @@ export class MergeThreads implements MergeRunner {
 		// Files of the sources must stay until the thread has read them.
 		for (const part of parts) part.readers++;
 		try {
-			const ttl = await thread.run(task, request);
-			const part = loadPart(files, path, name, schema);
-			part.content.ttl.take(ttl);
-			return part;
+			const [part] = await thread.merge(task, request);
+			return load(files, part!, name, schema);
 		} catch (error) {
 			if (error instanceof DbError && error.codeName === "MEMORY_LIMIT_EXCEEDED") this.#tooLarge.set(schema, sizeOf(request));
 			if (!(error instanceof NotInThread)) throw error;
@@ -262,6 +320,73 @@ export class MergeThreads implements MergeRunner {
 		return mergeParts(request);
 	}
 
+	async write(request: WriteRequest): Promise<DataPart[] | undefined> {
+		const { store, context } = request;
+		if (this.#isOff || request.batch.records.reduce((sum, { data }) => sum + data.length, 0) < this.#leastSize) return undefined;
+		const thread = this.#leastBusy((one) => one.isReady);
+		const task = thread && this.#writeTaskOf(request);
+		if (!task) return undefined;
+		const { files, folder, schema } = store;
+		this.#keep(thread);
+		store.temporary.add(task.prefix);
+		try {
+			const written = await thread.write(task, this.#patience);
+			const parts = written.map((part) => load(files, part, PartName.parse(part.name, task.schema.onlyKeys), schema));
+			for (const { path } of parts) store.temporary.add(folderOf(path));
+			return parts;
+		} catch (error) {
+			// Whatever it was, it is a matter of the caller if it happens again.
+			if (error instanceof Refused) this.#unwritable.add(schema);
+			context.engine.log(
+				"debug",
+				"MergeThreads",
+				`Writing records from ${request.batch.start} on without a thread, since ${messageOf(error)}`,
+			);
+			for (const name of files.list(folder)) if (name.startsWith(task.prefix)) files.remove(`${folder}/${name}`);
+			return undefined;
+		} finally {
+			store.temporary.delete(task.prefix);
+			this.#rest(thread);
+		}
+	}
+
+	#writeTaskOf({ store, context, batch }: WriteRequest): WriteTask | undefined {
+		const { files, folder, schema, rules, dateColumn, places } = store;
+		const { settings, metadata } = schema;
+		const mayMove = places.disks.length > 1 || (metadata.ttl?.moves?.length ?? 0) > 0;
+		if (mayMove || isMemorySize(settings, 0, 0) || this.#unwritable.has(schema)) return undefined;
+		// Throws if there is no room.
+		const bytes = batch.records.reduce((sum, { data }) => sum + data.length, 0);
+		if (store.reserve({ bytes, moves: new Map(), isInsert: true }).files !== files) return undefined;
+		const target = placeOf(files, folder);
+		const known = target && this.#schemaOf(schema, dateColumn !== undefined);
+		if (!known) return undefined;
+		const id = ++this.#taskCount;
+		const { records, header, ...rest } = batch;
+		return {
+			...this.#commonOf(id, known, schema, context),
+			target,
+			prefix: `tmp_insert_t${id}_`,
+			dateColumn,
+			rules,
+			// The memory behind the bytes belongs to the log, the thread gets its own.
+			batch: { ...rest, records: records.map(({ sn, data }) => ({ sn, data: data.slice() })) },
+			header: header.map(({ name, type }) => ({ name, type: type.name })),
+			state: new Int32Array(new SharedArrayBuffer(4)),
+		};
+	}
+
+	#commonOf(id: number, { id: schemaId, plain }: KnownSchema, schema: PartSchema, context: QueryContext) {
+		const { user, currentDatabase } = context.session;
+		return {
+			id,
+			schemaId,
+			schema: plain,
+			schemaContext: contextOf(schema.metadata.sortingKey!.actions.context, user, currentDatabase),
+			context: contextOf(context, user, currentDatabase),
+		};
+	}
+
 	async close(): Promise<void> {
 		this.#isOff = true;
 		for (const timer of this.#idle.values()) clearTimeout(timer);
@@ -273,8 +398,6 @@ export class MergeThreads implements MergeRunner {
 	#taskOf(request: MergeRequest): MergeTask | undefined {
 		const { files, path, name, parts, schema, rules, context, parent } = request;
 		if (parent || rules.mode === "aggregating") return undefined;
-		const placeOf = (disk: MergeRequest["files"], folder: string): Place | undefined =>
-			disk instanceof DiskFiles ? { root: disk.root, path: folder } : undefined;
 		const target = placeOf(files, path);
 		const sources = parts.map((part) => {
 			const place = part.inMemory ? undefined : placeOf(part.files, part.path);
@@ -283,13 +406,8 @@ export class MergeThreads implements MergeRunner {
 		if (!target || !sources.every((place) => place !== undefined)) return undefined;
 		const known = this.#schemaOf(schema, name.days !== undefined);
 		if (!known) return undefined;
-		const { user, currentDatabase } = context.session;
 		return {
-			id: ++this.#taskCount,
-			schemaId: known.id,
-			schema: known.plain,
-			schemaContext: contextOf(schema.metadata.sortingKey!.actions.context, user, currentDatabase),
-			context: contextOf(context, user, currentDatabase),
+			...this.#commonOf(++this.#taskCount, known, schema, context),
 			parts: sources,
 			target: { ...target, name: String(name) },
 			rules,
@@ -301,7 +419,7 @@ export class MergeThreads implements MergeRunner {
 		};
 	}
 
-	#schemaOf(schema: PartSchema, onlyKeys: boolean): { readonly id: number; readonly plain: PlainSchema } | undefined {
+	#schemaOf(schema: PartSchema, onlyKeys: boolean): KnownSchema | undefined {
 		if (this.#schemas.has(schema)) return this.#schemas.get(schema);
 		const plain = plainSchemaOf(schema, onlyKeys);
 		const known = plain && { id: ++this.#schemaCount, plain };
@@ -314,15 +432,25 @@ export class MergeThreads implements MergeRunner {
 		const { context } = request;
 		const size = sizeOf(request);
 		if (size < this.#leastSize) return undefined;
-		let best: MergeThread | undefined;
-		for (const thread of this.#threads) if (!best || thread.running.size < best.running.size) best = thread;
+		let best = this.#leastBusy();
 		const most = Math.min(this.#most, poolThreads(context.engine));
 		if (size >= this.#startSize && this.#threads.size < most && (!best || best.running.size > 0)) best = this.#start(context) ?? best;
-		if (best) {
-			clearTimeout(this.#idle.get(best));
-			this.#idle.delete(best);
+		if (best) this.#keep(best);
+		return best;
+	}
+
+	#leastBusy(isWanted: (thread: MergeThread) => boolean = () => true): MergeThread | undefined {
+		let best: MergeThread | undefined;
+		for (const thread of this.#threads) {
+			if (isWanted(thread) && (!best || thread.running.size < best.running.size)) best = thread;
 		}
 		return best;
+	}
+
+	/** The thread gets something to do and does not end meanwhile. */
+	#keep(thread: MergeThread): void {
+		clearTimeout(this.#idle.get(thread));
+		this.#idle.delete(thread);
 	}
 
 	#start({ engine }: QueryContext): MergeThread | undefined {
@@ -333,7 +461,7 @@ export class MergeThreads implements MergeRunner {
 			this.#threads.add(thread);
 			return thread;
 		} catch (error) {
-			this.#turnOff(engine, `cannot start one: ${toDbError(error).message}`);
+			this.#turnOff(engine, `cannot start one: ${messageOf(error)}`);
 			return undefined;
 		}
 	}

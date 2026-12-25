@@ -33,12 +33,16 @@ const SELF_CONTAINED = 0;
 const ALL_COLUMNS = 1;
 const SOME_COLUMNS = 2;
 
-export interface LogRecord {
+/** What stands before the rows of a record. */
+export interface RecordHead {
 	readonly operation: Operation;
 	/** A record is dropped if there was one with the same key before. Empty if it has none. */
 	readonly idempotentKey: string;
 	/** Version of the definition that the stream had. */
 	readonly schemaVersion: number;
+}
+
+export interface LogRecord extends RecordHead {
 	readonly block: Block;
 	/** Positions of the columns of the block in the definition, if it does not have all of them. */
 	readonly positions?: readonly number[] | undefined;
@@ -182,6 +186,23 @@ function readColumn(input: ByteReader, type: DataType, rows: number, isNeeded: b
 	);
 }
 
+function readHead(input: ByteReader): RecordHead & { readonly layout: number; readonly isCompressed: boolean } {
+	const flags = input.varUInt();
+	const idempotentKey = input.string();
+	const schemaVersion = input.varUInt();
+	const operation = (Math.floor(flags / 2 ** 8) & 0xffff) as Operation;
+	return {
+		operation,
+		idempotentKey,
+		schemaVersion,
+		layout: input.u8(),
+		isCompressed: Math.floor(flags / 2 ** 24) % 256 !== NO_COMPRESSION,
+	};
+}
+
+/** What an entry of the log is about, without a look at its rows. */
+export const headOf = ({ data, record }: LogEntry): RecordHead => record ?? readHead(new ByteReader(data));
+
 const structureOf = (header: Header): string => header.map(({ name, type }) => `${name} ${type.name}`).join(", ");
 
 /** Reads records of one stream. */
@@ -230,12 +251,8 @@ export class RecordReader {
 
 	read(data: Uint8Array): LogRecord {
 		const input = new ByteReader(data);
-		const flags = input.varUInt();
-		const idempotentKey = input.string();
-		const schemaVersion = input.varUInt();
-		const layout = input.u8();
-		const operation = (Math.floor(flags / 2 ** 8) & 0xffff) as Operation;
-		const content = Math.floor(flags / 2 ** 24) % 256 === NO_COMPRESSION ? input : decompress(input);
+		const { operation, idempotentKey, schemaVersion, layout, isCompressed } = readHead(input);
+		const content = isCompressed ? decompress(input) : input;
 		let block: Block;
 		if (operation !== operations.insert) {
 			const header = controlHeaders[operation];
