@@ -1,3 +1,4 @@
+import "./foreign-formats.ts";
 import "./inputs.ts";
 import "./outputs.ts";
 
