@@ -396,8 +396,11 @@ export class PartitionWork {
 				store.nextBlock();
 			}
 			await this.#commit(added, owner, started);
-			store.retire(old);
+			// Without a new part over them, old ones would come back after a restart as long as their files are there.
+			for (const part of store.parts.outdated) if (part.name.partition === partitionId && replace) part.removed = 0;
+			store.retire(old, 0);
 		});
+		store.clearOldParts();
 		return [];
 	}
 

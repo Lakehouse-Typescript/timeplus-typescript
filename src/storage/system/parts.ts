@@ -257,8 +257,9 @@ function* projectionParts(context: QueryContext): Generator<PartItem, void> {
 
 function* columnsOf(items: Iterable<PartItem>): Generator<PartItem, void> {
 	for (const { table, part } of items) {
+		const { columns } = part.parent ? part.schema.metadata : table.metadata;
 		for (const [i, { name }] of part.columns.entries()) {
-			yield { table, part, column: { name, position: i + 1, described: part.schema.metadata.columns.get(name) } };
+			yield { table, part, column: { name, position: i + 1, described: columns.get(name) } };
 		}
 	}
 }

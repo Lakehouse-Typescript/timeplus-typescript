@@ -1,5 +1,6 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
+import { MemoryFiles } from "../../src/storage/files.ts";
 import { TestClient } from "./support.ts";
 
 // All expected values come from Proton 3.0.33.
@@ -87,6 +88,34 @@ test("ALTER and DELETE name all columns that are missing, in the order of Proton
 		["ALTER STREAM m MODIFY ORDER BY (a, zz + 1, yy, a)", missing("'yy' 'zz'", "a, zz + 1, yy, a", "'a' 'zz' 'yy' 'a' 'zz' 'yy'")],
 		["CREATE STREAM n (a int, c int) ENGINE = MergeTree ORDER BY (a, ww)", missing("'ww'", "a, ww", "'a' 'ww' 'a' 'ww'")],
 	]);
+});
+
+test("columns of parts have the defaults that the table has now", async () => {
+	await follow([
+		["CREATE STREAM m (a int, b int) ENGINE = MergeTree ORDER BY a"],
+		["INSERT INTO m VALUES (1, 2)"],
+		["ALTER STREAM m MODIFY COLUMN b DEFAULT 5"],
+		["SELECT column, default_kind, default_expression FROM system.parts_columns", "a\t\t\nb\tDEFAULT\t5"],
+	]);
+});
+
+test("rows that REPLACE PARTITION took away do not come back after a restart", async () => {
+	const files = new MemoryFiles();
+	const client = new TestClient({ files });
+	await client.run(
+		"CREATE STREAM none (a int) ENGINE = MergeTree ORDER BY a",
+		"CREATE STREAM m (a int) ENGINE = MergeTree ORDER BY a",
+		"INSERT INTO m VALUES (1)",
+		"INSERT INTO m VALUES (2)",
+		"OPTIMIZE STREAM m FINAL",
+		"ALTER STREAM m REPLACE PARTITION ID 'all' FROM none",
+	);
+	assert.equal(await client.run("SELECT count() FROM m"), "0");
+	await client.engine.stop();
+	const later = new TestClient({ files });
+	await later.engine.start();
+	assert.equal(await later.run("SELECT count() FROM m"), "0");
+	await later.engine.stop();
 });
 
 test("INSERT finds types that do not fit without rows", async () => {
