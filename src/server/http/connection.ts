@@ -36,36 +36,40 @@ export async function serveHttp(core: ServerCore, socket: Socket, routes: readon
 	const keepAliveTimeout = Number(core.option("keep_alive_timeout") ?? 10);
 	const log = (error: unknown): void => core.engine.log("error", "HTTPServerConnection", toDbError(error).display());
 	try {
-		for (let left = MAX_KEEP_ALIVE_REQUESTS - 1; !core.isStopping; left--) {
-			socket.setTimeout(keepAliveTimeout * 1000);
-			let request: HttpRequest | undefined;
-			try {
-				request = await readRequest(input, limits, { address, port });
-			} catch (error) {
-				if (!(error instanceof BadRequest)) throw error;
-				log(error);
-				output.send(Buffer.from("HTTP/1.1 400 Bad Request\r\nConnection: Close\r\n\r\n"));
-				return;
-			}
-			socket.setTimeout(0);
-			if (!request) return;
-			const response = new HttpResponse(output, {
-				version: request.version,
-				isHead: request.method === "HEAD",
-				keepAlive: request.wantsKeepAlive && left > 0,
-				keepAliveTimeout,
-				requestsLeft: left,
-			});
-			if (secureAge > 0) response.set("Strict-Transport-Security", `max-age=${secureAge}`);
-			await core.answering(answer(request, response));
-			if (!response.hasEnded || !response.keepAlive || !output.isOpen) return;
-			// What was not read of the body would be taken for the next request.
-			await request.body.drain();
-		}
+		for (let left = MAX_KEEP_ALIVE_REQUESTS - 1; !core.isStopping && (await serveNext(left)); left--);
 	} catch (error) {
 		log(error);
 	} finally {
 		output.end();
+	}
+
+	/** Waits for a request and answers it. Returns whether another one can follow. While it waits, nothing holds the last query and its memory. */
+	async function serveNext(left: number): Promise<boolean> {
+		socket.setTimeout(keepAliveTimeout * 1000);
+		let request: HttpRequest | undefined;
+		try {
+			request = await readRequest(input, limits, { address, port });
+		} catch (error) {
+			if (!(error instanceof BadRequest)) throw error;
+			log(error);
+			output.send(Buffer.from("HTTP/1.1 400 Bad Request\r\nConnection: Close\r\n\r\n"));
+			return false;
+		}
+		socket.setTimeout(0);
+		if (!request) return false;
+		const response = new HttpResponse(output, {
+			version: request.version,
+			isHead: request.method === "HEAD",
+			keepAlive: request.wantsKeepAlive && left > 0,
+			keepAliveTimeout,
+			requestsLeft: left,
+		});
+		if (secureAge > 0) response.set("Strict-Transport-Security", `max-age=${secureAge}`);
+		await core.answering(answer(request, response));
+		if (!response.hasEnded || !response.keepAlive || !output.isOpen) return false;
+		// What was not read of the body would be taken for the next request.
+		await request.body.drain();
+		return true;
 	}
 
 	async function answer(request: HttpRequest, response: HttpResponse): Promise<void> {

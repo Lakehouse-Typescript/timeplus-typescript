@@ -8,6 +8,7 @@ import { join } from "node:path";
 import { after, before, describe, it } from "node:test";
 import { gunzipSync, gzipSync } from "node:zlib";
 import { newDecompressor } from "../../src/common/compression/index.ts";
+import { garbageCollector } from "../../src/server/heap-watch.ts";
 import { startServer, type TestServer, talk } from "./support.ts";
 
 /** The answers are those of Proton 3.0.33, with the names of the fields in their order. */
@@ -310,5 +311,28 @@ describe("HTTP interface", () => {
 			await refused.text(),
 			"Code: 497. DB::Exception: default: Not enough privileges. To execute this query it's necessary to have grant CREATE TABLE ON d.x. (ACCESS_DENIED) (version 3.0.33)\n",
 		);
+	});
+
+	it("lets go of a query and its memory while the connection waits for the next one", async () => {
+		const client = connect(server.http, "127.0.0.1");
+		let answer = "";
+		client.on("data", (bytes) => (answer += bytes));
+		const send = (sql: string): void =>
+			void client.write(`POST / HTTP/1.1\r\nAuthorization: ${auth}\r\nContent-Length: ${sql.length}\r\n\r\n${sql}`);
+		const { queries } = server.server.engine;
+		const find = (): WeakRef<object> | undefined => {
+			const query = [...queries.values()].find(({ text }) => text.includes("srv_last"));
+			return query && new WeakRef(query);
+		};
+		send("SELECT sleep(0.5) AS srv_last");
+		let query: WeakRef<object> | undefined;
+		while (!(query = find())) await new Promise((done) => setTimeout(done, 10));
+		while (!answer.endsWith("\r\n0\r\n\r\n")) await once(client, "data");
+		await new Promise((done) => setTimeout(done, 50));
+		garbageCollector()();
+		assert.ok(query.deref() === undefined);
+		send("SELECT 'next'");
+		while (!answer.includes("next")) await once(client, "data");
+		client.destroy();
 	});
 });
