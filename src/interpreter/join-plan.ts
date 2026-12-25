@@ -15,13 +15,13 @@ import {
 	sortingSettings,
 } from "../processors/steps/index.ts";
 import type { StreamFacts } from "../storage/table.ts";
+import { StreamingJoinStep } from "../streaming/join/step.ts";
 import { ActionsDag } from "./actions.ts";
 import type { QueryContext } from "./context.ts";
 import type { SelectOptions } from "./query.ts";
 import { resolveExpressions } from "./resolve.ts";
 import type { RewriteContext } from "./rewrite/index.ts";
 import { semanticOf } from "./rewrite/semantic.ts";
-import { StreamingJoinStep } from "../streaming/join.ts";
 import { checkStreamJoin } from "./stream-join.ts";
 import { interpretSubquery } from "./subquery.ts";
 import type { JoinAlgorithm, TableJoin } from "./table-join.ts";
@@ -211,10 +211,17 @@ export class JoinPlan {
 			right = sortByKeys(right, rightKeys, "Right", settings);
 		}
 		if (this.joinsStreams) {
+			const { emitChangelog, tables, isRange, range, lag, alignment, allowsParallelHash } = this.#join;
 			return new StreamingJoinStep(left, right, description, {
-				changelog: this.#join.emitChangelog,
+				changelog: emitChangelog,
+				left: tables[0]!.facts!,
+				right: tables[1]!.facts!,
+				range: isRange ? range : undefined,
+				versions: settings.number("keep_versions"),
+				maxBytes: settings.number("join_max_buffered_bytes"),
+				alignment: lag === 0 ? undefined : { lag, ...alignment, quietAfter: settings.number("join_quiesce_threshold_ms") },
 				hybrid: settings.string("default_hash_join") === "hybrid",
-				lanes: this.#join.allowsParallelHash ? settings.number("max_threads") : 1,
+				lanes: allowsParallelHash ? settings.number("max_threads") : 1,
 			});
 		}
 		return new JoinStep(sorted, right, description, {
