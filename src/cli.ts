@@ -1,5 +1,6 @@
 #!/usr/bin/env node
 import { readFileSync } from "node:fs";
+import { setFlagsFromString } from "node:v8";
 import { VERSION } from "./common/version.ts";
 
 /** The program `timeplus-ts`. */
@@ -29,6 +30,10 @@ async function main([command = "", ...args]: readonly string[]): Promise<number 
 	process.stderr.write(help);
 	return 255;
 }
+
+// The memory of columns lies outside of the heap, but counts when Node.js decides when to look for garbage. While rows are inserted it would
+// go through the whole heap some ten times a second. With this it waits until there is about as much garbage as there is data.
+setFlagsFromString("--heap-growing-percent=100");
 
 const code = await main(process.argv.slice(2));
 if (code !== undefined) process.exitCode = code & 255;
