@@ -15,6 +15,11 @@ export class OpenPieces {
 		return number < this.#count ? number : undefined;
 	}
 
+	/** How many pieces nobody has begun. */
+	get left(): number {
+		return Math.max(0, this.#count - Atomics.load(this.shared, 0));
+	}
+
 	/** Whether threads may take pieces. */
 	get areShared(): boolean {
 		return Atomics.load(this.shared, 1) === 0;

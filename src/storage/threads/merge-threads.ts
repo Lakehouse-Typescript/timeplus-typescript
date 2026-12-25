@@ -63,6 +63,8 @@ export interface QueryShares {
 	readonly pieceRows: number;
 	/** With more groups in a piece it does not pay to work in threads. */
 	readonly mostGroups: number;
+	/** Milliseconds that a thread has to be of use for, so that it is started. */
+	readonly leastTime: number;
 	/** For tests: only threads do pieces, unless they cannot. */
 	readonly onlyThreads: boolean;
 }
@@ -75,6 +77,8 @@ const usualShares: QueryShares = {
 	leastRows: 500_000,
 	pieceRows: 2 ** 18,
 	mostGroups: 20_000,
+	// A start takes about a quarter of a second of a processor.
+	leastTime: 500,
 	onlyThreads: false,
 };
 
@@ -128,6 +132,15 @@ export interface PieceThread {
 	readonly isShared: boolean;
 }
 
+/** A query with pieces for threads. */
+export interface PieceWork {
+	/** How many threads work on it. */
+	readonly threads: number;
+	/** How many more it has work for. */
+	readonly wanted: number;
+	join(thread: PieceThread): void;
+}
+
 export const contextOf = ({ settings }: FunctionContext | QueryContext, user: string, database: string): PlainContext => ({
 	settings: new Map(settings.changes()),
 	user,
@@ -146,13 +159,22 @@ class MergeThread implements PieceThread {
 	readonly #leaving = new Map<number, () => void>();
 	readonly #worker: Worker;
 	readonly #onEnd: (thread: MergeThread, error: Error | undefined) => void;
+	/** Called when it is ready, and when it is done with a query. */
+	readonly #onFree: (thread: MergeThread) => void;
 	#isReady = false;
 	#isEnding = false;
 	#hasEnded = false;
 	#watch: ReturnType<typeof setInterval> | undefined;
 
-	constructor(file: string, start: ThreadStart, memory: number, onEnd: (thread: MergeThread, error: Error | undefined) => void) {
+	constructor(
+		file: string,
+		start: ThreadStart,
+		memory: number,
+		onEnd: (thread: MergeThread, error: Error | undefined) => void,
+		onFree: (thread: MergeThread) => void,
+	) {
 		this.#onEnd = onEnd;
+		this.#onFree = onFree;
 		this.#worker = new Worker(file, {
 			name: "merges",
 			workerData: start,
@@ -231,15 +253,13 @@ class MergeThread implements PieceThread {
 		this.#leaving.get(id)?.();
 		this.#leaving.delete(id);
 		this.#relax();
-		this.onLeft?.(this);
+		this.#onFree(this);
 	}
 
 	/** Lets the program end if there is nothing to do. But who has asked for the end of the thread is waiting for it. */
 	#relax(): void {
 		if (this.isIdle && !this.#isEnding) this.#worker.unref();
 	}
-
-	onLeft: ((thread: MergeThread) => void) | undefined;
 
 	/** Nobody waits for what it does. */
 	get isFree(): boolean {
@@ -284,6 +304,7 @@ class MergeThread implements PieceThread {
 	#receive(message: FromThread): void {
 		if (message.kind === "ready") {
 			this.#isReady = true;
+			this.#onFree(this);
 			return;
 		}
 		if (message.kind === "ended") {
@@ -394,6 +415,11 @@ export class MergeThreads implements MergeRunner {
 	readonly #unwritable = new WeakSet<PartSchema>();
 	/** Sizes of merges that ran out of memory. Without a thread, they would take the engine with them. */
 	readonly #tooLarge = new WeakMap<PartSchema, number>();
+	/** Queries that run and may get more threads. */
+	readonly #works = new Set<PieceWork>();
+	/** Milliseconds that queries have lately worked with fewer threads than they had work for, and when that was. */
+	#missed = 0;
+	#missedAt = 0;
 	#schemaCount = 0;
 	#taskCount = 0;
 	#deaths = 0;
@@ -527,32 +553,74 @@ export class MergeThreads implements MergeRunner {
 		};
 	}
 
+	/** Whether a query could have a thread now. */
+	get hasFree(): boolean {
+		return this.#free().length > 0;
+	}
+
 	/** Those that have never merged come first, since they have not given way to all others on this machine. */
 	#free(): MergeThread[] {
 		const free = [...this.#threads].filter((thread) => thread.isReady && thread.isFree);
 		return free.sort((a, b) => Number(a.hasMerged) - Number(b.hasMerged));
 	}
 
-	/** Threads that nobody uses now, up to `most`. If there are fewer than there may be, one is started for the next queries. */
-	borrow(context: QueryContext, most: number): PieceThread[] {
-		if (this.#isOff) return [];
-		const free = this.#free().slice(0, most);
-		const allowed = Math.min(this.#most, poolThreads(context.engine));
-		if (free.length < most && this.#threads.size < allowed) {
+	/** Gives a query the threads that are free now, and those that get free while it runs. */
+	help(context: QueryContext, work: PieceWork): void {
+		this.#works.add(work);
+		for (const thread of this.#free().slice(0, work.wanted)) {
+			this.#keep(thread);
+			work.join(thread);
+		}
+		if (performance.now() - this.#missedAt > this.#idleTime) this.#missed = 0;
+		// Many short queries have use for a thread too, though not the first of them.
+		if (work.wanted > 0 && this.#missed > 0 && this.#missed >= this.queries.leastTime && this.#starting === 0) {
+			this.#missed = 0;
+			this.#add(context, 1);
+		}
+	}
+
+	/** The query has ended after so many milliseconds. */
+	endHelp(work: PieceWork, time: number, hadAll: boolean): void {
+		this.#works.delete(work);
+		if (hadAll) return;
+		this.#missed += time;
+		this.#missedAt = performance.now();
+	}
+
+	/** Starts threads that join a query later, as many as pay if it goes on for `time` milliseconds without them. */
+	startFor(context: QueryContext, { wanted }: PieceWork, time: number): void {
+		this.#add(context, Math.min(wanted, Math.trunc(time / this.queries.leastTime)) - this.#starting);
+	}
+
+	/** Threads that load their code. */
+	get #starting(): number {
+		return [...this.#threads].filter((thread) => !thread.isReady).length;
+	}
+
+	/** Starts so many threads, or fewer if there would be too many. */
+	#add(context: QueryContext, count: number): void {
+		const room = Math.min(this.#most, poolThreads(context.engine)) - this.#threads.size;
+		for (let i = 0; i < Math.min(count, room) && !this.#isOff; i++) {
 			const thread = this.#start(context);
 			if (thread) this.#rest(thread);
 		}
-		for (const thread of free) {
-			this.#keep(thread);
-			thread.onLeft = () => this.#rest(thread);
-		}
-		return free;
+	}
+
+	/** Gives a thread to the query that has the fewest of those with work for one more. */
+	#offer(thread: MergeThread): boolean {
+		if (!thread.isReady || !thread.isFree || this.#isOff) return false;
+		let best: PieceWork | undefined;
+		for (const work of this.#works) if (work.wanted > 0 && (!best || work.threads < best.threads)) best = work;
+		if (!best) return false;
+		this.#keep(thread);
+		best.join(thread);
+		return true;
 	}
 
 	/** Waits until there are as many threads as there may be. */
 	async warm(context: QueryContext): Promise<void> {
 		while (!this.#isOff && this.idle < this.#most) {
-			this.borrow(context, this.#most);
+			this.#add(context, this.#most);
 			await new Promise((resolve) => setTimeout(resolve, 20));
 		}
 	}
@@ -636,7 +704,13 @@ export class MergeThreads implements MergeRunner {
 			// In a program of one file, which a bundler has made.
 			if (!existsSync(this.#file)) throw new Error(`there is no file ${this.#file}. Make it out of timeplus-typescript/merge-worker`);
 			const start = { timeZone: engine.timeZone, typeTimeZone: getServerTimeZone() };
-			const thread = new MergeThread(this.#file, start, this.#memory, (ended, error) => this.#onEnd(ended, error, engine));
+			const thread = new MergeThread(
+				this.#file,
+				start,
+				this.#memory,
+				(ended, error) => this.#onEnd(ended, error, engine),
+				(free) => this.#rest(free),
+			);
 			this.#threads.add(thread);
 			return thread;
 		} catch (error) {
@@ -664,9 +738,9 @@ export class MergeThreads implements MergeRunner {
 		if (++this.#deaths >= MOST_DEATHS) this.#turnOff(engine, `${this.#deaths} of them have ended`);
 	}
 
-	/** Ends a thread that has nothing to do for some time. */
+	/** A thread has nothing to do: a query gets it, or it ends after some time. */
 	#rest(thread: MergeThread): void {
-		if (!thread.isIdle || thread.hasEnded || this.#idle.has(thread)) return;
+		if (!thread.isIdle || thread.hasEnded || this.#offer(thread) || this.#idle.has(thread)) return;
 		const timer = setTimeout(() => {
 			this.#threads.delete(thread);
 			void thread.end();

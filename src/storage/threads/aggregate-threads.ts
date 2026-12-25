@@ -18,7 +18,7 @@ import {
 	taskOf,
 } from "./aggregate-task.ts";
 import { groupRows } from "./aggregate-work.ts";
-import { contextOf, type MergeThreads, type PieceClient, type PieceThread } from "./merge-threads.ts";
+import { contextOf, type MergeThreads, type PieceClient, type PieceThread, type PieceWork } from "./merge-threads.ts";
 import { OpenPieces } from "./open-pieces.ts";
 import { OnlyHere } from "./plain-actions.ts";
 
@@ -49,7 +49,7 @@ type Outcome =
 
 let taskCount = 0;
 
-/** Undefined if this is not for threads, or if none is free. */
+/** Undefined if this is not for threads. If none is free, some may come while the query runs. */
 export function aggregateInThreads(pool: MergeThreads, aggregation: Aggregation): Promise<true> | undefined {
 	const { context, input, params } = aggregation;
 	const { most, leastRows, pieceRows, mostGroups, onlyThreads } = pool.queries;
@@ -72,10 +72,8 @@ export function aggregateInThreads(pool: MergeThreads, aggregation: Aggregation)
 			plainContext: (one) => contextOf(one, user, currentDatabase),
 			schemaOf: (schema, onlyKeys) => pool.schemaFor(schema, onlyKeys, context),
 		});
-		const threads = pool.borrow(context, Math.min(allowed, onlyThreads ? pieces.length : pieces.length - 1));
-		if (threads.length === 0) throw new OnlyHere("no free thread");
-		say(context, `Grouping ${rows} rows in ${pieces.length} pieces with ${threads.length} threads`);
-		return new SharedAggregation(aggregation, chain, task, threads, onlyThreads).run();
+		if (onlyThreads && !pool.hasFree) throw new OnlyHere("no free thread");
+		return new SharedAggregation(pool, aggregation, chain, task, allowed).run(rows);
 	} catch (error) {
 		if (!(error instanceof OnlyHere)) throw error;
 		say(context, `Grouping without threads because of ${error.message}`);
@@ -85,13 +83,16 @@ export function aggregateInThreads(pool: MergeThreads, aggregation: Aggregation)
 
 const say = ({ engine }: QueryContext, message: string): void => engine.log("debug", "QueryThreads", message);
 
-class SharedAggregation implements PieceClient {
+class SharedAggregation implements PieceClient, PieceWork {
+	readonly #pool: MergeThreads;
 	readonly #aggregation: Aggregation;
 	readonly #chain: Chain;
 	readonly #task: ReturnType<typeof taskOf>;
 	readonly #pieces: readonly Piece[];
 	readonly #open: OpenPieces;
-	readonly #threads: readonly PieceThread[];
+	readonly #threads: PieceThread[] = [];
+	/** The most threads that it may have. */
+	readonly #most: number;
 	readonly #parts;
 	readonly #onlyThreads: boolean;
 	/** The operators of the query itself, from the source on, which get the counts. */
@@ -101,24 +102,36 @@ class SharedAggregation implements PieceClient {
 	#done = 0;
 	#lost: DbError | undefined;
 	#wake: (() => void) | undefined;
+	#hasBegun = false;
 
-	constructor(
-		aggregation: Aggregation,
-		chain: Chain,
-		task: ReturnType<typeof taskOf>,
-		threads: readonly PieceThread[],
-		onlyThreads: boolean,
-	) {
-		this.#onlyThreads = onlyThreads;
+	constructor(pool: MergeThreads, aggregation: Aggregation, chain: Chain, task: ReturnType<typeof taskOf>, most: number) {
+		this.#pool = pool;
+		this.#most = most;
+		this.#onlyThreads = pool.queries.onlyThreads;
 		this.#aggregation = aggregation;
 		this.#chain = chain;
 		this.#task = task;
 		this.#pieces = task.pieces;
 		this.#open = new OpenPieces(task.pieces.length, task.open);
 		this.#operators = [chain.source, ...chain.steps];
-		this.#threads = threads;
 		const seen = [...new Set(chain.source.parts.map(({ part }) => part))];
 		this.#parts = seen.map((part, i) => ({ part, index: task.parts[i]!.index }));
+	}
+
+	get threads(): number {
+		return this.#threads.length;
+	}
+
+	/** One piece is left for the thread of the query. */
+	get wanted(): number {
+		if (!this.#open.areShared) return 0;
+		return Math.min(this.#most - this.threads, this.#open.left - (this.#onlyThreads ? 0 : 1));
+	}
+
+	join(thread: PieceThread): void {
+		this.#threads.push(thread);
+		thread.begin(this.#task, this);
+		if (this.#hasBegun) say(this.#aggregation.context, `Grouping goes on with ${this.threads} threads, ${this.#open.left} pieces are left`);
 	}
 
 	take(number: number, result: PieceResult): void {
@@ -146,12 +159,15 @@ class SharedAggregation implements PieceClient {
 		return this.#operators.at(-1)!.header;
 	}
 
-	async run(): Promise<true> {
-		const { breathe, hasTime } = this.#aggregation;
+	async run(rows: number): Promise<true> {
+		const { context, breathe, hasTime } = this.#aggregation;
 		const { parts } = this;
 		for (const { part } of parts) part.readers++;
+		const start = performance.now();
 		try {
-			for (const thread of this.#threads) thread.begin(this.#task, this);
+			this.#pool.help(context, this);
+			say(context, `Grouping ${rows} rows in ${this.#pieces.length} pieces with ${this.threads} threads`);
+			this.#hasBegun = true;
 			while (this.#done < this.#pieces.length && hasTime()) {
 				if (this.#lost) throw this.#lost;
 				const outcome = this.#outcomes[this.#done];
@@ -163,6 +179,7 @@ class SharedAggregation implements PieceClient {
 			}
 			return true;
 		} finally {
+			this.#pool.endHelp(this, performance.now() - start, this.threads === this.#most || !this.#open.areShared);
 			// The files have to stay until all threads are done with them, but the query does not wait for that.
 			void Promise.all(this.#threads.map((thread) => thread.leave(this.#task.id))).then(() => {
 				for (const { part } of parts) part.readers--;
@@ -233,11 +250,13 @@ class SharedAggregation implements PieceClient {
 	}
 
 	async #group(number: number, aggregator: Aggregator, most: number, count: (rows: number, bytes: number) => void): Promise<boolean> {
-		const { adopt, breathe } = this.#aggregation;
+		const { context, adopt, breathe } = this.#aggregation;
+		const start = performance.now();
 		const chain = chainFor(this.#chain, partsOfPiece(this.#pieces[number]!, this.#parts), count);
 		for (const operator of chain) adopt(operator);
 		const isDone = await groupRows(chain, aggregator, most, breathe, most < Infinity);
 		if (isDone) this.#count(chain.map(({ given }) => given));
+		if (this.wanted > 0) this.#pool.startFor(context, this, ((performance.now() - start) * this.#open.left) / (this.threads + 1));
 		return isDone;
 	}
 

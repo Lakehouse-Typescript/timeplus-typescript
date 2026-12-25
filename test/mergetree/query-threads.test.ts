@@ -7,7 +7,7 @@ import { after, describe, type TestContext, test } from "node:test";
 import { promisify } from "node:util";
 import { DbError } from "../../src/common/errors.ts";
 import { Settings } from "../../src/common/settings.ts";
-import type { LocalEngine } from "../../src/engine.ts";
+import { LocalEngine } from "../../src/engine.ts";
 import { QueryContext, Session } from "../../src/interpreter/context.ts";
 import { executeQuery } from "../../src/interpreter/execute.ts";
 import { DiskFiles } from "../../src/storage/disk-files.ts";
@@ -41,13 +41,13 @@ interface Opened {
 	readonly messages: string[];
 }
 
-async function open(t: TestContext, options: MergeThreadsOptions = {}, statements = table): Promise<Opened> {
+async function open(t: TestContext, options: MergeThreadsOptions = {}, statements = table, isWarm = true): Promise<Opened> {
 	const threads = new MergeThreads({ most: 2, queries: forced, ...options });
 	const messages: string[] = [];
 	const log = (_level: string, source: string, message: string): unknown => /Threads$/.test(source) && messages.push(message);
 	const engine = await openOnDisk(t, { merges: threads, log, queryLog });
 	await run(engine, ...statements);
-	await threads.warm(new QueryContext(new Session(engine)));
+	if (isWarm) await threads.warm(new QueryContext(new Session(engine)));
 	return { engine, threads, messages };
 }
 
@@ -281,6 +281,67 @@ await engine.stop();`,
 		assert.match(messages[1]!, /with 1 threads$/);
 	});
 
+	test("start for a query that goes on long enough, and join it", async (t) => {
+		const queries = { ...forced, onlyThreads: false, leastTime: 1 };
+		const settings = { max_block_size: "100" };
+		const { engine: alone } = await open(t, { queries: { most: 0 } }, table, false);
+		for (let size = 1000; ; size *= 2) {
+			const { engine, messages, threads } = await open(t, { queries }, table, false);
+			const sql = `SELECT k, l, count(), sum(n), any(s), max(match(repeat(s, ${size}), '[0-9]+x[a-z]*7')) FROM t GROUP BY k, l`;
+			const joined = await ask(engine, sql, settings);
+			assert.equal(messages[0], shared(15, 0));
+			while (threads.idle < 2) await pause(1);
+			// They may take longer to start than the query does, if the machine is busy.
+			if (messages.length < 3 && size < 20_000) continue;
+			assert.match(messages[1]!, /^Grouping goes on with 1 threads, \d+ pieces are left$/);
+			assert.match(messages[2]!, /^Grouping goes on with 2 threads, \d+ pieces are left$/);
+			assert.deepEqual(joined, await ask(engine, sql, settings));
+			assert.deepEqual(messages.slice(3), [shared(15)]);
+			assert.deepEqual(joined, await ask(alone, sql, settings));
+			return;
+		}
+	});
+
+	test("do not start for a query that has nearly ended", async (t) => {
+		const { engine, messages, threads } = await open(t, { queries: { ...forced, onlyThreads: false, leastTime: 100_000 } }, table, false);
+		for (let i = 0; i < 3; i++) assert.equal((await ask(engine, "SELECT k, count() FROM t GROUP BY k")).rows.length, 7);
+		assert.deepEqual([threads.threads, messages], [0, [shared(13, 0), shared(13, 0), shared(13, 0)]]);
+	});
+
+	test("start after many short queries", async (t) => {
+		const { engine, messages, threads } = await open(t, { queries: { ...forced, onlyThreads: false, leastTime: 1500 } }, table, false);
+		while (!/ with 1 threads/.test(messages.at(-1) ?? ""))
+			assert.equal((await ask(engine, "SELECT k, count() FROM t GROUP BY k")).rows.length, 7);
+		assert.ok(messages.length > 3, `after ${messages.length} queries`);
+		assert.equal(threads.threads, 1);
+	});
+
+	test("join a query when they have merged", async (t) => {
+		// The merge lasts until the query has begun.
+		const sign = join(folder, "begun");
+		const code = `
+			import { existsSync } from "node:fs";
+			parentPort.on("message", ({ kind }) => {
+				while (kind === "merge" && !existsSync(${JSON.stringify(sign)})) Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 5);
+			});
+		`;
+		const { engine, messages, threads } = await open(
+			t,
+			{ startSize: 0, leastSize: 0, most: 1, file: changedThread("comes", code), queries: { ...forced, onlyThreads: false } },
+			[...table, "CREATE STREAM u (n int64) ENGINE = MergeTree ORDER BY n", ...[1, 2].map((n) => `INSERT INTO u VALUES (${n})`)],
+		);
+		const merge = run(engine, "OPTIMIZE STREAM u FINAL");
+		while (threads.idle > 0) await pause(1);
+		messages.length = 0;
+		const query = ask(engine, slow.replace("1000", "5000"), { max_block_size: "50" });
+		while (messages.length === 0) await pause(1);
+		writeFileSync(sign, "");
+		const { rows, error } = await query;
+		await merge;
+		assert.deepEqual([rows.length, error, messages[0]], [7, "", shared(15, 0)]);
+		assert.match(messages[1]!, /^Grouping goes on with 1 threads/);
+	});
+
 	test("are not waited for once they merge", async (t) => {
 		// The thread stands still for the time that a large merge would take.
 		const code = `parentPort.on("message", ({ kind }) => kind === "merge" && Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 3000));`;
@@ -332,9 +393,7 @@ await engine.stop();`,
 			"CREATE ROW POLICY all ON default.t FOR SELECT USING 1 TO proton",
 		);
 		const settings = "SETTINGS max_threads = 3, max_block_size = 1000";
-		for (let i = 0; i < 300 && !messages.at(-1)?.endsWith("with 2 threads"); i++)
-			await server.as("proton", `SELECT sum(n) FROM t ${settings}`, "SELECT sleep(0.01)");
-		messages.length = 0;
+		await merges.warm(new QueryContext(new Session(new LocalEngine())));
 		assert.equal(await server.as("few", `SELECT count(), sum(n) FROM t ${settings}`), "7350\t55124400");
 		assert.equal(await server.as("proton", `SELECT count(), sum(n) FROM t ${settings}`), "15000\t112492500");
 		const filtered = `SELECT count(), max(n) FROM t ${settings}, additional_table_filters = {'t': 'n < 5000 AND k = 3'}`;

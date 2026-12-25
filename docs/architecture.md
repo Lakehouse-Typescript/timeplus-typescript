@@ -41,6 +41,7 @@ worker that dies leaves undone.
 Threads that have nothing else to do group some of them, the main thread groups others and puts the groups of all together in the order of the
 rows. So the answer, the order of its rows, errors and what is counted are those of one thread. Where that would not be so, a query stays in the
 main thread: with sums of floats, with functions that keep many values, and with a limit for memory. No query waits for a thread to start or for
-a merge to end.
+a merge to end: it begins alone, and threads that are ready or free later join it. New ones are started only if the rest of the query will take
+half a second or more, or if short queries have taken so long together within a minute.
 
 **Errors have Proton's code and text.** `throw new DbError("ILLEGAL_TYPE_OF_ARGUMENT", "…")`.
