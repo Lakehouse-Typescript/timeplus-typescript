@@ -177,3 +177,12 @@ test("a constant key changes the order of equal rows", async () => {
 	assert.equal(await rows("number + null"), "0 1 2 3 4 5 6 7 8 9 10 11");
 	assert.equal(await rows("materialize(null) LIMIT 3"), "0 1 2");
 });
+
+test("a condition that all rows fulfil makes a constant key", async () => {
+	const sorted = (key: string): Promise<string> =>
+		run(`SELECT group_array(n) FROM (SELECT number AS n FROM numbers(10) WHERE n != 5 ORDER BY ${key})`, { max_block_size: "4" });
+	assert.equal(await sorted("if(n != 5, null, 2)"), "[0,1,2,3,4,6,7,8,9]");
+	assert.equal(await sorted("if(n < 50, null, 2)"), "[4,0,6,1,7,2,8,3,9]");
+	assert.equal(await sorted("(n != 5, 'a')"), "[0,1,2,3,4,6,7,8,9]");
+	assert.equal(await sorted("(n < 50, 'a')"), "[4,0,6,1,7,2,8,3,9]");
+});

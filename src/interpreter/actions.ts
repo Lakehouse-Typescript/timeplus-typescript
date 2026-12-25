@@ -73,6 +73,19 @@ function constantResult(node: ActionNode, values: readonly (Column | undefined)[
 	return result instanceof ColumnConst ? result.data : undefined;
 }
 
+/** The result of a function whose arguments have become constants only with the input, as the condition of a filter does. */
+function followingConstant(node: ActionNode, constantOf: (node: ActionNode) => Column | undefined, context: FunctionContext) {
+	if (node.function!.deterministicInQuery === false) return undefined;
+	const values = node.children.map((child) => (child.constant && !isKnown(child) ? undefined : constantOf(child)));
+	if (!node.children.some((child, i) => values[i] && !child.constant)) return undefined;
+	try {
+		return constantResult(node, values, context);
+	} catch {
+		// Wrong values come up when the function runs.
+		return undefined;
+	}
+}
+
 /** Expressions as a graph: each node is a column with a name and a type. */
 export class ActionsDag {
 	readonly context: FunctionContext;
@@ -634,6 +647,7 @@ export class CompiledActions {
 			let constant: Column | undefined;
 			if (node.kind === "input") constant = comesWithDictionary(node) ? undefined : input[positions.get(node)!]!.constant;
 			else if (node.kind === "alias") constant = constantOf(node.children[0]!);
+			else if (node.kind === "function" && !node.memory) constant = followingConstant(node, constantOf, dag.context);
 			constants.set(node, constant);
 			return constant;
 		};
