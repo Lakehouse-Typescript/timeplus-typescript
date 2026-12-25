@@ -358,6 +358,7 @@ export function removeUnneededColumns(
 	else if (removeDuplicates) for (const node of select.select) counts.set(resultName(node), 1);
 	else return;
 
+	const isGrouped = select.groupBy !== undefined || select.groupingSets !== undefined;
 	const removed = new Set<string>();
 	const kept = select.select.filter((node) => {
 		const name = resultName(node);
@@ -371,9 +372,8 @@ export function removeUnneededColumns(
 		removed.add(name);
 		if (node.kind !== "function") return false;
 		// The columns that `untuple` gives are not known yet. Without its last aggregate function, a query gives other rows.
-		return (
-			node.name === "untuple" || (context.findAggregateFunction(node.name) !== undefined && (!select.groupBy || counts.has(deltaColumn)))
-		);
+		if (node.name === "untuple") return true;
+		return context.findAggregateFunction(node.name) !== undefined && (!isGrouped || counts.has(deltaColumn));
 	});
 	for (const name of [...counts.keys()].sort()) {
 		for (let count = counts.get(name)!; count > 0; count--) kept.push({ kind: "identifier", parts: [name] });

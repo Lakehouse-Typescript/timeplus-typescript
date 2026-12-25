@@ -497,7 +497,8 @@ function executeOnNulls(
 	context: FunctionContext,
 ): Column {
 	if (definition.ownNulls || args.length === 0) return definition.execute(args, resultType, rows, context);
-	if (args.some((arg) => arg.type.id === "nothing" || (isNullable(arg.type) && arg.type.onlyNull))) return resultType.defaults(rows);
+	if (args.some((arg) => isNullable(arg.type) && arg.type.onlyNull)) return new ColumnConst(resultType.defaults(1), rows);
+	if (args.some((arg) => arg.type.id === "nothing")) return resultType.defaults(rows);
 	if (!args.some((arg) => isNullable(arg.type))) return definition.execute(args, resultType, rows, context);
 	let nulls: Uint8Array | undefined;
 	let owned = false;

@@ -174,4 +174,6 @@ test("a constant key changes the order of equal rows", async () => {
 	assert.equal(await rows("if(number < 6, null, number % 2) DESC"), "7 9 11 6 8 10 0 2 4 1 3 5");
 	assert.equal(await rows("if(number < 6, null, number % 2) DESC, 1"), "7 9 11 6 8 10 0 1 2 3 4 5");
 	assert.equal(await rows("x + 1 LIMIT 3"), "0 1 2");
+	assert.equal(await rows("number + null"), "0 1 2 3 4 5 6 7 8 9 10 11");
+	assert.equal(await rows("materialize(null) LIMIT 3"), "0 1 2");
 });

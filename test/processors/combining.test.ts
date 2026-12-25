@@ -25,6 +25,7 @@ test("rows that both inputs have, or only the first", async () => {
 	assert.equal(await run("SELECT number % 4 AS n FROM numbers(8) EXCEPT SELECT number FROM numbers(1, 2)"), "0\n3\n0\n3");
 	assert.equal(await run("SELECT if(number = 1, null, number) AS n FROM numbers(3) INTERSECT SELECT null"), "\\N");
 	assert.equal(await run("SELECT 1 AS n EXCEPT SELECT 2"), "1");
+	assert.equal(await run("SELECT 5 EXCEPT SELECT count() FROM numbers(3) GROUP BY 1 WITH TOTALS"), "5\n\n3");
 });
 
 test("distinct rows", async () => {

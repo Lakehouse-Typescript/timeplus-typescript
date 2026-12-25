@@ -12,6 +12,7 @@ import {
 	type FunctionMemory,
 	findFunction,
 	isFoldable,
+	plainColumn,
 	resolveReturnType,
 } from "../functions/function.ts";
 import { NotReady } from "../functions/not-ready.ts";
@@ -511,6 +512,8 @@ interface Step {
 	readonly release: readonly number[];
 	/** Position of the column in the input. */
 	readonly inputPosition: number;
+	/** The type of an input that is read without its dictionary. */
+	readonly dictionaryType: DataType | undefined;
 	readonly context: FunctionContext;
 }
 
@@ -591,6 +594,9 @@ export class CompiledActions {
 		});
 		const releases: number[][] = ordered.map(() => []);
 		for (const [node, step] of lastUse) if (!outputNodes.has(node)) releases[step]!.push(place.get(node)!);
+		// The type of `x in (…)` is known without the set, and has no dictionary then even if the column will have one.
+		const comesWithDictionary = (node: ActionNode): boolean =>
+			positions.has(node) && isLowCardinality(input[positions.get(node)!]!.type) && !isLowCardinality(node.type);
 		this.#steps = ordered.map((node, i): Step => {
 			const inputPosition = positions.get(node) ?? -1;
 			if (node.kind === "input" && inputPosition < 0) {
@@ -606,6 +612,7 @@ export class CompiledActions {
 				lazy: lazy.has(node),
 				release: releases[i]!,
 				inputPosition,
+				dictionaryType: comesWithDictionary(node) ? input[inputPosition]!.type : undefined,
 				context: node.kind === "function" ? callContext(dag.context, node.memory) : dag.context,
 			};
 		});
@@ -619,7 +626,7 @@ export class CompiledActions {
 			if (node.constant || node.kind === "constant") return node.constant;
 			if (constants.has(node)) return constants.get(node);
 			let constant: Column | undefined;
-			if (node.kind === "input") constant = input[positions.get(node)!]!.constant;
+			if (node.kind === "input") constant = comesWithDictionary(node) ? undefined : input[positions.get(node)!]!.constant;
 			else if (node.kind === "alias") constant = constantOf(node.children[0]!);
 			constants.set(node, constant);
 			return constant;
@@ -628,7 +635,7 @@ export class CompiledActions {
 			...dag.outputs.map((node): NameAndType => {
 				const constant = constantOf(node);
 				// A column may come as bool where uint8 was expected; then it leaves as bool too.
-				const type = node.kind === "input" ? input[positions.get(node)!]!.type : node.type;
+				const type = node.kind === "input" && !comesWithDictionary(node) ? input[positions.get(node)!]!.type : node.type;
 				return constant ? { name: node.name, type, constant } : { name: node.name, type };
 			}),
 			...this.#rest.map((i) => input[i]!),
@@ -665,10 +672,10 @@ export class CompiledActions {
 		let inputs = paused?.inputs ?? columns;
 		let count = paused?.count ?? rows;
 		for (let step = paused?.step ?? 0; step < this.#steps.length; step++) {
-			const { node, args, target, lazy, release, inputPosition, context } = this.#steps[step]!;
+			const { node, args, target, lazy, release, inputPosition, dictionaryType, context } = this.#steps[step]!;
 			switch (node.kind) {
 				case "input":
-					places[target] = inputs[inputPosition]!;
+					places[target] = dictionaryType ? plainColumn(inputs[inputPosition]!, dictionaryType) : inputs[inputPosition]!;
 					break;
 				case "constant":
 					places[target] = new ColumnConst(node.constant!, count);

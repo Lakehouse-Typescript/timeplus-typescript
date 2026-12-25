@@ -17,6 +17,15 @@ export class IntersectOrExceptOperator extends GeneratorOperator {
 		this.#operation = operation;
 	}
 
+	/** The totals of the first input that has some, even if it is the one whose rows are only looked up. */
+	override totals(): Chunk | undefined {
+		for (const input of this.inputs) {
+			const totals = input.totals();
+			if (totals) return totals;
+		}
+		return undefined;
+	}
+
 	/** The extremes of both inputs, even if their rows are not in the result. */
 	override extremes(): Chunk | undefined {
 		return extremesOfAll(this.inputs);

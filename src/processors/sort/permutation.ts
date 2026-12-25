@@ -71,7 +71,7 @@ const nullsLast = ({ direction, nullsDirection }: SortKey): boolean => nullsDire
 function sortRanges(key: SortKey, order: Uint32Array, ranges: readonly Range[], limit: number): Range[] {
 	if (ranges.length === 0) return [];
 	const { column } = key;
-	if (column.isConst) return [...ranges];
+	if (column.isConst || column.kind === "nothing") return [...ranges];
 	if (column instanceof ColumnNullable) {
 		const last = nullsLast(key);
 		const filled: Range[] = [];
@@ -156,6 +156,7 @@ function sortOne(key: SortKey, rows: number, limit: number): Uint32Array {
 		return order;
 	}
 	const order = identity(rows);
+	if (column.kind === "nothing") return order;
 	if (column.kind === "tuple") {
 		sortRanges(key, order, [[0, rows]], limit);
 		return order;

@@ -142,6 +142,12 @@ test("grouping sets take turns", async () => {
 	);
 });
 
+test("an aggregate function that nobody asks for makes no groups", async () => {
+	const sets = "FROM numbers(0) GROUP BY GROUPING SETS ((number), ())";
+	assert.equal(await run(`SELECT number, count() ${sets}`), "0\t0");
+	assert.equal(await run(`SELECT number FROM (SELECT number, count() ${sets})`), "");
+});
+
 test("keys of one byte", async () => {
 	assert.equal(
 		await run("SELECT (number % 4)::uint8 AS k, any(number), any_last(number), any(to_string(number)) FROM numbers(23) GROUP BY k"),
@@ -159,6 +165,12 @@ test("keys of one byte", async () => {
 		),
 		"0\t0\t21\t6\n1\t1\t22\t6\n2\t2\t20\t4",
 	);
+});
+
+test("a key that tells whether a value with a dictionary is in a set", async () => {
+	const from = "FROM (SELECT to_string(number)::low_cardinality(string) AS w, number FROM numbers(3)) GROUP BY number, w IN '1'";
+	assert.equal(await run(`SELECT number, w IN '1' ${from}`), "0\tfalse\n2\tfalse\n1\ttrue");
+	assert.equal(await run(`SELECT number, NOT (w IN '1') ${from}`), "0\ttrue\n2\ttrue\n1\tfalse");
 });
 
 test("limits of groups", async () => {
