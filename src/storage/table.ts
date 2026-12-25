@@ -436,6 +436,11 @@ export abstract class Table {
 		return { ...semanticOf(this.semantic, streaming), aggregates: false };
 	}
 
+	/** The last record of each shard whose rows are in the parts, if this is a stream whose rows can be given again at their old speed. */
+	get lastSequences(): readonly number[] | undefined {
+		return undefined;
+	}
+
 	/** Stands for a subquery or a view inside of a table function such as `tumble`. */
 	get proxiesQuery(): boolean {
 		return false;

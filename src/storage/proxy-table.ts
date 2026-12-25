@@ -126,6 +126,11 @@ export class ProxyTable extends Table {
 		return this.options.func === "changelog" ? "changelog" : this.options.semantic.storage;
 	}
 
+	override get lastSequences(): readonly number[] | undefined {
+		const { source } = this.options;
+		return this.semantic === "append" && source instanceof Table && !(source instanceof ProxyTable) ? source.lastSequences : undefined;
+	}
+
 	override facts(context: QueryContext): StreamFacts {
 		const { func, semantic, aggregates } = this.options;
 		const streaming = this.#isStreaming(context);

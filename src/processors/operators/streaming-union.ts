@@ -22,8 +22,8 @@ interface Side {
 export class StreamingUnion extends Operator {
 	readonly name = "Union";
 	readonly #sides: Side[];
-	/** Numbers of the inputs, and of those that the inputs have themselves. */
-	readonly #numbers = new Map<string, number>();
+	/** How many streams the inputs before each one have. They are numbered in the same way every time, as checkpoints need. */
+	readonly #before: readonly number[];
 	/** The input that is asked first. */
 	#turn = 0;
 
@@ -32,6 +32,8 @@ export class StreamingUnion extends Operator {
 		this.#sides = inputs.map((input, index) => {
 			return { index, input, pending: undefined, ready: undefined, failed: undefined, checkpoint: undefined, ended: false };
 		});
+		let streams = 0;
+		this.#before = inputs.map((input) => (streams += input.streams) - input.streams);
 	}
 
 	override get streams(): number {
@@ -78,10 +80,7 @@ export class StreamingUnion extends Operator {
 
 	#mark(chunk: Chunk, index: number): Chunk {
 		if (chunk.rows === 0 && !chunk.context) return chunk;
-		const key = `${index} ${chunk.context?.input ?? ""}`;
-		let number = this.#numbers.get(key);
-		if (number === undefined) this.#numbers.set(key, (number = this.#numbers.size));
-		return chunk.withContext({ input: number });
+		return chunk.withContext({ input: this.#before[index]! + (chunk.context?.input ?? 0) });
 	}
 
 	#ask(side: Side): void {

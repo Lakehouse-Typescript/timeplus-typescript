@@ -36,6 +36,7 @@ import {
 import { StreamingAggregatingStep } from "../streaming/aggregation.ts";
 import { type EmitParams, makeEmitParams } from "../streaming/emit-params.ts";
 import { StreamingLimitStep, StreamingOffsetStep, StreamingSortingStep } from "../streaming/order.ts";
+import { ReplayStep, replayOptions } from "../streaming/replay.ts";
 import { LightShufflingStep, SubstreamShufflingStep } from "../streaming/shuffling.ts";
 import { WatermarkStep } from "../streaming/watermark.ts";
 import { types } from "../types/index.ts";
@@ -55,6 +56,7 @@ import {
 	sortDescriptionOfKeys,
 } from "./order-by.ts";
 import { interpretQuery, isAfter, type Stage, subqueryOptions } from "./query.ts";
+import { sequenceColumn } from "./rewrite/walk.ts";
 import type { PreparedSelect } from "./select.ts";
 import { streamingAggregationParams } from "./streaming-aggregation.ts";
 import { subqueryContext } from "./subquery.ts";
@@ -240,8 +242,10 @@ class SelectPlanner {
 			const left = select.from?.find((element) => element.kind === "table")?.table;
 			const { sample, sampleOffset } = left ?? {};
 			const ratio = (part: NonNullable<typeof sample>): number => Number(part.numerator) / Number(part.denominator);
+			const names = reading.columns.map(({ name }) => name);
+			const replay = settings.number("replay_speed") > 0 ? replayOptions(table, settings) : undefined;
 			this.#step = await table.read({
-				columns: reading.columns.map(({ name }) => name),
+				columns: replay ? [...new Set([...names, replay.timeColumn, sequenceColumn])] : names,
 				context,
 				query: select,
 				viewQuery: this.#query.viewQuery,
@@ -264,6 +268,7 @@ class SelectPlanner {
 					changes: streaming.tracksChanges ? { dropLateRows: true } : undefined,
 				}),
 			});
+			if (replay) this.#step = new ReplayStep(this.#step, replay);
 		} else throw new DbError("LOGICAL_ERROR", "Logical error in InterpreterSelectQuery: nowhere to read");
 		if (this.#from === "fetch_columns") this.#compute(reading.aliases, "Add stream aliases");
 	}

@@ -130,6 +130,10 @@ export class StreamTable extends Table {
 		return this.#semantic;
 	}
 
+	override get lastSequences(): readonly number[] | undefined {
+		return this.#semantic === "append" ? this.shards.map(({ committedSn }) => committedSn) : undefined;
+	}
+
 	override get dataPath(): string {
 		return this.#path;
 	}
