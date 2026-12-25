@@ -9,7 +9,12 @@ function random(below: number): number {
 	return Math.floor((seed / 2 ** 32) * below);
 }
 
+let up = 1000n;
+let down = 4_000_000_000n;
+
 const numbers = {
+	"numbers one behind the other": () => up++,
+	"numbers one before the other": () => down--,
 	"few numbers close to each other": () => BigInt(random(3000)),
 	"numbers close to each other, far from zero": () => 4_000_000_000n + BigInt(random(100_000)),
 	"numbers far from each other": () => BigInt(random(2 ** 31)) * 5n,

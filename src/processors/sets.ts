@@ -13,7 +13,7 @@ export interface SetTarget {
 	/** Called after the last row. */
 	finish(): void;
 	/** Memory for the rows so far. */
-	readonly byteSize?: number;
+	readonly heldBytes?: number;
 }
 
 /** A set that is made when it is needed. */

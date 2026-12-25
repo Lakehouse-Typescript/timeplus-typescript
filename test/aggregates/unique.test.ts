@@ -12,6 +12,9 @@ const samples: readonly (readonly [call: string, type: string, values: readonly 
 	["unique_exact", "uint8", numbers.map((value) => value & 0xff)],
 	["unique_exact", "int32", numbers.map((value) => value - 20_000)],
 	["unique_exact", "uint64", numbers.map((value) => BigInt(value) << 30n)],
+	["unique_exact", "uint64", numbers.map((value) => BigInt(value) + 3_000_000_000n)],
+	["unique_exact", "uint32", numbers.map((value, i) => (i < 4500 ? value : Math.imul(value, 104729) >>> 0))],
+	["unique_exact", "uint64", numbers.map((value, i) => (i < 3000 ? BigInt(value) : -BigInt(value)))],
 	["unique_exact", "float64", numbers.map((value) => (value % 7 === 0 ? -0 : value / 4))],
 	["unique_exact", "string", numbers.map((value) => (value === 0 ? "" : `text ${value}`))],
 	["unique_exact", "uuid", numbers.map((value) => BigInt(value) << 70n)],
@@ -23,13 +26,21 @@ for (const [call, type, values] of samples) {
 		const aggregate = functionOf([call, [type], values]);
 		const columns = [columnOf(aggregate.argumentTypes[0]!, values)];
 		const groups = createGroups(aggregate);
-		groups.ensure(1);
-		groups.addToOne(0, columns, 0, 1);
-		groups.addToOne(0, columns, 1, 700);
-		groups.addToOne(0, columns, 700, ROWS);
 		const single = aggregate.create();
 		for (let row = 0; row < ROWS; row++) aggregate.add(single, columns, row);
-		assert.equal(stateOf(aggregate, groups.get(0)), stateOf(aggregate, single));
+		// With many rows at first, or not.
+		for (const [group, ends] of [
+			[0, [1, 700, 3500, ROWS]],
+			[1, [2000, 2100, 5000, ROWS]],
+		] as const) {
+			groups.ensure(group + 1);
+			let start = 0;
+			for (const end of ends) {
+				groups.addToOne(group, columns, start, end);
+				start = end;
+			}
+			assert.equal(stateOf(aggregate, groups.get(group)), stateOf(aggregate, single));
+		}
 	});
 }
 

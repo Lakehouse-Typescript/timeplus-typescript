@@ -12,6 +12,7 @@ import { formatReadableQuantity, formatReadableSize } from "../common/readable.t
 import type { Settings } from "../common/settings.ts";
 import { type Argument, type FunctionContext, type FunctionDefinition, registerFunctions } from "../functions/function.ts";
 import type { SizeLimits } from "../processors/descriptions.ts";
+import { setBytes } from "../processors/hash-table/choose.ts";
 import type { PlanStep } from "../processors/plan.ts";
 import { ColumnSet, type FutureSet as PlanSet, type RowSet, type SetTarget } from "../processors/sets.ts";
 import { type DataType, isTuple, removeLowCardinality, removeNullable, types } from "../types/index.ts";
@@ -87,6 +88,7 @@ export class PreparedSet implements SetTarget, PlanSet, RowSet {
 	#source: PlanStep | undefined;
 	#transferred: TransferredRows | undefined;
 	#keys: KeySet | undefined;
+	#bytes: ((keys: number) => number) | undefined;
 	#elements: Column[][] | undefined;
 
 	constructor(key: string, sourceTypes: readonly DataType[], options: SetOptions, source?: PlanStep) {
@@ -138,8 +140,13 @@ export class PreparedSet implements SetTarget, PlanSet, RowSet {
 		return this.#keys?.size ?? 0;
 	}
 
+	/** The bytes that Proton takes for the keys. */
 	get byteSize(): number {
-		return this.#keys?.byteSize ?? 0;
+		return this.#bytes?.(this.size) ?? 0;
+	}
+
+	get heldBytes(): number {
+		return Math.max(this.#keys?.byteSize ?? 0, this.byteSize);
 	}
 
 	get target(): PreparedSet {
@@ -185,7 +192,11 @@ export class PreparedSet implements SetTarget, PlanSet, RowSet {
 		});
 		let nulls: Uint8Array | undefined;
 		if (!this.transformNull) ({ columns, nulls } = splitNulls(columns, rows));
-		this.#keys ??= createKeySet(columns);
+		if (!this.#keys) {
+			const types = this.transformNull ? this.types : this.types.map(removeNullable);
+			this.#keys = createKeySet(columns, types);
+			this.#bytes = setBytes(columns, types);
+		}
 		const added = this.#elements && new Uint8Array(rows);
 		this.#keys.insert(columns, rows, nulls, added);
 		if (added) {
@@ -285,6 +296,7 @@ function defineIn(name: string, negative: boolean, skipsNulls: boolean): Functio
 		ownConstants: true,
 		category: "Other",
 		returnType: () => types.bool,
+		dynamicResult: types.uint8,
 		execute([left, right], _resultType, rows, context) {
 			if (rows === 0) return types.bool.createColumn();
 			const set = setOf(right!.column);
@@ -316,6 +328,7 @@ function defineIgnoreSet(name: string, skipsNulls: boolean): FunctionDefinition 
 		foldable: false,
 		category: "Other",
 		returnType: () => types.bool,
+		dynamicResult: types.uint8,
 		execute: (_args, _resultType, rows) => new ColumnVector("u8", new Uint8Array(rows)),
 	};
 }

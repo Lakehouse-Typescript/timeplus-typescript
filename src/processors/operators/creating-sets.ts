@@ -12,7 +12,7 @@ export class CreatingSetTransform extends Transform {
 	constructor(input: Operator, target: SetTarget) {
 		super([], input);
 		this.#target = target;
-		this.heldBytes = () => target.byteSize ?? 0;
+		this.heldBytes = () => target.heldBytes ?? 0;
 	}
 
 	protected transform(chunk: Chunk): undefined {

@@ -9,6 +9,7 @@ import {
 	StringBuilder,
 } from "../../columns/index.ts";
 import { sipHash128Into } from "../../common/hash/index.ts";
+import { NearGroups } from "../../common/near-numbers.ts";
 import type { DataType } from "../../types/index.ts";
 import { type KeyCodes, keyCodes } from "./codes.ts";
 import { betterBytesHash, betterHashOfWords4, betterHashOfWords8, bytesHash, crcOfWords4, crcOfWords8, firstWord } from "./hashes.ts";
@@ -162,22 +163,54 @@ function smallValues([column]: readonly Column[]): ArrayLike<number> {
 
 /** Keys that fit into 64 bits. */
 class NumberTable extends KeyTable {
-	readonly #map: NumberMap;
+	readonly #better: boolean;
 	readonly #words: (columns: readonly Column[], rows: number) => Int32Array;
+	/** Absent as long as `#near` has all keys. */
+	#map: NumberMap | undefined;
+	/** The same keys, if they are close to each other. */
+	#near: NearGroups | undefined;
+	readonly #triesNear: boolean;
+	/** How many rows were looked for in the map since the last key came. */
+	#searched = 0;
+	#expected = 0;
 
-	constructor(words: (columns: readonly Column[], rows: number) => Int32Array, better = false) {
+	/** With `triesNear`, keys go into the table of Proton only if they are too far from each other, or if their order is asked for. */
+	constructor(words: (columns: readonly Column[], rows: number) => Int32Array, better = false, triesNear = false) {
 		super();
-		this.#map = new NumberMap("fast", better);
+		this.#better = better;
+		this.#triesNear = triesNear;
+		if (triesNear) this.#near = new NearGroups();
+		else this.#map = new NumberMap("fast", better);
 		this.#words = words;
 	}
 
 	get byteSize(): number {
-		return this.#map.byteSize;
+		return (this.#map?.byteSize ?? 0) + (this.#near?.byteSize ?? 0);
+	}
+
+	#asMap(): NumberMap {
+		if (!this.#map) {
+			this.#map = new NumberMap("fast", this.#better);
+			if (this.#expected > 0) this.#map.reserve(this.#expected);
+			const map = this.#map;
+			this.#near!.each(this.size, (key, group) => map.add(key, 0, group));
+		}
+		return this.#map;
 	}
 
 	protected take(columns: readonly Column[], rows: number, groups: Uint32Array, skip: Uint8Array | undefined): void {
 		const words = this.#words(columns, rows);
-		const map = this.#map;
+		if (this.#near && !this.#map) {
+			const added = this.#near.addAll(words, rows, groups, this.size, this.fresh, this.size, skip);
+			if (added >= 0) {
+				this.added = added;
+				this.size += added;
+				return;
+			}
+		}
+		const map = this.#asMap();
+		this.#near = undefined;
+		this.#searched = 0;
 		if (!skip) {
 			this.added = map.addAll(words, rows, groups, this.size, this.fresh);
 			this.size += this.added;
@@ -205,12 +238,21 @@ class NumberTable extends KeyTable {
 
 	find(columns: readonly Column[], rows: number, groups: Uint32Array, skip?: Uint8Array): void {
 		const words = this.#words(columns, rows);
-		this.#map.findAll(words, rows, groups);
+		if (this.#triesNear && !this.#near) {
+			// Keys that came in any order can be close to each other all the same. It takes a while to find out.
+			const before = this.#searched;
+			this.#searched += rows;
+			if (before < this.size && this.#searched >= this.size) {
+				const { words, groups } = this.#asMap().entries();
+				this.#near = NearGroups.of(words, groups);
+			}
+		}
+		(this.#near ?? this.#asMap()).findAll(words, rows, groups);
 		if (skip) for (let row = 0; row < rows; row++) if (skip[row] !== 0) groups[row] = NO_GROUP;
 	}
 
 	walk(out: Uint32Array, at: number): number {
-		return this.#map.order(out, at);
+		return this.#asMap().order(out, at);
 	}
 
 	override get splitGrowth(): Growth {
@@ -218,11 +260,12 @@ class NumberTable extends KeyTable {
 	}
 
 	override places(places: Places): void {
-		this.#map.places(places);
+		this.#asMap().places(places);
 	}
 
 	override reserve(count: number): void {
-		this.#map.reserve(count);
+		this.#expected = Math.max(this.#expected, count);
+		this.#map?.reserve(count);
 	}
 }
 
@@ -569,9 +612,9 @@ export function smallPackedTable(layout: Omit<PackedLayout, "words">): KeyTable 
 }
 
 /** One number of 1, 2, 4 or 8 bytes. */
-export function numberTable(width: number, better = false): KeyTable {
+export function numberTable(width: number, better = false, triesNear = false): KeyTable {
 	if (width === 1 || width === 2) return new SmallTable(width === 1 ? 8 : 16, smallValues);
-	return new NumberTable(([column]) => numberWords(column!), better);
+	return new NumberTable(([column]) => numberWords(column!), better, triesNear);
 }
 
 /** One string. The strings lie in the order of several tables, or of one. */

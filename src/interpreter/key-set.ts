@@ -1,15 +1,9 @@
-import {
-	type Column,
-	ColumnFixedString,
-	ColumnNullable,
-	ColumnString,
-	ColumnVector,
-	ColumnWide,
-	JsonObjectValue,
-	type Value,
-	VariantValue,
-} from "../columns/index.ts";
+import { type Column, ColumnFixedString, ColumnNullable, ColumnVector, ColumnWide } from "../columns/index.ts";
+import { NearSet } from "../common/near-numbers.ts";
+import { distinctTable } from "../processors/hash-table/choose.ts";
+import { type KeyTable, NO_GROUP } from "../processors/hash-table/key-table.ts";
 import { NumberMap } from "../processors/hash-table/maps.ts";
+import type { DataType } from "../types/index.ts";
 
 /** Different keys, each with one value per column. Values are the same if their bytes are, so `nan` is in a set that has it. */
 export interface KeySet {
@@ -146,30 +140,24 @@ class FixedKeySet implements KeySet {
 	}
 }
 
-/** Up to this number of bits for each key, or this number for all, a set of numbers keeps one bit for each number of its range. */
-const BITS_PER_KEY = 64;
-const FEW_BITS = 1 << 16;
-
 /** Keys of one or two words. */
 class NumberKeySet implements KeySet {
 	readonly #width: 1 | 2;
-	readonly #map = new NumberMap();
+	/** Has all keys as long as they are close to each other. After that it can be a copy of the map, to look keys up. */
+	#near: NearSet | undefined = new NearSet();
+	#map: NumberMap | undefined;
+	size = 0;
 	/** Room for the numbers of keys. */
 	#groups = new Uint32Array(0);
-	/** One bit for each number from `#least` on, if all keys are below 2^32 and close to each other. False if they are not. */
-	#bits: Uint32Array | false | undefined;
-	#least = 0;
+	/** Keys came since the map was copied. */
+	#isChanged = false;
 
 	constructor(width: 1 | 2) {
 		this.#width = width;
 	}
 
-	get size(): number {
-		return this.#map.size;
-	}
-
 	get byteSize(): number {
-		return this.#map.byteSize;
+		return (this.#near?.byteSize ?? 0) + (this.#map?.byteSize ?? 0);
 	}
 
 	#pack(columns: readonly Column[], rows: number): Int32Array {
@@ -191,130 +179,84 @@ class NumberKeySet implements KeySet {
 
 	insert(columns: readonly Column[], rows: number, skip?: Uint8Array, added?: Uint8Array): void {
 		const words = this.#pack(columns, rows);
-		this.#bits = undefined;
+		if (!this.#map) {
+			const count = this.#near!.addAll(words, rows, this.size, skip, added);
+			if (count >= 0) {
+				this.size += count;
+				return;
+			}
+			this.#map = new NumberMap();
+			const map = this.#map;
+			this.#near!.each((key) => map.add(key, 0, map.size));
+		}
+		const map = this.#map;
+		this.#isChanged = true;
 		if (skip) {
 			for (let row = 0; row < rows; row++) {
 				if (skip[row] !== 0) continue;
-				const next = this.size;
-				if (this.#map.add(words[2 * row]!, words[2 * row + 1]!, next) === next && added) added[row] = 1;
+				const next = map.size;
+				if (map.add(words[2 * row]!, words[2 * row + 1]!, next) === next && added) added[row] = 1;
 			}
-			return;
+		} else {
+			const fresh = new Uint32Array(rows);
+			const count = map.addAll(words, rows, this.#room(rows), map.size, fresh);
+			if (added) for (let i = 0; i < count; i++) added[fresh[i]!] = 1;
 		}
-		const fresh = new Uint32Array(rows);
-		const count = this.#map.addAll(words, rows, this.#room(rows), this.size, fresh);
-		if (added) for (let i = 0; i < count; i++) added[fresh[i]!] = 1;
-	}
-
-	#makeBits(): Uint32Array | false {
-		let least = 0xffffffff;
-		let greatest = 0;
-		let isWide = false;
-		this.#map.forEachKey((low, high) => {
-			if (high !== 0) isWide = true;
-			least = Math.min(least, low >>> 0);
-			greatest = Math.max(greatest, low >>> 0);
-		});
-		const count = greatest - least + 1;
-		if (isWide || count > Math.max(FEW_BITS, BITS_PER_KEY * this.size)) return false;
-		const bits = new Uint32Array(Math.ceil(count / 32));
-		this.#map.forEachKey((low) => {
-			const bit = (low >>> 0) - least;
-			bits[bit >>> 5]! |= 1 << bit;
-		});
-		this.#least = least;
-		return bits;
+		this.size = map.size;
 	}
 
 	find(columns: readonly Column[], rows: number, found: Uint8Array): void {
 		const words = this.#pack(columns, rows);
-		if (this.size === 0) {
-			found.fill(0, 0, rows);
-			return;
+		if (this.#isChanged) {
+			this.#near = NearSet.of(this.#map!.entries().words, this.size);
+			this.#isChanged = false;
 		}
-		const bits = (this.#bits ??= this.#makeBits());
-		if (bits) {
-			const least = this.#least | 0;
-			for (let row = 0; row < rows; row++) {
-				const bit = (words[2 * row]! - least) >>> 0;
-				const place = bit >>> 5;
-				found[row] = words[2 * row + 1] === 0 && place < bits.length ? (bits[place]! >>> bit) & 1 : 0;
-			}
+		if (this.#near) {
+			this.#near.findAll(words, rows, found);
 			return;
 		}
 		const groups = this.#room(rows);
-		this.#map.findAll(words, rows, groups);
+		this.#map!.findAll(words, rows, groups);
 		for (let row = 0; row < rows; row++) found[row] = groups[row] === 0xffffffff ? 0 : 1;
 	}
 }
 
-const float = new Float64Array(1);
-const floatWords = new Uint32Array(float.buffer);
+/** Strings, and everything of varying length. */
+class BytesKeySet implements KeySet {
+	readonly #table: KeyTable;
+	#groups = new Uint32Array(0);
 
-/** Text that is the same just for the same values of one type. */
-function valueText(value: Value): string {
-	if (value === null) return "N";
-	switch (typeof value) {
-		case "string":
-			return `${value.length}:${value}`;
-		case "number":
-			if (Number.isInteger(value) && !Object.is(value, -0)) return `${value};`;
-			float[0] = value;
-			return `f${floatWords[0]},${floatWords[1]};`;
-		case "bigint":
-		case "boolean":
-			return `${value};`;
+	constructor(table: KeyTable) {
+		this.#table = table;
 	}
-	if (Array.isArray(value)) return `[${value.map(valueText).join("")}]`;
-	if (value instanceof VariantValue) return `v${valueText(value.type)}${valueText(value.value)}`;
-	if (value instanceof JsonObjectValue) return `{${[...value.paths].map(([path, inner]) => valueText(path) + valueText(inner)).join("")}}`;
-	return "?";
-}
-
-/** Keys as text, for strings and for everything of varying length. */
-class TextKeySet implements KeySet {
-	readonly #keys = new Set<string>();
-	byteSize = 0;
 
 	get size(): number {
-		return this.#keys.size;
+		return this.#table.size;
 	}
 
-	#reader(columns: readonly Column[]): (row: number) => string {
-		const [first] = columns;
-		if (columns.length === 1 && first instanceof ColumnString) return (row) => first.get(row);
-		return (row) => {
-			let text = "";
-			for (const column of columns) text += valueText(column.get(row));
-			return text;
-		};
+	get byteSize(): number {
+		return this.#table.byteSize;
 	}
 
 	insert(columns: readonly Column[], rows: number, skip?: Uint8Array, added?: Uint8Array): void {
-		const read = this.#reader(columns);
-		for (let row = 0; row < rows; row++) {
-			if (skip && skip[row] !== 0) continue;
-			const key = read(row);
-			if (this.#keys.has(key)) continue;
-			this.#keys.add(key);
-			this.byteSize += key.length + 32;
-			if (added) added[row] = 1;
-		}
+		if (this.#groups.length < rows) this.#groups = new Uint32Array(rows);
+		const count = this.#table.insert(columns, rows, this.#groups, skip);
+		if (added) for (const row of this.#table.fresh.subarray(0, count)) added[row] = 1;
 	}
 
 	find(columns: readonly Column[], rows: number, found: Uint8Array): void {
-		const read = this.#reader(columns);
-		for (let row = 0; row < rows; row++) found[row] = this.#keys.has(read(row)) ? 1 : 0;
+		if (this.#groups.length < rows) this.#groups = new Uint32Array(rows);
+		const groups = this.#groups;
+		this.#table.find(columns, rows, groups);
+		for (let row = 0; row < rows; row++) found[row] = groups[row] === NO_GROUP ? 0 : 1;
 	}
 }
 
 /** A set for keys with columns like the given ones. */
-export function createKeySet(columns: readonly Column[]): KeySet {
-	let width = 0;
-	for (const column of columns) {
-		const words = wordsOf(column);
-		if (words === 0) return new TextKeySet();
-		width += words;
-	}
+export function createKeySet(columns: readonly Column[], types?: readonly DataType[]): KeySet {
+	const words = columns.map(wordsOf);
+	const width = words.includes(0) ? 0 : words.reduce((sum, count) => sum + count, 0);
 	if (width === 1 || width === 2) return new NumberKeySet(width);
-	return width > 0 && width <= 16 ? new FixedKeySet(width) : new TextKeySet();
+	if (width > 0 && width <= 16) return new FixedKeySet(width);
+	return new BytesKeySet(distinctTable(columns, types));
 }

@@ -19,7 +19,7 @@ export class LimitByTransform extends StatefulTransform {
 		this.#offset = offset;
 		this.#end = offset + length;
 		this.#finder = new KeyFinder(input.header, columns);
-		this.heldBytes = () => this.#finder.byteSize;
+		this.heldBytes = () => this.#finder.heldBytes;
 		this.#streaming = streaming;
 		if (streaming) this.#finder.keepKeys();
 	}

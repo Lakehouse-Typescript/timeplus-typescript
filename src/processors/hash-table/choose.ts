@@ -1,4 +1,12 @@
-import { type Column, ColumnFixedString, ColumnLowCardinality, ColumnNullable, ColumnVector, ColumnWide } from "../../columns/index.ts";
+import {
+	type Column,
+	ColumnFixedString,
+	ColumnLowCardinality,
+	ColumnNullable,
+	ColumnString,
+	ColumnVector,
+	ColumnWide,
+} from "../../columns/index.ts";
 import { type DataType, removeLowCardinality, removeNullable } from "../../types/index.ts";
 import {
 	dictionaryTable,
@@ -11,7 +19,9 @@ import {
 	smallPackedTable,
 	stringTable,
 } from "./key-table.ts";
-import { fixedWidth } from "./packing.ts";
+import { cellsFor } from "./maps.ts";
+import { fixedWidth, serializeKeys } from "./packing.ts";
+import { QuickStringTable } from "./quick-strings.ts";
 
 /** Keys of 128 bits and less, longest first, if all have sizes for which Proton moves them around. */
 export function packedOrder(widths: readonly number[], total: number): number[] {
@@ -81,10 +91,10 @@ export function distinctTable(columns: readonly Column[], types?: readonly DataT
 	const [first] = columns;
 	if (columns.length === 1) {
 		if (first instanceof ColumnLowCardinality) return dictionaryTable(distinctTable([first.dictionary]));
-		if (first instanceof ColumnVector) return numberTable(fixedWidth(first));
+		if (first instanceof ColumnVector) return numberTable(fixedWidth(first), false, true);
 		if (first instanceof ColumnNullable && first.nested instanceof ColumnVector)
-			return nullableTable(numberTable(fixedWidth(first.nested)));
-		if (first!.kind === "string") return stringTable("bytes");
+			return nullableTable(numberTable(fixedWidth(first.nested), false, true));
+		if (first instanceof ColumnString) return new QuickStringTable(([column]) => column as ColumnString);
 	}
 	const plain = columns.map((column) => (column instanceof ColumnLowCardinality ? column.dictionary : column));
 	const nullable = plain.some((column) => column instanceof ColumnNullable);
@@ -95,7 +105,22 @@ export function distinctTable(columns: readonly Column[], types?: readonly DataT
 		const order = widths.map((_, i) => i);
 		if (total <= 32) return packedTable(total <= 8 ? 2 : total <= 16 ? 4 : 8, { nullBytes, order });
 	}
-	return serializedTable(types);
+	return new QuickStringTable((columns, rows) => serializeKeys(columns, rows, types));
+}
+
+/** The bytes of the table in which Proton keeps the different keys of a set or for `DISTINCT`, by their number. Limits count these. */
+export function setBytes(columns: readonly Column[], types: readonly DataType[]): (keys: number) => number {
+	const plain = columns.map((column) => (column instanceof ColumnNullable ? column.nested : column));
+	const [first] = plain;
+	const widths = widthsOf(plain);
+	const total = widths ? sum(widths) : Number.POSITIVE_INFINITY;
+	const cellsOf = (width: number) => (keys: number) => width * cellsFor(keys);
+	if (columns.some((column) => column instanceof ColumnNullable)) return cellsOf(total > 14 && total <= 28 ? 32 : 16);
+	if (columns.length === 1) {
+		if (isJoinNumber(types[0]!.id) && first instanceof ColumnVector) return total <= 2 ? () => 1 << (8 * total) : cellsOf(total);
+		if (first!.kind === "string" || (first!.kind === "fixed_string" && total > 32)) return cellsOf(24);
+	}
+	return cellsOf(total > 16 && total <= 32 ? 32 : 16);
 }
 
 /** How the keys of a join are looked up. */
@@ -128,5 +153,5 @@ export function joinTable(method: JoinMethod, columns: readonly Column[], types?
 		const widths = columns.map(fixedWidth);
 		return packedTable(method === "keys128" ? 4 : 8, { nullBytes: 0, order: packedOrder(widths, method === "keys128" ? 0 : 17) });
 	}
-	return numberTable({ key8: 1, key16: 2, key32: 4, key64: 8 }[method]);
+	return numberTable({ key8: 1, key16: 2, key32: 4, key64: 8 }[method], false, true);
 }

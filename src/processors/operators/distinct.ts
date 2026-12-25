@@ -5,7 +5,7 @@ import { DbError } from "../../common/errors.ts";
 import { loadColumn, saveColumn } from "../../streaming/state-columns.ts";
 import type { Chunk } from "../chunk.ts";
 import type { SizeLimits } from "../descriptions.ts";
-import { distinctTable } from "../hash-table/choose.ts";
+import { distinctTable, setBytes } from "../hash-table/choose.ts";
 import { KeyColumns, type KeyTable } from "../hash-table/key-table.ts";
 import { checkSize } from "../limits.ts";
 import type { Operator } from "../operator.ts";
@@ -24,6 +24,7 @@ export class KeyFinder {
 	readonly #positions: readonly number[];
 	readonly #header: Header;
 	#table: KeyTable | undefined;
+	#bytes: ((keys: number) => number) | undefined;
 	#groups = new Uint32Array(0);
 	/** The keys themselves, if they have to be saved. */
 	#kept: KeyColumns | undefined;
@@ -45,14 +46,21 @@ export class KeyFinder {
 		return this.#table?.size ?? 0;
 	}
 
-	get byteSize(): number {
-		return this.#table?.byteSize ?? 0;
+	/** The memory for the keys, or what Proton takes for them if that is more. */
+	get heldBytes(): number {
+		return Math.max(this.#table?.byteSize ?? 0, this.countedBytes);
+	}
+
+	/** The bytes that Proton takes for the keys. */
+	get countedBytes(): number {
+		return this.#bytes?.(this.size) ?? 0;
 	}
 
 	#prepare(columns: readonly Column[], rows: number): { keys: Column[]; table: KeyTable; groups: Uint32Array } {
 		const keys = this.#positions.map((position) => columns[position]!.full());
 		const types = this.#positions.map((position) => this.#header[position]!.type);
 		this.#table ??= distinctTable(keys, types);
+		this.#bytes ??= setBytes(keys, types);
 		if (this.#groups.length < rows) this.#groups = new Uint32Array(rows);
 		return { keys, table: this.#table, groups: this.#groups };
 	}
@@ -118,7 +126,7 @@ export class DistinctTransform extends StatefulTransform {
 	constructor(input: Operator, columns: readonly string[], limits: SizeLimits, limitHint: number, streaming = false) {
 		super(input.header, input);
 		this.#finder = new KeyFinder(input.header, columns);
-		this.heldBytes = () => this.#finder.byteSize;
+		this.heldBytes = () => this.#finder.heldBytes;
 		this.#limits = limits;
 		this.#limitHint = limitHint;
 		this.#streaming = streaming;
@@ -153,7 +161,7 @@ export class DistinctTransform extends StatefulTransform {
 		}
 		if (rows === 0) return chunk;
 		const fresh = finder.insert(columns, rows);
-		const enough = fresh.length > 0 && !checkSize(this.#limits, finder.size, finder.byteSize, "DISTINCT", "SET_SIZE_LIMIT_EXCEEDED");
+		const enough = fresh.length > 0 && !checkSize(this.#limits, finder.size, finder.countedBytes, "DISTINCT", "SET_SIZE_LIMIT_EXCEEDED");
 		if (fresh.length === rows && !enough) return chunk;
 		if (fresh.length === 0 || enough) return chunk.context && chunk.slice(0, 0);
 		return chunk.with(

@@ -5,6 +5,7 @@
 import type { Column, ColumnVector } from "../columns/index.ts";
 import type { ByteReader, ByteWriter } from "../common/bytes.ts";
 import { crc32cWords, hash128to64, high, intHash64Words } from "../common/hash/index.ts";
+import { NearGroups } from "../common/near-numbers.ts";
 import { grown } from "./support.ts";
 
 /** Up to this degree tables grow four times at once. */
@@ -21,6 +22,11 @@ export type WordHash = "intHash64" | "crc32" | "self" | "none";
 /** So many rows are looked at together. */
 const BATCH = 256;
 const batch = { lows: new Int32Array(BATCH), tops: new Int32Array(BATCH), hashes: new Int32Array(BATCH) };
+
+/** With fewer rows it is not worth it to look for keys that are close to each other. */
+const LEAST_FOR_NEAR = 1024;
+let groups = new Uint32Array(0);
+let fresh = new Uint32Array(0);
 
 /** Keeps words that were only looked at to have them near, so that this is not left out as useless. */
 export const loaded = { word: 0 };
@@ -57,6 +63,8 @@ export class WordTable {
 	#numbers: Int32Array | undefined;
 	#zeroNumber = -1;
 	#hasZero = false;
+	/** Has all keys instead of the cells, as long as they are close to each other and nobody wants to know more than how many there are. */
+	#near: NearGroups | undefined;
 	/** With the key of zeros. */
 	size = 0;
 
@@ -86,8 +94,30 @@ export class WordTable {
 		}
 	}
 
+	#leaveNear(): void {
+		const near = this.#near!;
+		this.#near = undefined;
+		const count = this.size;
+		this.size = 0;
+		near.each(count, (key) => this.add(key, 0));
+	}
+
+	#addNear(words: Int32Array, rows: number): boolean {
+		if (this.size === 0 && rows >= LEAST_FOR_NEAR && !this.#numbers) this.#near = new NearGroups();
+		if (!this.#near) return false;
+		if (groups.length < rows) {
+			groups = new Uint32Array(rows);
+			fresh = new Uint32Array(rows);
+		}
+		const added = this.#near.addAll(words, rows, groups, this.size, fresh, this.size);
+		if (added >= 0) this.size += added;
+		else this.#leaveNear();
+		return added >= 0;
+	}
+
 	/** Returns true if the key was not there. */
 	add(low: number, top: number): boolean {
+		if (this.#near) this.#leaveNear();
 		if ((low | top) === 0) {
 			if (this.#hasZero) return false;
 			this.#hasZero = true;
@@ -106,6 +136,7 @@ export class WordTable {
 
 	/** Adds the keys of rows `[start, end)`, which are given as two words for each row. */
 	addRows(words: Int32Array, start: number, end: number): void {
+		if (this.#addNear(words.subarray(2 * start, 2 * end), end - start)) return;
 		for (let row = start; row < end; row += BATCH) this.#addBatch(takeBatch(words, row, Math.min(row + BATCH, end), this.#hashKind));
 	}
 
@@ -146,6 +177,7 @@ export class WordTable {
 	}
 
 	has(low: number, top: number): boolean {
+		if (this.#near) this.#leaveNear();
 		if ((low | top) === 0) return this.#hasZero;
 		const place = this.#find(low, top, this.#hash(low, top));
 		return (this.#cells[2 * place]! | this.#cells[2 * place + 1]!) !== 0;
@@ -191,11 +223,13 @@ export class WordTable {
 
 	/** Makes room before `count` keys are added, as Proton does when it reads a state. */
 	reserve(count: number): void {
+		if (this.#near) this.#leaveNear();
 		const degree = degreeFor(count, this.#initial);
 		if (degree > this.#degree) this.#grow(degree);
 	}
 
 	each(take: (low: number, top: number, number: number) => void): void {
+		if (this.#near) this.#leaveNear();
 		if (this.#hasZero) take(0, 0, this.#zeroNumber);
 		const cells = this.#cells;
 		const numbers = this.#numbers;
@@ -221,6 +255,7 @@ export class WordTable {
 	}
 
 	clone(): WordTable {
+		if (this.#near) this.#leaveNear();
 		const copy = new WordTable(this.#initial, this.#hashKind);
 		copy.#degree = this.#degree;
 		copy.#cells = this.#cells.slice();

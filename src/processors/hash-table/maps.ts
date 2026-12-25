@@ -53,6 +53,13 @@ export function degreeFor(count: number, growth: Growth = "fast"): number {
 	return 2 ** (degree - 1) * growth.maxLoad < count ? degree : degree - 1;
 }
 
+/** The number of cells that a table has once so many keys came. */
+export function cellsFor(count: number, growth: Growth = "fast"): number {
+	let degree = FIRST_DEGREE;
+	while (count > keysIn(degree, growth)) degree = nextDegree(degree, growth);
+	return 1 << degree;
+}
+
 /** The hash of the words of a key. */
 export type WordsHash = (words: Int32Array, at: number) => number;
 
@@ -392,11 +399,20 @@ export class NumberMap {
 		if (degree > this.#degree) this.#grow(degree);
 	}
 
-	/** Calls something with the two words of each key. */
-	forEachKey(visit: (low: number, high: number) => void): void {
-		if (this.#zero >= 0) visit(0, 0);
+	/** The two words and the group of each key. */
+	entries(): { words: Int32Array; groups: Uint32Array } {
+		const words = new Int32Array(2 * this.size);
+		const groups = new Uint32Array(this.size);
+		let count = 0;
+		if (this.#zero >= 0) groups[count++] = this.#zero;
 		const cells = this.#cells;
-		for (let i = 0; i < cells.length; i += 3) if (cells[i + 2] !== 0) visit(cells[i]!, cells[i + 1]!);
+		for (let i = 0; i < cells.length; i += 3) {
+			if (cells[i + 2] === 0) continue;
+			words[2 * count] = cells[i]!;
+			words[2 * count + 1] = cells[i + 1]!;
+			groups[count++] = cells[i + 2]! - 1;
+		}
+		return { words, groups };
 	}
 
 	places({ hashes, tables }: Places, table: number = APART.tables): void {
