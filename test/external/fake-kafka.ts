@@ -33,10 +33,12 @@ class Answer extends BigEndianWriter {
 export class FakeKafka implements Host {
 	readonly #topics = new Map<string, { batches: Uint8Array[]; end: number; low: number }[]>();
 	readonly files = new MemoryFiles();
-	readonly environment = {};
+	readonly environment: Record<string, string> = {};
 	readonly name = "test";
 	/** Names of all requests but those of fetches, in their order. */
 	readonly requests: string[] = [];
+	/** What clients have said about themselves. */
+	readonly logins: string[] = [];
 
 	createTopic(name: string, partitions = 1): void {
 		this.#topics.set(
@@ -122,6 +124,16 @@ export class FakeKafka implements Host {
 					output.i16(0);
 					output.i16(newest);
 				});
+				return;
+			case "saslHandshake":
+				output.i16(0);
+				output.list([request.name()], (name) => output.name(name));
+				return;
+			case "saslAuthenticate":
+				this.logins.push(bytesToString(request.block()));
+				output.i16(0);
+				output.i16(-1);
+				output.int32(0);
 				return;
 			case "metadata":
 				this.#tellTopics(request, output);

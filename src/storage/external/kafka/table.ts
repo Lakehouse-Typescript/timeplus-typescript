@@ -2,11 +2,13 @@ import type { NameAndType } from "../../../common/block.ts";
 import { DbError } from "../../../common/errors.ts";
 import type { Settings } from "../../../common/settings.ts";
 import type { Host } from "../../../connectors/host.ts";
+import { tokenSource } from "../../../connectors/kafka/amazon.ts";
 import { accessProblem } from "../../../connectors/kafka/broker.ts";
 import { KafkaClient } from "../../../connectors/kafka/client.ts";
 import type { KafkaConfig } from "../../../connectors/kafka/config.ts";
 import type { KafkaConsumer } from "../../../connectors/kafka/consumer.ts";
 import { errorText, type KafkaError } from "../../../connectors/kafka/errors.ts";
+import { awsCredentials } from "../../../connectors/s3/credentials.ts";
 import { prepareOutput } from "../../../formats/index.ts";
 import type { QueryContext } from "../../../interpreter/context.ts";
 import { parseSeekTo } from "../../../interpreter/rewrite/seek.ts";
@@ -64,6 +66,8 @@ class KafkaStream extends ExternalStream {
 	/** For what has to be known about the topic, and for writing. Queries read with a client of their own. */
 	#client: KafkaClient | undefined;
 	readonly #avroKeys: AvroKeys | undefined;
+	/** Lets the client in at Amazon if there is no password. */
+	readonly #token: (() => Promise<string>) | undefined;
 	#isStopped = false;
 
 	constructor(given: ExternalStreamArguments) {
@@ -74,7 +78,13 @@ class KafkaStream extends ExternalStream {
 			this.#avroKeys = new AvroKeys(this.formatSettings(given.context));
 		}
 		this.#config = kafkaConfig(this.settings);
-		awsRegion(this.settings);
+		const region = awsRegion(this.settings);
+		if (region !== undefined) {
+			const { web, host } = given.context.engine;
+			const fetch = web?.fetch ?? (() => Promise.reject(new Error("There is no HTTP")));
+			const log = (message: string): void => this.log(this.#context, "warning", message);
+			this.#token = tokenSource(region, awsCredentials({ fetch, host, usesEnvironment: true, log }));
+		}
 	}
 
 	override get virtuals(): readonly NameAndType[] {
@@ -111,6 +121,7 @@ class KafkaStream extends ExternalStream {
 		return new KafkaClient({
 			host: this.#checkClient("consumer"),
 			config: this.#config,
+			token: this.#token,
 			log: (level, message) => {
 				if (level !== "debug") this.log(this.#context, level, message);
 			},
@@ -189,6 +200,7 @@ class KafkaStream extends ExternalStream {
 			checkKeyType(key.type, this.settings.string("message_key_schema_name") !== "");
 			if (this.#hasOwnSharding) invalid(`\`sharding_expr\` cannot be set when the \`${messageKey}\` column is defined`);
 		}
+		await this.#token?.();
 		if ((await this.#partitionCount()) < 1) invalid(`Topic has no partitions, topic=${this.topic}`);
 	}
 

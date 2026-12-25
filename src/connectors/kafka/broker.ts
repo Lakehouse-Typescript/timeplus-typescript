@@ -222,9 +222,13 @@ export class BrokerConnection {
 				login.check(await step(proof));
 				return;
 			}
-			case "OAUTHBEARER":
-				await step(`n,,\x01auth=Bearer ${(await token?.()) ?? ""}\x01\x01`);
+			case "OAUTHBEARER": {
+				const given = await token?.().catch((error: Error) => {
+					throw new KafkaError("_AUTHENTICATION", `Failed to acquire SASL OAUTHBEARER token: ${error.message}`);
+				});
+				await step(`n,,\x01auth=Bearer ${given ?? ""}\x01\x01`);
 				return;
+			}
 			default:
 				throw new KafkaError("_AUTHENTICATION", `Unsupported SASL mechanism: ${mechanism}`);
 		}

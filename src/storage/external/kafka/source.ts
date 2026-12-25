@@ -134,7 +134,8 @@ export class KafkaSource extends StreamingSource {
 		const [{ offsets }, row] = this.#list!.at(message);
 		const place = `Failed to parse message ${this.#place} offset=${offsets[row]!}`;
 		traffic.readFailed++;
-		if (!this.#ignoresErrors) throw error.addMessage(place);
+		// What the network says about the schema registry stays as it is.
+		if (!this.#ignoresErrors) throw error.codeName === "POCO_EXCEPTION" ? error : error.addMessage(place);
 		log("error", `${place} error=${error.message}`);
 	}
 

@@ -1,5 +1,6 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
+import { signedToken } from "../../src/connectors/kafka/amazon.ts";
 import { MemoryFiles } from "../../src/storage/files.ts";
 import { TestClient } from "../system/support.ts";
 import { FakeKafka } from "./fake-kafka.ts";
@@ -123,6 +124,43 @@ test("a view reads each message once, even if the engine starts again", async ()
 	broker.put("t", [{ value: '{"a":4}' }], 1);
 	await until(client, "SELECT a FROM table(t) ORDER BY a", "1\n2\n3\n4");
 	await client.engine.stop();
+});
+
+test("Amazon knows a client by its keys", async () => {
+	const keys = { accessKey: "AKID", secretKey: "secret", token: "session/+" };
+	const url = atob(
+		signedToken("eu-west-1", keys, Date.UTC(2026, 0, 2, 3, 4, 5))
+			.replace(/-/g, "+")
+			.replace(/_/g, "/"),
+	);
+	const place = "20260102%2Feu-west-1%2Fkafka-cluster%2Faws4_request";
+	const expected = [
+		"https://kafka.eu-west-1.amazonaws.com/?Action=kafka-cluster%3AConnect&X-Amz-Algorithm=AWS4-HMAC-SHA256",
+		`X-Amz-Credential=AKID%2F${place}&X-Amz-Date=20260102T030405Z&X-Amz-Expires=900&X-Amz-Security-Token=session%2F%2B`,
+		"X-Amz-SignedHeaders=host&X-Amz-Signature=2af5df010cfd709b907c11cd110bfc93308cb1ab396e7498d3017139c0c279ea",
+		"User-Agent=proton%2F3.0.33",
+	];
+	assert.equal(url, expected.join("&"));
+	const broker = new FakeKafka();
+	broker.createTopic("t");
+	const client = await start(broker);
+	const create = `CREATE EXTERNAL STREAM s (a string) SETTINGS type = 'kafka', topic = 't', security_protocol = 'SASL_PLAINTEXT', sasl_mechanism = 'AWS_MSK_IAM'`;
+	assert.equal(
+		await client.run(`${create}, brokers = 'localhost:9092'`),
+		"Code: 471. DB::Exception: Cannot extracted region from brokers, please use the `region` setting. (INVALID_SETTING_VALUE)",
+	);
+	const amazon = `${create}, brokers = 'b-1.x.c2.kafka.us-east-1.amazonaws.com:9098'`;
+	assert.equal(await client.run(amazon), "Code: 2656. DB::Exception: No AWS credentials available. (AWS_ERROR)");
+	Object.assign(broker.environment, { AWS_ACCESS_KEY_ID: "AKID", AWS_SECRET_ACCESS_KEY: "secret" });
+	await client.engine.stop();
+	const other = await start(broker);
+	assert.equal(await other.run(amazon), "");
+	const [greeting, address] = broker.logins[0]!.split("\x01");
+	assert.equal(greeting, "n,,");
+	assert.match(address!, /^auth=Bearer aHR0cHM6Ly9rYWZrYS51cy1lYXN0LTEuYW1hem9uYXdzLmNvbS8[\w-]+$/);
+	assert.equal(await other.run("SELECT count() FROM table(s)"), "0");
+	assert.equal(new Set(broker.logins).size, 1);
+	await other.engine.stop();
 });
 
 test("settings are checked", async () => {
