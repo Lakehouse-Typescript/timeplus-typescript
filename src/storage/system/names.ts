@@ -5,7 +5,7 @@ import { EDITION, REVISION, VERSION } from "../../common/version.ts";
 import { allFormats, type Format } from "../../formats/registry.ts";
 import { findFunction, functionNames } from "../../functions/function.ts";
 import type { QueryContext } from "../../interpreter/context.ts";
-import { isAggregate, type UserFunction } from "../../udf/definition.ts";
+import type { UserFunction } from "../../udf/definition.ts";
 import { type TableEngine, tableEngines } from "../engines/registry.ts";
 import { getTableFunction, tableFunctionNames } from "../table-functions/registry.ts";
 import { functionDocs } from "./function-docs.ts";
@@ -20,6 +20,7 @@ interface FunctionItem {
 	readonly anyCase: boolean;
 	readonly aliasOf: string;
 	readonly origin?: string;
+	readonly query?: string;
 }
 
 const special: readonly FunctionItem[] = [
@@ -45,7 +46,8 @@ function functions({ engine }: QueryContext): FunctionItem[] {
 	const list: FunctionItem[] = [...special];
 	for (const definition of engine.userFunctions.all) {
 		const { name, language } = definition;
-		list.push({ name, isAggregate: isAggregate(definition), anyCase: false, aliasOf: "", origin: origins[language] });
+		const query = language === "sql" ? definition.query : "";
+		list.push({ name, isAggregate: false, anyCase: false, aliasOf: "", origin: origins[language], query });
 	}
 	for (const name of functionNames()) {
 		if (special.some((item) => item.name === name)) continue;
@@ -105,7 +107,7 @@ export const nameTables = [
 			is_aggregate: ["uint8", (item) => item.isAggregate],
 			case_insensitive: ["uint8", (item) => item.anyCase],
 			alias_to: ["string", (item) => item.aliasOf],
-			create_query: ["string"],
+			create_query: ["string", ({ query = "" }) => query],
 			origin: [
 				"enum8('System' = 0, 'SQLUserDefined' = 1, 'ExecutableUserDefined' = 2, 'RemoteUserDefined' = 3, 'JavaScriptUserDefined' = 4, 'PythonUserDefined' = 5)",
 				({ origin = "System" }) => origin,

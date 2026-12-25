@@ -3,7 +3,7 @@ import { DbError } from "../common/errors.ts";
 import type { FunctionContext, FunctionDefinition } from "../functions/function.ts";
 import { NotReady } from "../functions/not-ready.ts";
 import { castColumn } from "../interpreter/cast.ts";
-import { type DataType, parseType } from "../types/index.ts";
+import { type DataType, parseType, removeLowCardinality } from "../types/index.ts";
 import type { UserFunctionArgument } from "./definition.ts";
 
 /** The result of a call, sooner or later. */
@@ -70,17 +70,18 @@ export function scalarFunction({ name, arguments: parameters, returnType, runner
 		returnType: () => parseType(returnType),
 		execute(args, resultType, rows, context) {
 			if (rows === 0) return resultType.createColumn();
+			const plainType = removeLowCardinality(resultType);
 			const types = parameters.map(({ type }) => parseType(type));
 			const columns = args.map(({ column, type }, i) => castColumn(column.full(), type, types[i]!, context, "accurate").full());
 			const place = context.call ?? context.storage;
 			const key = `user function ${name}`;
 			let log = place.get(key) as CallLog | undefined;
 			if (!log) {
-				log = new CallLog(runner(types, resultType, context));
+				log = new CallLog(runner(types, plainType, context));
 				place.set(key, log);
 			}
 			const result = log.compute(name, columns, rows);
-			if (result.size === rows) return result;
+			if (result.size === rows) return castColumn(result, plainType, resultType, context);
 			throw new DbError("INVALID_DATA", `Function '${name}': wrong result, expected ${rows} row(s), actual ${result.size}`);
 		},
 	};

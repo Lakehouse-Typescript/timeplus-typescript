@@ -1,3 +1,4 @@
+import { decodeUtf8 } from "../common/bstr.ts";
 import type { FunctionDefinition } from "../functions/function.ts";
 import type { UserCode } from "./code.ts";
 import type { CodeProgram } from "./code-host.ts";
@@ -11,7 +12,8 @@ const MOST_MACHINES = 32;
 export function userScalar(definition: CodeFunction | RemoteFunction | ExecutableFunction, code: UserCode): FunctionDefinition {
 	const { name, language } = definition;
 	if (language !== "javascript") throw new Error("later");
-	const { source, isAggregate } = definition;
+	const { isAggregate } = definition;
+	const source = decodeUtf8(definition.source);
 	return scalarFunction({
 		...definition,
 		runner(types, resultType, context): ScalarRunner {

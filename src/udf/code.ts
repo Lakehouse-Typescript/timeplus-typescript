@@ -1,3 +1,4 @@
+import { decodeUtf8, encodeUtf8 } from "../common/bstr.ts";
 import type { ErrorCodeName } from "../common/error-codes.ts";
 import { DbError } from "../common/errors.ts";
 import type { FunctionContext } from "../functions/function.ts";
@@ -59,7 +60,7 @@ export class UserCode {
 	async check({ language, ...code }: CodeToCheck): Promise<void> {
 		const host = this.#factory(language)({ maxMemory: DEFAULT_MEMORY });
 		try {
-			const answer = host.open().send({ do: "check", ...code });
+			const answer = host.open().send({ do: "check", ...code, source: decodeUtf8(code.source) });
 			await answer.arrival;
 			this.dataOf(answer.get(), language, code.name);
 		} finally {
@@ -84,8 +85,8 @@ export class UserCode {
 	/** Passes on what the code has written, and throws its error. */
 	dataOf(response: CodeResponse, language: Language, name: string): CodeResponse {
 		const { error, log = [] } = response;
-		for (const line of log) this.#options.log?.(`${languageNames[language]}UDF(${name})`, line);
-		if (error) throw new DbError(error.code as ErrorCodeName, error.message);
+		for (const line of log) this.#options.log?.(`${languageNames[language]}UDF(${name})`, encodeUtf8(line));
+		if (error) throw new DbError(error.code as ErrorCodeName, encodeUtf8(error.message));
 		return response;
 	}
 }
