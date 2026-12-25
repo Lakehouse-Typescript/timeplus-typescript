@@ -135,8 +135,8 @@ export class StreamLog {
 	#largestTime = { time: 0, sn: 0 };
 	#closed = false;
 
-	/** Opens the log in `folder`, or makes a new one. Without `wasClosed` its end is checked and repaired. */
-	constructor(files: Files, folder: string, options: Partial<LogOptions> = {}, wasClosed = false) {
+	/** Opens the log in `folder`, or makes a new one. `warn` is told if its end was damaged. */
+	constructor(files: Files, folder: string, options: Partial<LogOptions> = {}, warn: (message: string) => void = () => {}) {
 		this.#files = files;
 		this.folder = folder;
 		this.options = { ...defaultLogOptions, ...options };
@@ -154,23 +154,32 @@ export class StreamLog {
 		}
 		if (this.#segments.length === 0) this.#segments.push(new LogSegment(files, folder, 1, FIRST_SN));
 		this.#startSn = this.#segments[0]!.baseSn;
-		this.#recover(wasClosed);
+		this.#recover(warn);
 		const last = this.#times.last();
 		if (last) this.#largestTime = { time: last.key, sn: last.value };
 	}
 
-	/** Finds the end of the log. If the last entry was not written completely, it is removed. */
-	#recover(wasClosed: boolean): void {
+	/** Finds the end of the log, and removes what comes after the last whole entry. */
+	#recover(warn: (message: string) => void): void {
 		const segment = this.#active;
-		const place = this.#places!.last();
-		const isInside = place !== undefined && place.key >= segment.baseSn;
-		const { nextSn, size } = isInside ? segment.end(place.key, place.value % SEGMENT_SPAN) : segment.end(segment.baseSn, 0);
+		const { sn, position } = this.#lastPlace(segment);
+		const { nextSn, size } = segment.end(sn, position);
 		this.#nextSn = nextSn;
-		if (size === segment.size) return;
-		if (wasClosed) throw new DbError("CORRUPTED_DATA", `Log file ${segment.path} has something other than entries after byte ${size}`);
-		segment.truncate(size);
+		if (size < segment.size) {
+			warn(`Log file ${segment.path} is damaged after entry ${nextSn - 1}. Its last ${segment.size - size} bytes are removed`);
+			segment.truncate(size);
+		}
 		this.#places!.trim(nextSn);
 		this.#times!.trim(nextSn, "values");
+	}
+
+	/** The last entry of a segment whose place is known. What the index says may be wrong if the file has become shorter. */
+	#lastPlace(segment: LogSegment): { sn: number; position: number } {
+		for (let place = this.#places!.last(); place && place.key >= segment.baseSn; place = this.#places!.floor(place.key - 1)) {
+			const position = place.value % SEGMENT_SPAN;
+			if (segment.numberAt(position) === place.key) return { sn: place.key, position };
+		}
+		return { sn: segment.baseSn, position: 0 };
 	}
 
 	get #active(): LogSegment {

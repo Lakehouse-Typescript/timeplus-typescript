@@ -44,15 +44,27 @@ export class SequenceIndex {
 		this.#parts.push(this.#load(path));
 	}
 
+	/** Reads the pairs of a file. After a crash there may be something else at its end, which is cut off. */
 	#load(path: string): IndexFile {
 		const keys: number[] = [];
 		const values: number[] = [];
 		const input = new ByteReader(this.#files.read(path));
+		const size = input.remaining;
 		while (input.remaining >= PAIR_SIZE) {
-			keys.push(Number(input.i64()));
-			values.push(Number(input.i64()));
+			const [key, value] = [Number(input.i64()), Number(input.i64())];
+			if (keys.length > 0 && (key <= keys.at(-1)! || value < values.at(-1)!)) break;
+			keys.push(key);
+			values.push(value);
 		}
+		if (keys.length * PAIR_SIZE < size) this.#cut(path, keys.length);
 		return { path, keys, values };
+	}
+
+	#cut(path: string, pairs: number): void {
+		const file = this.#files.open(path, "write");
+		file.truncate(pairs * PAIR_SIZE);
+		file.sync();
+		file.close();
 	}
 
 	get #current(): IndexFile {
@@ -107,10 +119,7 @@ export class SequenceIndex {
 			if (kept === part.keys.length) continue;
 			part.keys.length = kept;
 			part.values.length = kept;
-			const file = this.#files.open(part.path, "write");
-			file.truncate(kept * PAIR_SIZE);
-			file.sync();
-			file.close();
+			this.#cut(part.path, kept);
 		}
 	}
 

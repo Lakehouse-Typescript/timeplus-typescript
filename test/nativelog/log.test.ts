@@ -4,7 +4,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { test } from "node:test";
 import { DiskFiles } from "../../src/storage/disk-files.ts";
-import { type Files, MemoryFiles } from "../../src/storage/files.ts";
+import { type Files, MemoryFiles, type OpenFile } from "../../src/storage/files.ts";
 import { StreamLog } from "../../src/storage/nativelog/log.ts";
 import { LogStore } from "../../src/storage/nativelog/log-store.ts";
 
@@ -36,12 +36,12 @@ test("entries are numbered from 1 and can be read from any of them", () => {
 	assert.equal(log.committedSn, 3);
 });
 
-test("a log goes on after a restart, with or without a clean end", () => {
+test("a log goes on after a restart", () => {
 	withDisk((files) => {
 		const log = new StreamLog(files, "log", { cacheEntries: 1 });
 		for (let i = 1; i <= 100; i++) log.append(text(`entry ${i}`));
 		log.close();
-		const again = new StreamLog(files, "log", { cacheEntries: 1 }, true);
+		const again = new StreamLog(files, "log", { cacheEntries: 1 });
 		assert.equal(again.append(text("next")), 101);
 		assert.deepEqual(read(again, 99), ["99:entry 99", "100:entry 100", "101:next"]);
 		const third = new StreamLog(files, "log");
@@ -61,6 +61,73 @@ test("an entry that was not written completely is removed", () => {
 	assert.deepEqual(read(again, EARLIEST), ["1:first"]);
 	assert.equal(again.size, size);
 	assert.equal(again.append(text("other")), 2);
+});
+
+/** Writes a log whose last file has some places in its index, does something to that file, and opens the log again. */
+function damaged(change: (file: OpenFile, ends: readonly number[]) => void): { log: StreamLog; warnings: string[] } {
+	const files = new MemoryFiles();
+	const options = { segmentSize: 400, indexIntervalBytes: 60, cacheEntries: 1 };
+	const first = new StreamLog(files, "log", options);
+	const ends: number[] = [];
+	for (let sn = 1; sn <= 20; sn++) {
+		first.append(text("x".repeat((sn * 7) % 23)), 1000 + sn);
+		if (first.segments.at(-1)!.baseSn === sn) ends.length = 0;
+		ends.push(first.segments.at(-1)!.size);
+	}
+	const { path } = first.segments.at(-1)!;
+	first.close();
+	change(files.open(path, "write"), ends);
+	const warnings: string[] = [];
+	return { log: new StreamLog(files, "log", options, (message) => warnings.push(message)), warnings };
+}
+
+test("a log that is cut anywhere keeps all whole entries", () => {
+	const { log: whole } = damaged(() => {});
+	const last = whole.segments.at(-1)!;
+	assert.ok(whole.segments.length > 1 && last.baseSn < 16);
+	for (let size = 0; size <= last.size; size++) {
+		let left = 0;
+		const { log, warnings } = damaged((file, ends) => {
+			file.truncate(size);
+			left = ends.filter((end) => end <= size).length;
+		});
+		assert.equal(log.nextSn, last.baseSn + left);
+		const isWhole = log.size === whole.size - last.size + size;
+		assert.equal(warnings.length, isWhole ? 0 : 1);
+		assert.equal(log.append(text("new")), last.baseSn + left);
+		assert.equal(read(log, EARLIEST, 1)[0], "1:xxxxxxx");
+		assert.deepEqual(read(log, last.baseSn).at(-1), `${last.baseSn + left}:new`);
+	}
+});
+
+test("something that is not an entry is removed from the end of a log", () => {
+	for (const bytes of [
+		...[1, 3, 4, 5, 11, 12, 500].map((count) => new Uint8Array(count)),
+		new Uint8Array(40).fill(255),
+		text("\x08\0\0\0some text"),
+	]) {
+		const { log, warnings } = damaged((file) => file.append(bytes));
+		assert.equal(warnings.length, 1);
+		assert.equal(log.append(text("new")), 21);
+		assert.equal(read(log, 21)[0], "21:new");
+	}
+});
+
+test("an index that was not written completely is cut off", () => {
+	for (const bytes of [new Uint8Array(5), new Uint8Array(16), new Uint8Array(40)]) {
+		const files = new MemoryFiles();
+		const options = { indexIntervalBytes: 1, cacheEntries: 1 };
+		const log = new StreamLog(files, "log", options);
+		for (let i = 1; i <= 5; i++) log.append(text(`${i}`), 1000 + i);
+		log.close();
+		for (const name of ["sn-pos.idx", "ts-sn.idx"]) files.open(`log/${name}`, "write").append(bytes);
+		const again = new StreamLog(files, "log", options);
+		assert.equal(again.append(text("6"), 2000), 6);
+		again.close();
+		const third = new StreamLog(files, "log", options);
+		assert.deepEqual(read(third, 4), ["4:4", "5:5", "6:6"]);
+		assert.equal(third.snOfTime(2000), 6);
+	}
 });
 
 test("files are found by the number of their first entry", () => {
@@ -123,7 +190,7 @@ test("logs of streams that are gone are removed", () => {
 	store.open("default", kept, 0, {}, () => 0).append(text("a"));
 	store.open("default", gone, 0, {}, () => 0).append(text("b"));
 	store.stop();
-	assert.ok(files.exists("nativelog/.nlog_cleanshutdown"));
+	files.write("nativelog/.nlog_cleanshutdown", text(""));
 
 	const next = new LogStore(options);
 	assert.ok(!files.exists("nativelog/.nlog_cleanshutdown"));

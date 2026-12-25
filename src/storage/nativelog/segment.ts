@@ -94,19 +94,44 @@ export class LogSegment {
 		return undefined;
 	}
 
+	/** The number of the entry at `position`, or undefined if there is no whole entry. */
+	numberAt(position: number): number | undefined {
+		return this.#wholeEntries(position).next().value?.sn;
+	}
+
 	/** Number of the entry that comes next and the place where whole entries end, looked for from an entry on. */
 	end(sn: number, position: number): { nextSn: number; size: number } {
 		let nextSn = sn;
-		let place = position;
-		while (place < this.size) {
-			const entries = this.read(place, SCAN_SIZE);
-			if (entries.length === 0) break;
-			for (const { sn: found, size } of entries) {
-				if (found !== nextSn) return { nextSn, size: place };
-				nextSn = found + 1;
-				place += size;
-			}
+		let size = position;
+		for (const entry of this.#wholeEntries(position)) {
+			if (entry.sn !== nextSn) break;
+			nextSn++;
+			size += entry.size;
 		}
-		return { nextSn, size: place };
+		return { nextSn, size };
+	}
+
+	/** Entries from `position` on until one is not complete or has something else in its place. */
+	*#wholeEntries(position: number): Generator<LogEntry, undefined> {
+		const file = this.#open;
+		const { size } = this;
+		let input = new ByteReader(new Uint8Array(0));
+		for (let place = position; place < size; ) {
+			const wanted = announcedSize(input);
+			if (wanted === undefined || wanted > input.remaining) {
+				if (wanted !== undefined && place + wanted > size) return;
+				input = new ByteReader(file.read(place, Math.max(wanted ?? 0, SCAN_SIZE)));
+				if (entrySize(input) === undefined && place + input.remaining >= size) return;
+				continue;
+			}
+			let entry: LogEntry;
+			try {
+				entry = readEntry(input);
+			} catch {
+				return;
+			}
+			yield entry;
+			place += entry.size;
+		}
 	}
 }
