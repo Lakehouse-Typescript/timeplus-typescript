@@ -33,9 +33,19 @@ export class ExpressionStep extends TransformStep {
 	}
 
 	protected override computeOutput([input]: readonly PlanOutput[]): PlanOutput {
-		const output = this.derive(input!, this.actions.resultHeader(input!.header));
+		const output = this.derive(input!, this.#resultHeader(input!.header));
 		const { shuffledBy } = input!;
 		return { ...output, shuffledBy: shuffledBy && keepsKeys(this.actions, shuffledBy.columns) ? shuffledBy : undefined };
+	}
+
+	#resultHeader(header: Header): Header {
+		try {
+			return this.actions.resultHeader(header);
+		} catch (error) {
+			// What is wrong in the steps before comes up first.
+			checkArguments(this.input);
+			throw error;
+		}
 	}
 
 	/** Behind `PARTITION BY` each group has expressions of its own. */

@@ -122,8 +122,10 @@ export class FilterTransform extends ComputingTransform {
 		);
 	}
 
-	#result(chunk: Chunk, columns: Column[], rows: number): Chunk {
+	#result(chunk: Chunk, columns: Column[], rows: number): Chunk | undefined {
 		if (this.#remove) columns.splice(this.#position, 1);
+		// Without rows and columns there is nothing that could go on.
+		if (rows === 0 && columns.length === 0 && !this.#streaming && !chunk.context) return undefined;
 		return chunk.with(columns, rows);
 	}
 

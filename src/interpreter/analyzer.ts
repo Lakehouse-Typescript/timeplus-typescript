@@ -363,6 +363,8 @@ export class QueryAnalyzer {
 	#constantCondition(actions: ActionsDag, column: string, input: Header): boolean | undefined {
 		if (!this.context.settings.bool("enable_early_constant_folding")) return undefined;
 		if (actions.nodes.some((node) => node.function?.foldable === false)) return undefined;
+		// Proton tries it with empty columns, which these types do not have.
+		if (input.some(({ type, constant }) => !constant && ["function", "nothing", "set"].includes(type.id))) return undefined;
 		const constant = actions.constantOf(column, input);
 		if (!constant || constant instanceof ColumnSet) return undefined;
 		return constantCondition(new ColumnConst(constant, 1));

@@ -62,3 +62,18 @@ test("Types of columns that no query reads are checked all the same", async () =
 	assert.match(await client.run("SELECT 1 FROM (SELECT to_string(number) <= 1 FROM numbers(3))"), /^Code: 386\. /);
 	assert.match(await client.run("SELECT count() FROM (SELECT to_string(number) <= 1 FROM numbers(3))"), /^Code: 386\. /);
 });
+
+test("A mistake in the types comes up before a column that a later step does not find", async () => {
+	const query = (key: string) =>
+		`SELECT lower(a) AS c, rank() OVER (PARTITION BY b ORDER BY ${key}) FROM (SELECT to_string(number) AS a, to_string(number) AS b, number > 1 AS d, number::decimal(10, 2) AS e FROM numbers(4)) LIMIT 3 BY c`;
+	const client = new TestClient();
+	assert.match(await client.run(query("if(d, 2.5::decimal(9, 1), e)")), /^Code: 48\. /);
+	assert.match(await client.run(query("e")), /^Code: 10\. DB::Exception: Not found column a in block/);
+});
+
+test("A condition that always holds is a step of its own behind a lambda", async () => {
+	const client = new TestClient();
+	const query = (values: string) => `SELECT count() FROM (SELECT DISTINCT 1 FROM numbers(1) ARRAY JOIN ${values} AS e WHERE 1)`;
+	assert.equal(await client.run(query("array_map(x -> x, []::array(uint8))")), "0");
+	assert.equal(await client.run(query("range(number)")), "1");
+});
