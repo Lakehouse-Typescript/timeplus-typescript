@@ -7,7 +7,7 @@ import { templates } from "./input-cases.ts";
 
 const folder = process.env.PROTON_SCHEMAS;
 export const services: FormatServices = {
-	...newFormatServices({ files: new MemoryFiles(), web: { fetch }, host: undefined }),
+	...newFormatServices({ schemaFiles: new MemoryFiles(), web: { fetch }, host: undefined }),
 	...(folder && { schemaFolder: `${folder}/` }),
 	readSchema: (path) => {
 		const file = `${folder}/${path}`;

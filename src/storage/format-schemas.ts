@@ -7,7 +7,6 @@ import type { StoredObject } from "../interpreter/stored-objects.ts";
 import { formatNode } from "../parser/index.ts";
 import type { DefinitionHistory } from "./definition-history.ts";
 import type { Files } from "./files.ts";
-import { SCHEMA_FOLDER } from "./format-services.ts";
 
 /** Where it is written down who made the schemas, one file for each. */
 const HISTORY_FOLDER = "metadata/format_schemas";
@@ -41,10 +40,13 @@ function failed(code: "CANNOT_CREATE_FORMAT_SCHEMA" | "CANNOT_DELETE_FORMAT_SCHE
 /** The schemas that formats need, each in a file that has the name of the schema. */
 export class FormatSchemas {
 	readonly #files: Files;
+	/** The folder with schemas. */
+	readonly #schemas: Files;
 	readonly #services: FormatServices;
 
-	constructor(files: Files, services: FormatServices) {
+	constructor(files: Files, schemas: Files, services: FormatServices) {
 		this.#files = files;
+		this.#schemas = schemas;
 		this.#services = services;
 	}
 
@@ -64,9 +66,9 @@ export class FormatSchemas {
 
 	/** The files with schemas, whoever has put them there. */
 	get #schemaFiles(): { file: string; name: ByteString; type: string }[] {
-		return this.#files
-			.list(SCHEMA_FOLDER)
-			.filter((file) => !this.#files.isFolder(`${SCHEMA_FOLDER}/${file}`))
+		return this.#schemas
+			.list("")
+			.filter((file) => !this.#schemas.isFolder(file))
 			.map((file) => ({ file, name: file.replace(/(?<=.)\.[^.]*$/, ""), type: formatOfSchemaFile(file) }));
 	}
 
@@ -81,7 +83,7 @@ export class FormatSchemas {
 			},
 		}));
 		for (const { file, name, type } of this.#schemaFiles) {
-			const statement = statementOf(name, type, bytesToString(this.#files.read(`${SCHEMA_FOLDER}/${file}`)));
+			const statement = statementOf(name, type, bytesToString(this.#schemas.read(file)));
 			const known = objects.findIndex((object) => object.name === name && object.type === type);
 			if (known < 0) objects.push({ name, type, statement });
 			else objects[known] = { ...objects[known]!, statement };
@@ -118,14 +120,13 @@ export class FormatSchemas {
 		} catch (error) {
 			throw toDbError(error).addMessage(`${type} schema ${name} was invalid`);
 		}
-		const full = `${SCHEMA_FOLDER}/${path}`;
-		if (this.#files.exists(full) && !orReplace) {
+		if (this.#schemas.exists(path) && !orReplace) {
 			if (ifNotExists) return;
 			throw new DbError("FORMAT_SCHEMA_ALREADY_EXISTS", `Format schema ${name} of type ${type} already exists`);
 		}
 		const slash = path.lastIndexOf("/");
-		if (slash >= 0 && !this.#files.isFolder(`${SCHEMA_FOLDER}/${path.slice(0, slash)}`)) throw new NoSchemaFile(this.#services, path);
-		this.#files.write(full, stringToBytes(text), { sync: true });
+		if (slash >= 0 && !this.#schemas.isFolder(path.slice(0, slash))) throw new NoSchemaFile(this.#services, path);
+		this.#schemas.write(path, stringToBytes(text), { sync: true });
 	}
 
 	remove(name: ByteString, type: string, ifExists: boolean): void {
@@ -135,7 +136,7 @@ export class FormatSchemas {
 				if (ifExists) return;
 				throw new DbError("UNKNOWN_FORMAT_SCHEMA", `Format schema ${name}${type === "" ? "" : ` of type ${type}`} doesn't exists`);
 			}
-			this.#files.remove(`${SCHEMA_FOLDER}/${found.path}`);
+			this.#schemas.remove(found.path);
 			this.#files.remove(this.#historyPath(name, found.type));
 		} catch (error) {
 			throw failed("CANNOT_DELETE_FORMAT_SCHEMA", `delete format schema ${name} format ${type}`, error);
@@ -146,7 +147,7 @@ export class FormatSchemas {
 		if (type !== "") {
 			requireSchemaFormat(type);
 			const { path } = schemaPlace(name, type, false, this.#services);
-			return this.#files.exists(`${SCHEMA_FOLDER}/${path}`) ? { path, type } : undefined;
+			return this.#schemas.exists(path) ? { path, type } : undefined;
 		}
 		const found = this.#schemaFiles.filter((schema) => schema.name === name);
 		if (found.length > 1) {

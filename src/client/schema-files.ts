@@ -9,7 +9,7 @@ import { newFormatServices } from "../storage/format-services.ts";
 /** Lets formats of the client read and write files with schemas anywhere on the machine; other paths begin at `folder`. */
 export function clientFormatServices(folder: string): FormatServices {
 	const placeOf = (path: string): string => resolve(folder, decodeUtf8(path));
-	const { askRegistry } = newFormatServices({ files: new MemoryFiles(), web: { fetch }, host: new NodeHost() });
+	const { askRegistry } = newFormatServices({ schemaFiles: new MemoryFiles(), web: { fetch }, host: new NodeHost() });
 	return {
 		schemaFolder: `${encodeUtf8(resolve(folder))}/`,
 		anywhere: true,

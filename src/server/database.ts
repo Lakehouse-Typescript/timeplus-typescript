@@ -11,9 +11,11 @@ import { NodeHost } from "../connectors/node-host.ts";
 import { type EngineOptions, LocalEngine } from "../engine.ts";
 import type { SettingChange } from "../parser/ast.ts";
 import { DiskFiles } from "../storage/disk-files.ts";
+import type { Files } from "../storage/files.ts";
 import { mergeTreeSettingInfo } from "../storage/mergetree/settings.ts";
 import { defaultLogOptions, type LogOptions } from "../storage/nativelog/log.ts";
 import { NodeScripts } from "../storage/node-scripts.ts";
+import type { CheckpointLimits } from "../streaming/checkpoints/index.ts";
 import { setServerTimeZone } from "../types/index.ts";
 import type { LiveConfig } from "./config/live.ts";
 import { loadConfig } from "./config/load.ts";
@@ -60,6 +62,25 @@ function readStreamSettings(config: Configuration): SettingChange[] {
 		.map((name) => ({ name, value: { type: "string", value: encodeUtf8(config.string(`settings.stream.${name}`)) } }));
 }
 
+/** How often the states of queries are saved and how long they are kept. */
+function readCheckpointLimits(config: Configuration): Partial<CheckpointLimits> {
+	const names = {
+		wanted: "interval",
+		interval: "min_interval",
+		lightInterval: "light_state_interval",
+		heavyInterval: "heavy_state_interval",
+		heavySize: "heavy_state_size_threshold",
+		unusedTime: "last_access_ttl",
+		unusedCheck: "last_access_check_interval",
+	} satisfies Record<keyof CheckpointLimits, string>;
+	const limits: { -readonly [name in keyof CheckpointLimits]?: number } = {};
+	for (const [name, key] of Object.entries(names) as [keyof CheckpointLimits, string][]) {
+		const value = config.get(`query_state_checkpoint.${key}`);
+		if (value !== undefined) limits[name] = Number(value);
+	}
+	return limits;
+}
+
 /** Limits of the logs of streams. A 0 stands for what is usual. */
 function readStreamLogs(config: Configuration): Partial<LogOptions> {
 	const names = {
@@ -98,6 +119,12 @@ export function openDatabase({ config, live, configPath, displayName, ports, log
 	setServerTimeZone(timeZone);
 	const files = DiskFiles.alone(data);
 	mkdirSync(userFiles, { recursive: true });
+	const folder = (key: string): Files | undefined => {
+		const path = config.string(key);
+		return path === "" ? undefined : new DiskFiles(resolve(path));
+	};
+	const checkpointFiles = folder("query_state_checkpoint.path");
+	const schemaFiles = folder("format_schema_path");
 	const usersPath = usersFile(config, configPath);
 	const tcpPort = ports.get("tcp.port") ?? ports.get("tcp_secure.port");
 	try {
@@ -119,6 +146,9 @@ export function openDatabase({ config, live, configPath, displayName, ports, log
 				pythonFolder: resolve(data, "python"),
 			},
 			streamLogs: readStreamLogs(config),
+			checkpointLimits: readCheckpointLimits(config),
+			...(checkpointFiles && { checkpointFiles }),
+			...(schemaFiles && { schemaFiles }),
 			streamSettings: readStreamSettings(config),
 			settings: globalSettings(config),
 			serverSettings: live.serverSettings,

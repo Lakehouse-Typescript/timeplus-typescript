@@ -5,7 +5,8 @@ import { registerStoredObjects } from "../stored-objects.ts";
 import { nothing } from "./common.ts";
 import { registerDrop } from "./drop-object.ts";
 
-const schemasOf = ({ engine }: QueryContext): FormatSchemas => new FormatSchemas(engine.files, engine.settings.services!);
+const schemasOf = ({ engine }: QueryContext): FormatSchemas =>
+	new FormatSchemas(engine.files, engine.schemaFiles, engine.settings.services!);
 
 registerStatement("create_format_schema", async (query, context) => {
 	schemasOf(context).create({ ...query, user: context.currentUser });

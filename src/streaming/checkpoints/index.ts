@@ -6,4 +6,4 @@ export {
 	type QueryCheckpoints,
 	viewQueryId,
 } from "./coordinator.ts";
-export { type CheckpointSettings, type ExecMode, execModeOf, parseCheckpointSettings } from "./settings.ts";
+export { type CheckpointLimits, type CheckpointSettings, type ExecMode, execModeOf, parseCheckpointSettings } from "./settings.ts";

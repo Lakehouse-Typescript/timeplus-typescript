@@ -237,21 +237,18 @@ const folderName = (id: string): string =>
 /** The states of all queries. */
 export class CheckpointStore {
 	readonly #files: Files;
-	readonly #root: string;
 
-	constructor(files: Files, root = "checkpoint") {
+	constructor(files: Files) {
 		this.#files = files;
-		this.#root = root;
 	}
 
 	folder(id: string): QueryFolder {
-		return new QueryFolder(this.#files, `${this.#root}/${folderName(id)}`, id);
+		return new QueryFolder(this.#files, folderName(id), id);
 	}
 
 	*folders(): Generator<QueryFolder, void> {
-		for (const name of this.#files.list(this.#root)) {
-			const path = `${this.#root}/${name}`;
-			if (this.#files.isFolder(path)) yield new QueryFolder(this.#files, path, decodeURIComponent(name));
+		for (const name of this.#files.list("")) {
+			if (this.#files.isFolder(name)) yield new QueryFolder(this.#files, name, decodeURIComponent(name));
 		}
 	}
 }

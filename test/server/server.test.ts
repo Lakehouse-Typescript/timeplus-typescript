@@ -1,7 +1,11 @@
 import assert from "node:assert/strict";
 import { once } from "node:events";
+import { mkdtempSync, readdirSync, rmSync } from "node:fs";
 import { connect, type Socket } from "node:net";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import { it } from "node:test";
+import { setTimeout } from "node:timers/promises";
 import { AccessControl } from "../../src/access/access-control.ts";
 import { LocalEngine } from "../../src/engine.ts";
 import { QueryContext, Session } from "../../src/interpreter/context.ts";
@@ -68,16 +72,42 @@ it("serves no more clients at once than the configuration allows", async () => {
 	await server.stop();
 });
 
+async function post(port: number, query: string): Promise<string> {
+	return (await fetch(`http://127.0.0.1:${port}/?user=proton&password=proton%40t%2B`, { method: "POST", body: query })).text();
+}
+
 it("gives streams the settings of the configuration", async () => {
 	const server = await startServer({ "settings.stream.default_shards": "2", "settings.stream.min_bytes_for_wide_part": "10M" });
-	const ask = async (query: string): Promise<string> => {
-		const answer = await fetch(`http://127.0.0.1:${server.http}/?user=proton&password=proton%40t%2B`, { method: "POST", body: query });
-		return answer.text();
-	};
+	const ask = (query: string): Promise<string> => post(server.http, query);
 	const names = "'default_shards', 'min_bytes_for_wide_part', 'max_parts_in_total'";
 	const values = await ask(`SELECT value, changed FROM system.stream_settings WHERE name IN (${names}) ORDER BY name`);
 	assert.equal(values, "2\t1\n100000\t0\n10000000\t1\n");
 	await ask("CREATE STREAM shards_of_mine (a int32)");
 	assert.match(await ask("SHOW CREATE shards_of_mine"), /ENGINE = Stream\(2, rand\(\)\)/);
 	await server.stop();
+});
+
+it("keeps the states of queries and the schemas of formats where the configuration wants them", async () => {
+	const folder = mkdtempSync(join(tmpdir(), "timeplus-folders-"));
+	const checkpoints = join(folder, "states");
+	const schemas = join(folder, "schemas");
+	const server = await startServer({
+		"query_state_checkpoint.path": checkpoints,
+		"query_state_checkpoint.light_state_interval": "1",
+		format_schema_path: schemas,
+	});
+	await post(server.http, "CREATE FORMAT SCHEMA person AS 'syntax = \"proto3\"; message Person { string name = 1; }' TYPE Protobuf");
+	assert.deepEqual(readdirSync(schemas), ["person.proto"]);
+	await post(server.http, "CREATE STREAM source (n int32)");
+	await post(server.http, "CREATE STREAM target (n int32)");
+	await post(server.http, "CREATE MATERIALIZED VIEW copies INTO target AS SELECT n FROM source");
+	const rounds = (): string[] =>
+		readdirSync(checkpoints, { recursive: true, encoding: "utf8" }).filter((path) => path.endsWith("committed"));
+	for (let i = 0; i < 100 && rounds().length === 0; i++) {
+		await post(server.http, `INSERT INTO source (n) VALUES (${i})`);
+		await setTimeout(50);
+	}
+	assert.equal(rounds().length, 1);
+	await server.stop();
+	rmSync(folder, { recursive: true, force: true });
 });

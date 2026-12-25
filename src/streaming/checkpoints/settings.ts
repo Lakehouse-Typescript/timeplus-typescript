@@ -49,12 +49,31 @@ export type ExecMode = "normal" | "subscribe" | "recover";
 
 export const execModeOf = (settings: Settings): ExecMode => settings.string("exec_mode") as ExecMode;
 
-/** Seconds between checkpoints of a query of which only the sources have a state. */
-const LIGHT_INTERVAL = 5;
-const INTERVAL = 60;
-/** The same if the states are larger than {@link HEAVY_SIZE}. */
-const HEAVY_INTERVAL = 900;
-const HEAVY_SIZE = 500 * 1024 * 1024;
+/** What holds for all queries. Times are in seconds. */
+export interface CheckpointLimits {
+	/** Between checkpoints of a query that does not say it itself; 0 lets the size of the states decide with the next three. */
+	readonly wanted: number;
+	readonly interval: number;
+	/** For a query of which only the sources have a state. */
+	readonly lightInterval: number;
+	/** For states of more than `heavySize` bytes. */
+	readonly heavyInterval: number;
+	readonly heavySize: number;
+	/** After which the states of a query that nobody runs any more are removed. */
+	readonly unusedTime: number;
+	/** Between looks for such states. */
+	readonly unusedCheck: number;
+}
+
+export const usualCheckpointLimits: CheckpointLimits = {
+	wanted: 0,
+	interval: 60,
+	lightInterval: 5,
+	heavyInterval: 900,
+	heavySize: 500 * 1024 * 1024,
+	unusedTime: 7 * 24 * 3600,
+	unusedCheck: 2 * 3600,
+};
 
 export interface IntervalFacts {
 	/** Seconds that somebody asked for, or 0. */
@@ -68,10 +87,10 @@ export interface IntervalFacts {
 }
 
 /** Milliseconds until the next checkpoint. A query must not be busy with them for more than a hundredth of its time or so. */
-export function checkpointDelay({ wanted, isLight, size, duration }: IntervalFacts): number {
+export function checkpointDelay({ wanted, isLight, size, duration }: IntervalFacts, limits: CheckpointLimits): number {
 	const least = (duration / 100) * 1000;
 	if (wanted > 0) return Math.max(wanted * 1000, least);
-	const seconds = size > HEAVY_SIZE ? HEAVY_INTERVAL : isLight ? LIGHT_INTERVAL : INTERVAL;
+	const seconds = size > limits.heavySize ? limits.heavyInterval : isLight ? limits.lightInterval : limits.interval;
 	// Queries that were started together should not all write at the same time.
 	return Math.max(seconds * 1000 * (0.9 + Math.random() * 0.2), least);
 }

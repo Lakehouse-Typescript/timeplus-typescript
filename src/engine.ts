@@ -58,6 +58,7 @@ import { loadTables } from "./interpreter/statements/load.ts";
 import type { SettingChange } from "./parser/ast.ts";
 import { databaseDefinition } from "./storage/catalog.ts";
 import { type DiskAccess, Disks } from "./storage/disks/disks.ts";
+import { FolderFiles } from "./storage/disks/folder-files.ts";
 import { tablesOfPolicy } from "./storage/disks/users.ts";
 import type { Files } from "./storage/files.ts";
 import { MemoryFiles } from "./storage/files.ts";
@@ -74,7 +75,7 @@ import { countPart, PartLog } from "./storage/system/part-log.ts";
 import { schemaViews, storedTables } from "./storage/system/stored.ts";
 import { type LogRow, SystemLog } from "./storage/system/system-log.ts";
 import { defaultUserFiles, type UserFiles, userFileFacts } from "./storage/user-files.ts";
-import { CheckpointCoordinator } from "./streaming/checkpoints/index.ts";
+import { CheckpointCoordinator, type CheckpointLimits } from "./streaming/checkpoints/index.ts";
 import { Tasks } from "./tasks/tasks.ts";
 import type { CodeOptions } from "./udf/code.ts";
 import { dictionaryAnswers } from "./udf/dictionaries.ts";
@@ -120,6 +121,8 @@ export interface EngineOptions {
 	readonly disks?: DiskAccess;
 	/** The files that queries may read and write; the folder `user_files` beside the data if it is left out. */
 	readonly userFiles?: UserFiles;
+	/** The folder with the schemas of formats; `format_schemas` beside the data if it is left out. */
+	readonly schemaFiles?: Files;
 	/** Lets queries ask other servers. */
 	readonly web?: WebAccess;
 	/** Lets external streams and tables use the network and the files of the machine. */
@@ -132,6 +135,10 @@ export interface EngineOptions {
 	readonly remotes?: RemoteDatabases;
 	/** How large and old the logs of streams get, where a stream does not say it itself. */
 	readonly streamLogs?: Partial<LogOptions>;
+	/** How often the states of queries are saved and how long they are kept. */
+	readonly checkpointLimits?: Partial<CheckpointLimits>;
+	/** The folder with these states; `checkpoint` beside the data if it is left out. */
+	readonly checkpointFiles?: Files;
 	/** Settings that every session starts with. */
 	readonly settings?: Readonly<Record<string, string | number | boolean>>;
 	/** Settings of the server, by the names in `system.server_settings`. */
@@ -153,6 +160,7 @@ export class LocalEngine implements Engine {
 	readonly files: Files;
 	readonly disks: Disks;
 	readonly userFiles: UserFiles;
+	readonly schemaFiles: Files;
 	readonly web: WebAccess | undefined;
 	readonly host: Host | undefined;
 	readonly scripts: Scripts | undefined;
@@ -214,6 +222,7 @@ export class LocalEngine implements Engine {
 			log: (source, message) => this.log("information", source, message),
 		};
 		this.userFunctions = new UserFunctionStore(this.files, code, { web: this.web, scripts: this.scripts });
+		this.schemaFiles = options.schemaFiles ?? new FolderFiles(this.files, "format_schemas");
 		this.settings = new Settings();
 		this.settings.services = newFormatServices(this);
 		for (const [name, value] of Object.entries(options.settings ?? {})) {
@@ -244,7 +253,7 @@ export class LocalEngine implements Engine {
 			defaults: options.streamLogs,
 			log: (level, message) => this.log(level, "LogStore", message),
 		});
-		this.checkpoints = new CheckpointCoordinator(this);
+		this.checkpoints = new CheckpointCoordinator(this, { files: options.checkpointFiles, limits: options.checkpointLimits });
 		this.tasks = new Tasks(this);
 		this.alerts = new Alerts(this);
 		this.catalog = new LocalCatalog(this.files, { Dictionary: (definition) => new DictionaryDatabase(definition, this.dictionaries) });

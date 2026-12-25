@@ -14,7 +14,7 @@ function settingsFor(schema: string, changes: Changes = {}) {
 	const settings = new Settings();
 	for (const [name, value] of Object.entries({ format_schema: "s:M", ...changes })) settings.set(name, value);
 	settings.services = {
-		...newFormatServices({ files: new MemoryFiles(), web: { fetch }, host: undefined }),
+		...newFormatServices({ schemaFiles: new MemoryFiles(), web: { fetch }, host: undefined }),
 		readSchema: (path) => (path === "s.proto" ? schema : undefined),
 	};
 	return formatSettingsFrom(settings);

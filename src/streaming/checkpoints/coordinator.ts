@@ -2,12 +2,10 @@ import { DbError } from "../../common/errors.ts";
 import type { Engine } from "../../interpreter/context.ts";
 import type { CheckpointRequest } from "../../processors/checkpoint.ts";
 import type { PlanRun } from "../../processors/run.ts";
-import { type CheckpointSettings, checkpointDelay } from "./settings.ts";
+import { FolderFiles } from "../../storage/disks/folder-files.ts";
+import type { Files } from "../../storage/files.ts";
+import { type CheckpointLimits, type CheckpointSettings, checkpointDelay, usualCheckpointLimits } from "./settings.ts";
 import { CheckpointStore, type QueryFolder, type RoundWriter } from "./store.ts";
-
-/** Milliseconds after which the states of a query that nobody runs any more are removed. */
-const UNUSED_TIME = 7 * 24 * 3600 * 1000;
-const UNUSED_CHECK = 2 * 3600 * 1000;
 
 export interface CheckpointedQuery {
 	readonly run: PlanRun;
@@ -63,6 +61,7 @@ export class QueryCheckpoints {
 	readonly #query: CheckpointedQuery;
 	readonly #folder: QueryFolder;
 	readonly #isLight: boolean;
+	readonly #limits: CheckpointLimits;
 	readonly #forget: () => void;
 	#interval: number;
 	#epoch = 0;
@@ -73,12 +72,13 @@ export class QueryCheckpoints {
 	/** The last round has failed. */
 	#mustRetry = false;
 
-	constructor(engine: Engine, query: CheckpointedQuery, folder: QueryFolder, forget: () => void) {
+	constructor(engine: Engine, query: CheckpointedQuery, folder: QueryFolder, limits: CheckpointLimits, forget: () => void) {
 		this.#engine = engine;
 		this.#query = query;
 		this.#folder = folder;
+		this.#limits = limits;
 		this.#forget = forget;
-		this.#interval = query.interval;
+		this.#interval = query.interval || limits.wanted;
 		this.id = query.id;
 		const { run, mode, settings, settingsText, text } = query;
 		const names = run.statefulNames;
@@ -147,7 +147,7 @@ export class QueryCheckpoints {
 
 	#delay(): number {
 		const { size, duration } = this.#facts;
-		return checkpointDelay({ wanted: this.#interval, isLight: this.#isLight, size, duration });
+		return checkpointDelay({ wanted: this.#interval, isLight: this.#isLight, size, duration }, this.#limits);
 	}
 
 	#request(): Pending {
@@ -287,12 +287,15 @@ export class QueryCheckpoints {
 export class CheckpointCoordinator {
 	readonly #engine: Engine;
 	readonly #store: CheckpointStore;
+	readonly #limits: CheckpointLimits;
 	readonly #running = new Map<string, QueryCheckpoints>();
 	#isStopped = false;
 
-	constructor(engine: Engine) {
+	/** The states are in the folder `checkpoint` beside the data, or in `files`. */
+	constructor(engine: Engine, { files, limits }: { files?: Files | undefined; limits?: Partial<CheckpointLimits> | undefined } = {}) {
 		this.#engine = engine;
-		this.#store = new CheckpointStore(engine.files);
+		this.#store = new CheckpointStore(files ?? new FolderFiles(engine.files, "checkpoint"));
+		this.#limits = { ...usualCheckpointLimits, ...limits };
 	}
 
 	start(): void {
@@ -301,17 +304,18 @@ export class CheckpointCoordinator {
 
 	/** The states of a materialized view stay for as long as there is the view, even if it is paused. */
 	#removeUnused(): void {
+		const { unusedTime, unusedCheck } = this.#limits;
 		const views = new Set<string>();
 		for (const database of this.#engine.catalog.databases()) {
 			for (const name of database.tableNames()) views.add(viewQueryId(database.table(name)?.id ?? { database: database.name, name }));
 		}
 		for (const folder of this.#store.folders()) {
 			const { id } = folder;
-			if (this.#running.has(id) || views.has(id) || Date.now() - folder.used < UNUSED_TIME) continue;
+			if (this.#running.has(id) || views.has(id) || Date.now() - folder.used < unusedTime * 1000) continue;
 			folder.remove();
 			this.#engine.log("information", "CheckpointCoordinator", `Removed the states of query=${id}, which were not used any more`);
 		}
-		this.#engine.background.schedule(() => this.#removeUnused(), UNUSED_CHECK, "Checkpoint");
+		this.#engine.background.schedule(() => this.#removeUnused(), unusedCheck * 1000, "Checkpoint");
 	}
 
 	/** Has to be called before the query gives anything. */
@@ -322,7 +326,7 @@ export class CheckpointCoordinator {
 			const message = `Failed to register query=${id} since the query id already exists`;
 			throw new DbError("QUERY_WITH_SAME_ID_IS_ALREADY_RUNNING", message);
 		}
-		const checkpoints = new QueryCheckpoints(this.#engine, query, this.#store.folder(id), () => {
+		const checkpoints = new QueryCheckpoints(this.#engine, query, this.#store.folder(id), this.#limits, () => {
 			if (this.#running.get(id) === checkpoints) this.#running.delete(id);
 		});
 		this.#running.set(id, checkpoints);

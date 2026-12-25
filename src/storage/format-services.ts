@@ -5,13 +5,12 @@ import type { Files } from "./files.ts";
 import { checkUrl, HttpError, networkError, type WebAccess } from "./http.ts";
 import { normalPath } from "./user-files.ts";
 
-/** Name of the folder beside the data in which the files with schemas are. */
-export const SCHEMA_FOLDER = "format_schemas";
 /** In milliseconds. */
 const REGISTRY_TIMEOUT = 5000;
 
 export interface FormatPlace {
-	readonly files: Files;
+	/** The folder with schemas. */
+	readonly schemaFiles: Files;
 	readonly web: WebAccess | undefined;
 	readonly host: Host | undefined;
 }
@@ -54,17 +53,14 @@ async function askRegistry(address: RegistryAddress, path: string, { web, host }
 	}
 }
 
-/** Gives formats the files with schemas that are beside the data, and the web as far as queries may use it. */
+/** Gives formats the files with schemas, and the web as far as queries may use it. */
 export function newFormatServices(place: FormatPlace): FormatServices {
-	const { files } = place;
-	const root = files.root === undefined ? "" : normalPath(files.root);
+	const { schemaFiles: files } = place;
+	const root = files.root === undefined ? "/format_schemas" : normalPath(files.root);
 	return {
-		schemaFolder: `${root}/${SCHEMA_FOLDER}/`,
-		readSchema: (path) => {
-			const full = `${SCHEMA_FOLDER}/${path}`;
-			return files.exists(full) && !files.isFolder(full) ? bytesToString(files.read(full)) : undefined;
-		},
-		writeSchema: (path, text) => files.write(`${SCHEMA_FOLDER}/${path}`, stringToBytes(text)),
+		schemaFolder: `${root}/`,
+		readSchema: (path) => (files.exists(path) && !files.isFolder(path) ? bytesToString(files.read(path)) : undefined),
+		writeSchema: (path, text) => files.write(path, stringToBytes(text)),
 		askRegistry: (address, path) => askRegistry(address, path, place),
 	};
 }
