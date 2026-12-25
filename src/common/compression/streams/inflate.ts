@@ -63,8 +63,14 @@ export class Inflater implements ByteTransform {
 	}
 
 	finish(): Uint8Array {
-		if (this.#state !== "header" || this.#streams === 0 || this.#input.end - this.#input.bit >= 8) failed("buffer error");
+		const rest = this.#isOver ? 0 : this.#input.end - this.#input.bit;
+		if (this.#state !== "header" || this.#streams === 0 || rest >= 8) failed("buffer error");
 		return this.#window.take();
+	}
+
+	/** Without a frame there is one stream, and what comes after it does not count: Avro files of Python have a part of a checksum there. */
+	get #isOver(): boolean {
+		return this.#frame === "raw" && this.#streams > 0;
 	}
 
 	/** Does the next part, or gives false if it is not there yet. */
@@ -74,7 +80,7 @@ export class Inflater implements ByteTransform {
 		let isDone: boolean;
 		switch (this.#state) {
 			case "header":
-				isDone = !input.isEmpty && this.#header();
+				isDone = !input.isEmpty && !this.#isOver && this.#header();
 				break;
 			case "block":
 				isDone = this.#blockHeader();

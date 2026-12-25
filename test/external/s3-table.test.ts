@@ -70,6 +70,24 @@ test("writes files that are named after the time", async () => {
 	assert.equal(await client.run("INSERT INTO small VALUES (7)", "SELECT sum(a) FROM small"), "10");
 });
 
+test("puts many blocks into one file of a binary format", async () => {
+	const server = new FakeS3();
+	const client = clientOf(server);
+	const formats = ["Protobuf", "Avro", "ORC", "Arrow", "ArrowStream", "Parquet", "Native", "RowBinary"];
+	for (const format of formats) {
+		const settings = `${place}, write_to = 'b/${format}', data_format = '${format}'`;
+		assert.equal(await client.run(`CREATE EXTERNAL TABLE ${format} (a int32, b string) SETTINGS ${settings}`), "");
+		const rows = "SELECT number, to_string(number) FROM numbers(2500) SETTINGS max_block_size = 1000, min_insert_block_size_rows = 1";
+		assert.equal(await client.run(`INSERT INTO ${format} ${rows}`), "", format);
+		assert.equal(
+			await client.run(`SELECT count(), sum(a), sum(to_int(b)), uniq(_path) FROM ${format}`),
+			"2500\t3123750\t3123750\t1",
+			format,
+		);
+	}
+	assert.equal(server.objects.size, formats.length);
+});
+
 interface Search {
 	readonly asked: string[];
 	readonly fetch: typeof fetch;

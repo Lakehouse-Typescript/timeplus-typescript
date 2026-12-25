@@ -293,7 +293,8 @@ async function addTable(query: CreateQuery, columns: ColumnsDescription, context
 	const id: TableId = { database: database.name, name, uuid };
 	const path = changes.dataPath(id);
 	const { files } = context.engine;
-	if (!query.attach && files.exists(path)) throw new DbError(exists, `Directory for ${what.toLowerCase()} data ${path}/ already exists`);
+	if (!query.attach && path !== "" && files.exists(path))
+		throw new DbError(exists, `Directory for ${what.toLowerCase()} data ${path}/ already exists`);
 	const { attachFrom } = query;
 	const bringsData = attachFrom !== undefined && files.exists(attachFrom);
 	if (bringsData) files.rename(attachFrom, path);

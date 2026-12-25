@@ -45,6 +45,8 @@ test("deflate, zlib and gzip", () => {
 	}
 	const twice = joinBytes([zlib.gzipSync(text), zlib.gzipSync("more")]);
 	assert.equal(transformAll(new Inflater("gzip"), twice).length, text.length + 4);
+	// As Avro files of Python have it: most of the checksum of zlib comes after the data.
+	for (const sample of samples) assert.deepEqual(transformAll(new Inflater("raw"), zlib.deflateSync(sample).subarray(2, -1)), sample);
 });
 
 test("damaged deflate", () => {

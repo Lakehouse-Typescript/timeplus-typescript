@@ -14,8 +14,8 @@ import { asking } from "./requests.ts";
 export interface S3SinkOptions {
 	readonly client: S3Client;
 	readonly location: S3Location;
-	/** Of the files, before the time is put into it. */
-	readonly key: string;
+	/** Gives a key for a file, another one each time. */
+	readonly nextKey: () => string;
 	readonly header: Header;
 	readonly format: string;
 	readonly settings: FormatSettings;
@@ -28,6 +28,14 @@ export interface S3SinkOptions {
 	/** Asks for the size of each file once it is there. */
 	readonly checks: boolean;
 	readonly log: (message: string) => void;
+	/** Called when a file is there. */
+	finished?(file: WrittenFile): Promise<void>;
+}
+
+export interface WrittenFile {
+	readonly key: string;
+	readonly rows: number;
+	readonly size: number;
 }
 
 /** Names that are used at the moment, so that two queries at the same time do not write the same file. */
@@ -42,19 +50,19 @@ export function keyAt(key: string, time: number): string {
 /** A file while it is written. */
 class S3File implements ByteSink {
 	size = 0;
+	readonly key: string;
 	readonly #options: S3SinkOptions;
-	readonly #key: string;
 	readonly #upload: ReturnType<S3Client["upload"]>;
 
 	constructor(options: S3SinkOptions, key: string) {
 		this.#options = options;
-		this.#key = key;
+		this.key = key;
 		this.#upload = options.client.upload(key, options.upload);
 	}
 
 	#run<Result>(work: () => Promise<Result>): Promise<Result> {
 		const { location, client } = this.#options;
-		return asking(location, work, (reason) => `Message: ${reason}, bucket ${client.bucket}, key ${this.#key}, object size ${this.size}`);
+		return asking(location, work, (reason) => `Message: ${reason}, bucket ${client.bucket}, key ${this.key}, object size ${this.size}`);
 	}
 
 	write(bytes: Uint8Array): Promise<void> {
@@ -66,9 +74,9 @@ class S3File implements ByteSink {
 		await this.#run(() => this.#upload.finish());
 		const { checks, client } = this.#options;
 		if (!checks) return;
-		const { size } = (await this.#run(() => client.head(this.#key))) ?? { size: 0 };
+		const { size } = (await this.#run(() => client.head(this.key))) ?? { size: 0 };
 		if (size === this.size) return;
-		const place = `Object ${this.#key} from bucket ${client.bucket}`;
+		const place = `Object ${this.key} from bucket ${client.bucket}`;
 		const problem = `has unexpected size ${size} after upload, expected size ${this.size}`;
 		throw new DbError("S3_ERROR", `${place} ${problem}, it's a bug in S3 or S3 API.`);
 	}
@@ -81,11 +89,12 @@ class S3File implements ByteSink {
 interface OpenFile {
 	readonly sink: FormatSink;
 	readonly file: S3File;
+	rows: number;
 	/** With the address of the server, as it stands in {@link taken}. */
 	readonly name: string;
 }
 
-/** Writes rows to files whose names have the time in them. A file is there when it is large enough, or when no more rows come. */
+/** Writes rows to files. A file is there when it is large enough, or when no more rows come. */
 export class S3Sink implements Sink {
 	readonly header: Header;
 	readonly #options: S3SinkOptions;
@@ -118,6 +127,7 @@ export class S3Sink implements Sink {
 		await this.#next(async () => {
 			if (this.#current && this.#current.file.size >= enough && this.#current.file.size > 0) await this.#finishFile();
 			this.#current ??= await this.#open();
+			this.#current.rows += chunk.rows;
 			await this.#current.sink.write(chunk);
 		});
 		if (patience > 0 && !this.#hasEnded) this.#timer = setTimeout(() => this.#rest(), patience * 1000);
@@ -131,9 +141,9 @@ export class S3Sink implements Sink {
 	}
 
 	async #open(): Promise<OpenFile> {
-		const { client, location, key, header, format, settings, compression } = this.#options;
+		const { client, location, nextKey, header, format, settings, compression } = this.#options;
 		for (;;) {
-			const own = keyAt(key, Date.now());
+			const own = nextKey();
 			const name = `${location.endpoint}/${client.bucket}/${own}`;
 			if (taken.has(name)) {
 				await sleep(1);
@@ -148,7 +158,7 @@ export class S3Sink implements Sink {
 				);
 				if (!found) {
 					const file = new S3File(this.#options, own);
-					return { sink: new FormatSink(header, format, settings, file, { compression, level: 3 }), file, name };
+					return { sink: new FormatSink(header, format, settings, file, { compression, level: 3 }), file, rows: 0, name };
 				}
 			} catch (error) {
 				taken.delete(name);
@@ -170,6 +180,8 @@ export class S3Sink implements Sink {
 		} finally {
 			taken.delete(current.name);
 		}
+		const { rows, file } = current;
+		await this.#options.finished?.({ key: file.key, rows, size: file.size });
 	}
 
 	async finish(): Promise<void> {

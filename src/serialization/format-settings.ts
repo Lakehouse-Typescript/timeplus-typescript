@@ -268,6 +268,8 @@ const parquet = {
 	parallelEncoding: flag("output_format_parquet_parallel_encoding"),
 	dataPageSize: number("output_format_parquet_data_page_size"),
 	batchSize: number("output_format_parquet_batch_size"),
+	/** Numbers for the fields, by their paths as `fieldIds` of Iceberg gives them. */
+	fieldIds: fixed<ReadonlyMap<string, number> | undefined>(undefined),
 };
 
 const arrow = {

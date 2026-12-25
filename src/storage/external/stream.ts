@@ -4,7 +4,7 @@ import type { AlterCommand } from "../../parser/ast.ts";
 import type { FormatSettings } from "../../serialization/index.ts";
 import { type Activity, noTraffic, type Traffic as PlainTraffic } from "../activity.ts";
 import type { EngineArguments } from "../engines/registry.ts";
-import { isCommentChange, type Sink, Table, type TableFeatures, type TableMetadata } from "../table.ts";
+import { isCommentChange, Table, type TableFeatures, type TableMetadata } from "../table.ts";
 import { type ExternalSettings, streamSettings } from "./settings.ts";
 
 /** What stands behind `CREATE EXTERNAL STREAM`: a table whose rows are somewhere else and keep coming. */
@@ -51,9 +51,13 @@ export abstract class ExternalStream extends Table {
 	override readonly activity: Activity = { since: Date.now(), all: this.traffic };
 	#dataFormat: string | undefined;
 
-	constructor({ id, metadata, settings }: ExternalStreamArguments) {
+	constructor({ id, metadata, settings }: Pick<ExternalStreamArguments, "id" | "metadata" | "settings">) {
 		super(id, metadata);
 		this.settings = settings;
+	}
+
+	override get storageName(): string {
+		return this.kind;
 	}
 
 	get type(): string {
@@ -111,14 +115,6 @@ export abstract class ExternalStream extends Table {
 
 	/** Throws if the stream cannot work; not asked when it is loaded. */
 	validate(_context: QueryContext): void | Promise<void> {}
-
-	override write(_context: QueryContext): Sink | Promise<Sink> {
-		throw new DbError("NOT_IMPLEMENTED", `Method write is not supported by storage ${this.kind}`);
-	}
-
-	override optimize(): boolean {
-		throw new DbError("NOT_IMPLEMENTED", `Method optimize is not supported by storage ${this.kind}`);
-	}
 
 	override checkAlter(commands: readonly AlterCommand[], context: QueryContext): void {
 		let changes = [...this.metadata.settings];

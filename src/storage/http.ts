@@ -41,21 +41,19 @@ const encodePath = (path: string): string =>
 
 /** Takes a URL apart. There may be patterns in it. */
 export function urlParts(url: string): UrlParts {
-	const [, scheme = "", authority = "", path = "", query = ""] = /^(?:([a-z][a-z0-9+.-]*):)?(?:\/\/([^/?#]*))?([^?#]*)(\?[^#]*)?/i.exec(
-		url,
-	)!;
-	const at = authority.lastIndexOf("@");
+	const [, scheme = "", authority, path = "", query = ""] = /^(?:([a-z][a-z0-9+.-]*):)?(?:\/\/([^/?#]*))?([^?#]*)(\?[^#]*)?/i.exec(url)!;
+	const at = (authority ?? "").lastIndexOf("@");
 	const encoded = encodePath(path);
-	const host = authority.slice(at + 1);
+	const host = (authority ?? "").slice(at + 1);
 	const port = /:([^:\]]*)$/.exec(host)?.[1];
 	if (port && !(/^\d+$/.test(port) && Number(port) < 65536)) {
 		throw new SystemError(0, `Bad URI syntax: bad or invalid port number: ${port}`);
 	}
 	return {
-		url: scheme ? `${scheme}://${host}${encoded}${query}` : url,
+		url: scheme ? `${scheme}:${authority === undefined ? "" : `//${host}`}${encoded}${query}` : url,
 		path: decodePath(path),
 		pathAndQuery: (encoded || "/") + query,
-		user: at < 0 ? undefined : authority.slice(0, at),
+		user: at < 0 ? undefined : authority!.slice(0, at),
 	};
 }
 

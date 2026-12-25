@@ -13,7 +13,7 @@ import type { DataPlace, FormatReading } from "../../formatted-rows.ts";
 import { globToRegExp } from "../../globs.ts";
 import { type ReadRequest, streamsOf } from "../../table.ts";
 import { filterBlock, splitFilter } from "../../virtual-filter.ts";
-import { asking } from "./requests.ts";
+import { asking, openAhead } from "./requests.ts";
 
 /** Reads files from a bucket. */
 
@@ -116,42 +116,28 @@ export class ReadS3Step extends FilterableSource {
 		this.#streams = files.length > 1 ? Math.min(files.length, streamsOf(this.#reading.request)) : 1;
 	}
 
-	/** Files that are opened a little before they are read, so that nobody waits for each of them. */
-	async *#places(context: QueryContext): AsyncGenerator<DataPlace, void> {
-		const { client, location, compression } = this.#reading;
-		const first = this.#first ?? { files: [], rest: this.#files(context) };
+	/** All files, with those that are known already at the start. */
+	async *#all(context: QueryContext): AsyncGenerator<File, void> {
+		const { files, rest } = this.#first ?? { files: [], rest: this.#files(context) };
 		this.#first = undefined;
-		const signal = context.abort.signal;
-		const opened: { readonly key: string; readonly bytes: Promise<ReadableStream<Uint8Array>> }[] = [];
-		const open = ({ key }: File): void => {
-			const failed = (reason: string): string => `${reason}: while reading key: ${key}, from bucket: ${client.bucket}`;
-			const bytes = asking(location, () => client.open(key, { signal }), failed);
-			bytes.catch(() => {});
-			opened.push({ key, bytes });
-		};
-		const next = (): DataPlace => {
-			const { key, bytes } = opened.shift()!;
-			return {
-				path: `${client.bucket}/${key}`,
-				name: key,
-				compression: chooseCompressionMethod(key, compression),
-				open: async () => (await bytes) as unknown as AsyncIterable<Uint8Array>,
-			};
-		};
-		try {
-			for (let files = first.files; ; ) {
-				for (const file of files) {
-					open(file);
-					if (opened.length > this.#streams) yield next();
-				}
-				const page = await first.rest.next();
-				if (page.done) break;
-				files = page.value;
-			}
-			while (opened.length > 0) yield next();
-		} finally {
-			for (const { bytes } of opened) bytes.then((stream) => stream.cancel()).catch(() => {});
-		}
+		yield* files;
+		for (let page = await rest.next(); !page.done; page = await rest.next()) yield* page.value;
+	}
+
+	#places(context: QueryContext): AsyncGenerator<DataPlace, void> {
+		const { client, location, compression } = this.#reading;
+		const { signal } = context.abort;
+		return openAhead(
+			this.#all(context),
+			this.#streams,
+			({ key }) =>
+				asking(
+					location,
+					() => client.open(key, { signal }),
+					(reason) => `${reason}: while reading key: ${key}, from bucket: ${client.bucket}`,
+				),
+			({ key }) => ({ path: `${client.bucket}/${key}`, name: key, compression: chooseCompressionMethod(key, compression) }),
+		);
 	}
 
 	build(_inputs: readonly Operator[], context: QueryContext): Operator {

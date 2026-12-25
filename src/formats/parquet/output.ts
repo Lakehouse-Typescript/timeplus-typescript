@@ -5,6 +5,7 @@ import type { FormatSettings } from "../../serialization/index.ts";
 import { ToArrow } from "../arrow/to-arrow.ts";
 import { joinBlocks, OutputFormat } from "../output-format.ts";
 import { type ChunkOptions, writeChunk } from "./chunk-writer.ts";
+import { withFieldIds } from "./field-ids.ts";
 import {
 	type Codec,
 	type ColumnChunk,
@@ -93,7 +94,7 @@ export class ParquetOutput extends OutputFormat {
 			new ToArrow(header, { ...settings.arrow, ...parquet, lowCardinalityAsDictionary: false, format: "Parquet" });
 		const layout = new Layout(parquet, header.length);
 		this.#plans = header.map(({ name, type }) => layout.add(type, name));
-		this.#schema = layout.schema;
+		this.#schema = parquet.fieldIds ? withFieldIds(layout.schema, parquet.fieldIds) : layout.schema;
 		this.#options = { codec: codecOf[parquet.compression], pageSize: parquet.dataPageSize, batchSize: parquet.batchSize };
 		this.#groups = new RowGroups(parquet.rowGroupRows, parquet.rowGroupBytes);
 	}

@@ -412,6 +412,11 @@ export abstract class Table {
 	/** Name of the engine as in `system.tables`, for example `MergeTree`. */
 	abstract readonly engine: string;
 
+	/** What some messages call the engine. */
+	get storageName(): string {
+		return this.engine;
+	}
+
 	get features(): TableFeatures {
 		return {};
 	}
@@ -586,7 +591,7 @@ export abstract class Table {
 	}
 
 	truncate(_context: QueryContext): void | Promise<void> {
-		throw new DbError("NOT_IMPLEMENTED", `Truncate is not supported by storage ${this.engine}`);
+		throw new DbError("NOT_IMPLEMENTED", `Truncate is not supported by storage ${this.storageName}`);
 	}
 
 	/** Throws if the definition cannot be changed in this way. An engine that takes more than comments overrides it. */
@@ -643,6 +648,6 @@ export abstract class Table {
 	}
 
 	#cannot(what: string): DbError {
-		return new DbError("NOT_IMPLEMENTED", `${what} is not supported by storage ${this.engine}`);
+		return new DbError("NOT_IMPLEMENTED", `${what} is not supported by storage ${this.storageName}`);
 	}
 }

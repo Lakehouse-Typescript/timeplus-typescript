@@ -1,14 +1,36 @@
 import { DbError } from "../../../common/errors.ts";
 import type { Settings } from "../../../common/settings.ts";
 import { S3Client, S3Error, type S3Options } from "../../../connectors/s3/client.ts";
-import type { S3Location } from "../../../connectors/s3/location.ts";
+import { awsCredentials, googleAuthorization } from "../../../connectors/s3/credentials.ts";
+import { parseS3Url, type S3Location } from "../../../connectors/s3/location.ts";
 import type { UploadOptions } from "../../../connectors/s3/upload.ts";
-import { networkError } from "../../http.ts";
+import type { Engine } from "../../../interpreter/context.ts";
+import type { DataPlace } from "../../formatted-rows.ts";
+import { checkUrl, networkError } from "../../http.ts";
+import type { ExternalSettings } from "../settings.ts";
 
 /** How external tables ask a server of S3, and what they say if that fails. */
 
 /** What a table knows of its place, whoever asks. */
 export type S3Access = Pick<S3Options, "fetch" | "region" | "credentials" | "authorization"> & { readonly location: S3Location };
+
+/** Finds out who asks: the keys in the settings, those of the machine, or a machine at Google. */
+export function s3Access(url: string, settings: ExternalSettings, { web, host }: Engine, log: (message: string) => void): S3Access {
+	const location = parseS3Url(url);
+	const { fetch } = checkUrl(web, url.replace(/^(s3|gc?s|oss):/, "https:"));
+	const text = (name: string): string => settings.string(name);
+	const [accessKey, secretKey, token] = [text("access_key_id"), text("secret_access_key"), text("session_token") || undefined];
+	const usesEnvironment = settings.bool("use_environment_credentials");
+	const google = { fetch, account: text("service_account"), service: text("metadata_service"), path: text("request_token_path") };
+	return {
+		fetch,
+		location,
+		region: text("region"),
+		...(text("http_client") === "gcp_oauth"
+			? { authorization: googleAuthorization(google) }
+			: { credentials: accessKey || secretKey ? { accessKey, secretKey, token } : awsCredentials({ fetch, host, usesEnvironment, log }) }),
+	};
+}
 
 /** Views do not give up unless they are told to. */
 export function s3Client(access: S3Access, settings: Settings, forView = false): S3Client {
@@ -48,5 +70,32 @@ export async function asking<Result>(
 		const reason = error.status === 0 && error.cause ? networkError(error.cause, endpoint).display() : error.message;
 		const told = text(reason, error);
 		throw typeof told === "string" ? new DbError("S3_ERROR", told, { cause: error }) : told;
+	}
+}
+
+type Bytes = ReadableStream<Uint8Array> | undefined;
+
+/** Opens up to `most` files before they are read, so that nobody waits for each of them. */
+export async function* openAhead<File>(
+	files: AsyncIterable<File>,
+	most: number,
+	open: (file: File) => Promise<Bytes>,
+	place: (file: File) => Omit<DataPlace, "open">,
+): AsyncGenerator<DataPlace, void> {
+	const opened: { readonly file: File; readonly bytes: Promise<Bytes> }[] = [];
+	const next = (): DataPlace => {
+		const { file, bytes } = opened.shift()!;
+		return { ...place(file), open: async () => (await bytes) as unknown as AsyncIterable<Uint8Array> | undefined };
+	};
+	try {
+		for await (const file of files) {
+			const bytes = open(file);
+			bytes.catch(() => {});
+			opened.push({ file, bytes });
+			if (opened.length > most) yield next();
+		}
+		while (opened.length > 0) yield next();
+	} finally {
+		for (const { bytes } of opened) bytes.then((stream) => stream?.cancel()).catch(() => {});
 	}
 }

@@ -2,23 +2,20 @@ import { decodeUtf8, encodeUtf8 } from "../../../common/bstr.ts";
 import { chooseCompressionMethod } from "../../../common/compression/index.ts";
 import { DbError } from "../../../common/errors.ts";
 import { VERSION } from "../../../common/version.ts";
-import { awsCredentials, googleAuthorization } from "../../../connectors/s3/credentials.ts";
-import { parseS3Url } from "../../../connectors/s3/location.ts";
 import { findFormat, formatOfFile } from "../../../formats/registry.ts";
 import type { QueryContext } from "../../../interpreter/context.ts";
 import type { PlanStep } from "../../../processors/plan.ts";
 import { changeFormatSettings, type FormatSettings } from "../../../serialization/index.ts";
 import { parseType } from "../../../types/index.ts";
 import { FormatReading, inferColumns } from "../../formatted-rows.ts";
-import { checkUrl } from "../../http.ts";
 import { checkPartitionName, PartitionedSink } from "../../partitioned-sink.ts";
 import type { ReadRequest, Sink } from "../../table.ts";
 import { PARTITION_PLACE } from "../../user-files.ts";
 import type { ExternalSettings } from "../settings.ts";
 import { ExternalTable, type ExternalTableArguments, registerExternalTableType } from "../table.ts";
 import { ReadS3Step } from "./read.ts";
-import { asking, type S3Access, s3Client, uploadOptions } from "./requests.ts";
-import { S3Sink } from "./sink.ts";
+import { asking, type S3Access, s3Access, s3Client, uploadOptions } from "./requests.ts";
+import { keyAt, S3Sink } from "./sink.ts";
 
 /** Files in a bucket of S3, or of a service that speaks its protocol. */
 
@@ -72,32 +69,12 @@ class S3Table extends ExternalTable {
 		super(given);
 		const { settings, context } = this;
 		this.#url = bucketUrl(settings);
-		const location = parseS3Url(this.#url);
+		this.#access = s3Access(this.#url, settings, context.engine, (message) => this.log("warning", message));
 		const [readKey, writeKey] = [settings.string("read_from"), settings.string("write_to")];
 		if (!readKey && !writeKey) throw invalid("select_key and insert_key cannot be empty at the same time");
 		this.#format = formatOf(settings, readKey, writeKey);
 		this.#readKey = readKey || readKeyFor(writeKey);
 		this.#writeKey = writeKey;
-		const { fetch } = checkUrl(context.engine.web, this.#url);
-		const { host } = context.engine;
-		const [accessKey, secretKey] = [settings.string("access_key_id"), settings.string("secret_access_key")];
-		const usesEnvironment = settings.bool("use_environment_credentials");
-		const log = (message: string): void => this.log("warning", message);
-		this.#access = {
-			fetch,
-			location,
-			region: settings.string("region"),
-			...(settings.string("http_client") === "gcp_oauth"
-				? {
-						authorization: googleAuthorization({
-							fetch,
-							account: settings.string("service_account"),
-							service: settings.string("metadata_service"),
-							path: settings.string("request_token_path"),
-						}),
-					}
-				: { credentials: accessKey || secretKey ? { accessKey, secretKey } : awsCredentials({ fetch, host, usesEnvironment, log }) }),
-		};
 	}
 
 	/** Looks whether the bucket is there, and whether the columns are known. */
@@ -179,7 +156,12 @@ class S3Table extends ExternalTable {
 		};
 		const open = (key: string, toBucket: string): S3Sink => {
 			const location = { ...this.#access.location, bucket: toBucket };
-			return new S3Sink({ ...given, client: s3Client({ ...this.#access, location }, settings, isForView), location, key });
+			return new S3Sink({
+				...given,
+				client: s3Client({ ...this.#access, location }, settings, isForView),
+				location,
+				nextKey: () => keyAt(key, Date.now()),
+			});
 		};
 		const partitionBy = this.metadata.partitionKey?.definition;
 		if (!partitionBy || !this.#isPartitioned) return open(this.#writeKey, bucket);

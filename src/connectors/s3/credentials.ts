@@ -208,7 +208,7 @@ class Search {
 }
 
 /** Asks only once at a time, and again when what it got is about to end. */
-function remembered<Value>(ask: () => Promise<{ readonly value: Value; readonly until: number }>): () => Promise<Value> {
+export function remembered<Value>(ask: () => Promise<{ readonly value: Value; readonly until: number }>): () => Promise<Value> {
 	let known: { readonly value: Value; readonly until: number } | undefined;
 	let asking: Promise<Value> | undefined;
 	return async () => {
@@ -241,16 +241,18 @@ export interface GoogleOptions {
 	/** Name of the host that knows the token. */
 	readonly service?: string;
 	readonly path?: string;
+	/** What the token is called in errors. */
+	readonly kind?: string;
 }
 
 /** The value of `Authorization` for a machine at Google, which has a token instead of keys. */
-export function googleAuthorization({ fetch, account, service, path }: GoogleOptions): () => Promise<string> {
+export function googleAuthorization({ fetch, account, service, path, kind }: GoogleOptions): () => Promise<string> {
 	const place = `${path || "computeMetadata/v1/instance/service-accounts"}/${account || "default"}/token`;
 	const url = `http://${service || "metadata.google.internal"}/${place}`;
 	const wrong = (message: string): DbError => new DbError("AUTHENTICATION_FAILED", message);
 	return remembered(async () => {
 		const answer = await fetch(url, { headers: { "metadata-flavor": "Google" } });
-		if (answer.status !== 200) throw wrong(`Failed to request bearer token: ${answer.statusText}`);
+		if (answer.status !== 200) throw wrong(`Failed to request ${kind ?? "bearer"} token: ${answer.statusText}`);
 		const given = (await answer.json()) as Partial<Record<string, string | number>>;
 		const structure = "Unexpected structure of response.";
 		if (["access_token", "expires_in", "token_type"].some((name) => given[name] === undefined)) {
