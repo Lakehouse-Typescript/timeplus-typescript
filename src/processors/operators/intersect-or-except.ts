@@ -26,9 +26,9 @@ export class IntersectOrExceptOperator extends GeneratorOperator {
 		return undefined;
 	}
 
-	/** The extremes of both inputs, even if their rows are not in the result. */
+	/** The extremes of both inputs, even if their rows are not in the result. Those of the second one are there first. */
 	override extremes(): Chunk | undefined {
-		return extremesOfAll(this.inputs);
+		return extremesOfAll([...this.inputs].reverse());
 	}
 
 	protected async *run(): AsyncGenerator<Chunk, void> {

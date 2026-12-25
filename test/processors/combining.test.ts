@@ -62,6 +62,13 @@ test("extremes", async () => {
 	assert.equal(await run("SELECT grouping(number) FROM numbers(3) GROUP BY number WITH ROLLUP", { extremes: "1" }), "0\n0\n0\n1\n\n0\n1");
 });
 
+test("extremes of EXCEPT", async () => {
+	const nulls = "SELECT null_if(number, number) FROM numbers(2)";
+	assert.equal(await run("SELECT 7 EXCEPT SELECT number FROM numbers(5)", { extremes: "1" }), "7\n\n0\n7");
+	assert.equal(await run(`SELECT number::nullable(uint64) FROM numbers(3) EXCEPT ${nulls}`, { extremes: "1" }), "0\n1\n2\n\n\\N\n\\N");
+	assert.equal(await run(`${nulls} EXCEPT SELECT number::nullable(uint64) FROM numbers(3)`, { extremes: "1" }), "\\N\n\\N\n\n0\n2");
+});
+
 test("arrays as rows", async () => {
 	assert.equal(await run("SELECT number, x FROM numbers(3) ARRAY JOIN range(number) AS x"), "1\t0\n2\t0\n2\t1");
 	assert.equal(await run("SELECT number, x FROM numbers(3) LEFT ARRAY JOIN range(number) AS x"), "0\t0\n1\t0\n2\t0\n2\t1");
