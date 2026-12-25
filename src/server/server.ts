@@ -24,6 +24,7 @@ import { serveHttp } from "./http/connection.ts";
 import type { HttpRoute } from "./http/exchange.ts";
 import { addConfiguredHeaders, makeRoutes } from "./http/routes.ts";
 import { NamedSessions } from "./http/sessions.ts";
+import { messageSources } from "./message-sources.ts";
 import { nodeNetwork } from "./network.ts";
 import { restHandler } from "./rest/handler.ts";
 import { TcpConnection } from "./tcp/connection.ts";
@@ -166,6 +167,7 @@ export class Server implements ServerCore {
 
 	/** Loads the data and opens the ports. */
 	async start(): Promise<void> {
+		for (const source of messageSources) this.engine.loggers.isOn("trace", source);
 		await this.engine.start();
 		const ports = this.#ports();
 		const tcp = (mode: PortMode) => (socket: Socket) => void new TcpConnection(this, socket, mode).run();
