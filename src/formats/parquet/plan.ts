@@ -1,13 +1,13 @@
-import type {
-	Column,
-	ColumnArray,
-	ColumnFixedString,
-	ColumnMap,
-	ColumnNullable,
-	ColumnString,
-	ColumnTuple,
+import {
+	type Column,
+	type ColumnArray,
+	type ColumnFixedString,
+	type ColumnMap,
+	type ColumnNullable,
+	type ColumnString,
+	type ColumnTuple,
 	ColumnVector,
-	ColumnWide,
+	type ColumnWide,
 } from "../../columns/index.ts";
 import { DbError } from "../../common/errors.ts";
 import type {
@@ -58,6 +58,12 @@ export type Plan =
 export interface LayoutOptions {
 	readonly stringAsString: boolean;
 	readonly fixedStringAsFixedBytes: boolean;
+	/** Without it Proton leaves the files to the Arrow library, which lays out some types in other ways. */
+	readonly useCustomEncoder: boolean;
+	/** The version of the format, which only the Arrow library looks at. */
+	readonly version: "1.0" | "2.4" | "2.6" | "2.latest";
+	/** Entries of lists are called `element` and not `item`. */
+	readonly compliantNestedTypes: boolean;
 }
 
 type Mutable<T> = { -readonly [K in keyof T]: T[K] };
@@ -159,6 +165,42 @@ const timeUnits: Readonly<Record<number, { converted?: ConvertedType; unit: obje
 	9: { unit: { nanos: {} } },
 };
 
+/** Types of numbers that version 1.0 only has as longer ones. */
+const unsignedWords: ReadonlySet<string> = new Set(["uint32", "ipv4", "datetime"]);
+
+const longWords = (column: Column): PlainValues => {
+	const { data, size } = column as ColumnVector;
+	const long = new Int32Array(size * 2);
+	for (let i = 0; i < size; i++) long[2 * i] = data[i] as number;
+	return { kind: "words", size, words: long, wide: true, isFloat: false };
+};
+
+/** Turns times of a scale into those of another one. */
+function scaledTimes({ scale, timeZone = "UTC" }: DateTime64Type, wanted: number): LeafPlan["convert"] {
+	const write = words(false, true);
+	if (scale === wanted) return write;
+	const up = 10n ** BigInt(Math.max(0, (scale > 6 ? 9 : wanted) - scale));
+	const highest = scale === 0 ? undefined : (2n ** 63n - 1n) / up;
+	return (column) => {
+		const { data, size } = column as ColumnVector;
+		const out = new BigInt64Array(size);
+		for (let i = 0; i < size; i++) {
+			const value = data[i] as bigint;
+			if (highest !== undefined && (value > highest || value < -highest)) throw new DbError("DECIMAL_OVERFLOW", "Decimal math overflow");
+			out[i] = value * up;
+			if (scale <= wanted) continue;
+			if (out[i]! % 1000n !== 0n) {
+				throw new DbError(
+					"UNKNOWN_EXCEPTION",
+					`Error while writing a table: Invalid: Casting from timestamp[ns, tz=${timeZone}] to timestamp[us] would lose data: ${out[i]}`,
+				);
+			}
+			out[i]! /= 1000n;
+		}
+		return write(new ColumnVector("i64", out));
+	};
+}
+
 const wideWidths: Readonly<Record<string, number>> = { uint128: 16, int128: 16, uint256: 32, int256: 32 };
 const decimalWidths: Readonly<Record<string, number>> = { decimal32: 4, decimal64: 8, decimal128: 16, decimal256: 32 };
 
@@ -193,7 +235,9 @@ export class Layout {
 					logicalType: { list: {} },
 				});
 				this.schema.push({ repetition: REPEATED, name: "list", childCount: 1 });
-				return { kind: "array", nested: prefixed(this.add((type as ArrayType).nested, "element"), name, "list") };
+				const { useCustomEncoder, compliantNestedTypes } = this.#options;
+				const element = useCustomEncoder || compliantNestedTypes ? "element" : "item";
+				return { kind: "array", nested: prefixed(this.add((type as ArrayType).nested, element), name, "list") };
 			}
 			case "tuple": {
 				const { elements, names } = type as TupleType;
@@ -258,13 +302,20 @@ export class Layout {
 			return { kind: "leaf", leaf: { path: [name], physical: number, order, convert } };
 		};
 		const { id } = type;
+		const { useCustomEncoder, version } = this.#options;
 		const simple = simpleTypes[id];
+		if (!useCustomEncoder && version === "1.0" && unsignedWords.has(id)) return add("INT64", longWords, {}, "i64");
 		if (simple)
 			return add(simple.physical, simple.convert, simple.logical && { logicalType: simple.logical }, simple.order, simple.converted);
 		if (id === "datetime64") {
-			const found = timeUnits[(type as DateTime64Type).scale];
+			let { scale } = type as DateTime64Type;
+			if (!useCustomEncoder) {
+				scale = Math.min(Math.max(3, Math.ceil(scale / 3) * 3), version === "1.0" || version === "2.4" ? 6 : 9);
+			}
+			const found = timeUnits[scale];
 			const logicalType: LogicalType = { timestamp: { isAdjustedToUtc: true, unit: found?.unit ?? {} } };
-			return add("INT64", words(false, true), found && { logicalType }, "i64", found?.converted);
+			const convert = useCustomEncoder ? words(false, true) : scaledTimes(type as DateTime64Type, scale);
+			return add("INT64", convert, found && { logicalType }, "i64", found?.converted);
 		}
 		if (id === "string" || id === "fixed_string") {
 			if (id === "fixed_string" && this.#options.fixedStringAsFixedBytes) {

@@ -2,6 +2,7 @@ import type { Block, Header } from "../../common/block.ts";
 import { ByteWriter } from "../../common/bytes.ts";
 import { VERSION } from "../../common/version.ts";
 import type { FormatSettings } from "../../serialization/index.ts";
+import { ToArrow } from "../arrow/to-arrow.ts";
 import { joinBlocks, OutputFormat } from "../output-format.ts";
 import { type ChunkOptions, writeChunk } from "./chunk-writer.ts";
 import {
@@ -87,6 +88,9 @@ export class ParquetOutput extends OutputFormat {
 	constructor(header: Header, settings: FormatSettings) {
 		super(header, settings);
 		const { parquet } = settings;
+		// The Arrow library has its own words for types that cannot be written.
+		if (!parquet.useCustomEncoder)
+			new ToArrow(header, { ...settings.arrow, ...parquet, lowCardinalityAsDictionary: false, format: "Parquet" });
 		const layout = new Layout(parquet, header.length);
 		this.#plans = header.map(({ name, type }) => layout.add(type, name));
 		this.#schema = layout.schema;
