@@ -75,6 +75,21 @@ test("results do not depend on how many keys stay in memory", async (context) =>
 	}
 });
 
+test("a session that begins right after another one of its key does not wait for the timeout if its key comes first", async (context) => {
+	const time = stopTime(context);
+	const query = await streams.start(
+		"with x as (select k, i, t, i > 0 as a, i < 0 as b from s) select k, group_array(i) from x group by k " +
+			`emit after session close identified by (t, a, b) with maxspan 2s and timeout 2s${hybrid("max_hot_keys = 100")}`,
+	);
+	const send = async (...values: readonly [string, number][]) => rowsOf(await query.send(values.map(([k, i]) => [k, i, start])));
+	assert.deepEqual(await send(["a", 1], ["a", 2], ["b", 3], ["c", 4], ["c", 5]), ["a [1]", "c [4]"]);
+	time.moveTo(2600);
+	assert.deepEqual(await send(["d", 1]), ["b [3]", "c [5]"]);
+	time.moveTo(5200);
+	assert.deepEqual(await send(["a", -1], ["c", -1]), ["a [2,-1]", "c [-1]", "d [1]"]);
+	await query.end();
+});
+
 /** Sends rows as a program did it to a materialized view of Proton that made a checkpoint in each second. Gives the counts of `a` to `d`. */
 async function followView(query: LiveTest, time: ReturnType<typeof stopTime>, rounds: number): Promise<string[]> {
 	const texts = await query.send(rows("a", "b", "c", "d"));
@@ -236,6 +251,20 @@ test("sessions that wait keep their numbers wherever they are", () => {
 		{ places: [-8, 3, 4], since: [20, 30, 40] },
 	);
 	assert.equal(list.since(numbers[39]!), 390);
+	const latest = new WaitingList();
+	for (const [place, since] of [
+		[3, 1],
+		[1, 1],
+		[2, 1],
+		[0, 2],
+	] as const)
+		latest.add(place, since);
+	const sort = (places: number[]): number[] => places.sort((a, b) => a - b);
+	latest.dropFirst((place) => place !== 2, sort);
+	assert.deepEqual(
+		latest.takeOld(3, () => false),
+		{ places: [3, 2, 0], since: [1, 1, 2] },
+	);
 	const next = new WaitingList();
 	next.first = list.first;
 	next.restore(numbers[7]!, 1, 70);

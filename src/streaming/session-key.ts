@@ -280,7 +280,9 @@ export class SessionKeyState extends AggregationState {
 	/** Closes sessions that have been open for too long. A key in `closed` had one that was closed just now, and does not wait any more. */
 	#closeOld(closed: ReadonlySet<number>, parts: Column[][]): void {
 		const { timeout, onlyMaxSpan } = this.layout.params.sessionKey!;
-		const old = this.#waiting.takeOld(this.#now() - timeout, (place) => place >= 0 && closed.has(place));
+		const isClosed = (place: number): boolean => closed.has(place);
+		const old = this.#waiting.takeOld(this.#now() - timeout, isClosed);
+		if (closed.size > 0) this.#waiting.dropFirst(isClosed, (places) => this.#sortByKey(places));
 		if (old.places.length === 0) return;
 		const groups: number[] = [];
 		const since: number[] = [];
@@ -305,6 +307,14 @@ export class SessionKeyState extends AggregationState {
 		}
 		if (groups.length > 0 && !onlyMaxSpan) parts.push(this.#resultsOf(this.#sortByAge(groups, since)));
 		for (const group of groups) this.#close(group);
+	}
+
+	/** Places in the list of those that wait, in the order of the keys. Those of sessions that are not in memory come last. */
+	#sortByKey(places: readonly number[]): number[] {
+		const groups = Uint32Array.from(places.filter((place) => place >= 0));
+		const keys = this.#keys.columns!.map((column) => column.gather(groups));
+		const order = orderOfKeys(keys, this.layout.groups.keyTypes);
+		return [...Array.from(order, (at) => groups[at]!), ...places.filter((place) => place < 0)];
 	}
 
 	/** Sessions that began in the same millisecond come in the order of their keys. */

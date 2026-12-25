@@ -58,11 +58,41 @@ export class WaitingList {
 		const old = { places: [] as number[], since: [] as number[] };
 		for (; this.#start < this.#end; this.#start++, this.first++) {
 			const place = this.#places[this.#start]!;
-			if (place === DONE || skips(place)) continue;
+			if (place === DONE) continue;
 			if (this.#since[this.#start]! >= since) break;
+			if (skips(place)) continue;
 			old.places.push(place);
 			old.since.push(this.#since[this.#start]!);
 		}
 		return old;
+	}
+
+	/**
+	 * Takes out the first ones as long as `isDropped` holds for them. Those that began to wait at the same time stand in the order that
+	 * `sort` gives.
+	 */
+	dropFirst(isDropped: (place: number) => boolean, sort: (places: number[]) => number[]): void {
+		while (this.#start < this.#end) {
+			if (this.#places[this.#start] === DONE) {
+				this.#start++;
+				this.first++;
+				continue;
+			}
+			const since = this.#since[this.#start]!;
+			/** Where those with the same time are. */
+			const run = new Map<number, number>();
+			for (let at = this.#start; at < this.#end; at++) {
+				const place = this.#places[at]!;
+				if (place === DONE) continue;
+				if (this.#since[at] !== since) break;
+				run.set(place, at);
+			}
+			const places = [...run.keys()];
+			if (!places.some(isDropped)) return;
+			for (const place of sort(places)) {
+				if (!isDropped(place)) return;
+				this.#places[run.get(place)!] = DONE;
+			}
+		}
 	}
 }
