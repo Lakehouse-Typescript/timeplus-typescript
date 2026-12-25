@@ -129,7 +129,7 @@ export async function analyzeQuery(request: RestRequest): Promise<Answer> {
 	try {
 		statement = parseStatement(encodeUtf8(query), { ...limits(request), description: "analyzer" });
 	} catch (error) {
-		if (!(error instanceof DbError)) throw error;
+		if (!(error instanceof DbError) || error.codeName !== "SYNTAX_ERROR") throw error;
 		return request.refuse("INCORRECT_QUERY", decodeUtf8(errorMessage(error)));
 	}
 	const shape = shapeOf(statement);

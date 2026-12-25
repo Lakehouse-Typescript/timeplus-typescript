@@ -90,6 +90,11 @@ describe("REST interface", () => {
 			],
 			rewritten_query: query,
 		});
+		const refused = await ask("POST", "v1/sqlanalyzer", { query: "CREATE EXTERNAL TABLE x (a int)" });
+		assert.match(
+			refused.text,
+			/^\{"code":36,"error_msg":"Code: 36\. DB::Exception: SETTINGS is required in CREATE EXTERNAL TABLE\. \(BAD_ARGUMENTS\)/,
+		);
 	});
 
 	it("finds the fields of a payload without reading them", () => {

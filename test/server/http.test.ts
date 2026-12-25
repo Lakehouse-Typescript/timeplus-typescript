@@ -56,6 +56,18 @@ describe("HTTP interface", () => {
 			"Code: 516. DB::Exception: nobody: Authentication failed: password is incorrect or there is no user with such name. (AUTHENTICATION_FAILED) (version 3.0.33)\n",
 		);
 	});
+	it("says which column of an INSERT … SELECT is wrong", async () => {
+		await text("CREATE STREAM srv_wrong (val int64) ENGINE = Memory");
+		assert.match(
+			await text("INSERT INTO srv_wrong SELECT NULL AS src SETTINGS insert_null_as_default = 0"),
+			/Cannot convert NULL to a non-nullable type: while converting source column src to destination column val\. \(CANNOT_CONVERT_TYPE\)/,
+		);
+	});
+
+	it("warns of settings that do nothing", async () => {
+		assert.equal(await text("SELECT count() FROM system.warnings"), "0\n");
+		assert.equal(await text("SELECT count() FROM system.warnings", "?multiple_joins_rewriter_version=42"), "1\n");
+	});
 
 	it("takes data and parameters", async () => {
 		assert.equal(await text("create stream t (a int, b string) engine = Memory"), "");

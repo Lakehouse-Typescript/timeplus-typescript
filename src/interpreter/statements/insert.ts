@@ -1,3 +1,4 @@
+import type { Column } from "../../columns/index.ts";
 import type { Block, Header } from "../../common/block.ts";
 import { stringToBytes } from "../../common/bstr.ts";
 import { DbError } from "../../common/errors.ts";
@@ -5,7 +6,7 @@ import type { MissingValues } from "../../formats/missing-values.ts";
 import { readBlocks } from "../../formats/read-blocks.ts";
 import { whenReady } from "../../functions/not-ready.ts";
 import type { Expression, FunctionCall, InsertQuery, SelectUnion } from "../../parser/ast.ts";
-import { formatNode, walk } from "../../parser/index.ts";
+import { backQuoteIfNeeded, formatNode, walk } from "../../parser/index.ts";
 import { Chunk } from "../../processors/chunk.ts";
 import { PipelineGraph } from "../../processors/pipeline-graph.ts";
 import type { PlanStep } from "../../processors/plan.ts";
@@ -222,6 +223,18 @@ async function openSelect(
 	return { plan, context: inner, header, writer };
 }
 
+/** Changes a column of a query to the type of the one in the table. */
+function castTo({ name, type }: Header[number], column: Column, from: Header[number], context: QueryContext): Column {
+	try {
+		return castColumn(column, from.type, type, context).full();
+	} catch (error) {
+		if (error instanceof DbError) {
+			error.addMessage(`while converting source column ${backQuoteIfNeeded(from.name)} to destination column ${backQuoteIfNeeded(name)}`);
+		}
+		throw error;
+	}
+}
+
 async function insertFrom({ plan, context, header, writer }: InsertedSelect): Promise<void> {
 	try {
 		const run = await startPlan(plan, context);
@@ -229,9 +242,7 @@ async function insertFrom({ plan, context, header, writer }: InsertedSelect): Pr
 		keepStates(run, context, { flush: () => writer.flush() });
 		for await (const chunk of run) {
 			if (chunk.rows === 0) continue;
-			await writer.write(
-				chunk.with(chunk.columns.map((column, i) => castColumn(column, run.header[i]!.type, header[i]!.type, context).full())),
-			);
+			await writer.write(chunk.with(chunk.columns.map((column, i) => castTo(header[i]!, column, run.header[i]!, context))));
 		}
 	} catch (error) {
 		writer.abort(error);

@@ -2,6 +2,7 @@ import { encodeUtf8 } from "../../common/bstr.ts";
 import type { ErrorCount, ProfileEvent } from "../../common/counters.ts";
 import { currentMetrics, profileEvents } from "../../common/event-names.ts";
 import { nodeModule } from "../../common/node.ts";
+import { settingInfo } from "../../common/settings.ts";
 import { REVISION, VERSION } from "../../common/version.ts";
 import type { QueryContext } from "../../interpreter/context.ts";
 import type { DataPart } from "../mergetree/part.ts";
@@ -15,6 +16,8 @@ interface NumberItem {
 	readonly value: number;
 	readonly description: string;
 }
+
+const obsoleteSetting = "Some obsolete setting is changed. Check 'select * from system.settings where changed' and read the changelog.";
 
 function events({ engine, settings }: QueryContext): NumberItem[] {
 	const names = Object.keys(profileEvents) as ProfileEvent[];
@@ -151,6 +154,9 @@ export const countTables = [
 		columns: {
 			message: ["string", (message) => message],
 		},
-		items: () => [],
+		items: ({ settings }) => {
+			const changed = Array.from(settings.changes().keys(), settingInfo);
+			return changed.some((setting) => setting?.description.startsWith("Obsolete setting")) ? [obsoleteSetting] : [];
+		},
 	}),
 ];
