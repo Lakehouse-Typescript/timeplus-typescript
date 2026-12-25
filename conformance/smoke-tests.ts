@@ -398,7 +398,8 @@ async function main(): Promise<void> {
 		await admin.run(`create database ${database}`);
 		try {
 			const results = await new TestRun(test, new RealServer(database), database).run();
-			if (path) writeFileSync(path, JSON.stringify(results));
+			const isDiskFull = results[FAILED]?.some((line) => line.startsWith("Code: 2529."));
+			if (path && !isDiskFull) writeFileSync(path, JSON.stringify(results));
 			return results;
 		} finally {
 			await admin.run(`drop database if exists ${database} cascade`);
