@@ -9,6 +9,8 @@ import {
 	ColumnVector,
 	ColumnWide,
 	concatColumns,
+	type VectorKind,
+	type WideKind,
 } from "../../columns/index.ts";
 import { DbError } from "../../common/errors.ts";
 import { distinctTable } from "../../processors/hash-table/choose.ts";
@@ -109,6 +111,17 @@ export function fixedRows(column: Column): FixedRows | undefined {
 	if (column instanceof ColumnFixedString) return { data: column.chars, width: column.width };
 	return undefined;
 }
+
+/** Memory for integers, to be written as 32-bit words. */
+export function allocateWords(kind: "i64" | "u64" | WideKind, rows: number): { column: Column; words: Int32Array; width: number } {
+	const width = kind.endsWith("64") ? 2 : kind.endsWith("128") ? 4 : 8;
+	const column =
+		width === 2 ? new ColumnVector(kind as VectorKind, allocateVector(kind as VectorKind, rows)) : wideColumn(kind as WideKind, rows);
+	return { column, words: fixedRows(column)!.data as Int32Array, width };
+}
+
+const wideColumn = (kind: WideKind, rows: number): ColumnWide =>
+	new ColumnWide(kind, new BigUint64Array(rows * (kind.endsWith("128") ? 2 : 4)));
 
 /** Strings and fixed strings as places in one array of bytes. */
 export interface Texts {

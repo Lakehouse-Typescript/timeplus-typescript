@@ -11,6 +11,8 @@ import "./strings.ts";
 import "./numbers.ts";
 import "./reduce.ts";
 import "./fold.ts";
+import "./maps.ts";
+import "./map-arithmetic.ts";
 import "./range.ts";
 import "./predicates.ts";
 import "./aggregation.ts";

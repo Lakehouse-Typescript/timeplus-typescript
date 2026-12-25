@@ -263,7 +263,8 @@ interface SearchFunction {
 	readonly isTest?: boolean;
 }
 
-function searchFunction({ name, goal, isTest = false }: SearchFunction): FunctionDefinition {
+/** `has` and its like. */
+export function searchFunction({ name, goal, isTest = false }: SearchFunction): FunctionDefinition {
 	return {
 		name,
 		arity: 2,

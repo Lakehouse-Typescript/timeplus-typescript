@@ -1,4 +1,4 @@
-import { allocateVector, type Column, ColumnArray, ColumnVector, ColumnWide, type VectorKind, type WideKind } from "../../columns/index.ts";
+import { allocateVector, type Column, ColumnArray, ColumnVector, type WideKind } from "../../columns/index.ts";
 import { DbError } from "../../common/errors.ts";
 import { castColumn } from "../../interpreter/cast.ts";
 import {
@@ -18,22 +18,11 @@ import { register } from "../core/define.ts";
 import { columnTypeName } from "../core/structure.ts";
 import type { FunctionDefinition } from "../function.ts";
 import { type MappedFunction, mappedFunction } from "./mapped.ts";
-import { arraysOf, fixedRows, numberReader, sameOffsets } from "./support.ts";
+import { allocateWords, arraysOf, fixedRows, numberReader, sameOffsets } from "./support.ts";
 
 /** `array_cum_sum`, `array_difference` and `array_auc`. */
 
 const isSmallInteger = (type: DataType): boolean => (isInteger(type) && type.bits <= 64) || type.id === "bool";
-
-/** Memory for integers, to be written as 32-bit words. */
-function allocateWords(kind: "i64" | "u64" | WideKind, rows: number): { column: Column; words: Int32Array; width: number } {
-	const width = kind.endsWith("64") ? 2 : kind.endsWith("128") ? 4 : 8;
-	const column =
-		width === 2 ? new ColumnVector(kind as VectorKind, allocateVector(kind as VectorKind, rows)) : wideColumn(kind as WideKind, rows);
-	return { column, words: fixedRows(column)!.data as Int32Array, width };
-}
-
-const wideColumn = (kind: WideKind, rows: number): ColumnWide =>
-	new ColumnWide(kind, new BigUint64Array(rows * (kind.endsWith("128") ? 2 : 4)));
 
 /** Sums of integers from the start of each array on. They wrap around. */
 function sumWords(offsets: Uint32Array, values: Column, isPositive: boolean): Column {
