@@ -1,6 +1,7 @@
-import { concatColumns } from "../columns/index.ts";
+import { type Column, type ColumnArray, concatColumns } from "../columns/index.ts";
 import { Block, type Header, type NameAndType } from "../common/block.ts";
 import { DbError } from "../common/errors.ts";
+import { sameOffsets } from "../functions/arrays/support.ts";
 import type { Expression, InsertQuery } from "../parser/ast.ts";
 import { cloneNode, columnName } from "../parser/index.ts";
 import { Chunk } from "../processors/chunk.ts";
@@ -49,6 +50,27 @@ export function insertedColumns(table: Table, columns: InsertQuery["columns"], c
 		found.set(name, plain(column));
 	}
 	return [...found.values()];
+}
+
+/** Columns `a.x` and `a.y` with arrays are the parts of one list, so that their arrays must have the same sizes. */
+function checkNestedSizes(header: Header, columns: readonly Column[]): void {
+	const first = new Map<string, number>();
+	for (const [i, { name }] of header.entries()) {
+		const column = columns[i]!.full();
+		const dot = name.indexOf(".");
+		if (column.kind !== "array" || dot <= 0 || dot === name.length - 1) continue;
+		const list = name.slice(0, dot);
+		const other = first.get(list);
+		if (other === undefined) {
+			first.set(list, i);
+			continue;
+		}
+		if (sameOffsets((columns[other]!.full() as ColumnArray).offsets, (column as ColumnArray).offsets)) continue;
+		throw new DbError(
+			"SIZES_OF_ARRAYS_DOESNT_MATCH",
+			`Elements '${header[other]!.name}' and '${name}' of Nested data structure '${list}' (array columns) have different array sizes.`,
+		);
+	}
 }
 
 /** Puts blocks together until they are large enough. Rows keep their order. */
@@ -160,6 +182,7 @@ export class TableWriter implements Sink {
 			const { column, type: from } = filled.columns[i]!;
 			return castColumn(column, from, type, this.#context);
 		});
+		checkNestedSizes(this.#sink.header, columns);
 		await this.#sink.write(chunk.with(columns));
 	}
 

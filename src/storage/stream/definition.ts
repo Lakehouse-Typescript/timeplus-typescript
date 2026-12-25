@@ -95,7 +95,7 @@ function shardingOf(input: StreamDefinitionInput, describer: TableDescriber): Sh
 export function defineStream(input: StreamDefinitionInput): StreamDefinition {
 	const { storage, definition, columns, comment, attach, context, version } = input;
 	const describer = new TableDescriber(columns, context);
-	const keys = keysOf(storage);
+	const keys = keysOf(storage, describer);
 	const sharding = shardingOf(input, describer);
 	const settings = new StorageSettings();
 	applySettings(settings, storage);

@@ -141,9 +141,11 @@ export interface TableKeys {
 }
 
 /** The keys that `ORDER BY` and the other clauses of a definition give. */
-export function keysOf(storage: StorageDefinition): TableKeys {
+export function keysOf(storage: StorageDefinition, describer: TableDescriber): TableKeys {
 	if (!storage.orderBy && storage.primaryKey) storage.orderBy = cloneNode(storage.primaryKey);
 	if (!storage.orderBy) {
+		// Mistakes in the partition key come first.
+		describer.partitionKey(storage.partitionBy);
 		throw wrongArguments(
 			"You must provide an ORDER BY or PRIMARY KEY expression in the stream definition. If you don't want this stream to be sorted, use ORDER BY/PRIMARY KEY tuple()",
 		);
@@ -227,7 +229,7 @@ export function defineMergeTree(input: MergeTreeDefinitionInput): MergeTreeDefin
 	let dateColumn: string | undefined;
 	let keys: TableKeys;
 	if (extended) {
-		keys = keysOf(storage);
+		keys = keysOf(storage, describer);
 	} else {
 		dateColumn = nameOf(rest[0]);
 		if (dateColumn === undefined) throw wrongArguments(`Date column name must be an unquoted string${help}`);
