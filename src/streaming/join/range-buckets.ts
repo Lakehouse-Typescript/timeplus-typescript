@@ -261,7 +261,10 @@ export class RangeJoin {
 		const lists: (SortedRows | undefined)[][] = near.map(({ table }) => table.lists(searched));
 		const values = orderValues(columns[order]!);
 		// For a row of the left side, "left - right" is at least 1 if the right value is at most "left - 1".
-		const [first, last] = isLeft ? [-this.range.greatest, -this.range.least] : [this.range.least, this.range.greatest];
+		const { lower, upper, least, greatest } = this.range;
+		const [first, last] = isLeft ? [-greatest, -least] : [least, greatest];
+		// As in Proton, only the first of the rows counts whose times are exactly at the end of the range.
+		const hasEnd = isLeft ? least === lower : greatest === upper;
 		const own: number[] = [];
 		const other: number[] = [];
 		const from: number[] = [];
@@ -271,7 +274,9 @@ export class RangeJoin {
 			for (let i = 0; i < lists.length; i++) {
 				const sorted = lists[i]![row];
 				if (!sorted) continue;
-				const end = upperBound(sorted.values, high);
+				let end = lowerBound(sorted.values, high);
+				if (!hasEnd) end = upperBound(sorted.values, high);
+				else if (end < sorted.length && sorted.values[end]! <= high) end++;
 				for (let place = lowerBound(sorted.values, low); place < end; place++) {
 					own.push(row);
 					other.push(sorted.rows[place]!);

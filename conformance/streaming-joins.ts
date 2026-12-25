@@ -39,6 +39,7 @@ class Feed {
 	readonly name: string;
 	readonly mode: Mode;
 	readonly #type: string;
+	readonly #primaryKey: string;
 	#rows: Row[] = [];
 	#next = 0;
 
@@ -47,6 +48,7 @@ class Feed {
 		this.name = name;
 		this.mode = mode;
 		this.#type = type;
+		this.#primaryKey = mode === "versioned_kv" && !type.startsWith("nullable") ? random.pick(["id", "id", "(k, id)", "k"]) : "id";
 	}
 
 	get create(): string {
@@ -54,7 +56,7 @@ class Feed {
 		const isKeyed = mode === "versioned_kv" || mode === "changelog_kv";
 		return (
 			`create stream ${name} (id int32, k ${this.#type}, t string, at datetime('UTC'))` +
-			`${isKeyed ? " primary key id" : ""} settings mode='${mode}'`
+			`${isKeyed ? ` primary key ${this.#primaryKey}` : ""} settings mode='${mode}'`
 		);
 	}
 
@@ -130,6 +132,7 @@ function queriesOf(random: Random): string[] {
 		add(kind, `on l.k = r.k and date_diff_within(${1 + random.below(5)}s, l.at, r.at)`);
 		add(kind, `on l.k = r.k and date_diff('second', l.at, r.at) between ${from} and ${to}`);
 		if (kind !== "full") add(`${kind} latest`, "using (k, id)");
+		add(kind, "on l.k = r.k and date_diff_within(1s, l.at, r.at)", { settings: "keep_range_join_max_buckets=2" });
 		add(kind, `on date_diff('second', l.at, r.at) between ${from} and ${to}`);
 	}
 	for (const kind of ["inner", "left"]) add(kind, "on l.k = r.k", { settings: "max_joined_block_size_rows=3" });
