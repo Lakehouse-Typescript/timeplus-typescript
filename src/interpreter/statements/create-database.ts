@@ -1,4 +1,5 @@
 import { DbError } from "../../common/errors.ts";
+import type { Settings } from "../../common/settings.ts";
 import { randomUuid } from "../../common/uuid.ts";
 import type { CreateQuery, FunctionCall, StorageDefinition } from "../../parser/ast.ts";
 import { cloneNode } from "../../parser/index.ts";
@@ -54,10 +55,21 @@ function engineFromSettings(storage: StorageDefinition): FunctionCall | undefine
 	}
 }
 
-function checkEngine({ storage, overrides }: CreateQuery): void {
+/** Engines that have to be allowed first. */
+const experimental: Readonly<Record<string, string>> = {
+	Replicated: "allow_experimental_database_replicated",
+	MaterializedPostgreSQL: "allow_experimental_database_materialized_postgresql",
+};
+
+function checkEngine({ storage, overrides }: CreateQuery, settings: Settings): void {
 	const { engine, partitionBy, primaryKey, orderBy, sampleBy } = storage!;
 	const { name } = engine!;
 	const features = engines[name];
+	const setting = experimental[name];
+	// The settings of the server decide, not those of the query.
+	if (setting && !settings.bool(setting)) {
+		throw new DbError("UNKNOWN_DATABASE_ENGINE", `${name} is an experimental database engine. Enable ${setting} to use it.`);
+	}
 	if (!features) throw new DbError("UNKNOWN_DATABASE_ENGINE", `Unknown database engine: ${name}`);
 	if (engine!.args.length > 0 && !features.arguments) {
 		throw new DbError("BAD_ARGUMENTS", `Database engine \`${name}\` cannot have arguments`);
@@ -96,8 +108,8 @@ export async function createDatabase(query: CreateQuery, context: QueryContext):
 	}
 	const engine = engineFromSettings(query.storage);
 	if (engine) query.storage.engine = engine;
-	checkEngine(query);
-	if (query.storage.engine!.name === "Ordinary" && !query.attach && !settings.bool("allow_deprecated_database_ordinary")) {
+	checkEngine(query, context.engine.settings);
+	if (query.storage.engine!.name === "Ordinary" && !query.attach && !context.engine.settings.bool("allow_deprecated_database_ordinary")) {
 		const message = "Ordinary database engine is deprecated (see also allow_deprecated_database_ordinary setting)";
 		throw new DbError("UNKNOWN_DATABASE_ENGINE", message);
 	}

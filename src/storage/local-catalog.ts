@@ -390,15 +390,31 @@ export class LocalCatalog implements Catalog {
 		this.#files.write(this.pathOf(name), stringToBytes(definitionText(definition)), { sync: true });
 	}
 
-	removeDatabase(name: string, isDetached = false): void {
+	removeDatabase(name: string, isDetached = false, withLeftovers = false): void {
 		const database = this.#databases.get(name);
 		if (!database) return;
 		this.former.checkDatabase(name);
 		this.#databases.delete(name);
 		this.#remote.delete(name);
 		if (isDetached) return;
+		const folders =
+			database.engine === "Atomic" ? [`store/${database.uuid}`] : [`data/${escapeFileName(name)}`, `metadata/${escapeFileName(name)}`];
+		for (const folder of folders) {
+			if (["Ordinary", "Lazy"].includes(database.engine) && !withLeftovers) this.#checkEmpty(folder);
+			this.#files.remove(folder);
+		}
 		this.#files.remove(this.pathOf(name));
-		this.#files.remove(database.engine === "Atomic" ? `store/${database.uuid}` : `metadata/${escapeFileName(name)}`);
+	}
+
+	/** The files of detached tables, which are all that can be left in the folders of a database, are kept unless it is wanted otherwise. */
+	#checkEmpty(folder: string): void {
+		if (this.#files.list(folder).length === 0) return;
+		const path = `${this.#files.root === undefined ? "" : `${this.#files.root}/`}${folder}/`;
+		const message =
+			`Cannot drop: filesystem error: in remove: Directory not empty ["${path}"]. Probably database contain some detached tables or ` +
+			"metadata leftovers from Ordinary engine. If you want to remove all data anyway, try to attach database back and drop it again " +
+			"with enabled force_remove_data_recursively_on_drop setting";
+		throw new DbError("DATABASE_NOT_EMPTY", message);
 	}
 
 	renameDatabase(name: string, newName: string): void {

@@ -39,6 +39,29 @@ describe("databases", () => {
 		await second.close();
 	});
 
+	test("an Ordinary database keeps what is left of detached tables unless they may go too", async () => {
+		const files = new MemoryFiles();
+		const client = new TestClient({ files });
+		const refused = await client.run("CREATE DATABASE o ENGINE = Ordinary SETTINGS allow_deprecated_database_ordinary = 1");
+		assert.match(refused, /Ordinary database engine is deprecated/);
+		assert.equal(await client.run("ATTACH DATABASE o ENGINE = Ordinary", "CREATE STREAM o.t (n int32) ENGINE = MergeTree ORDER BY n"), "");
+		assert.equal(await client.run("DETACH STREAM o.t PERMANENTLY"), "");
+		assert.match(
+			await client.run("DROP DATABASE o"),
+			/^Code: 219.*Directory not empty \["data\/o\/"\].*force_remove_data_recursively_on_drop setting/,
+		);
+		assert.match(await client.run("DROP DATABASE o"), /UNKNOWN_DATABASE/);
+		assert.equal(await client.run("ATTACH DATABASE o", "DROP DATABASE o SETTINGS force_remove_data_recursively_on_drop = 1"), "");
+		assert.deepEqual([...files.list("data"), ...files.list("metadata")], []);
+		await client.engine.stop();
+	});
+
+	test("engines that have to be allowed", async () => {
+		const create = "CREATE DATABASE d ENGINE = Replicated('a', 'b', 'c')";
+		const message = "Replicated is an experimental database engine. Enable allow_experimental_database_replicated to use it.";
+		assert.match(await new TestClient().run(create), new RegExp(message));
+	});
+
 	test("the files of a folder are the tables of a database", async () => {
 		const files = new MemoryFiles();
 		const write = (name: string, text: string): void => files.write(`user_files/sales/${name}`, new TextEncoder().encode(text));

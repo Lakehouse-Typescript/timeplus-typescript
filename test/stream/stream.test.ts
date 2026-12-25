@@ -185,7 +185,7 @@ test("nothing is left of a stream that was dropped, and queries that read it end
 test("a stream of an Ordinary database is there after a restart", async () => {
 	const client = await StreamClient.start();
 	assert.match(await client.run("CREATE DATABASE o ENGINE = Ordinary"), /Ordinary database engine is deprecated/);
-	await client.run("SET allow_deprecated_database_ordinary = 1", "CREATE DATABASE o ENGINE = Ordinary", "CREATE STREAM o.s (a int32)");
+	await client.run("ATTACH DATABASE o ENGINE = Ordinary", "CREATE STREAM o.s (a int32)");
 	await client.run("INSERT INTO o.s (a) VALUES (1)");
 	await client.restart();
 	await client.run("INSERT INTO o.s (a) VALUES (2)");

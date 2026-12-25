@@ -50,8 +50,8 @@ async function fill(client: StreamClient, id: TableId, factor = 1): Promise<void
 
 async function start(files: Files, kind: Kind, engine = "Atomic"): Promise<StreamClient> {
 	const client = await StreamClient.start(files);
-	const allow = "SET allow_deprecated_database_ordinary = 1";
-	assert.equal(await client.run(allow, `CREATE DATABASE d ENGINE = ${engine}`, kinds[kind].create("d.t")), "");
+	const create = engine === "Ordinary" ? "ATTACH" : "CREATE";
+	assert.equal(await client.run(`${create} DATABASE d ENGINE = ${engine}`, kinds[kind].create("d.t")), "");
 	await fill(client, { database: "d", name: "t" });
 	return client;
 }

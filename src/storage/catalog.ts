@@ -75,7 +75,7 @@ export interface Catalog {
 	/** What the file of a database says, which may be detached. */
 	savedDatabase(name: string): CreateQuery | undefined;
 	/** Takes out a database that has no tables any more. Its definition stays if it is only detached. */
-	removeDatabase(name: string, isDetached?: boolean): void;
+	removeDatabase(name: string, isDetached?: boolean, withLeftovers?: boolean): void;
 	renameDatabase(name: string, newName: string): void;
 	readonly dependencies: Dependencies;
 	readonly histories: DefinitionHistories;

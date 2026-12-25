@@ -157,7 +157,7 @@ async function changeDatabase(query: DropQuery, context: QueryContext): Promise<
 			gone.push(table);
 		}
 		if (action === "detach") await wait();
-		catalog.removeDatabase(name!, action === "detach");
+		catalog.removeDatabase(name!, action === "detach", context.settings.bool("force_remove_data_recursively_on_drop"));
 		await database.shutdown?.();
 	} finally {
 		await wait();
