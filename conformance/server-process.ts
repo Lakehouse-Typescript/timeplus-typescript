@@ -17,6 +17,8 @@ export interface ServerOptions {
 	readonly isWatched?: boolean;
 	/** More values for the configuration. */
 	readonly config?: Readonly<Record<string, string>>;
+	/** More variables for the environment. */
+	readonly environment?: Readonly<Record<string, string>>;
 }
 
 export interface Answer {
@@ -84,9 +86,9 @@ export class ServerProcess {
 		return readdirSync(`/proc/${this.pid}/fd`).length;
 	}
 
-	/** Starts the process, without waiting until it answers. */
-	spawn(): void {
-		const { port, program, nodeOptions = [], isWatched = false, config = {} } = this.#options;
+	/** Starts the process, without waiting until it answers. `more` is added to the environment. */
+	spawn(more: Readonly<Record<string, string>> = {}): void {
+		const { port, program, nodeOptions = [], isWatched = false, config = {}, environment = {} } = this.#options;
 		const { folder, data } = this;
 		mkdirSync(data, { recursive: true });
 		const values = {
@@ -116,7 +118,7 @@ export class ServerProcess {
 		const command = this.isReal ? [program!, ...args] : [...node, program ? resolve(program) : join(sources, "src/cli.ts"), ...args];
 		const child = spawn(command[0]!, command.slice(1), {
 			cwd: folder,
-			env: { ...process.env, PROTON_WATCHDOG_ENABLE: "0" },
+			env: { ...process.env, PROTON_WATCHDOG_ENABLE: "0", ...environment, ...more },
 			stdio: ["ignore", "pipe", "pipe"],
 		});
 		const output = createWriteStream(join(folder, "output.txt"), { flags: "a" });
@@ -146,6 +148,12 @@ export class ServerProcess {
 	async stop(signal: NodeJS.Signals = "SIGTERM"): Promise<void> {
 		if (this.isRunning) this.#child!.kill(signal);
 		await this.#ended;
+	}
+
+	/** Waits until the process has ended, but not longer than some milliseconds. Says whether it has. */
+	async whenEnded(patience: number): Promise<boolean> {
+		await Promise.race([this.#ended, sleep(patience)]);
+		return !this.isRunning;
 	}
 
 	request(sql: string, settings: Readonly<Record<string, string>> = {}, signal?: AbortSignal): Promise<Response> {
