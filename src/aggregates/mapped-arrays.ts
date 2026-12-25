@@ -2,15 +2,24 @@
  * Functions that take arrays of keys and arrays of values, and combine the values of each key:
  * `sum_mapped_arrays`, `min_mapped_arrays`, `max_mapped_arrays`, `sum_map_with_overflow` and `sum_map_filtered`.
  */
-import type { ArrayBuilder, Column, ColumnArray, ColumnBuilder, ColumnTuple, TupleBuilder, Value } from "../columns/index.ts";
+import {
+	type ArrayBuilder,
+	type Column,
+	type ColumnArray,
+	type ColumnBuilder,
+	type ColumnTuple,
+	type TupleBuilder,
+	type Value,
+	VariantValue,
+} from "../columns/index.ts";
 import type { ByteReader, ByteWriter } from "../common/bytes.ts";
 import { fail } from "../common/errors.ts";
 import { ArrayType, type DataType, type DecimalType, isDecimal, isFloat, NullableType, TupleType, types } from "../types/index.ts";
 import type { AggregateFunction } from "./aggregate-function.ts";
 import { numericWidth } from "./numbers.ts";
 import {
-	badGet,
 	BoundAggregate,
+	badGet,
 	type Call,
 	defineAggregate,
 	getFloat,
@@ -19,6 +28,7 @@ import {
 	illegalType,
 	isIntegerParameter,
 	noParameters,
+	parameterKind,
 	type RowStep,
 	wrongCount,
 } from "./support.ts";
@@ -332,17 +342,22 @@ function filterOf(parameters: readonly Value[], name: string): readonly Value[] 
 	return Array.isArray(list) ? (list as Value[]) : illegalType(`Aggregate function ${name} requires an array as a parameter`);
 }
 
+/** The value of a parameter with a type of its own, such as `1::uint256`. */
+function exactly(value: Value, wanted: string): Value {
+	return value instanceof VariantValue && parameterKind(value) === wanted.toLowerCase() ? value.value : badGet(value, wanted);
+}
+
 /** A parameter as a key (`safeGet`). Integers are cut down to the width of the keys. */
 function keyFrom(type: DataType, value: Value): Value {
 	if (isFloat(type)) return type.id === "float32" ? Math.fround(getFloat(value)) : getFloat(value);
 	if (/string$/.test(type.id)) return getString(value);
-	if (isDecimal(type)) return badGet(value, `Decimal${type.kind.slice(1)}`);
-	if (type.id === "datetime64") return badGet(value, "Decimal64");
+	if (isDecimal(type)) return exactly(value, `Decimal${type.kind.slice(1)}`);
+	if (type.id === "datetime64") return exactly(value, "Decimal64");
 	const special = { uuid: "UUID", ipv4: "IPv4", ipv6: "IPv6" }[type.id as string];
-	if (special) return badGet(value, special);
+	if (special) return exactly(value, special);
 	const kind = numberKindOf(type);
 	const signed = kind.startsWith("i");
-	if (kind.length === 4) return badGet(value, `${signed ? "Int" : "UInt"}${kind.slice(1)}`);
+	if (kind.length === 4) return exactly(value, `${signed ? "Int" : "UInt"}${kind.slice(1)}`);
 	if (signed && !(isIntegerParameter(value) && value < 0)) return badGet(value, "Int64");
 	const integer = signed ? BigInt(value as number | bigint) : getUnsigned(value);
 	return kind === "u64" || kind === "i64" ? integer : wrapperOf(kind)(Number(BigInt.asIntN(32, integer)));

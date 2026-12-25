@@ -112,6 +112,23 @@ test("types of states", () => {
 	}
 });
 
+test("parameters in the names of states", () => {
+	const uuid = 1n;
+	const names: readonly (readonly [type: string, value: Value, parameter: string])[] = [
+		["float64", 1, "1."],
+		["decimal(9, 2)", 150, "'1.5'"],
+		["uuid", uuid, "'00000000-0000-0000-0000-000000000001'"],
+		["tuple(decimal(9, 2), uuid)", [150, uuid], "('1.5', '00000000-0000-0000-0000-000000000001')"],
+		["array(date)", [18262], "[18262]"],
+		["int256", 1n, "1"],
+	];
+	for (const [typeName, value, parameter] of names) {
+		const type = parseType(typeName);
+		const aggregate = getAggregateFunction("group_array_insert_at_state", [type, parseType("uint8")], [valueParameter(value, type)]);
+		assert.equal(aggregate.resultType.name, `aggregate_function(group_array_insert_at(${parameter}), ${typeName}, uint8)`);
+	}
+});
+
 test("states of Proton can be read, merged and written again", () => {
 	const states: readonly (readonly [type: string, first: string, second: string, merged: string, value: string])[] = [
 		["sum, int32", "0300000000000000", "FEFFFFFFFFFFFFFF", "0100000000000000", "1"],

@@ -1,4 +1,4 @@
-import { type Column, type ColumnBuilder, type Value, VariantValue } from "../columns/index.ts";
+import type { Column, ColumnBuilder, Value } from "../columns/index.ts";
 import { ByteReader, ByteWriter } from "../common/bytes.ts";
 import { DbError, fail } from "../common/errors.ts";
 import type { Settings } from "../common/settings.ts";
@@ -10,7 +10,25 @@ import {
 	type GroupedStates,
 	registerAggregateFunctions,
 } from "./aggregate-function.ts";
-import { decimalToNumber } from "./numbers.ts";
+import { parameterText } from "./parameters.ts";
+
+export {
+	badGet,
+	getArray,
+	getFloat,
+	getSigned,
+	getString,
+	getUnsigned,
+	isIntegerParameter,
+	numberParameter,
+	parameterKind,
+	parameterText,
+	parameterType,
+	parameterValue,
+	plainParameter,
+	unsignedParameter,
+	wordParameter,
+} from "./parameters.ts";
 
 /** What {@link BoundAggregate.withNulls} is told. */
 export interface NullOptions {
@@ -250,125 +268,4 @@ export function twoArguments({ name, types }: Call): readonly [DataType, DataTyp
 
 export function illegalType(message: string): never {
 	return fail("ILLEGAL_TYPE_OF_ARGUMENT", message);
-}
-
-/** A parameter without the mark of its type. `new VariantValue("float64", 1)` stands for `1.` and not `1`. */
-export function plainParameter(value: Value): Value {
-	if (!(value instanceof VariantValue)) return value;
-	const scale = scaleOfParameter(value);
-	return scale === undefined ? value.value : decimalToNumber(value.value as number | bigint, scale);
-}
-
-/** The scale of decimals and points in time with parts of seconds; they keep their type in parameters. */
-function scaleOfParameter({ type }: VariantValue): number | undefined {
-	const scale = /^(?:decimal\(\d+, |datetime64\()(\d+)/.exec(type)?.[1];
-	return scale === undefined ? undefined : Number(scale);
-}
-
-function decimalText(value: Value, scale: number): string {
-	const digits = String(value)
-		.replace("-", "")
-		.padStart(scale + 1, "0");
-	const text = `${digits.slice(0, digits.length - scale)}.${digits.slice(digits.length - scale)}`.replace(/\.?0*$/, "");
-	return (value as number | bigint) < 0 ? `-${text}` : text;
-}
-
-function noNumber(value: Value, target: string): never {
-	const kind = value === null ? "NULL" : typeof value === "string" ? "String" : Array.isArray(value) ? "Array" : "Object";
-	return fail("CANNOT_CONVERT_TYPE", `Cannot convert ${kind} to ${target}`);
-}
-
-/** A parameter as a float (`FieldVisitorConvertToNumber<Float64>`). */
-export function numberParameter(value: Value | undefined): number {
-	const plain = plainParameter(value ?? null);
-	return typeof plain === "number" || typeof plain === "bigint" || typeof plain === "boolean" ? Number(plain) : noNumber(plain, "double");
-}
-
-/** Whether a parameter is an integer and not a float or something else. */
-export function isIntegerParameter(value: Value | undefined): value is number | bigint {
-	return typeof value === "bigint" || (typeof value === "number" && Number.isInteger(value));
-}
-
-/** A parameter as an unsigned integer with 64 bits (`FieldVisitorConvertToNumber<UInt64>`). Negative integers wrap around. */
-export function wordParameter(value: Value | undefined): bigint {
-	const plain = plainParameter(value ?? null);
-	if (isIntegerParameter(plain) && !(value instanceof VariantValue)) return BigInt.asUintN(64, BigInt(plain));
-	if (typeof plain === "boolean") return BigInt(plain);
-	if (typeof plain !== "number" && typeof plain !== "bigint") return noNumber(plain, "unsigned long");
-	const number = Number(plain);
-	if (!Number.isFinite(number)) return fail("CANNOT_CONVERT_TYPE", "Cannot convert infinite value to integer type");
-	if (number > 2 ** 64 || number < 0) {
-		return fail("CANNOT_CONVERT_TYPE", "Cannot convert out of range floating point value to integer type");
-	}
-	return BigInt.asUintN(64, BigInt(Math.trunc(number)));
-}
-
-/** The same as a number, which is rounded where it is above 2^53. */
-export const unsignedParameter = (value: Value | undefined): number => Number(wordParameter(value));
-
-/** The text of a parameter in the name of a type. */
-export function parameterText(value: Value): string {
-	if (value instanceof VariantValue) {
-		const scale = scaleOfParameter(value);
-		if (scale !== undefined) return `'${decimalText(value.value, scale)}'`;
-		return /^float/.test(value.type) && Number.isInteger(value.value) ? `${value.value}.` : parameterText(value.value);
-	}
-	if (value === null) return "NULL";
-	if (typeof value === "string") {
-		const escapes: Record<string, string> = {
-			"\\": "\\\\",
-			"'": "\\'",
-			"\n": "\\n",
-			"\t": "\\t",
-			"\r": "\\r",
-			"\0": "\\0",
-			"\b": "\\b",
-			"\f": "\\f",
-		};
-		return `'${value.replace(/[\\'\n\t\r\0\b\f]/g, (char) => escapes[char]!)}'`;
-	}
-	if (Array.isArray(value)) return `[${value.map((element) => parameterText(element as Value)).join(", ")}]`;
-	return String(value);
-}
-
-/** The kind of a parameter as messages call it. */
-export function parameterKind(value: Value): string {
-	if (value instanceof VariantValue) return value.type.replace(/\(.*/s, "");
-	if (value === null) return "null";
-	if (typeof value === "string") return "string";
-	if (typeof value === "boolean") return "bool";
-	if (Array.isArray(value)) return "array";
-	if (typeof value === "number" && !Number.isInteger(value)) return "float64";
-	return (value as number | bigint) < 0 ? "int64" : "uint64";
-}
-
-/** Fails because a parameter has another kind than the one that is wanted. */
-export function badGet(value: Value, wanted: string): never {
-	throw new DbError("BAD_GET", `Bad get: has ${parameterKind(value)}, requested ${wanted}`);
-}
-
-/** A parameter that has to be an integer that is not negative (`safeGet<UInt64>`). */
-export function getUnsigned(value: Value): bigint {
-	return isIntegerParameter(value) && value >= 0 ? BigInt(value) : badGet(value, "UInt64");
-}
-
-/** A parameter that has to be an integer; those from 2^63 on wrap around. */
-export function getSigned(value: Value): bigint {
-	return isIntegerParameter(value) ? BigInt.asIntN(64, BigInt(value)) : badGet(value, "UInt64");
-}
-
-/** A parameter that has to be a string (`safeGet<String>`). */
-export function getString(value: Value): string {
-	return typeof value === "string" ? value : badGet(value, "String");
-}
-
-/** A parameter that has to be a float (`safeGet<Float64>`), and not an integer. */
-export function getFloat(value: Value): number {
-	const plain = plainParameter(value);
-	return typeof plain === "number" && parameterKind(value) === "float64" ? plain : badGet(value, "Float64");
-}
-
-/** A parameter that has to be an array. */
-export function getArray(value: Value): readonly Value[] {
-	return Array.isArray(value) ? (value as readonly Value[]) : badGet(value, "Array");
 }

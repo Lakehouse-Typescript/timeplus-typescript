@@ -1,4 +1,4 @@
-import { aggregateCombinators, findAggregateFamily, getAggregateFunction } from "../aggregates/index.ts";
+import { aggregateCombinators, findAggregateFamily, getAggregateFunction, valueParameter } from "../aggregates/index.ts";
 import type { Value } from "../columns/index.ts";
 import type { Header } from "../common/block.ts";
 import { DbError, toDbError } from "../common/errors.ts";
@@ -119,7 +119,8 @@ export function aggregateParameters(list: readonly Expression[], context: Functi
 	if (list.length === 0) throw new DbError("BAD_ARGUMENTS", "Parameters list to aggregate functions cannot be empty");
 	return list.map((node) => {
 		try {
-			return evaluateSync(node, context).value;
+			const { value, type } = evaluateSync(node, context);
+			return valueParameter(value, type);
 		} catch (error) {
 			if (toDbError(error).codeName !== "BAD_ARGUMENTS") throw error;
 			throw new DbError(

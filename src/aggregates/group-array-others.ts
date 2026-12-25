@@ -1,23 +1,12 @@
 /** Functions that make an array of the values of a group in other ways than `group_array`, and `group_concat`. */
 import type { ArrayBuilder, Column, ColumnBuilder, Value } from "../columns/index.ts";
-import { VariantValue } from "../columns/index.ts";
 import { type ByteReader, ByteWriter } from "../common/bytes.ts";
 import { DbError, fail } from "../common/errors.ts";
-import { convertValue } from "../interpreter/convert-value.ts";
 import { Settings } from "../common/settings.ts";
+import { convertValue } from "../interpreter/convert-value.ts";
 import { formatSettingsFrom } from "../serialization/format-settings.ts";
 import { getSerialization } from "../serialization/index.ts";
-import {
-	ArrayType,
-	type DataType,
-	DecimalType,
-	getLeastSupertype,
-	isDecimal,
-	isInteger,
-	NullableType,
-	parseType,
-	types,
-} from "../types/index.ts";
+import { ArrayType, type DataType, DecimalType, isDecimal, isInteger, types } from "../types/index.ts";
 import { isNumberLike, limitParameter, optionalLimit } from "./group-array.ts";
 import { pushHeap, sortList, trySortList } from "./libcxx.ts";
 import { decimalScale, floatReader, numericWidth } from "./numbers.ts";
@@ -29,7 +18,8 @@ import {
 	isIntegerParameter,
 	oneArgument,
 	parameterText,
-	plainParameter,
+	parameterType,
+	parameterValue,
 	type RowStep,
 	twoArguments,
 	unsignedParameter,
@@ -38,23 +28,6 @@ import {
 import { type ValueCodec, valueCodec } from "./value-codec.ts";
 
 const LARGEST = 0xffffff;
-
-/** The smallest type for a parameter. */
-export function parameterType(value: Value): DataType {
-	if (value instanceof VariantValue) return parseType(value.type);
-	if (value === null) return new NullableType(types.nothing);
-	if (typeof value === "string") return types.string;
-	if (typeof value === "boolean") return types.bool;
-	if (Array.isArray(value)) return new ArrayType(getLeastSupertype(value.map((element) => parameterType(element as Value))));
-	if (typeof value === "number" && !Number.isInteger(value)) return types.float64;
-	return (value as number) < 0 ? types.int64 : types.uint64;
-}
-
-/** A parameter as a value of its {@link parameterType}. */
-export function parameterValue(value: Value): Value {
-	if (Array.isArray(value)) return value.map((element) => parameterValue(element as Value));
-	return isIntegerParameter(value) ? BigInt(value) : plainParameter(value);
-}
 
 class InsertAtFunction extends BoundAggregate<Value[]> {
 	readonly resultType: ArrayType;

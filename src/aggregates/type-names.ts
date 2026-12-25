@@ -1,10 +1,10 @@
 /** The types `aggregate_function(…)` and `simple_aggregate_function(…)` as they are written in SQL. */
 import { type Value, VariantValue } from "../columns/index.ts";
 import { DbError } from "../common/errors.ts";
-import type { LiteralValue } from "../parser/ast.ts";
-import { ArrayType, type DataType, makeType, registerType, type TypeArgument, type TypeNode } from "../types/index.ts";
+import { type DataType, makeType, registerType, type TypeArgument, type TypeNode } from "../types/index.ts";
 import { AggregateFunctionType } from "./aggregate-function.ts";
 import { getAggregateFunction, simpleAggregateFunctionType } from "./factory.ts";
+import { literalParameter } from "./parameters.ts";
 import { makeStateType } from "./state-types.ts";
 import { BoundAggregate } from "./support.ts";
 
@@ -26,36 +26,6 @@ function numberValue(text: string): Value {
 	if (infinite) return infinite[1] === "-" ? Number.NEGATIVE_INFINITY : Number.POSITIVE_INFINITY;
 	const value = Number(text);
 	return Number.isInteger(value) ? new VariantValue("float64", value) : value;
-}
-
-function safeInteger(value: bigint): Value {
-	return BigInt.asIntN(53, value) === value ? Number(value) : value;
-}
-
-/** A literal as a parameter of an aggregate function. Floats without digits after the point keep the mark that they are floats. */
-export function literalParameter(literal: LiteralValue): Value {
-	switch (literal.type) {
-		case "null":
-			return null;
-		case "array":
-		case "tuple":
-			return literal.value.map(literalParameter);
-		case "map":
-			return literal.value.map((pair) => pair.map(literalParameter));
-		case "float64":
-			return Number.isInteger(literal.value) ? new VariantValue("float64", literal.value) : literal.value;
-	}
-	return typeof literal.value === "bigint" ? safeInteger(literal.value) : literal.value;
-}
-
-/** A value of a constant expression as a parameter of an aggregate function. */
-export function valueParameter(value: Value, type: DataType): Value {
-	if (value === null) return null;
-	if (type instanceof ArrayType) return (value as Value[]).map((element) => valueParameter(element, type.nested));
-	if (/^float/.test(type.id)) return Number.isInteger(value) ? new VariantValue("float64", value) : value;
-	if (type.id === "bool") return Boolean(value);
-	if (/^(u?int(128|256)|decimal|datetime64)/.test(type.id)) return new VariantValue(type.name, value);
-	return typeof value === "bigint" ? safeInteger(value) : value;
 }
 
 function parameterOf(arg: TypeArgument, name: string): Value {
