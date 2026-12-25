@@ -277,12 +277,12 @@ function reserveGroups(state: VarianceState, size: number): void {
 }
 
 /** Two samples, without any nan. */
-interface Samples {
+export interface Samples {
 	readonly x: NumberList;
 	readonly y: NumberList;
 }
 
-abstract class SamplesFunction extends BoundAggregate<Samples> {
+export abstract class SamplesFunction extends BoundAggregate<Samples> {
 	create(): Samples {
 		return { x: new NumberList("f64"), y: new NumberList("f64") };
 	}

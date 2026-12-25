@@ -9,7 +9,7 @@ import {
 	type WideKind,
 } from "../columns/index.ts";
 import type { ByteReader, ByteWriter } from "../common/bytes.ts";
-import type { DataType, IntegerType } from "../types/index.ts";
+import { type DataType, type IntegerType, types } from "../types/index.ts";
 import { wideToNumber } from "./numbers.ts";
 
 export type NumberKind = VectorKind | WideKind;
@@ -35,6 +35,52 @@ export const isFloatKind = (kind: NumberKind): boolean => kind === "f32" || kind
 export function zeroOf(kind: NumberKind): NumberValue {
 	return isWide(kind) || kind === "u64" || kind === "i64" ? 0n : 0;
 }
+
+/** Gives the function that cuts results of calculations down to a kind of numbers, as C++ does. */
+export function wrapperOf(kind: NumberKind): (value: NumberValue) => NumberValue {
+	switch (kind) {
+		case "f64":
+			return (value) => value;
+		case "f32":
+			return (value) => Math.fround(value as number);
+		case "u32":
+			return (value) => (value as number) >>> 0;
+		case "u8":
+		case "u16":
+		case "i8":
+		case "i16":
+		case "i32": {
+			const shift = 32 - 8 * vectorWidth[kind];
+			if (kind.startsWith("u")) return (value) => ((value as number) << shift) >>> shift;
+			return (value) => ((value as number) << shift) >> shift;
+		}
+		default: {
+			const bits = 8 * vectorWidth[kind];
+			if (kind.startsWith("u")) return (value) => BigInt.asUintN(bits, value as bigint);
+			return (value) => BigInt.asIntN(bits, value as bigint);
+		}
+	}
+}
+
+const typesByKind = {
+	u8: types.uint8,
+	u16: types.uint16,
+	u32: types.uint32,
+	u64: types.uint64,
+	u128: types.uint128,
+	u256: types.uint256,
+	i8: types.int8,
+	i16: types.int16,
+	i32: types.int32,
+	i64: types.int64,
+	i128: types.int128,
+	i256: types.int256,
+	f32: types.float32,
+	f64: types.float64,
+} as const;
+
+/** The plain type of numbers of a kind. */
+export const typeOfKind = (kind: NumberKind): DataType => typesByKind[kind];
 
 export function toFloat(value: NumberValue): number {
 	return typeof value === "number" ? value : wideToNumber(value);

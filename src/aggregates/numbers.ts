@@ -1,5 +1,6 @@
 import { allocateVector, type Column, ColumnVector, type NumberArray, type VectorArray, type VectorKind } from "../columns/index.ts";
-import { type DataType, type IntegerType, isDecimal } from "../types/index.ts";
+import { fail } from "../common/errors.ts";
+import { type ArrayType, type DataType, type DateTime64Type, type IntegerType, isDecimal, type TupleType } from "../types/index.ts";
 
 /** How the numbers of a column are held: as floats, as integers of at most 32 bits, as 64-bit words or as wider integers. */
 export type NumberForm = "float" | "small" | "words" | "wide";
@@ -79,10 +80,30 @@ export function floatReader(type: DataType, column: Column): (row: number) => nu
 	return (row) => (data as NumberArray)[row]!;
 }
 
-/** Reads numbers of a column as floats, decimals with their scale (`getFloat64`). */
+/** The name of the column of a type, as messages call it. */
+function columnName(type: DataType): string {
+	if (type.id === "array") return `array(${columnName((type as ArrayType).nested)})`;
+	if (type.id === "tuple") return `tuple(${(type as TupleType).elements.map(columnName).join(", ")})`;
+	if (type.id === "bool") return "uint8";
+	if (type.id === "date") return "uint16";
+	if (type.id === "date32") return "int32";
+	if (type.id === "datetime") return "uint32";
+	if (type.id.startsWith("enum")) return type.id.replace("enum", "int");
+	return /^(decimal|datetime64)/.test(type.id) ? type.id : type.name;
+}
+
+/** Fails because a type has no numbers. */
+export function noNumber(type: DataType, method: string, target: string): never {
+	if (/^(ipv4|ipv6|uuid)$/.test(type.id)) return fail("NOT_IMPLEMENTED", `Cannot get the value of ${type.id} as ${target}`);
+	return fail("NOT_IMPLEMENTED", `Method ${method} is not supported for ${columnName(type)}`);
+}
+
+/** Reads numbers of a column as floats, decimals and `datetime64` with their scale (`getFloat64`). */
 export function scaledReader(type: DataType, column: Column): (row: number) => number {
+	const hasNumbers = numericWidth(type) > 0 || isDecimal(type) || /^(date|date32|datetime|datetime64|interval.*)$/.test(type.id);
+	if (!hasNumbers) return () => noNumber(type, "getFloat64", "float64");
 	const read = floatReader(type, column);
-	const scale = decimalScale(type);
+	const scale = type.id === "datetime64" ? (type as DateTime64Type).scale : decimalScale(type);
 	if (scale === 0) return read;
 	const power = wideToNumber(POWERS_OF_TEN[scale]!);
 	return (row) => read(row) / power;

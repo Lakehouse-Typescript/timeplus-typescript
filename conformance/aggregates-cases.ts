@@ -15,6 +15,8 @@ export interface Case {
 	readonly bytesLeft?: number;
 	/** The function changes its state when it gives the result, so that a second one can differ, as in Proton. */
 	readonly once?: boolean;
+	/** Merging into an empty state gives something random in Proton. */
+	readonly noMerge?: boolean;
 }
 
 const hash = (salt: number): string => `city_hash64(number, ${salt})`;
@@ -749,6 +751,107 @@ function* topK(): Generator<Case> {
 	yield { name: "top_k_array", parameters: "3, 1, 3", args: [v("array")] };
 }
 
+/** Deltas, intervals, points and rates. */
+function* pointsInTime(): Generator<Case> {
+	const all = [...numbers, "real32", "real64", ...decimals, ...others, "array"];
+	const below = (type: string, count: number, salt = 0, start = 0) =>
+		named(
+			`cast(cast(${hash(salt + 60)} % ${count}, 'int64') + ${start}, '${type}')`,
+			`${type} from ${start} below ${start + count}#${salt}`,
+		);
+	yield* unary("delta_sum", all, { order: "number" });
+	for (const [i, type] of all.entries()) {
+		yield { name: "delta_sum_timestamp", args: [v(type), below("uint32", 100)] };
+		yield { name: "delta_sum_timestamp", args: [v("int16"), v(type)] };
+		yield { name: "delta_sum_timestamp", args: [v(all[(i * 5) % all.length]!), v(type)] };
+	}
+	for (const rows of [0, 1, 2, 3, 1000]) {
+		yield { name: "delta_sum", args: [v("int32")], rows };
+		yield { name: "delta_sum_timestamp", args: [v("int32"), below("datetime", 1000)], rows };
+	}
+	yield { name: "delta_sum_timestamp", args: [nullable(v("int32")), nullable(below("datetime", 1000), 9)] };
+	yield { name: "delta_sum_if", args: [v("int32"), condition] };
+	yield { name: "delta_sum", parameters: "1", args: [v("int32")] };
+	yield { name: "delta_sum", args: [v("int32"), v("int32")] };
+
+	for (const name of ["interval_length_sum", "max_intersections", "max_intersections_position"]) {
+		const anyState = name !== "interval_length_sum";
+		for (const type of all) {
+			yield { name, args: [v(type), v(type, 2)], anyState };
+			yield { name, args: [v(type), v("int8")], anyState };
+		}
+		for (const type of [...numbers, "date", "datetime"].filter((type) => !/128|256/.test(type))) {
+			for (const rows of [0, 1, 3, 40, 1000]) yield { name, args: [below(type, 100), below(type, 27, 1, 100)], rows, anyState };
+			yield { name, args: [below(type, 60), below(type, 60, 1)], rows: 30, anyState };
+		}
+		yield { name, args: [nullable(v("int32")), nullable(v("int32", 9), 8)], anyState };
+		yield { name, args: [nullable(v("int64")), v("int64", 9)], anyState };
+		yield { name: `${name}_if`, args: [v("int64"), v("int64", 9), condition] };
+		yield { name, parameters: "1", args: [v("int64"), v("int64", 9)] };
+		yield { name, args: [v("int64")] };
+	}
+
+	for (const name of ["bounding_ratio", "simple_linear_regression", "lttb"]) {
+		const more = name === "lttb" ? { parameters: "10" } : {};
+		for (const [i, type] of all.entries()) {
+			yield { name, args: [v(type), v("real64", 2)], ...more };
+			yield { name, args: [v("int16"), v(type, 2)], ...more };
+			yield { name, args: [v(type), v(all[(i * 7) % 14]!, 2)], ...more };
+		}
+		for (const rows of [0, 1, 2, 3, 1000, 60000]) yield { name, args: [v("real64"), v("real64", 2)], rows, ...more };
+		yield { name, args: [nullable(v("real64")), nullable(v("int32"), 9)], ...more };
+		yield { name: `${name}_if`, args: [v("real64"), v("int32"), condition], ...more };
+		yield { name, args: [v("real64")], ...more };
+		yield { name, parameters: "1, 2", args: [v("real64"), v("real64")] };
+	}
+	for (const parameters of ["0", "1", "2", "3", "4", "5", "7", "50", "199", "200", "201", "-1", "4.", "'a'", "null"]) {
+		yield { name: "lttb", parameters, args: [below("uint32", 1000), v("real64")] };
+		yield { name: "lttb", parameters, args: [below("float64", 20), below("float32", 10, 1)] };
+	}
+
+	for (const type of all) {
+		yield { name: "exponential_moving_average", parameters: "7.5", args: [v(type), below("uint16", 100)] };
+		yield { name: "exponential_moving_average", parameters: "100", args: [v("real64"), v(type)] };
+		yield { name: "xirr", args: [v(type), v("date")], anyState: true, noMerge: true };
+		yield { name: "xirr", args: [v("smallInt"), v(type)], anyState: true, noMerge: true };
+		yield { name: "xirr", args: [v("smallInt"), v("date"), v(type)], anyState: true, noMerge: true };
+	}
+	for (const parameters of ["1", "0", "-3", "1e-300", "nan", "inf", "'a'", "null", "1, 2"]) {
+		yield { name: "exponential_moving_average", parameters, args: [v("real64"), below("uint16", 100)] };
+	}
+	for (const name of ["exponential_moving_average", "exponential_moving_average_if"]) {
+		const last = name.endsWith("_if") ? [condition] : [];
+		for (const rows of [0, 1, 2, 1000]) yield { name, parameters: "3", args: [v("real64"), below("uint16", 100), ...last], rows };
+	}
+	yield { name: "exponential_moving_average", parameters: "3", args: [nullable(v("real64")), below("uint16", 100)] };
+	yield { name: "exponential_moving_average", parameters: "3", args: [v("real64")] };
+	for (const rows of [0, 1, 2, 5, 20, 23, 24, 25, 100, 129, 1000]) {
+		yield { name: "xirr", args: [v("smallInt"), v("date")], rows, anyState: true, noMerge: true };
+		yield { name: "xirr", args: [v("real64"), below("date", 400)], rows, anyState: true, noMerge: true };
+		yield { name: "xirr", args: [v("real32"), below("date", 400), v("real64", 4)], rows, anyState: true, noMerge: true };
+		yield {
+			name: "xirr",
+			args: [named("if(number = 0, -1000., 300.)", "loan"), named("to_date(number * 30)", "months")],
+			rows,
+			anyState: rows === 0,
+		};
+		yield {
+			name: "xirr",
+			args: [named("if(number % 11 = 0, -1000., 101.3)", "loans"), below("date", 30)],
+			rows,
+			anyState: true,
+			noMerge: true,
+		};
+	}
+	yield { name: "xirr", args: [nullable(v("smallInt")), nullable(v("date"), 9)], anyState: true, noMerge: true };
+	yield { name: "xirr_if", args: [v("smallInt"), v("date"), condition], anyState: true, noMerge: true };
+	yield { name: "xirr", args: [v("smallInt")], anyState: true, noMerge: true };
+	yield { name: "agg_throw", parameters: "0.", args: [v("int8"), v("string")] };
+	yield { name: "agg_throw", parameters: "1.", args: [v("int8")] };
+	yield { name: "agg_throw", args: [v("int8")] };
+	for (const parameters of ["1", "'a'", "0., 0."]) yield { name: "agg_throw", parameters, args: [v("int8")] };
+}
+
 /** The order of values in tables of uuids shows whether their two halves are hashed in the order of Proton. */
 function* uuids(): Generator<Case> {
 	const key = "reinterpret_as_uuid(sip_hash128(number % 300, 9))";
@@ -807,6 +910,7 @@ export function* cases(): Generator<Case> {
 	yield* crossTabs();
 	yield* eventSequences();
 	yield* topK();
+	yield* pointsInTime();
 	yield* quantiles();
 	yield* uuids();
 	yield* unique();

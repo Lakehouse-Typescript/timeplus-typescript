@@ -69,7 +69,7 @@ export abstract class SlotsFunction extends BoundAggregate<Float64Array> {
 function floatsOfColumn(type: DataType, column: Column): Float64Array {
 	const { data } = column as ColumnVector;
 	if (data instanceof Float64Array) return data;
-	if (data.BYTES_PER_ELEMENT < 8 && !isDecimal(type)) return new Float64Array(data as Float32Array);
+	if (data.BYTES_PER_ELEMENT < 8 && !isDecimal(type) && type.id !== "ipv4") return new Float64Array(data as Float32Array);
 	const read = scaledReader(type, column);
 	const floats = new Float64Array(column.size);
 	for (let i = 0; i < floats.length; i++) floats[i] = read(i);

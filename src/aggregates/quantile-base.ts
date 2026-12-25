@@ -2,9 +2,9 @@
 import type { ArrayBuilder, Column, ColumnBuilder, ColumnVector, Value } from "../columns/index.ts";
 import type { ByteReader, ByteWriter } from "../common/bytes.ts";
 import { DbError, fail } from "../common/errors.ts";
-import { ArrayType, type DataType, type TupleType, types } from "../types/index.ts";
+import { ArrayType, type DataType, types } from "../types/index.ts";
 import type { AggregateFunction } from "./aggregate-function.ts";
-import { floatToInt64, floatToUInt64, numericWidth } from "./numbers.ts";
+import { floatToInt64, floatToUInt64, noNumber, numericWidth } from "./numbers.ts";
 import { BoundAggregate, type Call, defineAggregate, numberParameter, wrongCount } from "./support.ts";
 import { numberWords } from "./unique-hashes.ts";
 import { isFloatKind, type NumberKind, type NumberValue, numberKindOf, zeroOf } from "./value-list.ts";
@@ -123,26 +123,10 @@ function floatToValue(type: DataType): (value: number) => NumberValue {
 	}
 }
 
-/** The name of the column of a type, as messages call it. */
-function columnName(type: DataType): string {
-	if (type.id === "array") return `array(${columnName((type as ArrayType).nested)})`;
-	if (type.id === "tuple") return `tuple(${(type as TupleType).elements.map(columnName).join(", ")})`;
-	if (type.id === "bool") return "uint8";
-	if (type.id === "date") return "uint16";
-	if (type.id === "date32") return "int32";
-	if (type.id === "datetime") return "uint32";
-	if (type.id.startsWith("enum")) return type.id.replace("enum", "int");
-	return /^(decimal|datetime64)/.test(type.id) ? type.id : type.name;
-}
-
 /** The second argument as unsigned integers with 64 bits, two words for each row (`getUInt`). */
 export function unsignedWords(type: DataType, column: Column): Int32Array {
 	const width = numericWidth(type);
-	const isNumber = width > 0 || /^(date|date32|datetime|interval.*)$/.test(type.id);
-	if (!isNumber) {
-		if (/^(ipv4|ipv6|uuid)$/.test(type.id)) fail("NOT_IMPLEMENTED", `Cannot get the value of ${type.id} as uint`);
-		fail("NOT_IMPLEMENTED", `Method getUInt is not supported for ${columnName(type)}`);
-	}
+	if (width === 0 && !/^(date|date32|datetime|interval.*)$/.test(type.id)) noNumber(type, "getUInt", "uint");
 	if (width <= 8 && !type.id.startsWith("float")) return numberWords(column, true);
 	const { data } = column as ColumnVector;
 	const { size } = column;

@@ -4,6 +4,10 @@ import { registerRetractableExtremes } from "./extremes-retract.ts";
 import { registerGroupArrays } from "./group-array.ts";
 import { registerOtherGroupArrays } from "./group-array-others.ts";
 import { registerUniqueArrays } from "./group-array-unique.ts";
+import { registerDeltaSums } from "./delta-sums.ts";
+import { registerIntervals } from "./intervals.ts";
+import { registerLines } from "./lines.ts";
+import { registerRates } from "./rates.ts";
 import { registerCrossTab } from "./cross-tab.ts";
 import { registerBitmaps } from "./group-bitmap.ts";
 import { registerEventSequences } from "./event-sequences.ts";
@@ -31,6 +35,10 @@ registerCrossTab();
 registerEventSequences();
 registerSequenceNextNode();
 registerTopK();
+registerDeltaSums();
+registerIntervals();
+registerLines();
+registerRates();
 
 export * from "./aggregate-function.ts";
 export {

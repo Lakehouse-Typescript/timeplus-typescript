@@ -22,6 +22,8 @@ function numberValue(text: string): Value {
 		const integer = BigInt(text);
 		return BigInt(Number(integer)) === integer && Number.isSafeInteger(Number(integer)) ? Number(integer) : integer;
 	}
+	const infinite = /^([+-]?)inf/i.exec(text);
+	if (infinite) return infinite[1] === "-" ? Number.NEGATIVE_INFINITY : Number.POSITIVE_INFINITY;
 	const value = Number(text);
 	return Number.isInteger(value) ? new VariantValue("float64", value) : value;
 }

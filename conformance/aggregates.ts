@@ -40,6 +40,7 @@ function parseParameters(text: string): Value[] {
 		at = number.lastIndex;
 		if (word === "true" || word === "false") return word === "true";
 		if (/^null$/i.test(word)) return null;
+		if (/^-?inf$/.test(word)) return word === "inf" ? Number.POSITIVE_INFINITY : Number.NEGATIVE_INFINITY;
 		if (/^-?\d+$/.test(word)) return Number.isSafeInteger(Number(word)) ? Number(word) : BigInt(word);
 		return Number.isInteger(Number(word)) ? new VariantValue("float64", Number(word)) : Number(word);
 	};
@@ -235,7 +236,7 @@ async function run(one: Case): Promise<void> {
 		check("bytes left of the state", String(input.remaining), String(one.bytesLeft ?? 0));
 		check("copied state", hex(stateBytes(aggregate, aggregate.clone(read))), hex(stateBytes(aggregate, read)));
 	}
-	if (!isSimple && expected.state.length < 100000) {
+	if (!isSimple && !one.noMerge && expected.state.length < 100000) {
 		// a state that was read may be laid out in another way
 		const typeName = getAggregateFunction(`${name}_state`, argumentTypes, parsed, context).resultType.name;
 		const theirs = await reference(
@@ -286,7 +287,7 @@ async function run(one: Case): Promise<void> {
 		compare(`row by row, group ${group}`, resultBytes(aggregate, single[group]), bytes, theirs);
 	}
 
-	if (isSimple) return;
+	if (isSimple || one.noMerge) return;
 	const merged = await reference(
 		`SELECT ${name}_merge${params}(s) AS r, hex(${name}_merge_state${params}(s)) AS h FROM ` +
 			`(SELECT ${state} AS s FROM ${source} GROUP BY to_uint16(number % ${PARTS}) AS k ORDER BY k)`,
