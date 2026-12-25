@@ -25,6 +25,10 @@ async function useTablesWithoutFolder(files: Files): Promise<void> {
 	};
 	for (const create of [
 		"CREATE STREAM ice.a (i int32) ENGINE = MergeTree ORDER BY i",
+		// Iceberg has no such type, and a CREATE that fails cleans up.
+		"CREATE STREAM ice.a (i uint8) ENGINE = MergeTree ORDER BY i",
+		"CREATE STREAM ice.a (i uint8) ENGINE = Memory",
+		"CREATE STREAM ice.a (i uint8)",
 		"CREATE STREAM ice.a (i int32) ENGINE = MergeTree ORDER BY nothing",
 		"CREATE STREAM ice.a (i int32) ENGINE = Memory",
 		"CREATE STREAM ice.a (i int32) ENGINE = Log",
