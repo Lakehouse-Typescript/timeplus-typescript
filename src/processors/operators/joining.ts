@@ -1,5 +1,6 @@
 import type { Header } from "../../common/block.ts";
 import { DbError } from "../../common/errors.ts";
+import { whenReady } from "../../functions/not-ready.ts";
 import { makeNullableSafe } from "../../types/index.ts";
 import { Chunk, emptyChunk } from "../chunk.ts";
 import type { JoinDescription, SizeLimits } from "../descriptions.ts";
@@ -31,7 +32,7 @@ abstract class JoiningOperator extends GeneratorOperator {
 		for await (const chunk of this.chunks(left!)) {
 			const { context } = chunk;
 			let last: Chunk | undefined;
-			for (const joined of probe.join(chunk)) {
+			for (const joined of await whenReady(() => probe.join(chunk))) {
 				if (last) {
 					yield context ? last.withContext({ ...context, watermark: undefined }) : last;
 					await this.breathe();
