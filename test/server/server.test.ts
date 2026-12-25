@@ -17,6 +17,8 @@ it("gives Prometheus all numbers with their kinds and descriptions", async () =>
 	assert.equal(lines[at - 1], "# HELP ProtonProfileEvents_InsertQuery Same as Query, but only for INSERT queries.");
 	assert.equal(lines[at + 1], "ProtonProfileEvents_InsertQuery 0");
 	assert.ok(lines.includes("# TYPE ProtonMetrics_TCPConnection gauge"));
+	assert.ok(lines.includes("ProtonMetrics_TCPConnection 0"));
+	assert.ok(lines.includes("ProtonMetrics_HTTPConnection 1"));
 	assert.equal((await fetch(`http://127.0.0.1:${server.prometheus}/`)).status, 404);
 	await server.stop();
 });

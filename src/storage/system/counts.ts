@@ -39,15 +39,12 @@ function metricValues(context: QueryContext): Partial<Record<Metric, number>> {
 		for (const { isMutation } of maintenance.works) works[isMutation ? "mutations" : "merges"]++;
 	}
 	const count = (condition: (part: DataPart) => boolean): number => parts.filter(condition).length;
-	const clients = [...engine.queries.values()].map(({ session }) => session.client.interface);
 	const active = count(({ state }) => state === "active");
 	return {
 		Query: engine.queries.size,
 		Merge: works.merges,
 		PartMutation: works.mutations,
 		BackgroundMergesAndMutationsPoolTask: works.merges + works.mutations,
-		HTTPConnection: clients.filter((client) => client === "http").length,
-		TCPConnection: clients.filter((client) => client === "tcp").length,
 		PartsActive: active,
 		PartsCommitted: active,
 		PartsOutdated: parts.length - active,
@@ -58,7 +55,16 @@ function metricValues(context: QueryContext): Partial<Record<Metric, number>> {
 		MemoryAmount: nodeModule("node:os")?.totalmem() ?? 0,
 		GlobalThread: 1,
 		GlobalThreadActive: 1,
+		MemoryTracking: memoryInUse(),
+		...Object.fromEntries(engine.connections),
 	};
+}
+
+/** Bytes of all objects and buffers; 0 where nobody tells it. */
+function memoryInUse(): number {
+	const { process } = globalThis as { process?: NodeJS.Process };
+	const usage = process?.memoryUsage?.();
+	return usage ? usage.heapUsed + usage.external : 0;
 }
 
 function metrics(context: QueryContext): NumberItem[] {
@@ -117,11 +123,7 @@ function measures(context: QueryContext): Measure[] {
 	found.add("DiskUsed_", capacity - free, "default");
 	for (const name of notThere) found.add(name, 0);
 	addVolume(found, engine.files.root);
-	const { process } = globalThis as { process?: NodeJS.Process };
-	if (process) {
-		const { heapUsed, external } = process.memoryUsage();
-		found.add("MemoryTracker.Amount", heapUsed + external);
-	}
+	found.add("MemoryTracker.Amount", memoryInUse());
 	return [...found.list, ...machine.measures()];
 }
 

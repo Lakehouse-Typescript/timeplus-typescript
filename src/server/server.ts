@@ -72,6 +72,16 @@ function portsIn(config: Configuration): Ports {
 	return ports;
 }
 
+/** Where `system.metrics` counts the clients of each port. */
+const connectionMetrics: Readonly<Record<PortName, string>> = {
+	tcp: "TCPConnection",
+	table_tcp: "TCPConnection",
+	http: "HTTPConnection",
+	table_http: "HTTPConnection",
+	postgresql: "PostgreSQLConnection",
+	prometheus: "HTTPConnection",
+};
+
 /** A server with all of its ports. */
 export class Server implements ServerCore {
 	readonly engine: LocalEngine;
@@ -186,8 +196,12 @@ export class Server implements ServerCore {
 		for (const host of this.#hosts) {
 			const listener = createServer({ noDelay: true, keepAlive: true, allowHalfOpen: true }, (socket) => {
 				this.#sockets.add(socket);
+				this.#countConnection(connectionMetrics[name], 1);
 				socket.on("error", () => socket.destroy());
-				socket.on("close", () => this.#sockets.delete(socket));
+				socket.on("close", () => {
+					this.#sockets.delete(socket);
+					this.#countConnection(connectionMetrics[name], -1);
+				});
 				accept(socket);
 			});
 			try {
@@ -204,6 +218,11 @@ export class Server implements ServerCore {
 			this.#ports[name] = port;
 			this.engine.log("information", "Application", `Listening for ${protocol}${host.includes(":") ? `[${host}]` : host}:${port}`);
 		}
+	}
+
+	#countConnection(metric: string, change: number): void {
+		const { connections } = this.engine;
+		connections.set(metric, (connections.get(metric) ?? 0) + change);
 	}
 
 	/** Deals with a port that cannot be opened. */

@@ -159,6 +159,7 @@ export class LocalEngine implements Engine {
 	readonly timeZone: string;
 	readonly queries = new Map<string, QueryContext>();
 	readonly counters = new EventCounters();
+	readonly connections = new Map<string, number>();
 	readonly errors = new ErrorCounts();
 	readonly startTime = Date.now();
 	readonly macros: ReadonlyMap<string, string>;

@@ -85,6 +85,8 @@ export interface Engine {
 	readonly queries: Map<string, QueryContext>;
 	/** What all queries have done since the start. */
 	readonly counters: EventCounters;
+	/** How many clients are connected to a server, by the metric in `system.metrics` that counts them. */
+	readonly connections: Map<string, number>;
 	/** The errors that queries have ended with. */
 	readonly errors: ErrorCounts;
 	/** Milliseconds since 1970. */
