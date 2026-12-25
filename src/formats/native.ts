@@ -16,7 +16,7 @@ import { decodeDataType, encodeDataType } from "../serialization/binary-types.ts
 import { formatSettingsFrom } from "../serialization/format-settings.ts";
 import { type FormatSettings, getSerialization } from "../serialization/index.ts";
 import { type BulkSerialization, ColumnSparsity } from "../storage/mergetree/sparse.ts";
-import { type DataType, LowCardinalityType, NullableType, parseType } from "../types/index.ts";
+import { type DataType, LowCardinalityType, NullableType, parseClickhouseType, parseType } from "../types/index.ts";
 import { convertLowCardinality, decodeLowCardinality, withoutLowCardinality } from "./low-cardinality.ts";
 import type { MissingValues } from "./missing-values.ts";
 
@@ -24,6 +24,8 @@ import type { MissingValues } from "./missing-values.ts";
 const revisionWithLowCardinality = 54405;
 const revisionWithCustomSerialization = 54494;
 const revisionWithNewObjects = 54472;
+/** The same as {@link revisionWithCustomSerialization} for servers of ClickHouse, which count on their own. */
+const clickhouseWithCustomSerialization = 54454;
 
 /** What the TCP protocol says about a block besides its rows. */
 export interface BlockInfo {
@@ -38,6 +40,12 @@ const FIRST_MARK = 100;
 
 const usualInfo: BlockInfo = { isOverflows: false, bucket: -1 };
 
+/** What to know about a server of ClickHouse to send blocks to it. */
+export interface ClickHouseTypes {
+	/** The types that columns have there, by name. */
+	readonly typeNames: ReadonlyMap<string, string>;
+}
+
 /** Changes a column to another type. */
 export type CastColumn = (column: Column, from: DataType, to: DataType) => Column;
 
@@ -47,13 +55,16 @@ export class NativeWriter {
 	readonly #revision: number;
 	readonly #settings: FormatSettings;
 	readonly #removeLowCardinality: boolean;
+	readonly #clickhouse: ClickHouseTypes | undefined;
 
 	constructor(
 		output: ByteWriter,
 		revision = 0,
 		settings: FormatSettings = formatSettingsFrom(new Settings()),
 		removeLowCardinality = false,
+		clickhouse?: ClickHouseTypes,
 	) {
+		this.#clickhouse = clickhouse;
 		this.#output = output;
 		this.#revision = revision;
 		this.#settings = settings;
@@ -88,8 +99,8 @@ export class NativeWriter {
 		}
 		output.string(name);
 		if (this.#settings.native.encodeTypes) encodeDataType(writtenType, output);
-		else output.string(writtenType.name);
-		if (this.#revision >= revisionWithCustomSerialization) output.u8(0);
+		else output.string(this.#clickhouse?.typeNames.get(name) ?? writtenType.name);
+		if (this.#revision >= (this.#clickhouse ? clickhouseWithCustomSerialization : revisionWithCustomSerialization)) output.u8(0);
 		if (rows === 0) return;
 		const serialization = getSerialization(writtenType);
 		const options = {
@@ -113,6 +124,8 @@ export interface NativeReaderOptions {
 	/** Changes columns whose type is not that of the header. */
 	readonly cast?: CastColumn;
 	readonly missing?: MissingValues;
+	/** The blocks come from a server of ClickHouse. */
+	readonly fromClickhouse?: boolean;
 }
 
 /** Reads which columns leave out default values, for tuples also of their elements. */
@@ -215,7 +228,7 @@ export class NativeReader {
 	#type(name: string): DataType {
 		let type = this.#types.get(name);
 		if (!type) {
-			type = parseType(name);
+			type = this.#options.fromClickhouse ? parseClickhouseType(name) : parseType(name);
 			this.#types.set(name, type);
 		}
 		return type;
@@ -223,7 +236,8 @@ export class NativeReader {
 
 	#readColumn(input: ByteReader, type: DataType, rows: number): Column {
 		let serialization: BulkSerialization = getSerialization(type);
-		if (this.#revision >= revisionWithCustomSerialization && input.u8() !== 0) {
+		const since = this.#options.fromClickhouse ? clickhouseWithCustomSerialization : revisionWithCustomSerialization;
+		if (this.#revision >= since && input.u8() !== 0) {
 			const sparsity = new ColumnSparsity(type);
 			readKinds(sparsity, input);
 			serialization = sparsity.wrap(serialization, getSerialization);

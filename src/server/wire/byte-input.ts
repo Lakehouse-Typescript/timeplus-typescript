@@ -1,4 +1,3 @@
-import type { Socket } from "node:net";
 import { bytesToString } from "../../common/bstr.ts";
 import { ByteReader } from "../../common/bytes.ts";
 import { DbError } from "../../common/errors.ts";
@@ -13,9 +12,17 @@ export const endOfInput = (): DbError => new DbError("ATTEMPT_TO_READ_AFTER_EOF"
 export const isShortInput = (error: unknown): boolean =>
 	error instanceof DbError && (error.codeName === "ATTEMPT_TO_READ_AFTER_EOF" || error.codeName === "CANNOT_READ_ALL_DATA");
 
+/** Where bytes come from, such as a socket. */
+export interface ByteFlow {
+	on(event: "data", listener: (chunk: Uint8Array) => void): unknown;
+	on(event: "end" | "close" | "error", listener: () => void): unknown;
+	pause(): unknown;
+	resume(): unknown;
+}
+
 /** Bytes that come from a socket, for whoever reads them one value after the other. Holds the other side back if nobody reads. */
 export class ByteInput {
-	readonly #socket: Socket;
+	readonly #flow: ByteFlow;
 	/** Bytes that were given out may still be in use, so they are never written again. */
 	#bytes: Uint8Array = new Uint8Array(0);
 	#start = 0;
@@ -27,16 +34,16 @@ export class ByteInput {
 	/** Called when bytes come or the input ends, while nobody waits for bytes. */
 	onChange: (() => void) | undefined;
 
-	constructor(socket: Socket) {
-		this.#socket = socket;
-		socket.on("data", (chunk) => this.#add(chunk));
+	constructor(flow: ByteFlow) {
+		this.#flow = flow;
+		flow.on("data", (chunk) => this.#add(chunk));
 		const end = () => {
 			this.#hasEnded = true;
 			this.#notify();
 		};
-		socket.on("end", end);
-		socket.on("close", end);
-		socket.on("error", end);
+		flow.on("end", end);
+		flow.on("close", end);
+		flow.on("error", end);
 	}
 
 	/** Number of bytes that are here. */
@@ -61,7 +68,7 @@ export class ByteInput {
 		}
 		if (!this.#isPaused && this.available >= Math.max(HIGH_WATER, this.#wanted)) {
 			this.#isPaused = true;
-			this.#socket.pause();
+			this.#flow.pause();
 		}
 		this.#notify();
 	}
@@ -90,7 +97,7 @@ export class ByteInput {
 		this.#wanted = count;
 		if (this.#isPaused) {
 			this.#isPaused = false;
-			this.#socket.resume();
+			this.#flow.resume();
 		}
 		for (;;) {
 			const before = this.available;

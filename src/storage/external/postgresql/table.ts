@@ -5,7 +5,7 @@ import type { PlanStep } from "../../../processors/plan.ts";
 import { types } from "../../../types/index.ts";
 import type { ColumnsDescription } from "../../columns.ts";
 import { pickColumns, readWithSources } from "../../rows-table.ts";
-import type { ReadRequest, Sink, Table } from "../../table.ts";
+import type { ReadRequest, Sink, Table, WriteOptions } from "../../table.ts";
 import { databaseAddresses } from "../databases/addresses.ts";
 import { DEFAULT_POOL_SIZE, networkOf } from "../databases/network.ts";
 import { type Dialect, queryFor } from "../databases/push-down.ts";
@@ -63,8 +63,8 @@ export function readFrom(place: PostgresPlace, table: Table, request: ReadReques
 	return readWithSources(table, request, header, source, { processor: "PostgreSQL" });
 }
 
-export const writeTo = (place: PostgresPlace, header: readonly NameAndType[]): Sink =>
-	new PostgresSink(place.pool, { header: [...header], into: nameOf(place), onConflict: place.onConflict ?? "" });
+export const writeTo = (place: PostgresPlace, header: readonly NameAndType[], { streaming = false }: WriteOptions = {}): Sink =>
+	new PostgresSink(place.pool, { header: [...header], into: nameOf(place), onConflict: place.onConflict ?? "", streaming });
 
 class PostgresTable extends ExternalTable {
 	#opened: PostgresPlace | undefined;
@@ -93,14 +93,9 @@ class PostgresTable extends ExternalTable {
 		return readFrom(this.#place, this, request);
 	}
 
-	override async write(): Promise<Sink> {
-		return writeTo(
-			this.#place,
-			pickColumns(
-				this,
-				this.metadata.columns.physical.map(({ name }) => name),
-			),
-		);
+	override async write(_context: QueryContext, _names?: readonly string[], options?: WriteOptions): Promise<Sink> {
+		const names = this.metadata.columns.physical.map(({ name }) => name);
+		return writeTo(this.#place, pickColumns(this, names), options);
 	}
 
 	override shutdown(dropping?: boolean): void | Promise<void> {

@@ -1,39 +1,8 @@
-import { DbError, errorCodeName } from "../common/errors.ts";
+import { DbError } from "../common/errors.ts";
+
+export { errorDisplay, NetError, type RemoteError, RemoteFailure } from "../common/remote-errors.ts";
 
 /** Errors that a client shows, with the names of classes that Proton has for them. */
-
-/** An error that came from the other side. */
-export interface RemoteError {
-	readonly code: number;
-	/** As it is shown, with the class in front. */
-	readonly text: string;
-}
-
-/** `Code: 62. DB::Exception: … (SYNTAX_ERROR)` */
-export function errorDisplay({ code, text }: RemoteError): string {
-	return `Code: ${code}. ${text}${text.endsWith(".") ? "" : "."} (${errorCodeName(code) ?? ""})`;
-}
-
-/** An error that the other side has sent, thrown here. */
-export class RemoteFailure extends DbError {
-	readonly #text: string;
-
-	constructor({ code, text }: RemoteError) {
-		super(code, text.replace(/^DB::\w+: /, ""));
-		this.#text = text;
-	}
-
-	override display(): string {
-		return errorDisplay({ code: this.code, text: this.#text });
-	}
-}
-
-/** Something wrong with the connection itself. */
-export class NetError extends DbError {
-	override display(): string {
-		return super.display().replace("DB::Exception", "DB::NetException");
-	}
-}
 
 const reasons: Readonly<Record<string, string>> = {
 	EACCES: "Permission denied",

@@ -1,5 +1,4 @@
 import { type Address, type Connection, ConnectionError, type Host } from "../../src/connectors/host.ts";
-import { Wire } from "../../src/connectors/wire.ts";
 import { MemoryFiles } from "../../src/storage/files.ts";
 import { pipe } from "./pipe.ts";
 
@@ -29,11 +28,11 @@ export abstract class FakeHost implements Host {
 		this.connections++;
 		const [client, server] = pipe();
 		// It ends when the client has gone.
-		this.serve(new Wire(server)).catch(() => server.close());
+		this.serve(server).catch(() => server.close());
 		return client;
 	}
 
-	protected abstract serve(wire: Wire): Promise<void>;
+	protected abstract serve(connection: Connection): Promise<void>;
 }
 
 /** Rows for the text of a query, or an error. */

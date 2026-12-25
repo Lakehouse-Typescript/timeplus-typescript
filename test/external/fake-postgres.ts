@@ -1,7 +1,8 @@
 import { bytesToString } from "../../src/common/bstr.ts";
 import { BigEndianReader } from "../../src/connectors/big-endian.ts";
+import type { Connection } from "../../src/connectors/host.ts";
 import { from, MessageWriter } from "../../src/connectors/postgresql/messages.ts";
-import type { Wire } from "../../src/connectors/wire.ts";
+import { Wire } from "../../src/connectors/wire.ts";
 import { type Answer, FakeHost } from "./fake-host.ts";
 
 const lineOf = (row: readonly (string | null)[]): string => `${row.map((value) => value ?? "\\N").join("\t")}\n`;
@@ -17,7 +18,8 @@ export class FakePostgres extends FakeHost {
 		this.#answer = answer;
 	}
 
-	protected override async serve(wire: Wire): Promise<void> {
+	protected override async serve(connection: Connection): Promise<void> {
+		const wire = new Wire(connection);
 		const say = (messages: MessageWriter): Promise<void> => wire.write(messages.view());
 		const message = (kind: number): MessageWriter => new MessageWriter().begin(String.fromCharCode(kind));
 		const ready = (): Promise<void> => {

@@ -13,6 +13,8 @@ export interface PostgresSinkOptions {
 	readonly into: string;
 	/** Comes behind the values, such as `ON CONFLICT …`. */
 	readonly onConflict: string;
+	/** Rows of a query that does not end can be seen at once. */
+	readonly streaming: boolean;
 }
 
 /** Bytes of lines that are sent at once. */
@@ -21,7 +23,7 @@ const partSize = 65_536;
 const batchSize = 1000;
 const statement = "insert_rows";
 
-/** Writes rows within one transaction. */
+/** Writes the rows of a query within one transaction. */
 export class PostgresSink implements Sink {
 	readonly header: Header;
 	readonly #pool: PostgresPool;
@@ -70,6 +72,7 @@ export class PostgresSink implements Sink {
 		} catch (error) {
 			throw postgresFailure(error);
 		}
+		if (this.#options.streaming) await this.flush();
 	}
 
 	async #copyRows(copy: CopyTarget, columns: Chunk["columns"], rows: number): Promise<void> {

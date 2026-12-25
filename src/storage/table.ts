@@ -236,6 +236,13 @@ export function streamsOf({ singleStream, streams, context: { settings } }: Read
 	return threads > 1 ? Math.max(1, Math.floor(threads * settings.number("max_streams_to_max_threads_ratio"))) : 1;
 }
 
+export interface WriteOptions {
+	/** `PARTITION BY` of the statement. */
+	readonly partitionBy?: Expression | undefined;
+	/** The rows come from a query that does not end. */
+	readonly streaming?: boolean;
+}
+
 /** Takes the rows of an `INSERT`. */
 export interface Sink {
 	/** Columns that chunks must have. */
@@ -537,8 +544,8 @@ export abstract class Table {
 		throw this.#cannot("Method read");
 	}
 
-	/** Rows of an `INSERT` into the given columns; all physical ones if none are given. `PARTITION BY` is that of the statement. */
-	write(_context: QueryContext, _columns?: readonly string[], _options?: { partitionBy?: Expression | undefined }): Sink | Promise<Sink> {
+	/** Rows of an `INSERT` into the given columns; all physical ones if none are given. */
+	write(_context: QueryContext, _columns?: readonly string[], _options?: WriteOptions): Sink | Promise<Sink> {
 		throw this.#cannot("Method write");
 	}
 

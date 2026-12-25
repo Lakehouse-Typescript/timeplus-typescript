@@ -1,6 +1,7 @@
 import { type Column, setColumnFactory } from "../columns/index.ts";
 import { DbError } from "../common/errors.ts";
 import { findHints, hintsSuffix } from "../common/hints.ts";
+import { parseDataType } from "../parser/index.ts";
 import {
 	ArrayType,
 	type DataType,
@@ -372,5 +373,8 @@ export function parseType(text: string): DataType {
 	cache.set(text, type);
 	return type;
 }
+
+/** Reads the name of a type as ClickHouse writes it, such as `LowCardinality(String)`. */
+export const parseClickhouseType = (text: string): DataType => makeType(parseDataType(text, { clickhouseCompatible: true }));
 
 setColumnFactory((name): Column => parseType(name).createColumn());

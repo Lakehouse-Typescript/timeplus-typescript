@@ -1,7 +1,8 @@
 import { ByteWriter } from "../../src/common/bytes.ts";
+import type { Connection } from "../../src/connectors/host.ts";
 import { capabilities, PacketReader } from "../../src/connectors/mysql/packets.ts";
 import { nativeAnswer } from "../../src/connectors/mysql/passwords.ts";
-import type { Wire } from "../../src/connectors/wire.ts";
+import { Wire } from "../../src/connectors/wire.ts";
 import { type Answer, FakeHost } from "./fake-host.ts";
 
 /** Columns of the query for the columns of tables, which may find nothing. */
@@ -20,7 +21,8 @@ export class FakeMySql extends FakeHost {
 		this.#answer = answer;
 	}
 
-	protected override async serve(wire: Wire): Promise<void> {
+	protected override async serve(connection: Connection): Promise<void> {
+		const wire = new Wire(connection);
 		let sequence = 0;
 		const send = (write: (output: ByteWriter) => void): Promise<void> => {
 			const body = new ByteWriter(64);

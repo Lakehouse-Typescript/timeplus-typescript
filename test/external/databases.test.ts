@@ -5,11 +5,12 @@ import { cachedAnswer, nativeAnswer } from "../../src/connectors/mysql/passwords
 import { Pool, type Poolable, takeFrom } from "../../src/connectors/pool.ts";
 import { errorFrom } from "../../src/connectors/postgresql/errors.ts";
 import { TestClient } from "../system/support.ts";
+import { FakeClickHouse } from "./fake-clickhouse.ts";
 import { FakeMySql } from "./fake-mysql.ts";
 import { FakePostgres } from "./fake-postgres.ts";
 
-async function start(host: Host): Promise<TestClient> {
-	const client = new TestClient({ host });
+async function start(host?: Host): Promise<TestClient> {
+	const client = new TestClient(host && { host });
 	await client.engine.start();
 	return client;
 }
@@ -162,4 +163,43 @@ test("connections are used again, up to a number of them", async () => {
 	assert.deepEqual(failures, ["1 away", "1 away", "2 away"]);
 	pool.close();
 	assert.equal(made[1]!.isOpen, false);
+});
+
+test("a table of ClickHouse", async () => {
+	const behind = await start();
+	await behind.run("CREATE DATABASE d");
+	await behind.run(
+		"CREATE STREAM d.t (id int32, `a b` nullable(string), l array(low_cardinality(string)), e enum8('x' = 1)) ENGINE = Memory",
+	);
+	const server = new FakeClickHouse(behind.engine);
+	const client = await start(server);
+	const clickhouse = "type = 'clickhouse', address = 'localhost:9000', user = 'u', database = 'd'";
+	assert.equal(await client.run(`CREATE EXTERNAL TABLE t SETTINGS ${clickhouse}, password = 'p'`), "");
+	assert.equal(
+		await client.run("SELECT name, type FROM system.columns WHERE table = 't'"),
+		"id\tint32\na b\tnullable(string)\nl\tarray(low_cardinality(string))\ne\tenum8(\\'x\\' = 1)",
+	);
+	await client.run("INSERT INTO t VALUES (1, NULL, ['p', 'q', 'p'], 'x')");
+	assert.deepEqual(server.types, ["Int32", "Nullable(String)", "Array(LowCardinality(String))", "Enum8('x' = 1)"]);
+	await client.run("INSERT INTO t (id) SELECT number FROM numbers(4) WHERE number > 1 SETTINGS max_block_size = 1");
+	assert.equal(await client.run("SELECT * FROM t ORDER BY id"), "1\t\\N\t['p','q','p']\tx\n2\t\\N\t[]\tx\n3\t\\N\t[]\tx");
+	assert.deepEqual(server.heard, [
+		"hello proton Proton 3.0 54460 d u",
+		"DESCRIBE TABLE d.t",
+		"INSERT INTO d.t (id, `a b`, l, e) VALUES",
+		"INSERT INTO d.t (id) VALUES",
+		"SELECT id, `a b`, l, e FROM d.t",
+	]);
+	await behind.run("DROP STREAM d.t");
+	assert.equal(
+		await client.run("SELECT id FROM t"),
+		"Code: 60. DB::Exception: Received from localhost:9000. DB::Exception: Stream d.t doesn't exist. (UNKNOWN_STREAM).: While executing ClickHouseSource. (UNKNOWN_STREAM)",
+	);
+	const create = `CREATE EXTERNAL TABLE x SETTINGS ${clickhouse}`;
+	assert.match(await client.run(create), /^Code: 1001. DB::Exception: Received from localhost:9000. .*Authentication failed/);
+	assert.equal(
+		await client.run(create.replace("9000", "1")),
+		"Code: 210. DB::NetException: Connection refused (localhost:1). (NETWORK_ERROR)",
+	);
+	for (const { engine } of [client, behind]) await engine.stop();
 });

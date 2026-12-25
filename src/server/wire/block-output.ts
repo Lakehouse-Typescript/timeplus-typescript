@@ -1,7 +1,7 @@
 import type { Block } from "../../common/block.ts";
 import { ByteWriter } from "../../common/bytes.ts";
 import { appendCompressedBlock, type CompressionCodec, DEFAULT_BLOCK_SIZE } from "../../common/compression/index.ts";
-import { type BlockInfo, NativeWriter } from "../../formats/index.ts";
+import { type BlockInfo, type ClickHouseTypes, NativeWriter } from "../../formats/index.ts";
 import type { FormatSettings } from "../../serialization/index.ts";
 
 export interface BlockOutputOptions {
@@ -11,6 +11,8 @@ export interface BlockOutputOptions {
 	readonly settings: FormatSettings;
 	readonly removeLowCardinality?: boolean;
 	readonly info?: BlockInfo;
+	/** Set if the other side is a server of ClickHouse. */
+	readonly clickhouse?: ClickHouseTypes;
 }
 
 /** Turns blocks into the packets that carry them. */
@@ -25,12 +27,12 @@ export class BlockOutput {
 
 	/** The bytes of a packet with a block. */
 	packet(type: number, block: Block, name = "", isPlain = false): Uint8Array {
-		const { revision, codec, settings, removeLowCardinality = false, info } = this.#options;
+		const { revision, codec, settings, removeLowCardinality = false, info, clickhouse } = this.#options;
 		const output = new ByteWriter(this.#size);
 		output.varUInt(type);
 		output.string(name);
 		const content = codec && !isPlain ? new ByteWriter(this.#size) : output;
-		new NativeWriter(content, revision, settings, removeLowCardinality).write(block, isPlain ? undefined : info);
+		new NativeWriter(content, revision, settings, removeLowCardinality, clickhouse).write(block, isPlain ? undefined : info);
 		if (codec && content !== output) {
 			const { bytes, length } = content;
 			for (let start = 0; start < length; start += DEFAULT_BLOCK_SIZE) {

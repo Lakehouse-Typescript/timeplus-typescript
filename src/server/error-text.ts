@@ -1,8 +1,10 @@
 import { type DbError, ForeignError, isTextError } from "../common/errors.ts";
+import { NetError } from "../common/remote-errors.ts";
 import { VERSION } from "../common/version.ts";
 
 /** The class of an error, as Proton tells it to clients. */
 export function errorClass(error: DbError): string {
+	if (error instanceof NetError) return "DB::NetException";
 	return error.place !== undefined || isTextError(error) ? "DB::ParsingException" : "DB::Exception";
 }
 
