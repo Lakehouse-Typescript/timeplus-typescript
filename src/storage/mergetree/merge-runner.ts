@@ -6,6 +6,8 @@ export interface MergeRunner {
 	merge(request: MergeRequest): Promise<DataPart>;
 	/** Bytes that it has in use outside of the memory of this thread. */
 	readonly memory: number;
+	/** How many threads it has besides this one. */
+	readonly threads: number;
 	/** Called once when the engine has ended. */
 	close(): Promise<void>;
 }
@@ -14,5 +16,6 @@ export interface MergeRunner {
 export const mergesHere: MergeRunner = {
 	merge: mergeParts,
 	memory: 0,
+	threads: 0,
 	async close() {},
 };

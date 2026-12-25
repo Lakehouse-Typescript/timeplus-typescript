@@ -364,6 +364,7 @@ async function* mutatedBlocks(
 		const left = ttl ? ttl.run(all) : all;
 		if (left && left.rows > 0) yield complete(left);
 		const { readRows, readBytes } = context.progress;
+		progress.memory = readBytes - progress.bytesRead;
 		progress.rowsRead = readRows;
 		progress.bytesRead = readBytes;
 		if (left) {

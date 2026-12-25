@@ -101,10 +101,6 @@ class MergeThread {
 		return this.#hasEnded;
 	}
 
-	get threadId(): number {
-		return this.#worker.threadId;
-	}
-
 	/** Gives what is known about the `TTL` of the new part. */
 	run(task: MergeTask, request: MergeRequest): Promise<PartTtl> {
 		return new Promise((resolve, reject) => {
@@ -186,12 +182,15 @@ class MergeThread {
 		for (const [id, { stopReason, reject }] of [...this.running]) {
 			this.#forget(id);
 			const failure = isMemory
-				? new DbError("MEMORY_LIMIT_EXCEEDED", "Memory limit exceeded: a thread for merges has run out of memory")
+				? outOfMemory("a thread for merges has run out of memory")
 				: new NotInThread(`the thread has ended${error ? `: ${error.message}` : ""}`);
 			reject(stopReason ?? failure);
 		}
 	}
 }
+
+const outOfMemory = (reason: string): DbError => new DbError("MEMORY_LIMIT_EXCEEDED", `Memory limit exceeded: ${reason}`);
+const sizeOf = ({ parts }: MergeRequest): number => parts.reduce((sum, part) => sum + part.totalSize.uncompressed, 0);
 
 export class MergeThreads implements MergeRunner {
 	readonly #file: string | undefined;
@@ -205,6 +204,8 @@ export class MergeThreads implements MergeRunner {
 	readonly #idle = new Map<MergeThread, ReturnType<typeof setTimeout>>();
 	/** What threads get to know of schemas. Undefined for those that need the engine. */
 	readonly #schemas = new WeakMap<PartSchema, { readonly id: number; readonly plain: PlainSchema } | undefined>();
+	/** Sizes of merges that ran out of memory. Without a thread, they would take the engine with them. */
+	readonly #tooLarge = new WeakMap<PartSchema, number>();
 	#schemaCount = 0;
 	#taskCount = 0;
 	#deaths = 0;
@@ -226,15 +227,14 @@ export class MergeThreads implements MergeRunner {
 		return sum;
 	}
 
-	/** How many threads there are now. */
-	get count(): number {
+	get threads(): number {
 		return this.#threads.size;
 	}
 
 	async merge(request: MergeRequest): Promise<DataPart> {
 		const task = this.#isOff ? undefined : this.#taskOf(request);
 		const thread = task && this.#threadFor(request);
-		if (!thread) return mergeParts(request);
+		if (!thread) return this.#mergeHere(request);
 		const { engine } = request.context;
 		const { files, path, name, schema, parts, progress } = request;
 		// Files of the sources must stay until the thread has read them.
@@ -245,6 +245,7 @@ export class MergeThreads implements MergeRunner {
 			part.content.ttl.take(ttl);
 			return part;
 		} catch (error) {
+			if (error instanceof DbError && error.codeName === "MEMORY_LIMIT_EXCEEDED") this.#tooLarge.set(schema, sizeOf(request));
 			if (!(error instanceof NotInThread)) throw error;
 			if (!thread.hasEnded) this.#schemas.set(schema, undefined);
 			engine.log("debug", "MergeThreads", `Merging into ${name} without a thread, since ${error.message}`);
@@ -254,6 +255,12 @@ export class MergeThreads implements MergeRunner {
 			for (const part of parts) part.readers--;
 			this.#rest(thread);
 		}
+		return this.#mergeHere(request);
+	}
+
+	async #mergeHere(request: MergeRequest): Promise<DataPart> {
+		if (sizeOf(request) >= (this.#tooLarge.get(request.schema) ?? Infinity))
+			throw outOfMemory("a merge like this one has run out of it before");
 		return mergeParts(request);
 	}
 
@@ -305,8 +312,9 @@ export class MergeThreads implements MergeRunner {
 	}
 
 	/** The thread with the least to do, or a new one if all have something to do and there may be more. */
-	#threadFor({ parts, context }: MergeRequest): MergeThread | undefined {
-		const size = parts.reduce((sum, part) => sum + part.totalSize.uncompressed, 0);
+	#threadFor(request: MergeRequest): MergeThread | undefined {
+		const { context } = request;
+		const size = sizeOf(request);
 		if (size < this.#leastSize) return undefined;
 		let best: MergeThread | undefined;
 		for (const thread of this.#threads) if (!best || thread.running.size < best.running.size) best = thread;

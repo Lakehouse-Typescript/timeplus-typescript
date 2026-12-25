@@ -33,10 +33,15 @@ type Metric = keyof typeof currentMetrics;
 function metricValues(context: QueryContext): Partial<Record<Metric, number>> {
 	const { engine } = context;
 	const parts: DataPart[] = [];
-	const works = { merges: 0, mutations: 0 };
+	const works = { merges: 0, mutations: 0, memory: 0 };
+	const threads = new Set([1]);
 	for (const { store, maintenance } of mergeTrees(context, allTables(context))) {
 		parts.push(...store.parts.active, ...store.parts.outdated);
-		for (const { isMutation } of maintenance.works) works[isMutation ? "mutations" : "merges"]++;
+		for (const { isMutation, progress } of maintenance.works) {
+			works[isMutation ? "mutations" : "merges"]++;
+			works.memory += progress.memory;
+			threads.add(progress.thread);
+		}
 	}
 	const count = (condition: (part: DataPart) => boolean): number => parts.filter(condition).length;
 	const active = count(({ state }) => state === "active");
@@ -53,9 +58,10 @@ function metricValues(context: QueryContext): Partial<Record<Metric, number>> {
 		Revision: REVISION,
 		VersionInteger: VERSION.split(".").reduce((number, part) => number * 1000 + Number(part), 0),
 		MemoryAmount: nodeModule("node:os")?.totalmem() ?? 0,
-		GlobalThread: 1,
-		GlobalThreadActive: 1,
-		MemoryTracking: memoryInUse(),
+		GlobalThread: 1 + engine.merges.threads,
+		GlobalThreadActive: threads.size,
+		MemoryTracking: memoryInUse() + engine.merges.memory,
+		MergesMutationsMemoryTracking: works.memory,
 		...Object.fromEntries(engine.connections),
 	};
 }

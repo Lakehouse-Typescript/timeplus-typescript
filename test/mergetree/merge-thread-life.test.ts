@@ -82,9 +82,9 @@ describe("threads for merges", () => {
 		assert.deepEqual(parts, [[1, 3000]]);
 		const sums = await run(engine, "SELECT to_int32(sum(a)), to_int32(uniq_exact(b)) FROM t");
 		assert.deepEqual(sums, [[1498500, 1500]]);
-		assert.deepEqual([threads.count, messages], [1, []]);
+		assert.deepEqual([threads.threads, messages], [1, []]);
 		await engine.stop();
-		assert.equal(threads.count, 0);
+		assert.equal(threads.threads, 0);
 	});
 
 	test("leave alone what needs the engine", async (t) => {
@@ -100,7 +100,48 @@ describe("threads for merges", () => {
 		await fill(engine);
 		await run(engine, "OPTIMIZE STREAM t FINAL");
 		await new Promise((done) => setTimeout(done, 50));
-		assert.equal(threads.count, 0);
+		assert.equal(threads.threads, 0);
+	});
+
+	test("are seen in system tables", async (t) => {
+		const { engine, threads } = await openWith(t);
+		await fill(engine, 300_000, 2);
+		const merge = run(engine, "OPTIMIZE STREAM t FINAL");
+		while (threads.memory === 0) await new Promise((done) => setTimeout(done, 5));
+		const merges = "SELECT result_part_name, thread_id > 1, memory_usage > 100000, rows_read > 0, merge_algorithm FROM system.merges";
+		assert.deepEqual(await run(engine, merges), [["all_1_10_1", 1, 1, 1, "Horizontal"]]);
+		const metrics = `SELECT metric, to_int32(value) FROM system.metrics WHERE metric IN ('Merge', 'GlobalThread', 'GlobalThreadActive') ORDER BY metric`;
+		assert.deepEqual(await run(engine, metrics), [
+			["GlobalThread", 2],
+			["GlobalThreadActive", 2],
+			["Merge", 1],
+		]);
+		await merge;
+		assert.deepEqual(await run(engine, "SELECT to_int32(value) FROM system.metrics WHERE metric = 'MergesMutationsMemoryTracking'"), [[0]]);
+	});
+
+	test("are not more than the configuration says", async (t) => {
+		const free = ["number_of_free_entries_in_pool_to_execute_mutation", "number_of_free_entries_in_pool_to_lower_max_size_of_merge"];
+		const streamSettings = free.map((name) => ({ name, value: { type: "uint64", value: 1n } }) as const);
+		for (const [size, expected] of [
+			["1", 1],
+			["2", 2],
+			["100", 3],
+		] as const) {
+			const merges = new MergeThreads({ startSize: 0, leastSize: 0, most: 3 });
+			const serverSettings = new Map([["background_pool_size", size]]);
+			const engine = await openOnDisk(t, { merges, serverSettings, streamSettings });
+			await run(engine, `CREATE STREAM t (a int64) ${tree.replace("ORDER", "PARTITION BY a % 5 ORDER")}`);
+			await run(engine, "INSERT INTO t SELECT number FROM numbers(1000)", "INSERT INTO t SELECT number FROM numbers(1000)");
+			await Promise.all([0, 1, 2, 3].map((partition) => run(engine, `OPTIMIZE STREAM t PARTITION ${partition}`)));
+			assert.equal(merges.threads, expected);
+			const least = `CREATE STREAM u (a int64) ${tree}, number_of_free_entries_in_pool_to_execute_mutation = 20`;
+			const isRefused = await run(engine, least).then(
+				() => false,
+				(error) => String(error).includes(`_ratio' (${Number(size) * 2})`),
+			);
+			assert.equal(isRefused, size !== "100");
+		}
 	});
 
 	for (const [what, stop] of [
@@ -131,7 +172,7 @@ describe("threads for merges", () => {
 			await run(engine, "OPTIMIZE STREAM t FINAL");
 			assert.deepEqual(await run(engine, "SELECT to_int32(rows) FROM system.parts WHERE active AND table = 't'"), [[3000]]);
 		}
-		assert.deepEqual([threads.count, foldersOf(engine)], [0, []]);
+		assert.deepEqual([threads.threads, foldersOf(engine)], [0, []]);
 		assert.deepEqual(
 			messages.filter((message) => !message.startsWith("debug")),
 			[
@@ -146,10 +187,12 @@ describe("threads for merges", () => {
 		const output = await runProgram(
 			"memory",
 			`{ startSize: 0, leastSize: 0, memory: 32, file: ${JSON.stringify(codeOf("memory", code))} }`,
-			`await run(engine, "OPTIMIZE STREAM t FINAL").catch((error) => console.log(error.message));
+			`for (let i = 0; i < 4; i++) await run(engine, "OPTIMIZE STREAM t FINAL").catch((error) => console.log(error.message));
 console.log(await run(engine, "SELECT to_int32(count()) FROM t"));`,
 		);
-		assert.equal(output, "Memory limit exceeded: a thread for merges has run out of memory\n[ [ 2 ] ]\n");
+		const died = "Memory limit exceeded: a thread for merges has run out of memory";
+		const refused = "Memory limit exceeded: a merge like this one has run out of it before";
+		assert.equal(output, [died, died, died, refused, "[ [ 2 ] ]", ""].join("\n"));
 	});
 
 	test("that cannot be started are done without", async (t) => {
@@ -172,7 +215,7 @@ console.log(await run(engine, "SELECT to_int32(count()) FROM t"));`,
 	});
 
 	test("do not keep a program alive", async () => {
-		const statements = `await run(engine, "OPTIMIZE STREAM t FINAL"); console.log(merges.count);`;
+		const statements = `await run(engine, "OPTIMIZE STREAM t FINAL"); console.log(merges.threads);`;
 		assert.equal(await runProgram("idle", "{ startSize: 0, leastSize: 0 }", statements), "1\n");
 	});
 });

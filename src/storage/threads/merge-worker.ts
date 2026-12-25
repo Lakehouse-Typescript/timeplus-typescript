@@ -7,7 +7,7 @@ import "../../functions/json/index.ts";
 import "../../functions/misc/index.ts";
 import "../../functions/numbers/index.ts";
 import "../../functions/text/index.ts";
-import { parentPort, workerData } from "node:worker_threads";
+import { parentPort, threadId, workerData } from "node:worker_threads";
 import { isAggregateFunctionName } from "../../aggregates/index.ts";
 import { EventCounters } from "../../common/counters.ts";
 import { DbError, toDbError } from "../../common/errors.ts";
@@ -114,7 +114,8 @@ async function merge(task: MergeTask): Promise<void> {
 	const { id, parts, target, rules, time, removesExpired, deduplicateBy, uuid, committedSequence } = task;
 	const state = { isStopped: false };
 	running.set(id, state);
-	const progress = newProgress();
+	// This number begins at 0, for the thread of the engine.
+	const progress = newProgress(threadId + 1);
 	const report = () => ({ id, progress, memory: memoryInUse() });
 	let turnStart = performance.now();
 	let reported = turnStart;

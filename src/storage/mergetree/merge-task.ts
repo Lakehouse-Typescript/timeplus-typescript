@@ -102,7 +102,7 @@ export function codecForPart({ metadata }: PartSchema, ttl: PartTtl, now: number
 
 /** Writes the rows of several parts into a new one, in the order of the key. */
 export async function mergeParts(request: MergeRequest): Promise<DataPart> {
-	const { files, parts, schema, context, name, path, time, parent, uuid, pause } = request;
+	const { files, parts, schema, context, name, path, time, parent, uuid, progress, pause } = request;
 	const { metadata, settings } = schema;
 	const columns: Header = metadata.columns.physical.map((column) => ({ name: column.name, type: column.type }));
 	const size = sum(parts, (part) => part.totalSize.uncompressed);
@@ -126,7 +126,7 @@ export async function mergeParts(request: MergeRequest): Promise<DataPart> {
 	sparsity.choose(ratio);
 	const expires = request.removesExpired && (force || (known.min !== 0 && known.min <= time));
 	const vertical = mergesVertically(request, columns, compact, expires);
-	if (!parent) request.progress.algorithm = vertical ? "vertical" : "horizontal";
+	if (!parent) progress.algorithm = vertical ? "vertical" : "horizontal";
 	const output = new PartOutput({
 		files,
 		path,
@@ -147,10 +147,15 @@ export async function mergeParts(request: MergeRequest): Promise<DataPart> {
 
 	const written = new PartSparsity(columns, ratio);
 	const keyActions = schema.keyActions();
+	/** Bytes of the last block that was written. */
+	let merged = 0;
 	const write = (block: Block): void => {
 		if (block.rows === 0) return;
-		request.progress.rowsWritten += block.rows;
-		request.progress.bytesWritten += bytesOf(block);
+		const bytes = bytesOf(block);
+		progress.rowsWritten += block.rows;
+		progress.bytesWritten += bytes;
+		progress.memory += bytes - merged;
+		merged = bytes;
 		for (const [column, counts] of written.columns) counts.add(block.find(column)!.column);
 		output.write(keyActions.reduce((all, actions) => addComputed(actions, all), block));
 	};
@@ -225,14 +230,18 @@ async function* mergedRows(request: MergeRequest, columns: Header, vertical: boo
 		maxBytes: 0,
 		startsSmall: false,
 		reversed: false,
-		onRead: (rows: number, bytes: number): void => {
-			progress.rowsRead += rows;
-			progress.bytesRead += bytes;
-		},
 	};
 	const streams = parts.map((part, index) => {
 		const { granules } = part.granularity;
-		return new PartStream({ part, index, ranges: granules > 0 ? [{ begin: 0, end: granules }] : [] }, plan);
+		let held = 0;
+		const onRead = (rows: number, bytes: number): void => {
+			progress.rowsRead += rows;
+			progress.bytesRead += bytes;
+			// The block before this one is done with.
+			progress.memory += bytes - held;
+			held = bytes;
+		};
+		return new PartStream({ part, index, ranges: granules > 0 ? [{ begin: 0, end: granules }] : [] }, { ...plan, onRead });
 	});
 	const take = (stream: PartStream): Block | undefined | Promise<Block | undefined> => {
 		for (;;) {

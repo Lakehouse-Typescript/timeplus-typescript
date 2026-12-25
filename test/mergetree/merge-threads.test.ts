@@ -351,7 +351,8 @@ describe("merges in a thread", () => {
 			[],
 		);
 		assert.deepEqual(there!.content, here!.content);
-		assert.deepEqual(there!.progress, here!.progress);
+		assert.ok(there!.progress.thread > 1);
+		assert.deepEqual({ ...there!.progress, thread: 1 }, here!.progress);
 	}
 
 	for (const one of tables) {
@@ -374,7 +375,7 @@ describe("merges in a thread", () => {
 			await run(engine, ...(one.changes ?? []));
 			await mergeTwice(engine, one);
 			assert.deepEqual(messages, []);
-			assert.equal(threads.count, 1);
+			assert.equal(threads.threads, 1);
 		});
 	}
 });

@@ -11,9 +11,21 @@ export interface PartProgress {
 	bytesRead: number;
 	rowsWritten: number;
 	bytesWritten: number;
+	/** Bytes of the rows that were read and are not written yet, about. */
+	memory: number;
+	/** Number of the thread that does it; 1 is the one of the engine. */
+	thread: number;
 }
 
-export const newProgress = (): PartProgress => ({ algorithm: "undecided", rowsRead: 0, bytesRead: 0, rowsWritten: 0, bytesWritten: 0 });
+export const newProgress = (thread = 1): PartProgress => ({
+	algorithm: "undecided",
+	rowsRead: 0,
+	bytesRead: 0,
+	rowsWritten: 0,
+	bytesWritten: 0,
+	memory: 0,
+	thread,
+});
 
 export type MergeReason = "not_a_merge" | "regular" | "ttl_delete" | "ttl_recompress";
 
