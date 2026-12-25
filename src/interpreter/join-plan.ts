@@ -17,7 +17,7 @@ import {
 } from "../processors/steps/index.ts";
 import type { StreamFacts } from "../storage/table.ts";
 import { DirectCrossStep, TableSnapshot } from "../streaming/join/direct-cross.ts";
-import { StreamingJoinStep } from "../streaming/join/step.ts";
+import { EnrichingJoinStep, StreamingJoinStep } from "../streaming/join/step.ts";
 import { ActionsDag } from "./actions.ts";
 import type { QueryContext } from "./context.ts";
 import { checkDeterministic } from "./deterministic.ts";
@@ -205,10 +205,13 @@ export class JoinPlan {
 		const algorithm = chooseAlgorithm(join);
 		if (algorithm === "PartialMergeJoin") checkMergeLimits(join, settings);
 		else if (algorithm === "HashJoin" || algorithm === "ConcurrentHashJoin") {
-			if (join.isRange) throw new DbError("NOT_IMPLEMENTED", "Range join is not supported in table or stream to table join");
 			const isHybrid = this.#streaming && settings.string("default_hash_join") === "hybrid" && join.clauses.length === 1;
-			if (isHybrid) checkStreamJoin(join, appendFacts, appendFacts);
-			else if (join.strictness === "asof") checkAsofKey(this.#right!.header, join.describe(this.#right!.header, false));
+			if (isHybrid) {
+				checkStreamJoin(join, appendFacts, appendFacts);
+				return algorithm === "HashJoin" ? "HybridHashJoin" : "ConcurrentHybridHashJoin";
+			}
+			if (join.isRange) throw new DbError("NOT_IMPLEMENTED", "Range join is not supported in table or stream to table join");
+			if (join.strictness === "asof") checkAsofKey(this.#right!.header, join.describe(this.#right!.header, false));
 		}
 		return algorithm;
 	}
@@ -253,19 +256,27 @@ export class JoinPlan {
 			sorted = sortByKeys(sorted, leftKeys, "Left", settings);
 			right = sortByKeys(right, rightKeys, "Right", settings);
 		}
+		const { emitChangelog, tables, isRange, range, lag, alignment, allowsParallelHash } = this.#join;
+		const streaming = {
+			range: isRange ? range : undefined,
+			versions: settings.number("keep_versions"),
+			maxBytes: settings.number("join_max_buffered_bytes"),
+		};
 		if (this.joinsStreams) {
-			const { emitChangelog, tables, isRange, range, lag, alignment, allowsParallelHash } = this.#join;
 			return new StreamingJoinStep(left, right, description, {
+				...streaming,
 				changelog: emitChangelog,
 				left: tables[0]!.facts!,
 				right: tables[1]!.facts!,
-				range: isRange ? range : undefined,
-				versions: settings.number("keep_versions"),
-				maxBytes: settings.number("join_max_buffered_bytes"),
 				alignment: lag === 0 ? undefined : { lag, ...alignment, quietAfter: settings.number("join_quiesce_threshold_ms") },
 				hybrid: settings.string("default_hash_join") === "hybrid",
 				lanes: allowsParallelHash ? settings.number("max_threads") : 1,
 			});
+		}
+		if (this.#algorithm === "HybridHashJoin" || this.#algorithm === "ConcurrentHybridHashJoin") {
+			const options = { ...streaming, changelog: false, left: appendFacts, right: appendFacts, hybrid: true, withTable: true };
+			const lanes = this.#algorithm === "HybridHashJoin" ? 1 : settings.number("max_threads");
+			return new EnrichingJoinStep(left, right, description, options, lanes);
 		}
 		return new JoinStep(sorted, right, description, {
 			algorithm: this.#algorithm,

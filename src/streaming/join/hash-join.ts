@@ -42,6 +42,8 @@ export interface SecondsRange {
 export interface HashJoinOptions {
 	/** Proton keeps rows on disk if they do not fit into memory; the only thing left of it here is the order of rows, and no limit. */
 	readonly hybrid: boolean;
+	/** The right side is a table, all rows of which are there before the first one of the left side comes. */
+	readonly withTable?: boolean;
 	/** The result is a changelog, with a `_tp_delta` of its own. */
 	readonly changelog: boolean;
 	readonly left: SideSemantic;
@@ -178,7 +180,8 @@ export class StreamingHashJoin {
 			(!options.left.changelog && options.right.changelog) ||
 			strictness === "asof" ||
 			strictness === "anti" ||
-			(strictness === "latest" && join.kind !== "full");
+			(strictness === "latest" && join.kind !== "full") ||
+			options.withTable;
 		this.isBidirectional = !isEnrichment;
 		this.#left = this.#side(left, right, true);
 		this.#right = this.#side(right, left, false);
@@ -300,12 +303,23 @@ export class StreamingHashJoin {
 	/** Takes rows of the right side that only wait for those of the left one. */
 	insertRight(columns: readonly Column[], rows: number): void {
 		const side = this.#right;
-		if (!this.#takesBack(side, columns)) this.#insert(side, columns, rows);
+		if (this.#range) {
+			this.#range.fill(
+				columns.map((column) => column.full()),
+				rows,
+			);
+			this.#checkSize();
+		} else if (!this.#takesBack(side, columns)) this.#insert(side, columns, rows);
 		else if (side.table instanceof ChangingRows) this.#erase(side, columns, rows);
 	}
 
 	/** Joins rows of the left side with those that the right side has now. */
 	joinLeft(columns: readonly Column[], rows: number): JoinResult {
+		if (this.#range) {
+			const full = columns.map((column) => column.full());
+			const joined = this.#showPart(this.#left, this.#range.search(full, rows, this.#left.keepsAll));
+			return { joined: joined ? [joined] : [] };
+		}
 		return { joined: this.#joinWith(this.#left, columns, rows, this.#left.keepsAll) };
 	}
 

@@ -3,7 +3,7 @@ import type { ByteReader, ByteWriter } from "../../common/bytes.ts";
 import { DbError } from "../../common/errors.ts";
 import type { CheckpointRequest, CheckpointStates } from "../../processors/checkpoint.ts";
 import { Chunk, emptyChunk, type Watermark } from "../../processors/chunk.ts";
-import { type Next, Operator } from "../../processors/operator.ts";
+import { GeneratorOperator, type Next, Operator } from "../../processors/operator.ts";
 import type { DataType } from "../../types/index.ts";
 import type { Clock } from "../clock.ts";
 import { type ConcurrentHashJoin, type JoinResult, type StreamingHashJoin, scaleOf } from "./hash-join.ts";
@@ -434,5 +434,33 @@ export class AligningJoinOperator extends JoiningOperator {
 			this.#right.load(input);
 			this.join.load(input);
 		});
+	}
+}
+
+/** Joins a stream with a table, whose rows are read first. The other way to do that keeps rows with the same key in another order. */
+export class EnrichingJoinOperator extends GeneratorOperator {
+	/** The part that is at work now. */
+	override name = "FillingRightJoinSide(Hybrid)";
+	readonly #join: StreamingHashJoin;
+
+	constructor(header: Header, left: Operator, right: Operator, join: StreamingHashJoin) {
+		super(header, [left, right]);
+		this.#join = join;
+	}
+
+	protected async *run(): AsyncGenerator<Chunk, void> {
+		const [left, right] = this.inputs;
+		const join = this.#join;
+		for await (const { columns, rows } of this.chunks(right!)) {
+			if (rows > 0) join.insertRight(columns, rows);
+		}
+		this.name = "JoiningTransform";
+		for await (const { columns, rows, context } of this.chunks(left!)) {
+			const joined = rows > 0 ? join.joinLeft(columns, rows).joined.filter((part) => part.rows > 0) : [];
+			const last = joined.pop();
+			for (const part of joined) yield new Chunk(part.columns, part.rows);
+			// The watermark and the like are about all rows, so the last ones carry them.
+			yield last ? new Chunk(last.columns, last.rows, context) : emptyChunk(this.header, context);
+		}
 	}
 }

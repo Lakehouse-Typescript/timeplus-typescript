@@ -20,7 +20,9 @@ export type JoinAlgorithm =
 	| "FullSortingMergeJoin"
 	| "JoinSwitcher"
 	| "DirectKeyValueJoin"
-	| "DirectCrossJoin";
+	| "DirectCrossJoin"
+	| "HybridHashJoin"
+	| "ConcurrentHybridHashJoin";
 
 const inequalities = { less: "LESS", less_or_equals: "LESS_OR_EQUALS", greater: "GREATER", greater_or_equals: "GREATER_OR_EQUALS" };
 
@@ -125,14 +127,15 @@ export class JoinStep extends PlanStep {
 			left!.totals = true;
 		}
 		let { streams } = left!;
-		if (algorithm === "ConcurrentHashJoin" && !right!.totals) {
+		const filling = algorithm.endsWith("HybridHashJoin") ? "FillingRightJoinSide(Hybrid)" : "FillingRightJoinSide";
+		if (algorithm.startsWith("Concurrent") && !right!.totals) {
 			if (!keepLeftOrder) {
 				left!.resize(maxThreads);
 				streams = maxThreads;
 			}
-			right!.resize(maxThreads).simple("FillingRightJoinSide", []).resize(1);
+			right!.resize(maxThreads).simple(filling, []).resize(1);
 		} else {
-			right!.resize(1).transform("FillingRightJoinSide", 1, [], { inputs: right!.totals ? 2 : 1 });
+			right!.resize(1).transform(filling, 1, [], { inputs: right!.totals ? 2 : 1 });
 			right!.totals = false;
 		}
 		right!.resize(streams + (left!.totals ? 1 : 0));

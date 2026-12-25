@@ -189,6 +189,25 @@ export class RangeJoin {
 		right.forget(limit, this.range.most);
 	}
 
+	/** Keeps rows of a right side that is there as a whole before the first row of the left one comes. */
+	fill(columns: readonly Column[], rows: number): void {
+		const { shape } = this.sides[1];
+		const values = orderValues(columns[shape.order]!);
+		let [least, greatest] = [values[0]!, values[0]!];
+		for (let row = 1; row < rows; row++) {
+			if (values[row]! < least) least = values[row]!;
+			if (values[row]! > greatest) greatest = values[row]!;
+		}
+		this.sides[1].at(0, least, greatest).table.add(columns, rows);
+	}
+
+	/** Gives the rows of such a right side that rows of the left one match, which are not kept. */
+	search(columns: readonly Column[], rows: number, keepsAll: boolean): RangePart {
+		const [left, { buckets }] = this.sides;
+		const matches = buckets.length > 0 ? this.#match(true, left.shape, columns, rows, buckets, keepsAll) : undefined;
+		return { columns, rows, matches, stores: buckets.map(({ table }) => table.store) };
+	}
+
 	/** Splits rows by the buckets that they belong to. */
 	#split({ order }: TableShape, columns: readonly Column[], rows: number) {
 		const values = orderValues(columns[order]!);

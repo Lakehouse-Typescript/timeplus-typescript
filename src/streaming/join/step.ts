@@ -4,10 +4,11 @@ import { joinedHeader } from "../../processors/join/join.ts";
 import type { Operator } from "../../processors/operator.ts";
 import type { PipelineModel } from "../../processors/pipeline-model.ts";
 import { type PlanOutput, PlanStep } from "../../processors/plan.ts";
+import { JoinStep } from "../../processors/steps/join.ts";
 import { types } from "../../types/index.ts";
 import { steadyClock } from "../clock.ts";
 import { ConcurrentHashJoin, checkStreamingKeys, deltaColumn, type HashJoinOptions, StreamingHashJoin } from "./hash-join.ts";
-import { AligningJoinOperator, type Alignment, checkAlignment, StreamingJoinOperator } from "./operators.ts";
+import { AligningJoinOperator, type Alignment, checkAlignment, EnrichingJoinOperator, StreamingJoinOperator } from "./operators.ts";
 
 export interface StreamingJoinOptions extends HashJoinOptions {
 	/** The rows are spread over this many joins by their keys. */
@@ -64,5 +65,21 @@ export class StreamingJoinStep extends PlanStep {
 		for (let i = 0; i < lanes; i++) left!.add({ name: this.#transform, inputs: 2, outputs: [this.header] });
 		left!.header = this.header;
 		return left!;
+	}
+}
+
+/** Joins a stream with a table in the way of `default_hash_join = 'hybrid'`. */
+export class EnrichingJoinStep extends JoinStep {
+	readonly #options: HashJoinOptions;
+
+	constructor(left: PlanStep, right: PlanStep, join: JoinDescription, options: HashJoinOptions, lanes: number) {
+		super(left, right, join, { algorithm: lanes > 1 ? "ConcurrentHybridHashJoin" : "HybridHashJoin", maxThreads: lanes });
+		this.#options = options;
+		checkStreamingKeys(left.header, right.header, join, options);
+	}
+
+	override build([left, right]: readonly Operator[]): Operator {
+		const join = new StreamingHashJoin(left!.header, right!.header, this.header, this.join, this.#options);
+		return new EnrichingJoinOperator(this.header, left!, right!, join);
 	}
 }
