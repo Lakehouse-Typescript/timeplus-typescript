@@ -1,14 +1,14 @@
 import { MessageChannel, receiveMessageOnPort, Worker } from "node:worker_threads";
+import { findAggregateFamily, registerAggregateFunctions } from "../src/aggregates/index.ts";
 import { bytesToString } from "../src/common/bstr.ts";
 import { ByteReader } from "../src/common/bytes.ts";
 import type { Settings } from "../src/common/settings.ts";
 import { type FunctionDefinition, findFunction } from "../src/functions/function.ts";
-import "../src/aggregates/index.ts";
 import "../src/functions/core/index.ts";
 import { conversionMonotonicity } from "../src/functions/core/convert-monotonicity.ts";
 import "../src/functions/dates/index.ts";
 import { type AggregateTraits, type Counters, newCounters, type RewriteContext } from "../src/interpreter/rewrite/index.ts";
-import { backQuoteIfNeeded, cloneNode, type Expression, formatNode } from "../src/parser/index.ts";
+import { backQuoteIfNeeded, cloneNode, type Expression, formatNode, type SelectQuery } from "../src/parser/index.ts";
 import { formatSettingsFrom, getSerialization } from "../src/serialization/index.ts";
 import { type DataType, parseType } from "../src/types/index.ts";
 
@@ -106,9 +106,9 @@ const combinators = [
 	...["_distinct", "_or_null", "_array", "_state", "_merge", "_map", "_if"],
 ];
 
-const defaultWhenEmpty = /^(count|unique.*|uniq.*|group_.*array.*|sum_map.*|__count_retract|count_distinct)$/i;
+const defaultWhenEmpty = /^(count|unique.*|uniq.*|group_.*array.*|sum_map.*|__count_retract|count_distinct|quantiles.*)$/i;
 const dependsOnOrder =
-	/^(any|any_last|any_heavy|first_value|last_value|earliest|latest|group_array(_.*)?|arg_min|arg_max|top_k.*|quantile.*|median.*|lag|lead)$/i;
+	/^(any|any_last|any_heavy|first_value|last_value|earliest|latest|group_array(_.*)?|arg_min|arg_max|top_k.*|quantile.*|median.*|lag|lead|lag_in_frame|lead_in_frame|nth_value|rank|dense_rank|row_number|non_negative_derivative)$/i;
 
 const stateful = new Set([
 	...["running_difference", "running_difference_starting_with_first_value", "running_accumulate", "running_concurrency", "neighbor"],
@@ -143,6 +143,10 @@ function monotonicityOf(name: string): FunctionDefinition["monotonicity"] {
 	return target ? (type, left, right) => conversionMonotonicity(type, parseType(target), left, right) : undefined;
 }
 
+function notHere(name: string): never {
+	throw new Error(`The function ${name} only has a name here`);
+}
+
 /** The functions of the server. What the server does not tell is written down here for the more common ones. */
 export class ServerFunctions {
 	readonly #byName = new Map<string, KnownFunction>();
@@ -160,6 +164,9 @@ export class ServerFunctions {
 		const found = rows(this.#server.run("SELECT name, is_aggregate, case_insensitive, alias_to FROM system.functions FORMAT TSV"));
 		for (const [name, isAggregate, anyCase, aliasTo] of found as [string, string, string, string][]) {
 			const known = { name: aliasTo || name, isAggregate: isAggregate === "1", anyCase: anyCase === "1" };
+			if (known.isAggregate && !findAggregateFamily(name)) {
+				registerAggregateFunctions({ name: known.name, aliases: [name], anyCase: known.anyCase, create: notHere });
+			}
 			this.#byName.set(name, known);
 			if (known.anyCase) this.#anyCase.set(name.toLowerCase(), known);
 		}
@@ -195,8 +202,8 @@ export class ServerFunctions {
 	}
 }
 
-/** The text of an expression without the parts that only have a meaning inside of its query. */
-export function plainText(node: Expression): string {
+/** The text of an expression or a query as somebody would write it, without what is only known after the analysis. */
+export function plainText(node: Expression | SelectQuery): string {
 	const strip = (value: unknown): unknown => {
 		if (value === null || typeof value !== "object") return value;
 		if (Array.isArray(value)) return value.map(strip);
@@ -204,8 +211,14 @@ export function plainText(node: Expression): string {
 		const keepsTable = rest.kind !== "identifier" && table !== undefined;
 		return Object.fromEntries(Object.entries(keepsTable ? { ...rest, table } : rest).map(([key, child]) => [key, strip(child)]));
 	};
-	return formatNode(strip(cloneNode(node)) as Expression);
+	return formatNode(strip(cloneNode(node)) as Expression | SelectQuery);
 }
+
+/** Settings of the session that would change the answers to the questions here. */
+const plainSettings = {
+	...{ default_format: "TSV", extremes: "0", limit: "0", offset: "0", max_result_rows: "0" },
+	...{ max_rows_to_read: "0", max_columns_to_read: "0", max_execution_time: "0" },
+};
 
 /** What the rewriting of one query asks, answered by the server. */
 export class ServerContext implements RewriteContext {
@@ -229,7 +242,7 @@ export class ServerContext implements RewriteContext {
 
 	/** Rows of a query with the settings of the session. */
 	ask(sql: string): string[][] {
-		return rows(this.#server.run(sql, { ...this.#options, default_format: "TSV", max_rows_to_read: "0" }));
+		return rows(this.#server.run(sql, { ...this.#options, ...plainSettings }));
 	}
 
 	findFunction(name: string): FunctionDefinition | undefined {
@@ -243,7 +256,8 @@ export class ServerContext implements RewriteContext {
 	evaluate(expression: Expression) {
 		const text = plainText(expression);
 		// `identity` keeps its argument from being taken for a constant.
-		if (/\b(identity|materialize|now|now64|today|yesterday)\(/.test(text)) throw new Error("not constant");
+		if (/\b(identity|materialize|ignore|now|now64|today|yesterday|rand\w*|random_\w+|generate_\w+)\(/.test(text))
+			throw new Error("not constant");
 		const [[isConstant, typeName] = [], [value] = []] = [
 			...this.ask(`SELECT is_constant(${text}), to_type_name(${text})`),
 			...this.ask(`SELECT ${text}`),

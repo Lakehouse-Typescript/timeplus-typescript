@@ -45,11 +45,14 @@ import { type TableAlias, type TableColumns, tablePrefix } from "../src/interpre
 import { call, identifier } from "../src/interpreter/tree.ts";
 import {
 	aliasOrColumnName,
+	backQuote,
 	type CreateQuery,
 	cloneNode,
 	columnName,
 	type Expression,
+	type FunctionCall,
 	formatNode,
+	type LiteralValue,
 	parseExpression,
 	parseStatement,
 	type SelectQuery,
@@ -209,7 +212,9 @@ export class QueryRewriter {
 				if (i) namesOf[i] = positions.map((position) => header[position]!.name);
 			});
 		}
-		const headers = union.queries.map((query, i) => interpret(query, options, needsAll ? [] : namesOf[i]!));
+		// `INTERSECT` and `EXCEPT` work with copies of their queries.
+		const asOptions = union.separated ? { ...options, inPlace: false } : options;
+		const headers = union.queries.map((query, i) => interpret(query, asOptions, needsAll ? [] : namesOf[i]!));
 		const count = headers[0]!.length;
 		if (headers.some((header) => header.length !== count)) {
 			throw new DbError(
@@ -217,23 +222,47 @@ export class QueryRewriter {
 				"Different number of columns in UNION ALL elements:",
 			);
 		}
-		if (headers.length === 1) return headers[0]!;
-		return headers[0]!.map((column) => ({
-			name: column.name,
-			get type() {
-				return column.type;
-			},
-		}));
+		// Only what is the same in all queries is a constant.
+		const isSame = ({ fixed }: QueryColumn, i: number): boolean =>
+			!!fixed && headers.every((header) => header[i]!.fixed && columnName(header[i]!.fixed!) === columnName(fixed));
+		return headers[0]!.map((column, i) => lazyColumn(column.name, () => column.type, isSame(column, i) ? column.fixed : undefined));
 	}
 
 	/** Asks the server for the types of the columns of a query. */
-	#header(select: SelectQuery, names: readonly string[], context: ServerContext, text: string): QueryColumn[] {
-		let types: string[] | undefined;
+	#header(
+		select: SelectQuery,
+		names: readonly string[],
+		context: ServerContext,
+		original: SelectQuery,
+		tables: readonly TableColumns[],
+	): QueryColumn[] {
+		// The server does not describe queries that have two columns with the same name.
+		const seen = new Set<string>();
+		const text = plainText({
+			...original,
+			select: original.select.filter((node) => node.kind === "asterisk" || (!seen.has(resultName(node)) && seen.add(resultName(node)))),
+		});
+		const describe = (query: string): Map<string, DataType> =>
+			new Map(context.ask(`DESCRIBE (${query})`).map(([column, type]) => [column!, parseType(type!)]));
+		let types: Map<string, DataType> | undefined;
 		return names.map((name, i) => {
 			const node = select.select.find((candidate) => resultName(candidate) === name)!;
 			const typeOf = (): DataType => {
-				types ??= context.ask(`DESCRIBE (${text})`).map(([, type]) => type!);
-				return parseType(types[i] ?? types[0]!);
+				// The names that joins of many tables get mean something else when they are read again.
+				if (node.kind === "identifier" && !context.settings.bool("join_use_nulls")) {
+					const own = [columnName(node), node.parts.slice(1).join(".")];
+					const from = tables.filter((_, side) => node.membership === undefined || node.membership === side);
+					const column = from.flatMap(({ columns }) => columns).find((candidate) => own.includes(candidate.name));
+					if (column) return column.type;
+				}
+				try {
+					types ??= describe(text);
+				} catch (error) {
+					// An asterisk gave the same column again.
+					if (!original.select.some(({ kind }) => kind === "asterisk")) throw error;
+					return [...describe(plainText({ ...original, select: [node] })).values()][0]!;
+				}
+				return types.get(name) ?? [...types.values()][i] ?? [...types.values()][0]!;
 			};
 			const isConstant = node.kind !== "identifier" && node.kind !== "subquery" && !collectRequiredColumns(node).names.size;
 			return lazyColumn(name, typeOf, isConstant ? node : undefined);
@@ -247,7 +276,7 @@ export class QueryRewriter {
 		required: readonly string[],
 	): { header: QueryColumn[]; viewQuery?: SelectUnion | undefined } {
 		const select = options.inPlace ? original : cloneNode(original);
-		const text = formatNode(original);
+		const asked = cloneNode(original);
 		let { settings } = outer;
 		if (select.settings?.length) {
 			settings = settings.clone();
@@ -283,7 +312,7 @@ export class QueryRewriter {
 				viewQuery = cloneNode(source.metadata.select!);
 				replaced = this.#replaceView(select, viewQuery);
 			}
-			const names = this.#analyzeSelect(select, context, options, { tables, source, sourceColumns, join, required });
+			const { names, pushedDown } = this.#analyzeSelect(select, context, options, { tables, source, sourceColumns, join, required });
 			if (replaced) {
 				const [first] = tableExpressions(select);
 				viewQuery = first!.subquery!.query;
@@ -296,7 +325,8 @@ export class QueryRewriter {
 			}
 			repeatPrewhere(select);
 			if (join && right!.subquery) this.#interpretRight(right!, join, context, child);
-			if (subquery) this.#interpretUnion(subquery.query, context, child, []);
+			// The subquery is only looked at again if it has new conditions.
+			if (subquery && pushedDown) this.#interpretUnion(subquery.query, context, child, []);
 			return viewQuery;
 		};
 		const isFinal = left?.final === true;
@@ -304,7 +334,8 @@ export class QueryRewriter {
 		let viewQuery = analyze(tryPrewhere);
 		let again = false;
 		for (const clause of ["prewhere", "where"] as const) {
-			const value = select[clause] && conditionValue(select[clause], context, join ? [] : sourceColumns);
+			const value =
+				select[clause] && (isNeverNull(select[clause], source) ?? conditionValue(select[clause], context, join ? [] : sourceColumns));
 			if (value === undefined) continue;
 			if (value) delete select[clause];
 			else select[clause] = { kind: "literal", value: { type: "bool", value: false } };
@@ -313,7 +344,7 @@ export class QueryRewriter {
 		if (again) viewQuery = analyze(false) ?? viewQuery;
 		const header = select.select.map(resultName);
 		const wanted = required.length ? header.filter((name) => required.includes(name)) : header;
-		return { header: this.#header(select, wanted, outer, required.length ? formatNode(select) : text), viewQuery };
+		return { header: this.#header(select, wanted, outer, required.length ? select : asked, tables), viewQuery };
 	}
 
 	/** `TreeRewriter::analyzeSelect`. Gives back the columns that the query reads. */
@@ -334,7 +365,7 @@ export class QueryRewriter {
 			join: TableJoin | undefined;
 			required: readonly string[];
 		},
-	): string[] {
+	): { names: string[]; pushedDown: boolean } {
 		const { settings } = context;
 		const columns = source ? [...source.metadata.columns] : [...sourceColumns];
 		const subcolumns = source ? tables[0]!.hidden : [];
@@ -355,7 +386,7 @@ export class QueryRewriter {
 		removeUnneededColumns(select, required, removeDuplicates, context);
 		this.#replaceScalars(select, context);
 		if (settings.bool("legacy_column_name_of_tuple_literal")) markLegacyTuples(select);
-		pushPredicatesDown(
+		const { changed } = pushPredicatesDown(
 			select,
 			{
 				tables,
@@ -391,14 +422,20 @@ export class QueryRewriter {
 			collectWindowFunctions(select, context);
 			markAfterWindow(select);
 			const found = this.#requiredColumns(select, columns, subcolumns, arrayJoin.resultToSource, join, source);
-			removeConstantKeys(select, aggregates.length > 0, (node) => conditionValue(node, context) !== undefined);
+			if (aggregates.length || select.groupBy || select.groupingSets) dropTotals(tableExpressions(select)[0]?.subquery?.query);
+			// Sets of `IN` are not there yet when the keys are looked at.
+			removeConstantKeys(
+				select,
+				aggregates.length > 0,
+				(node) => !/ (NOT )?IN /.test(formatNode(node)) && conditionValue(node, context) !== undefined,
+			);
 			return found;
 		};
 		let found = collect();
 		if (settings.bool("optimize_respect_aliases") && source) {
 			if (replaceAliasColumns(select, source.metadata.columns, arrayJoin, context)) found = collect();
 		}
-		return found;
+		return { names: found, pushedDown: changed };
 	}
 
 	#requiredColumns(
@@ -437,7 +474,7 @@ export class QueryRewriter {
 		if (missing.length) {
 			throw new DbError(
 				"UNKNOWN_IDENTIFIER",
-				`Missing columns: ${missing.map((name) => `'${name}'`).join(" ")} while processing query: '${formatNode(select)}'`,
+				`Missing columns: ${missing.map((name) => `'${name}'`).join(" ")} while processing query: '${formatNode(select, { multiline: true })}'`,
 			);
 		}
 		if (!wanted.size && source) {
@@ -458,7 +495,8 @@ export class QueryRewriter {
 		const joined = new Set(join.joinedColumns.map(({ name }) => name));
 		for (const expression of join.rightExpressions) {
 			for (const name of collectRequiredColumns(expression).names) if (joined.has(name)) needed.add(name);
-			if (expression.kind === "function") computed.add(aliasOrColumnName(expression)).add(columnName(expression));
+			if (expression.kind === "function" || expression.alias) computed.add(aliasOrColumnName(expression));
+			if (expression.kind === "function") computed.add(columnName(expression));
 		}
 		const names = join.requiredColumns(computed, needed).map(([name]) => name);
 		this.#interpretUnion(right.subquery!.query, context, { ...options, removeDuplicates: true, allColumns: true }, names);
@@ -471,7 +509,8 @@ export class QueryRewriter {
 		const syntax = joinOf(select)!;
 		if (settings.bool("enable_optimize_predicate_expression")) {
 			const { table, alias } = right;
-			if (table?.parts.length === 1 && !alias && syntax.type !== "cross" && syntax.strictness !== "asof") {
+			const isJoinTable = table && this.#source(right, context).engine === "Join";
+			if (table?.parts.length === 1 && !isJoinTable && !alias && syntax.type !== "cross" && syntax.strictness !== "asof") {
 				const query: SelectQuery = {
 					kind: "select",
 					select: [{ kind: "asterisk" }],
@@ -486,6 +525,7 @@ export class QueryRewriter {
 	}
 
 	#leftSource(left: TableExpression | undefined, context: ServerContext): Source | undefined {
+		if (left?.func && /^(file|url|remote|s3|cluster|input|format)$/i.test(left.func.name)) nameArguments(left.func);
 		if (!left) return this.#source({ kind: "table_expression", table: { kind: "identifier", parts: ["system", "one"] } }, context);
 		return left.subquery ? undefined : this.#source(left, context);
 	}
@@ -503,7 +543,7 @@ export class QueryRewriter {
 
 	#load(text: string, parts: readonly string[] | undefined, context: ServerContext): Source {
 		const columns = new ColumnsDescription(
-			context.ask(`DESCRIBE ${text}`).map(([name, type, kind, expression, comment]) => ({
+			context.ask(`DESCRIBE ${parts ? parts.map(backQuote).join(".") : text}`).map(([name, type, kind, expression, comment]) => ({
 				name: name!,
 				type: parseType(type!),
 				defaultKind: (kind!.toLowerCase() || undefined) as DefaultKind | undefined,
@@ -568,7 +608,10 @@ export class QueryRewriter {
 	#resolve(select: SelectQuery, context: ServerContext, options: Options): TableColumns[] {
 		const { settings } = context;
 		const expressions = tableExpressions(select);
-		if (!expressions.length) return [this.#describeTable({ kind: "table_expression", table: identifier("system.one") }, context, options)];
+		if (!expressions.length) {
+			const one = this.#describeTable({ kind: "table_expression", table: identifier("system.one") }, context, options);
+			return [{ ...one, table: { database: "", table: "", alias: "" } }];
+		}
 		const tables = expressions.map((expression) => this.#describeTable(expression, context, options));
 		if (settings.bool("joined_subquery_requires_alias") && tables.length > 1) {
 			const nameless = tables.findIndex(({ table }) => !table.table && !table.alias);
@@ -634,17 +677,18 @@ export class QueryRewriter {
 				if (node.kind !== "subquery" || passed.has(node)) return node;
 				const header = this.#describe(node.query, context);
 				const [query] = node.query.queries;
-				const values = header.map(({ type }, i) => {
+				const values = header.map(({ type }, i): LiteralValue => {
 					const expression = query?.kind === "select" ? query.select[i] : undefined;
 					if (expression) {
 						try {
 							const { value, type: own } = context.evaluate(expression);
-							return valueToLiteral(value, own)!;
+							const literal = valueToLiteral(value, own);
+							if (literal) return literal;
 						} catch {
 							// Its value depends on rows.
 						}
 					}
-					return valueToLiteral(type.defaultValue(), type)!;
+					return valueToLiteral(type.defaultValue(), type) ?? { type: "string", value: /^decimal/.test(type.name) ? "0" : "" };
 				});
 				const [first] = header;
 				let type = header.length === 1 ? first!.type : new TupleType(header.map((column) => column.type));
@@ -661,8 +705,22 @@ export class QueryRewriter {
 	}
 }
 
+/** Columns that are not nullable have no nulls. */
+function isNeverNull(node: Expression, source: Source | undefined): boolean | undefined {
+	if (node.kind !== "function" || !["is_null", "is_not_null"].includes(node.name) || node.args[0]?.kind !== "identifier") return undefined;
+	const name = columnName(node.args[0]);
+	const column = [...(source?.metadata.columns ?? [])].find((candidate) => candidate.name === name);
+	return column && !/^(low_cardinality\()?nullable|^variant|^dynamic/.test(column.type.name) ? node.name === "is_not_null" : undefined;
+}
+
 /** `true` or `false` if a condition is the same for all rows. */
 function conditionValue(node: Expression, context: ServerContext, columns: readonly QueryColumn[] = []): boolean | undefined {
+	if (node.kind === "literal" && node.value.type === "null") return false;
+	if (node.kind === "function" && ["and", "or"].includes(node.name)) {
+		const deciding = node.name === "or";
+		if (node.args.some((argument) => conditionValue(argument, context, columns) === deciding)) return deciding;
+	}
+	if (/\bIN \([A-Za-z_`]\w*`?\)/.test(formatNode(node))) return undefined;
 	const constants = new Map(columns.map(({ name, fixed }) => [name, fixed]));
 	const constantOf = (child: Expression): Expression | undefined => {
 		const found = child.kind === "identifier" ? constants.get(columnName(child)) : undefined;
@@ -685,6 +743,19 @@ function constraintsOf(created: Partial<CreateQuery>): ConstraintDescription[] |
 		(definition) =>
 			({ name: definition.name, mode: definition.type, expression: definition.expression, definition }) as unknown as ConstraintDescription,
 	);
+}
+
+/** Table functions take names for strings. */
+function nameArguments(func: FunctionCall): void {
+	func.args = func.args.map((node) =>
+		node.kind === "identifier" ? { kind: "literal", value: { type: "string", value: node.parts.join(".") } } : node,
+	);
+}
+
+/** Totals of a query are of no use if its rows are aggregated again. */
+function dropTotals(query: SelectQuery | SelectUnion | undefined): void {
+	if (query?.kind === "union") query.queries.forEach(dropTotals);
+	else if (query) delete query.withTotals;
 }
 
 /** The analysis of the aggregation leaves constants out of `GROUP BY`. */

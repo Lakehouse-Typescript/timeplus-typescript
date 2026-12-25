@@ -1,18 +1,23 @@
 import { appendFileSync, readFileSync, writeFileSync } from "node:fs";
+import { ByteReader } from "../src/common/bytes.ts";
 import { DbError } from "../src/common/errors.ts";
 import { Settings } from "../src/common/settings.ts";
+import { valueToLiteral } from "../src/interpreter/literal.ts";
+import { type ParseValue, replaceQueryParameters } from "../src/interpreter/rewrite/index.ts";
 import { formatNode, parseStatement, type SelectUnion, type Statement } from "../src/parser/index.ts";
+import { formatSettingsFrom, getSerialization } from "../src/serialization/index.ts";
+import { parseType } from "../src/types/index.ts";
 import { applySettings, QueryRewriter } from "./rewrite-driver.ts";
 import { type Answer, rows, ServerContext, ServerError, ServerFunctions, SyncServer } from "./rewrite-server.ts";
 
 /**
  * Compares rewritten queries with `EXPLAIN SYNTAX` of a real Proton, for all `SELECT`s of SQL tests:
  * `rewrite.ts <directory of the tests> <file with names of tests> <report> [part of a name]`.
- * Each test runs its other statements in a database of its own, `rewrite_test`, which is dropped afterwards.
+ * Each test runs its other statements in a database of its own, which is dropped afterwards.
  */
 
 const [directory = "", list = "", report = "", only = ""] = process.argv.slice(2);
-const database = "rewrite_test";
+const database = `rewrite_test_${process.pid}`;
 const base = { default_format: "TSVRaw" };
 
 const server = new SyncServer();
@@ -57,12 +62,30 @@ const numberSubqueries = (text: string): string => {
 	});
 };
 
+/** Values of query parameters are written as in the TSV format. */
+const parseValue: ParseValue = (text, typeName) => {
+	const type = parseType(typeName);
+	const builder = type.builder();
+	const input = new ByteReader(Buffer.from(text, "latin1"));
+	getSerialization(type).readText("escaped", input, builder, formatSettingsFrom(new Settings()));
+	const value = valueToLiteral(builder.finish().get(0), type);
+	if (!value) throw new DbError("NOT_IMPLEMENTED", `Parameters of type ${typeName} are not compared`);
+	return { value, length: text.length };
+};
+
 function messageOf({ text }: Answer): string {
 	const match = /^Code: \d+\. DB::Exception: ([\s\S]*?)\. \(([A-Z_0-9]+)\)[\s\S]*$/.exec(text);
 	return match?.[1] ?? text;
 }
 
-function compare(test: string, query: SelectUnion, settings: Settings, options: Record<string, string>, sources: Map<string, never>): void {
+interface Session {
+	readonly settings: Settings;
+	readonly parameters: Map<string, string>;
+	readonly options: Record<string, string>;
+	readonly sources: Map<string, never>;
+}
+
+function compare(test: string, query: SelectUnion, { settings, parameters, options, sources }: Session): void {
 	delete query.output;
 	const text = formatNode(query);
 	const answer = server.run(`EXPLAIN SYNTAX ${text}`, options);
@@ -70,6 +93,7 @@ function compare(test: string, query: SelectUnion, settings: Settings, options: 
 	let ours: string;
 	let code = 0;
 	try {
+		if (parameters.size) replaceQueryParameters(query, parameters, parseValue);
 		new QueryRewriter(context, database, sources).explain({ query });
 		ours = numberSubqueries(formatNode(query, { multiline: true }));
 	} catch (error) {
@@ -104,7 +128,9 @@ function runTest(name: string): void {
 	server.run(`CREATE DATABASE ${database}`);
 	const options = { ...base, database, session_id: `${database}_${name}_${process.pid}`, session_timeout: "60" };
 	const settings = new Settings(serverSettings);
+	const parameters = new Map<string, string>();
 	const sources = new Map<string, never>();
+	const session: Session = { settings, parameters, options, sources };
 	for (const sql of splitScript(script)) {
 		let statement: Statement;
 		try {
@@ -113,16 +139,17 @@ function runTest(name: string): void {
 			server.run(sql, options);
 			continue;
 		}
-		if (statement.kind === "union") compare(name, statement, settings, options, sources);
+		if (statement.kind === "union") compare(name, statement, session);
 		else if (
 			statement.kind === "explain" &&
 			statement.type === "syntax" &&
 			(statement.query as SelectUnion | undefined)?.kind === "union"
 		) {
-			compare(name, statement.query as SelectUnion, settings, options, sources);
+			compare(name, statement.query as SelectUnion, session);
 		} else if (statement.kind !== "explain") {
 			const { code } = server.run(sql, options);
 			if (statement.kind === "set" && !code) {
+				for (const { name: key, value } of statement.parameters ?? []) parameters.set(key, value);
 				try {
 					applySettings(settings, statement.changes);
 				} catch {

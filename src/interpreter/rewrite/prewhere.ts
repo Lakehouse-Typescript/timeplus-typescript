@@ -1,4 +1,4 @@
-import { aliasOrColumnName, cloneNode, columnName, type Expression, type SelectQuery } from "../../parser/index.ts";
+import { aliasOrColumnName, cloneNode, columnNameWithoutAlias, type Expression, type SelectQuery } from "../../parser/index.ts";
 import type { ColumnSize, TableMetadata } from "../../storage/table.ts";
 import { valueToLiteral } from "../literal.ts";
 import { call } from "../tree.ts";
@@ -70,7 +70,7 @@ class PrewhereOptimizer {
 	#collectColumns(node: Expression, found: Set<string>): boolean {
 		if (this.#constant(node)) return true;
 		if (node.kind === "function") return node.args.filter((argument) => !this.#collectColumns(argument, found)).length === 0;
-		const name = columnName(node);
+		const name = columnNameWithoutAlias(node);
 		if (!this.#tableColumns.has(name)) return false;
 		found.add(name);
 		return true;
@@ -78,22 +78,22 @@ class PrewhereOptimizer {
 
 	#isForbidden(node: Expression): boolean {
 		if (node.kind === "function") return neverMoved.has(node.name) || node.args.some((argument) => this.#isForbidden(argument));
-		const name = columnName(node);
+		const name = columnNameWithoutAlias(node);
 		if (this.#arrayJoined.has(name) || this.#arrayJoined.has(name.split(".", 1)[0]!)) return true;
 		return this.#isFinal && this.#tableColumns.has(name) && !this.#sortingKey.has(name);
 	}
 
 	#isOverSortingKey(node: Expression): boolean {
-		if (node.kind !== "function") return this.#constant(node) !== undefined || this.#sortingKey.has(columnName(node));
+		if (node.kind !== "function") return this.#constant(node) !== undefined || this.#sortingKey.has(columnNameWithoutAlias(node));
 		return node.args.every(
-			(argument) => this.#constant(argument) || this.#sortingKey.has(columnName(argument)) || this.#isOverSortingKey(argument),
+			(argument) => this.#constant(argument) || this.#sortingKey.has(columnNameWithoutAlias(argument)) || this.#isOverSortingKey(argument),
 		);
 	}
 
 	#isGood(node: Expression): boolean {
 		if (node.kind !== "function" || node.name !== "equals" || node.args.length !== 2) return false;
 		const [left, right] = node.args as [Expression, Expression];
-		const isColumn = (side: Expression) => this.#tableColumns.has(columnName(side));
+		const isColumn = (side: Expression) => this.#tableColumns.has(columnNameWithoutAlias(side));
 		const constant = (isColumn(left) && this.#constant(right)) || (isColumn(right) && this.#constant(left));
 		const literal = constant ? valueToLiteral(constant.value, constant.type) : undefined;
 		if (literal?.type === "uint64" || literal?.type === "int64") return literal.value > commonValue || literal.value < -commonValue;
