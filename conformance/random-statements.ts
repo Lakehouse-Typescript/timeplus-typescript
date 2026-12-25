@@ -125,12 +125,13 @@ const general: Readonly<Record<string, string>> = {
 		"FROM system.columns WHERE database = '{db}' AND table NOT LIKE '.%' ORDER BY table, position FORMAT TSVWithNames",
 	indexes:
 		"SELECT table, name, type, expr, granularity FROM system.data_skipping_indices WHERE database = '{db}' ORDER BY table, name FORMAT TSVWithNames",
+	// A merge that drops all rows leaves an empty part behind for a while.
 	parts:
-		"SELECT table, partition, partition_id, sum(rows) AS rows FROM system.parts WHERE active AND database = '{db}' AND table NOT LIKE '.%' " +
+		"SELECT table, partition, partition_id, sum(rows) AS rows FROM system.parts WHERE active AND rows > 0 AND database = '{db}' AND table NOT LIKE '.%' " +
 		"GROUP BY table, partition, partition_id ORDER BY table, partition, partition_id FORMAT TSVWithNames",
 	// Those of streams get new columns with a merge, and nobody knows when that comes.
 	"columns of parts":
-		"SELECT table, column, type, default_kind, default_expression, sum(rows) AS rows FROM system.parts_columns WHERE active AND database = '{db}' " +
+		"SELECT table, column, type, default_kind, default_expression, sum(rows) AS rows FROM system.parts_columns WHERE active AND rows > 0 AND database = '{db}' " +
 		"AND table IN (SELECT name FROM system.tables WHERE database = '{db}' AND engine != 'Stream') GROUP BY table, column, type, default_kind, default_expression ORDER BY table, column, type FORMAT TSVWithNames",
 	mutations:
 		"SELECT table, command, is_done, latest_fail_reason != '' AS failed FROM system.mutations WHERE database = '{db}' ORDER BY table, command, is_done FORMAT TSVWithNames",
