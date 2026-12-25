@@ -6,7 +6,7 @@ import { executeQuery } from "../../src/interpreter/execute.ts";
 import { MemoryFiles } from "../../src/storage/files.ts";
 import { checkpointText, insertCheckpoint, parseCheckpoint } from "../../src/tasks/checkpoint.ts";
 import { nextRun } from "../../src/tasks/definition.ts";
-import { startServer } from "../server/support.ts";
+import { startServer, type TestServer } from "../server/support.ts";
 
 test("checkpoints", () => {
 	const valueOf = (json: string) => parseCheckpoint(`{"v": ${json}}`).get("v");
@@ -89,12 +89,23 @@ test("tasks remember where they were, also after a restart", async () => {
 	await engine.stop();
 });
 
+async function askServer({ http }: TestServer, path: string, init?: RequestInit): Promise<string> {
+	const headers = { "x-timeplus-user": "proton", "x-timeplus-key": "proton@t+" };
+	return (await fetch(`http://127.0.0.1:${http}/${path}`, { headers, ...init })).text();
+}
+
+test("a server with users runs tasks in time", async () => {
+	const server = await startServer();
+	const run = (body: string): Promise<string> => askServer(server, "", { method: "POST", body });
+	assert.equal(await run("CREATE STREAM ticks (id int)"), "");
+	assert.equal(await run("CREATE TASK tick SCHEDULE 1s INTO ticks AS SELECT 7 AS id"), "");
+	assert.equal(await run("SELECT id FROM ticks LIMIT 1 SETTINGS max_execution_time = 10"), "7\n");
+	await server.stop();
+});
+
 test("the REST API tells what tasks read and write", async () => {
 	const server = await startServer();
-	const ask = async (path: string, init?: RequestInit): Promise<string> => {
-		const headers = { "x-timeplus-user": "proton", "x-timeplus-key": "proton@t+" };
-		return (await fetch(`http://127.0.0.1:${server.http}/${path}`, { headers, ...init })).text();
-	};
+	const ask = (path: string, init?: RequestInit): Promise<string> => askServer(server, path, init);
 	for (const name of ["one", "two", "sums"]) await ask("", { method: "POST", body: `CREATE STREAM ${name} (id int)` });
 	const query = "WITH x AS (SELECT id FROM table(one)) SELECT id FROM x JOIN table(two) AS y ON x.id = y.id";
 	assert.equal(await ask("", { method: "POST", body: `CREATE TASK sum_up SCHEDULE 1h INTO sums AS ${query}` }), "");

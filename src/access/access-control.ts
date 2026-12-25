@@ -292,7 +292,10 @@ export class AccessControl {
 
 	// What functions tell
 
-	originOf({ session, settings, origin }: QueryContext): QueryOrigin {
+	originOf(context: QueryContext): QueryOrigin | undefined {
+		const { session, settings, origin } = context;
+		// Work of the engine itself has no user, and so no roles.
+		if (this.#isFree(context)) return origin;
 		return new Origin(this.storages, this.of(session), settings, origin);
 	}
 }
