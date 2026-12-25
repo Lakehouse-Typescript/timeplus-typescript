@@ -503,7 +503,7 @@ export class ViewPipeline {
 
 	/** Runs the query that the view has now in the place of the one before. */
 	async restart(): Promise<void> {
-		if (this.#isActive && this.#status !== "Paused") await this.#interrupt("Initializing");
+		if (this.#isActive && this.#status !== "Paused" && this.#status !== "Error") await this.#interrupt("Initializing");
 	}
 
 	/** Takes over settings that count for a running query too. */
