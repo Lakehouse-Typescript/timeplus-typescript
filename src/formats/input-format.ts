@@ -344,6 +344,11 @@ export abstract class RowInput extends InputFormat {
 		return error;
 	}
 
+	/** Has to be awaited before {@link readMessage}: fetches the schema that the message names, if there is a server for them. */
+	prepareMessage(_message: ByteReader): Promise<void> | undefined {
+		return undefined;
+	}
+
 	/**
 	 * Reads the rows of a message, which is an input of its own, and puts them behind those of the messages before. Gives their number,
 	 * or throws and drops them. {@link takeRows} gives the rows of all messages.

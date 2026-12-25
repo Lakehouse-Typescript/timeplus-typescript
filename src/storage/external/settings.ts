@@ -5,7 +5,7 @@ import { settingInfo } from "../../common/settings.ts";
 import type { QueryContext } from "../../interpreter/context.ts";
 import { changeSetting, settingText } from "../../interpreter/setting-changes.ts";
 import type { LiteralValue, SettingChange } from "../../parser/ast.ts";
-import { type FormatSettings, formatSettingsFrom } from "../../serialization/index.ts";
+import { changeFormatSettings, type FormatSettings, formatSettingsFrom } from "../../serialization/index.ts";
 import { isFormatSetting } from "../storage-settings.ts";
 import { externalStreamSettings, externalTableSettings } from "./settings-list.ts";
 
@@ -114,6 +114,19 @@ export class ExternalSettings {
 		if (!settings.isChanged(skipsUnknown)) settings.set(skipsUnknown, "1");
 		for (const [name, value] of this.#values) if (isFormatSetting(name) && !settings.isChanged(name)) settings.set(name, value);
 		return formatSettingsFrom(settings);
+	}
+
+	/** The same for messages, whose schemas can be those of a topic. */
+	messageSettings(context: QueryContext): FormatSettings {
+		const strategy = this.string("subject_name_strategy");
+		const isOfTopic = strategy === "" || strategy === "TopicNameStrategy";
+		const name = isOfTopic ? "value" : this.string("schema_subject_name");
+		if (name === "") throw new DbError("BAD_ARGUMENTS", `schema_subject_name must be provided when using ${strategy}`);
+		const subject = isOfTopic || strategy === "TopicRecordNameStrategy" ? `${this.string("topic")}-${name}` : name;
+		return changeFormatSettings(this.formatSettings(context), {
+			avro: { allowsMissing: true },
+			registry: { subject, hasOneSchema: !isOfTopic },
+		});
 	}
 }
 

@@ -18,7 +18,7 @@ export interface PartitionToRead extends Pick<KafkaSourceOptions, "partition" | 
 export interface KafkaReading
 	extends Pick<
 		KafkaSourceOptions,
-		"topic" | "format" | "settings" | "columns" | "traffic" | "newConsumer" | "watermarks" | "log" | "decodeKey"
+		"topic" | "format" | "settings" | "columns" | "traffic" | "newConsumer" | "watermarks" | "log" | "avroKeys"
 	> {
 	readonly partitions: readonly PartitionToRead[];
 	readonly streaming: boolean;

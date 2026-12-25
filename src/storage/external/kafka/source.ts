@@ -12,7 +12,8 @@ import { type SequenceRange, type SourceFacts, StreamingSource } from "../../../
 import type { ColumnsDescription } from "../../columns.ts";
 import { MessageParser, type MessageRows } from "../messages.ts";
 import type { Traffic } from "../stream.ts";
-import { factColumn, keyCheck, type KeyDecoder, MessageList, messageFacts, messageHeaders, messageKey, messageTime } from "./facts.ts";
+import type { AvroKeys } from "./avro-keys.ts";
+import { factColumn, keyCheck, MessageList, messageFacts, messageHeaders, messageKey, messageTime } from "./facts.ts";
 
 /** What a query reads from a topic: which columns come from the content of messages, and which say something about them. */
 export interface TopicColumns {
@@ -60,7 +61,8 @@ export interface KafkaSourceOptions {
 	/** The offset of the next message when the query was started, if it only wants new ones. */
 	readonly latest?: number | undefined;
 	readonly traffic: Traffic;
-	readonly decodeKey?: KeyDecoder | undefined;
+	/** For keys that are not texts or numbers. */
+	readonly avroKeys?: AvroKeys | undefined;
 	readonly watermarks: (partition: number) => Promise<{ readonly low: number; readonly high: number }>;
 	readonly log: (level: "error" | "warning" | "information", message: string) => void;
 }
@@ -90,7 +92,8 @@ export class KafkaSource extends StreamingSource {
 
 	constructor(options: KafkaSourceOptions) {
 		super(options.columns.header);
-		const { columns, format, settings, context, start, end, latest, decodeKey, log } = options;
+		const { columns, format, settings, context, start, end, latest, avroKeys, log } = options;
+		const decodeKey = avroKeys && ((key: Uint8Array) => avroKeys.decode(key));
 		this.#options = options;
 		this.#offset = start;
 		this.#hasEnded = end !== undefined && start === end;
@@ -169,7 +172,7 @@ export class KafkaSource extends StreamingSource {
 	}
 
 	async #take(): Promise<Chunk | undefined> {
-		const { partition, consumer, topic, traffic } = this.#options;
+		const { avroKeys, partition, consumer, topic, traffic } = this.#options;
 		this.#queue ??= consumer().start(partition, this.#offset);
 		const queue = this.#queue;
 		await queue.wait(this.#timeout);
@@ -189,6 +192,7 @@ export class KafkaSource extends StreamingSource {
 			return this.#hasEnded ? undefined : this.silence();
 		}
 		this.#list = list;
+		if (avroKeys && this.#options.columns.facts.some(({ name }) => name === messageKey)) await avroKeys.prepare(list);
 		const [first] = list.at(0);
 		const [last, lastRow] = list.at(list.count - 1);
 		const range = { start: first.offsets[list.ranges[0]!.start]!, end: last.offsets[lastRow]! };

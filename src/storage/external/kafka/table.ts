@@ -18,8 +18,10 @@ import { parseShards } from "../../stream/prune.ts";
 import { pointsOfShards } from "../../stream/read.ts";
 import { Sharding } from "../../stream/sharding.ts";
 import type { ReadRequest, Sink } from "../../table.ts";
+import { inferMessageColumns } from "../infer.ts";
 import type { ExternalSettings } from "../settings.ts";
 import { ExternalStream, type ExternalStreamArguments, registerExternalStreamType } from "../stream.ts";
+import { AvroKeys } from "./avro-keys.ts";
 import { awsRegion, kafkaConfig } from "./config.ts";
 import { codeOf, translated } from "./errors.ts";
 import { messageFacts, messageHeaders, messageKey, messageTime } from "./facts.ts";
@@ -57,12 +59,16 @@ class KafkaStream extends ExternalStream {
 	readonly #sharding: Expression | undefined;
 	/** For what has to be known about the topic, and for writing. Queries read with a client of their own. */
 	#client: KafkaClient | undefined;
+	readonly #avroKeys: AvroKeys | undefined;
 	#isStopped = false;
 
 	constructor(given: ExternalStreamArguments) {
 		super(given);
 		this.#context = given.context;
 		this.#sharding = given.args[0];
+		if (this.settings.string("message_key_schema_name") !== "" && this.metadata.columns.has(messageKey)) {
+			this.#avroKeys = new AvroKeys(this.formatSettings(given.context));
+		}
 		this.#config = kafkaConfig(this.settings);
 		awsRegion(this.settings);
 	}
@@ -187,18 +193,6 @@ class KafkaStream extends ExternalStream {
 		if ((await this.#partitionCount()) < 1) invalid(`Topic has no partitions, topic=${this.topic}`);
 	}
 
-	/** How messages are read and written, with the schemas of the registry that belong to the topic. */
-	#format(context: QueryContext): ReturnType<ExternalStream["formatSettings"]> {
-		const { settings, topic } = this;
-		if (settings.string("kafka_schema_registry_url") === "") return this.formatSettings(context);
-		const strategy = settings.string("schema_subject_name_strategy");
-		const name = settings.string("schema_subject_name");
-		if (strategy === "" || strategy === "TopicNameStrategy") return this.formatSettings(context, { subject: `${topic}-value` });
-		if (name === "") throw new DbError("BAD_ARGUMENTS", `schema_subject_name must be provided when using ${strategy}`);
-		const subject = strategy === "TopicRecordNameStrategy" ? `${topic}-${name}` : name;
-		return this.formatSettings(context, { subject, hasOneSchema: true });
-	}
-
 	async #offsets(request: ReadRequest, shards: readonly number[]): Promise<number[]> {
 		const { streaming, context } = request;
 		const setting = context.settings.string("seek_to");
@@ -228,7 +222,8 @@ class KafkaStream extends ExternalStream {
 		return new ReadFromKafkaStep({
 			topic: this.topic,
 			format: this.dataFormat,
-			settings: this.#format(context),
+			settings: this.formatSettings(context),
+			avroKeys: this.#avroKeys,
 			columns: topicColumns(header, this.metadata.columns),
 			partitions,
 			streaming: streaming !== undefined,
@@ -271,7 +266,7 @@ class KafkaStream extends ExternalStream {
 			producer: client.producer(topic),
 			isStopped: () => client.isClosed,
 			format: dataFormat,
-			settings: this.#format(context),
+			settings: this.formatSettings(context),
 			context,
 			oneMessagePerRow: this.hasOneMessagePerRow,
 			partitions,
@@ -302,5 +297,5 @@ class KafkaStream extends ExternalStream {
 }
 
 for (const name of ["kafka", "redpanda"]) {
-	registerExternalStreamType(name, { create: (given) => new KafkaStream(given) });
+	registerExternalStreamType(name, { inferColumns: inferMessageColumns, create: (given) => new KafkaStream(given) });
 }

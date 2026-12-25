@@ -154,8 +154,11 @@ export class MessageParser {
 						text.appendBytes(message);
 						rows++;
 					}
-				} else if (input instanceof RowInput) rows += input.readMessage(new ByteReader(message));
-				else {
+				} else if (input instanceof RowInput) {
+					const bytes = new ByteReader(message);
+					await input.prepareMessage(bytes);
+					rows += input.readMessage(bytes);
+				} else {
 					const block = await this.#readAll(input, new ByteReader(message));
 					rows += block.rows;
 					blocks.push(block);

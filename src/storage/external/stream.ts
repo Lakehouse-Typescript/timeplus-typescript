@@ -1,7 +1,7 @@
 import { DbError } from "../../common/errors.ts";
 import type { QueryContext } from "../../interpreter/context.ts";
 import type { AlterCommand } from "../../parser/ast.ts";
-import { changeFormatSettings, type FormatSettings } from "../../serialization/index.ts";
+import type { FormatSettings } from "../../serialization/index.ts";
 import type { EngineArguments } from "../engines/registry.ts";
 import { isCommentChange, type Sink, Table, type TableFeatures, type TableMetadata } from "../table.ts";
 import { streamSettings, type ExternalSettings } from "./settings.ts";
@@ -83,9 +83,8 @@ export abstract class ExternalStream extends Table {
 	}
 
 	/** Settings for the format of messages. */
-	protected formatSettings(context: QueryContext, registry?: Partial<FormatSettings["registry"]>): FormatSettings {
-		const settings = this.settings.formatSettings(context);
-		return changeFormatSettings(settings, { avro: { allowsMissing: true }, ...(registry && { registry }) });
+	protected formatSettings(context: QueryContext): FormatSettings {
+		return this.settings.messageSettings(context);
 	}
 
 	/** Tells the log of the server something about this stream. */
