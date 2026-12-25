@@ -213,7 +213,7 @@ export class JsonEachRowOutput extends RowOutputFormat {
 	override readonly contentType: string;
 	readonly #isPretty: boolean;
 	readonly #asArray: boolean;
-	/** What stands in front of each value: its name and a colon. */
+	/** What stands in front of each value: its name and a colon, and behind another value also what parts them. */
 	readonly #titles: readonly Uint8Array[];
 	protected readonly values: ValueWriter;
 
@@ -222,9 +222,10 @@ export class JsonEachRowOutput extends RowOutputFormat {
 		this.#isPretty = isPretty;
 		this.#asArray = settings.json.arrayOfRows;
 		this.contentType = this.#asArray ? "application/json; charset=UTF-8" : "application/x-ndjson; charset=UTF-8";
-		this.#titles = header.map(({ name }) => {
+		this.#titles = header.map(({ name }, i) => {
 			const title = jsonString(name, settings, settings.json.validateUtf8);
-			return stringToBytes(isPretty ? `${settings.json.prettyIndent}${title}: ` : `${title}:`);
+			const comma = i === 0 ? "" : ",";
+			return stringToBytes(isPretty ? `${comma && ",\n"}${settings.json.prettyIndent}${title}: ` : `${comma}${title}:`);
 		});
 		this.values = new ValueWriter(settings, asStrings);
 		this.checksUtf8 = settings.json.validateUtf8 && mayBreakUtf8(header);
@@ -242,10 +243,6 @@ export class JsonEachRowOutput extends RowOutputFormat {
 	protected writeField(serialization: Serialization, column: Column, row: number): void {
 		this.output.append(this.#titles[this.field]!);
 		this.values.write(this.output, serialization, column, row, this.#isPretty ? 1 : -1);
-	}
-
-	protected override fieldDelimiter(): void {
-		this.output.text(this.#isPretty ? ",\n" : ",");
 	}
 
 	protected override rowStart(): void {
@@ -353,11 +350,6 @@ export class JsonObjectEachRowOutput extends JsonEachRowOutput {
 
 	protected override writeField(serialization: Serialization, column: Column, row: number): void {
 		if (this.field !== this.#nameColumn) super.writeField(serialization, column, row);
-	}
-
-	override reset(): void {
-		super.reset();
-		this.#rows = 0;
 	}
 
 	protected override writeRow(columns: readonly Column[], row: number): void {

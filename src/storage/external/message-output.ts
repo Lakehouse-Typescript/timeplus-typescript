@@ -18,7 +18,8 @@ export interface MessageLimits {
 
 export class MessageOutput {
 	readonly #header: Header;
-	readonly #output: OutputFormat;
+	readonly #makeOutput: () => OutputFormat;
+	#output: OutputFormat;
 	readonly #limits: MessageLimits;
 	/** The rows of the message that is not sent yet. */
 	#rows = 0;
@@ -27,7 +28,9 @@ export class MessageOutput {
 
 	constructor(header: Header, format: string, settings: FormatSettings, limits: MessageLimits) {
 		this.#header = header;
-		this.#output = createOutput(format, header, changeFormatSettings(settings, { protobuf: { allowsManyRows: true } }));
+		const formatSettings = changeFormatSettings(settings, { protobuf: { allowsManyRows: true } });
+		this.#makeOutput = () => createOutput(format, header, formatSettings);
+		this.#output = this.#makeOutput();
 		this.#limits = { ...limits, rows: Math.max(1, limits.rows), bytes: limits.bytes || Number.POSITIVE_INFINITY };
 	}
 
@@ -62,14 +65,17 @@ export class MessageOutput {
 		output.reset();
 	}
 
-	async #gather(output: RowOutputFormat, block: Block, send: SendMessage): Promise<void> {
+	async #gather(first: RowOutputFormat, block: Block, send: SendMessage): Promise<void> {
+		let output = first;
 		const { rows: mostRows, bytes: mostBytes } = this.#limits;
 		const columns = block.columns.map(({ column }) => column.full());
 		for (let row = 0; row < block.rows; ) {
 			const isFull = (): boolean => this.#rows >= mostRows || this.#sizes + output.output.length >= mostBytes;
 			for (; row < block.rows && !isFull(); this.#rows++) output.writeNext(columns, row++);
-			if (isFull()) await this.flush(send);
-			else this.#sizes += output.output.length;
+			if (isFull()) {
+				await this.flush(send);
+				output = this.#output as RowOutputFormat;
+			} else this.#sizes += output.output.length;
 		}
 	}
 
@@ -79,7 +85,8 @@ export class MessageOutput {
 		const output = this.#output;
 		output.finish();
 		await send(output.output.bytes.subarray(0, output.output.length), this.#rows);
-		output.reset();
+		// Not a reset, which lets the names of rows in JSONObjectEachRow go on.
+		this.#output = this.#makeOutput();
 		this.#rows = 0;
 		this.#sizes = 0;
 	}
