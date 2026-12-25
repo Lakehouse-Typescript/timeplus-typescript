@@ -131,10 +131,8 @@ export class XzDecompressor implements ByteTransform {
 
 	#readHeader(): boolean {
 		const { bytes, start, size } = this.#input;
-		for (let i = 0; i < Math.min(size, XZ_MAGIC.length); i++) {
-			if (bytes[start + i] !== XZ_MAGIC[i]) xzFailed(this.#streams === 0 ? "LZMA_FORMAT_ERROR" : "LZMA_DATA_ERROR");
-		}
 		if (size < 12) return false;
+		if (XZ_MAGIC.some((byte, i) => bytes[start + i] !== byte)) xzFailed(this.#streams === 0 ? "LZMA_FORMAT_ERROR" : "LZMA_DATA_ERROR");
 		if (crc32(bytes, start + 6, start + 8) !== readWord(bytes, start + 8)) damaged();
 		if (bytes[start + 6] !== 0 || bytes[start + 7]! > 15) xzFailed("LZMA_OPTIONS_ERROR");
 		this.#checkKind = bytes[start + 7]!;

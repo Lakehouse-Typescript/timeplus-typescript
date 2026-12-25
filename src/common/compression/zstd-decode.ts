@@ -554,12 +554,15 @@ interface FrameHeader {
 	skip?: number;
 }
 
+/** Sixteen magic numbers for frames that are to be skipped. */
+const SKIPPED_MAGIC = 0x184d2a50;
+
 /** Reads the header of a frame, or gives undefined if it is not there completely. */
 export function readZstdHeader(source: Uint8Array, start: number, end: number): FrameHeader | undefined {
 	if (end - start < 5) return undefined;
 	const view = new DataView(source.buffer, source.byteOffset + start, end - start);
 	const magic = view.getInt32(0, true);
-	if ((magic & ~15) === 0x184d2a50) {
+	if ((magic & ~15) === SKIPPED_MAGIC) {
 		if (end - start < 8) return undefined;
 		return { size: 8, window: 0, content: 0, checksum: false, skip: view.getUint32(4, true) };
 	}
@@ -642,6 +645,18 @@ export function zstdDecompressInto(source: Uint8Array, start: number, end: numbe
 	return o;
 }
 
+/** Whether the bytes that are there can be the start of a frame, before they are enough for a header. */
+function startsLikeFrame(bytes: Uint8Array, start: number, end: number): boolean {
+	const size = Math.min(end - start, 4);
+	return [ZSTD_MAGIC, SKIPPED_MAGIC].some((magic) => {
+		for (let i = 0; i < size; i++) {
+			const mask = magic === SKIPPED_MAGIC && i === 0 ? 0xf0 : 0xff;
+			if ((bytes[start + i]! & mask) !== ((magic >>> (8 * i)) & 255)) return false;
+		}
+		return true;
+	});
+}
+
 /** Decompresses frames that come in parts. */
 export class ZstdDecompressor implements ByteTransform {
 	readonly #input = new PendingInput();
@@ -682,6 +697,7 @@ export class ZstdDecompressor implements ByteTransform {
 		}
 		const { bytes, start, end } = input;
 		if (!this.#header) {
+			if (!startsLikeFrame(bytes, start, end)) throw new ZstdError("Unknown frame descriptor");
 			const header = readZstdHeader(bytes, start, end);
 			if (!header) return false;
 			input.start += header.size;
@@ -713,7 +729,7 @@ export class ZstdDecompressor implements ByteTransform {
 		const head = bytes[start]! | (bytes[start + 1]! << 8) | (bytes[start + 2]! << 16);
 		const size = head >> 3;
 		const kind = (head >> 1) & 3;
-		if (kind === 3 || size > ZSTD_BLOCK_MAX) corrupted();
+		if (kind === 3 || size > Math.min(header.window, ZSTD_BLOCK_MAX)) corrupted();
 		const packed = kind === 1 ? 1 : size;
 		if (end - start < 3 + packed) return false;
 		input.start += 3 + packed;
