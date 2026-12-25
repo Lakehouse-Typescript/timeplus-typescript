@@ -2,13 +2,21 @@
 
 import { AS_USER, isCounting } from "./random-objects.ts";
 import { DATABASE, type Table, type TableColumn } from "./random-tables.ts";
-import { type Answer, type ServerProcess, sleep } from "./server-process.ts";
+import { type Answer, sleep } from "./server-process.ts";
 
 /** Mutations and changes of columns are done when the statement ends. */
 const settings = { mutations_sync: "2", max_threads: "1", wait_end_of_query: "1" };
 
+/** Somebody who answers queries: a server, or an engine in this process. */
+export interface Asked {
+	readonly isReal: boolean;
+	/** Where it takes requests. */
+	readonly url: string;
+	query(sql: string, settings: Readonly<Record<string, string>>): Promise<Answer>;
+}
+
 /** The text without what is another one each time. */
-const plain = (text: string, database: string, server: ServerProcess): string =>
+const plain = (text: string, database: string, server: Asked): string =>
 	text
 		.replaceAll(server.url, "http://127.0.0.1:{http}")
 		.replaceAll(` (version 3.0.33)`, "")
@@ -32,12 +40,7 @@ function hasTimed(answer: Answer): boolean {
 	return answer.code === -1;
 }
 
-export async function ask(
-	server: ServerProcess,
-	sql: string,
-	database: string,
-	others: Readonly<Record<string, string>> = {},
-): Promise<string> {
+export async function ask(server: Asked, sql: string, database: string, others: Readonly<Record<string, string>> = {}): Promise<string> {
 	const isOfUser = sql.startsWith(AS_USER);
 	const text = (isOfUser ? sql.slice(AS_USER.length) : sql)
 		.replaceAll(DATABASE, database)
@@ -51,9 +54,9 @@ export async function ask(
 }
 
 export class ServerGone extends Error {
-	readonly server: ServerProcess;
+	readonly server: Asked;
 
-	constructor(server: ServerProcess, sql: string) {
+	constructor(server: Asked, sql: string) {
 		super(`${server.isReal ? "Proton" : "Our server"} is gone after ${sql}`);
 		this.server = server;
 	}
@@ -62,7 +65,7 @@ export class ServerGone extends Error {
 const quoted = (name: string): string => `\`${name}\``;
 
 /** The tables of a database as a server describes them. */
-export async function tablesOf(server: ServerProcess, database: string): Promise<Table[]> {
+export async function tablesOf(server: Asked, database: string): Promise<Table[]> {
 	const lines = async (sql: string): Promise<string[][]> => {
 		const text = await ask(server, sql, database);
 		return text === "" ? [] : text.split("\n").map((line) => line.split("\t"));
@@ -135,7 +138,7 @@ const general: Readonly<Record<string, string>> = {
 	[USER_GRANTS]: "SHOW GRANTS FOR {db}_u",
 };
 
-export async function look(server: ServerProcess, database: string, tables: readonly Table[]): Promise<View> {
+export async function look(server: Asked, database: string, tables: readonly Table[]): Promise<View> {
 	const questions = Object.entries(general).map(([name, sql]) => {
 		const answer = ask(server, sql, database).then((text) => {
 			if (text.startsWith("Code: ") && name !== USER_GRANTS) throw new Error(`${text} <- ${sql}`);

@@ -16,10 +16,12 @@
  * empty line ends a sequence, `{db}` is the name of the database, and behind `-- kill 5` or `-- kill 5 torn` the next statement ends
  * before its fifth change; `-- kill 0` kills right after the answer. `-- kill all` tries each change in a new database.
  */
-import { existsSync, readdirSync, readFileSync, rmSync } from "node:fs";
+import { existsSync, readFileSync, rmSync } from "node:fs";
 import { join } from "node:path";
 import { parseArgs } from "node:util";
-import { ask, firstLine, kindOf, look, ServerGone, tablesOf, type View } from "./database-view.ts";
+import { DiskFiles } from "../src/storage/disk-files.ts";
+import { isMade, isPart, isQuiet, isView, leftovers, lookAt, problemsOf, uuidsQuery } from "./after-kill.ts";
+import { ask, kindOf, ServerGone, tablesOf, type View } from "./database-view.ts";
 import { Random } from "./random-queries.ts";
 import { StatementMaker, type Table } from "./random-tables.ts";
 import { ServerProcess, sleep } from "./server-process.ts";
@@ -75,89 +77,6 @@ const port = Number(options.port);
 const killed = new CountedServer("killed", port);
 const other = new CountedServer("other", port + 10);
 
-/** Materialized views and the tables they write into have rows twice after a kill. */
-const isView = ({ engine, isFilled }: Table): boolean => engine === "MaterializedView" || isFilled;
-
-/** Tables that lose their rows with every end, or do not say when they have which. */
-const isMade = (sql: string): boolean => !/ENGINE = (Memory|Buffer)/.test(sql);
-
-/** The view of a server without what can differ: how often rows are in materialized views. */
-function comparable(view: View, tables: readonly Table[]): View {
-	const views = new Set(tables.filter(isView).map(({ name }) => name));
-	const result = new Map(view);
-	const withoutViews = (name: string): void => {
-		const lines = result.get(name)!.split("\n");
-		result.set(name, lines.filter((line) => !views.has(line.split("\t")[0]!)).join("\n"));
-	};
-	for (const name of ["parts", "columns of parts"]) withoutViews(name);
-	const [head = "", ...lines] = result.get("tables")!.split("\n");
-	const place = head.split("\t").indexOf("total_rows");
-	const masked = lines.map((line) => {
-		const cells = line.split("\t");
-		if (views.has(cells[0]!)) cells[place] = "";
-		return cells.join("\t");
-	});
-	result.set("tables", [head, ...masked].join("\n"));
-	for (const name of views) {
-		for (const kind of ["rows of", "computed columns of"]) {
-			const rows = result.get(`${kind} ${name}`);
-			if (rows !== undefined) result.set(`${kind} ${name}`, [...new Set(rows.split("\n"))].join("\n"));
-		}
-	}
-	return result;
-}
-
-/** Says what is not the same. */
-function differences(here: View, there: View): string[] {
-	const found: string[] = [];
-	for (const [name, text] of there) {
-		const mine = here.get(name) ?? "(nothing)";
-		if (mine === text) continue;
-		const [left, right] = firstLine(mine, text);
-		found.push(`${name}\n      is:        ${left.slice(0, 500)}\n      should be: ${right.slice(0, 500)}`);
-	}
-	return found;
-}
-
-/** Rows of a materialized view that the killed server has less often than the other one. */
-function lostRows(here: View, there: View, tables: readonly Table[]): string[] {
-	return tables.filter(isView).flatMap(({ name }) => {
-		const count = (view: View): Map<string, number> => {
-			const counts = new Map<string, number>();
-			for (const row of view.get(`rows of ${name}`)?.split("\n") ?? []) counts.set(row, (counts.get(row) ?? 0) + 1);
-			return counts;
-		};
-		const mine = count(here);
-		const lost = [...count(there)].filter(([row, times]) => (mine.get(row) ?? 0) < times);
-		return lost.length > 0 ? [`rows of ${name}: ${lost.length} are lost, as ${lost[0]![0]}`] : [];
-	});
-}
-
-/** An INSERT into a table with partitions writes one part after the other, and has no answer as long as some are missing. */
-function isPart(sql: string, before: View, now: View, after: View): boolean {
-	const [, name] = /^INSERT INTO (\w+)/.exec(sql) ?? [];
-	const rowsOf = (view: View): string[] => view.get(`rows of ${name}`)?.split("\n") ?? [];
-	const isWithin = (fewer: readonly string[], more: readonly string[]): boolean => {
-		const left = [...more];
-		return fewer.every((row) => {
-			const i = left.indexOf(row);
-			if (i >= 0) left.splice(i, 1);
-			return i >= 0;
-		});
-	};
-	const others = (view: View): string => {
-		const isOther = ([key]: [string, string]): boolean => !/^(tables|parts|columns of parts)$/.test(key) && !key.endsWith(` of ${name}`);
-		return JSON.stringify([...view].filter(isOther));
-	};
-	return (
-		name !== undefined &&
-		others(now) === others(after) &&
-		isWithin(rowsOf(before), rowsOf(now)) &&
-		isWithin(rowsOf(now), rowsOf(after)) &&
-		new RegExp(`^${name}\t\\w*MergeTree`, "m").test(after.get("tables")!)
-	);
-}
-
 /** Milliseconds until rows of the log are in the parts for sure. */
 const FLUSH = 2200;
 
@@ -165,40 +84,15 @@ const FLUSH = 2200;
 async function settled(server: ServerProcess, database: string): Promise<{ view: View; tables: Table[] }> {
 	const tables = await tablesOf(server, database);
 	if (tables.some(({ engine }) => /Stream|MaterializedView/.test(engine))) await sleep(FLUSH);
-	let view = await look(server, database, tables);
+	let view = await lookAt(server, database, tables);
 	for (let i = 0; i < 20; i++) {
 		await sleep(200);
-		const next = await look(server, database, tables);
+		const next = await lookAt(server, database, tables);
 		const isSame = [...view].every(([name, text]) => next.get(name) === text);
 		view = next;
-		const cells = view
-			.get("mutations")!
-			.split("\n")
-			.map((line) => line.split("\t"));
-		// One that failed is tried again and again.
-		if (isSame && !cells.some(([, , isDone, hasFailed]) => isDone === "0" && /^(0|false)$/.test(hasFailed ?? ""))) break;
+		if (isSame && isQuiet(view)) break;
 	}
 	return { view, tables };
-}
-
-/** Folders and files of tables that no table has, and files that nobody has finished. */
-async function leftovers(server: ServerProcess): Promise<string[]> {
-	const known = await server.run(
-		"SELECT to_string(uuid) FROM system.tables WHERE uuid != to_uuid('00000000-0000-0000-0000-000000000000') UNION ALL SELECT to_string(uuid) FROM system.databases FORMAT TSV",
-	);
-	const uuids = new Set(known.split("\n"));
-	const found: string[] = [];
-	const uuid = /[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}/;
-	const walk = (folder: string, depth: number): void => {
-		for (const entry of readdirSync(join(server.data, folder), { withFileTypes: true })) {
-			const path = join(folder, entry.name);
-			const [id] = uuid.exec(entry.name) ?? [];
-			if ((id && !uuids.has(id)) || /\.tmp$|^tmp_|\.sql\.new$/.test(entry.name)) found.push(path);
-			else if (entry.isDirectory() && depth < 5) walk(path, depth + 1);
-		}
-	};
-	walk("", 0);
-	return found.filter((path) => !/^tmp\/|^access\/[-0-9a-f]+\.sql$/.test(path));
 }
 
 /** Where a statement ends: before one of its changes, or after the answer. */
@@ -303,26 +197,23 @@ class Run {
 			return this.#complain([`the answer\n      is:        ${answer.slice(0, 500)}\n      should be: ${expected.slice(0, 500)}`, place]);
 		}
 		let now = await settled(killed, database);
-		const problemsOf = (wanted: typeof after): string[] => [
-			...differences(comparable(now.view, now.tables), comparable(wanted.view, wanted.tables)),
-			...lostRows(now.view, wanted.view, wanted.tables),
-		];
-		const isBefore = answer === undefined && problemsOf(before).length === 0;
-		let wrong = isBefore ? [] : problemsOf(after);
-		if (isBefore && problemsOf(after).length > 0) {
+		const compare = (wanted: typeof after): string[] => problemsOf(now.view, wanted.view, wanted.tables);
+		const isBefore = answer === undefined && compare(before).length === 0;
+		let wrong = isBefore ? [] : compare(after);
+		if (isBefore && compare(after).length > 0) {
 			// Nothing has happened, so it has to work now.
 			const again = await ask(killed, sql, database);
 			if (again !== expected)
 				wrong.push(`the answer when it runs again\n      is:        ${again.slice(0, 500)}\n      should be: ${expected.slice(0, 500)}`);
 			now = await settled(killed, database);
-			wrong = [...wrong, ...problemsOf(after)];
+			wrong = [...wrong, ...compare(after)];
 		}
-		if (wrong.length > 0 && answer === undefined && isPart(sql, before.view, now.view, after.view)) {
+		if (wrong.length > 0 && answer === undefined && isPart(sql, after.tables, before.view, now.view, after.view)) {
 			// The servers are not the same any more.
 			this.isOver = true;
 			wrong = [];
 		}
-		const left = await leftovers(killed);
+		const left = leftovers(new DiskFiles(killed.data), new Set((await killed.run(uuidsQuery)).split("\n")));
 		if (left.length > 0) wrong.push(`left over: ${left.join(", ")}`);
 		return wrong.length === 0 || this.#complain([...wrong, place]);
 	}
