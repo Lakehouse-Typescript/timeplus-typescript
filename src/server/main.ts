@@ -4,7 +4,7 @@ import { toDbError } from "../common/errors.ts";
 import { VERSION } from "../common/version.ts";
 import type { EngineOptions } from "../engine.ts";
 import { ArgumentError, readServerArguments, type ServerArguments, serverHelp } from "./arguments.ts";
-import { openLogs } from "./logs.ts";
+import { Logs } from "./logs.ts";
 import { readServerConfig, Server } from "./server.ts";
 
 /** `timeplus-ts server` */
@@ -59,8 +59,9 @@ export async function runServer(args: readonly string[]): Promise<number | undef
 			process.stderr.write("There is no file 'config.xml', will use embedded config.\n");
 		}
 		const config = readServerConfig(configPath, overrides);
-		log = openLogs(config);
-		const server = new Server({ config, ...(configPath !== undefined && { configPath }), log });
+		const logs = new Logs(config);
+		log = logs.write;
+		const server = new Server({ config, ...(configPath !== undefined && { configPath }), logs });
 		const pidFile = given.get("pid-file") ?? given.get("pidfile");
 		if (pidFile !== undefined) {
 			writeFileSync(pidFile, String(process.pid));

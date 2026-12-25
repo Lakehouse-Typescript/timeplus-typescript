@@ -16,7 +16,7 @@ import { isatty } from "node:tty";
 import { createGzip } from "node:zlib";
 import { decodeUtf8, encodeUtf8 } from "../common/bstr.ts";
 import { DbError } from "../common/errors.ts";
-import { type LogLevel, logLevels } from "../common/loggers.ts";
+import { isShown, type LogLevel, type LogOutputs, logLevels } from "../common/loggers.ts";
 import type { EngineOptions } from "../engine.ts";
 import type { Configuration } from "./config/node.ts";
 
@@ -28,7 +28,26 @@ function levelNamed(name: string): LogLevel {
 	throw new DbError("INVALID_CONFIG_PARAMETER", `Not a valid log level: ${name}`);
 }
 
-/** The level for all messages in the configuration, and those for single sources. */
+type Place = "log" | "errorlog" | "console";
+
+/** Where the configuration wants messages, and the least important that each place gets. */
+function placesIn(config: Configuration): Map<Place, LogLevel> {
+	const places = new Map<Place, LogLevel>();
+	const level = config.string("logger.level") || "trace";
+	if (config.string("logger.log") !== "") places.set("log", levelNamed(level));
+	if (config.string("logger.errorlog") !== "") {
+		places.set("errorlog", levelNamed(config.string("logger.errorlog_level") || "notice"));
+	}
+	if (config.bool("logger.console", isatty(0) || isatty(2))) {
+		places.set("console", levelNamed(config.string("logger.console_log_level") || level));
+	}
+	return places;
+}
+
+/**
+ * The level for all messages, which is that of the place that gets the most, and those for single sources. Without any place it is up to
+ * whoever has opened the server what to do with the messages.
+ */
 export function levelsIn(config: Configuration): { all: LogLevel; sources: [name: string, level: LogLevel][] } {
 	const sources = config.keys("logger.levels").map((key): [string, LogLevel] => {
 		const path = `logger.levels.${key}`;
@@ -36,7 +55,9 @@ export function levelsIn(config: Configuration): { all: LogLevel; sources: [name
 		const [name, level] = isEntry ? [config.string(`${path}.name`), config.string(`${path}.level`)] : [key, config.string(path)];
 		return [encodeUtf8(name), levelNamed(level || "trace")];
 	});
-	return { all: levelNamed(config.string("logger.level") || "trace"), sources };
+	const levels = [...placesIn(config).values()];
+	if (levels.length === 0) levels.push(levelNamed(config.string("logger.level") || "trace"));
+	return { all: levels.reduce((most, level) => (isShown(most, level) ? level : most)), sources };
 }
 
 const sizeUnits: Readonly<Record<string, number>> = { "": 1, K: 2 ** 10, M: 2 ** 20, G: 2 ** 30 };
@@ -101,28 +122,49 @@ export class LogFile {
 	}
 }
 
-/** Opens the files that the configuration names and gives the function that writes a message. */
-export function openLogs(config: Configuration): NonNullable<EngineOptions["log"]> {
-	const open = (path: string): LogFile | undefined =>
-		path === ""
-			? undefined
-			: new LogFile(path, {
-					size: config.string("logger.size") || "100M",
-					count: config.number("logger.count", 1),
-					compress: config.bool("logger.compress", true),
-				});
-	const paths = { log: config.string("logger.log"), errors: config.string("logger.errorlog") };
-	if (paths.log !== "") process.stderr.write(`Logging ${config.string("logger.level") || "trace"} to ${paths.log}\n`);
-	if (paths.errors !== "") process.stderr.write(`Logging errors to ${paths.errors}\n`);
-	const [all, errors] = [open(paths.log), open(paths.errors)];
-	const errorLevel = logLevels.indexOf(levelNamed(config.string("logger.errorlog_level") || "notice"));
-	const hasConsole = config.bool("logger.console", isatty(0) || isatty(2));
-	return (level, source, message) => {
+/** Writes messages to the files that the configuration names, and to the console. */
+export class Logs implements LogOutputs {
+	readonly #places: Map<Place, LogLevel>;
+	readonly #writers: Partial<Record<Place, (line: string) => void>>;
+
+	constructor(config: Configuration) {
+		this.#places = placesIn(config);
+		const open = (path: string): ((line: string) => void) => {
+			const file = new LogFile(path, {
+				size: config.string("logger.size") || "100M",
+				count: config.number("logger.count", 1),
+				compress: config.bool("logger.compress", true),
+			});
+			return (line) => file.write(line);
+		};
+		const paths = { log: config.string("logger.log"), errors: config.string("logger.errorlog") };
+		if (paths.log !== "") process.stderr.write(`Logging ${config.string("logger.level") || "trace"} to ${paths.log}\n`);
+		if (paths.errors !== "") process.stderr.write(`Logging errors to ${paths.errors}\n`);
+		this.#writers = {
+			...(paths.log !== "" && { log: open(paths.log) }),
+			...(paths.errors !== "" && { errorlog: open(paths.errors) }),
+			console: (line) => process.stderr.write(line),
+		};
+	}
+
+	/** Takes the levels from a configuration that was read again. The files stay the same. */
+	setLevels(config: Configuration): void {
+		const levels = placesIn(config);
+		for (const place of ["log", "errorlog", "console"] as const) this.#places.set(place, levels.get(place) ?? "none");
+	}
+
+	/** The log of errors keeps its level. */
+	follow(level: LogLevel, isForAll: boolean): void {
+		for (const place of ["log", "console"] as const) {
+			const now = this.#places.get(place);
+			if (now && (isForAll || !isShown(level, now))) this.#places.set(place, level);
+		}
+	}
+
+	readonly write: NonNullable<EngineOptions["log"]> = (level, source, message) => {
 		const time = new Date().toISOString().replace("T", " ").replace("Z", "000").replaceAll("-", ".");
 		const kind = level[0]!.toUpperCase() + level.slice(1);
 		const line = `${time} [ ${process.pid} ] {} <${kind}> ${decodeUtf8(source)}: ${decodeUtf8(message)}\n`;
-		all?.write(line);
-		if (logLevels.indexOf(level) <= errorLevel) errors?.write(line);
-		if (hasConsole) process.stderr.write(line);
+		for (const [place, least] of this.#places) if (isShown(level, least)) this.#writers[place]?.(line);
 	};
 }

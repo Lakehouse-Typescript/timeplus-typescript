@@ -21,7 +21,7 @@ import { serveHttp } from "./http/connection.ts";
 import type { HttpRoute } from "./http/exchange.ts";
 import { addConfiguredHeaders, makeRoutes, metricsRoutes } from "./http/routes.ts";
 import { NamedSessions } from "./http/sessions.ts";
-import { levelsIn } from "./logs.ts";
+import { type Logs, levelsIn } from "./logs.ts";
 import { messageSources } from "./message-sources.ts";
 import { PostgresConnection } from "./postgresql/connection.ts";
 import { metricsHandler } from "./prometheus.ts";
@@ -61,7 +61,9 @@ export interface ServerOptions {
 	readonly config?: Configuration;
 	/** Where the configuration was read, to find the files that it names. */
 	readonly configPath?: string;
+	/** Gets all messages, if they do not go where the configuration wants them. */
 	readonly log?: EngineOptions["log"];
+	readonly logs?: Logs;
 	/**
 	 * A database that is open already, with its users. The server opens its ports for it and does nothing else: whoever has opened the
 	 * database closes it too. Without it the server opens the one that the configuration names.
@@ -111,6 +113,7 @@ export class Server implements ServerCore {
 	readonly #ownsEngine: boolean;
 	readonly #collector: Collector;
 	#requirements: PythonRequirements | undefined;
+	#logs: Logs | undefined;
 	/** Whether a port that cannot be opened is an error. Otherwise the server does with those that it gets, as long as there is one. */
 	readonly #needsAllPorts: boolean;
 	readonly #hosts: readonly string[];
@@ -124,7 +127,7 @@ export class Server implements ServerCore {
 	/** Encrypts connections. Made when the first port needs it. */
 	#gate: TlsGate | undefined;
 
-	constructor({ config, configPath, log, engine, ports, hosts }: ServerOptions) {
+	constructor({ config, configPath, log, logs, engine, ports, hosts }: ServerOptions) {
 		this.config = config ?? new Configuration(parseXml(embeddedConfig, "embedded.xml"));
 		this.displayName = encodeUtf8(this.config.string("display_name") || hostname());
 		this.#ports = { ...(ports ?? portsIn(this.config)) };
@@ -143,11 +146,13 @@ export class Server implements ServerCore {
 				configPath,
 				displayName: this.displayName,
 				ports: this.#namedPorts(),
-				log,
+				log: logs?.write ?? log,
 				logLevel: levelsIn(this.config).all,
 			});
 		this.#collector = new Collector(this.engine);
 		if (engine) return;
+		this.#logs = logs;
+		this.engine.loggers.outputs = logs;
 		for (const source of messageSources) this.engine.loggers.isOn("trace", source);
 		this.#setLogLevels();
 	}
@@ -160,6 +165,8 @@ export class Server implements ServerCore {
 			loggers.isOn("trace", name);
 			loggers.set(name, level);
 		}
+		// Levels of single sources do not count for the files.
+		this.#logs?.setLevels(this.config);
 	}
 
 	/** Reads the configuration again. What can change while the server runs takes effect; the rest does when it is started again. */

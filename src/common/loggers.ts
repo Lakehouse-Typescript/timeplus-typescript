@@ -14,8 +14,18 @@ function tester(pattern: string): (name: string) => boolean {
 	};
 }
 
+/** Whether a message of one level goes where another one is the least important. */
+export const isShown = (level: LogLevel, least: LogLevel): boolean => logLevels.indexOf(level) <= logLevels.indexOf(least);
+
+/** The files and the console that messages are written to. They leave out the less important ones too. */
+export interface LogOutputs {
+	/** Takes on the level that all sources have got, or lets through what a single one says from now on. */
+	follow(level: LogLevel, isForAll: boolean): void;
+}
+
 /** Decides which messages are written down. Every source of messages has a level of its own. */
 export class Loggers {
+	outputs: LogOutputs | undefined;
 	#root: LogLevel;
 	readonly #levels = new Map<string, LogLevel>();
 
@@ -27,7 +37,7 @@ export class Loggers {
 	isOn(level: LogLevel, source: string): boolean {
 		let most = this.#levels.get(source);
 		if (!most) this.#levels.set(source, (most = this.#root));
-		return logLevels.indexOf(level) <= logLevels.indexOf(most);
+		return isShown(level, most);
 	}
 
 	/** Sources with their levels, by name. */
@@ -38,6 +48,7 @@ export class Loggers {
 	setAll(level: LogLevel): void {
 		this.#root = level;
 		for (const name of this.#levels.keys()) this.#levels.set(name, level);
+		this.outputs?.follow(level, true);
 	}
 
 	/**
@@ -50,6 +61,7 @@ export class Loggers {
 			if (name === "root") this.#root = level;
 			else this.#levels.set(name, level);
 		}
+		if (names.length > 0) this.outputs?.follow(level, false);
 		return names.length > 0;
 	}
 
