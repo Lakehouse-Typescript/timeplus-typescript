@@ -1,12 +1,12 @@
 import type { Header, NameAndType } from "../common/block.ts";
 import type { ByteReader } from "../common/bytes.ts";
-import { DbError } from "../common/errors.ts";
+import { DbError, markTextError } from "../common/errors.ts";
 import type { FormatSettings } from "../serialization/index.ts";
 import { finishJsonType, inferField, JsonInference, unifyFieldTypes } from "../serialization/infer-type.ts";
 import { readJsonField } from "../serialization/read-field.ts";
 import { notExpected, skipByteOrderMark, skipSpaces } from "../serialization/read-text.ts";
 import type { DataType } from "../types/index.ts";
-import { CellReader, type InputBlock, InputFormat, type InputParams, markTextError } from "./input-format.ts";
+import { CellReader, type InputBlock, InputFormat, type InputParams } from "./input-format.ts";
 import { readJsonCell } from "./json-input.ts";
 import {
 	expectArrayStart,

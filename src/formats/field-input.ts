@@ -1,10 +1,10 @@
 import type { Header } from "../common/block.ts";
 import { ByteReader } from "../common/bytes.ts";
-import { DbError } from "../common/errors.ts";
+import { DbError, markTextError } from "../common/errors.ts";
 import type { FormatSettings } from "../serialization/index.ts";
 import { matchText, nextBytes, skipByteOrderMark } from "../serialization/read-text.ts";
 import { type DataType, isTuple, parseType } from "../types/index.ts";
-import { type CellReader, type InputParams, markTextError, RowInput } from "./input-format.ts";
+import { type CellReader, type InputParams, RowInput } from "./input-format.ts";
 import { verboseText } from "./template-string.ts";
 import { holdsOnlyUtf8 } from "./utf8.ts";
 

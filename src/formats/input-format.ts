@@ -1,7 +1,7 @@
 import type { Column, ColumnBuilder } from "../columns/index.ts";
 import { Block, type Header } from "../common/block.ts";
 import type { ByteReader } from "../common/bytes.ts";
-import { DbError } from "../common/errors.ts";
+import { DbError, isTextError, markTextError } from "../common/errors.ts";
 import type { Expression } from "../parser/ast.ts";
 import {
 	type EscapingRule,
@@ -133,30 +133,6 @@ export function isParseError(error: unknown): error is DbError {
 /** True for errors that more input could make go away. */
 export function isEndOfInput(error: unknown): error is DbError {
 	return error instanceof DbError && (error.codeName === "CANNOT_READ_ALL_DATA" || error.codeName === "ATTEMPT_TO_READ_AFTER_EOF");
-}
-
-const textErrors: ReadonlySet<string> = new Set(["CANNOT_PARSE_NUMBER", "CANNOT_PARSE_UUID", "CANNOT_PARSE_IPV4", "CANNOT_PARSE_IPV6"]);
-
-/** True for errors that name their place at the end of the text. */
-export function isTextError({ codeName, message }: DbError): boolean {
-	switch (codeName) {
-		case "CANNOT_PARSE_INPUT_ASSERTION_FAILED":
-			return !message.startsWith("Found garbage");
-		case "CANNOT_READ_ALL_DATA":
-			return /^(Unexpected (end of stream|EOF)|Cannot read all array|Input doesn't)/.test(message);
-		case "CANNOT_PARSE_QUOTED_STRING":
-			return message.startsWith("Cannot parse JSON string");
-		case "CANNOT_READ_ARRAY_FROM_TEXT":
-			return message.startsWith("Cannot read array");
-		default:
-			return textErrors.has(codeName);
-	}
-}
-
-/** Gives errors in the text of data the name that they have when nobody knows their place. */
-export function markTextError(error: unknown, place = ""): unknown {
-	if (error instanceof DbError && error.place === undefined && isTextError(error)) error.place = place;
-	return error;
 }
 
 /** Reads the values of one column of the header. */

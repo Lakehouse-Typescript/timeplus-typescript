@@ -7,8 +7,8 @@ import {
 	ColumnString,
 	ColumnVector,
 	isVectorKind,
-	vectorWidth,
 	type VectorBuilder,
+	vectorWidth,
 } from "../../columns/index.ts";
 import { bytesToString } from "../../common/bstr.ts";
 import { ByteReader, ByteWriter } from "../../common/bytes.ts";
@@ -18,9 +18,9 @@ import {
 	tryParseDateTime64BestEffort,
 	tryParseDateTimeBestEffort,
 } from "../../common/date-best-effort.ts";
-import { tryReadDateTimeText, readDateTimeText } from "../../common/date-text.ts";
+import { readDateTimeText, tryReadDateTimeText } from "../../common/date-text.ts";
 import { minDay } from "../../common/days.ts";
-import { DbError } from "../../common/errors.ts";
+import { DbError, markTextError } from "../../common/errors.ts";
 import { findHints } from "../../common/hints.ts";
 import { Settings } from "../../common/settings.ts";
 import { TimeZone } from "../../common/time-zone.ts";
@@ -30,9 +30,9 @@ import {
 	type DataType,
 	type DateTime64Type,
 	type DateTimeType,
+	DecimalType,
 	type EnumType,
 	type FixedStringType,
-	DecimalType,
 	isDateTime64,
 	isDecimal,
 	isFloat,
@@ -275,18 +275,22 @@ export function parseTexts(
 	const nulls = new Uint8Array(onBad === "null" ? rows : 0);
 	const input = new ByteReader(chars);
 	const missing = type.id === "date32" ? minDay : isInteger(type) || type.id === "string" ? undefined : type.defaultValue();
-	for (let row = 0; row < rows; row++) {
-		const from = start(row);
-		input.position = from;
-		input.end = end(row);
-		const found = read(input, output, strict);
-		if (isAllRead(input, from, isFixed, isDay)) {
-			if (found) continue;
-		} else if (strict) throw incompletelyRead(input, from, shownType);
-		else if (found) output.pop(1);
-		if (missing === undefined) output.appendDefault();
-		else output.append(missing);
-		if (onBad === "null") nulls[row] = 1;
+	try {
+		for (let row = 0; row < rows; row++) {
+			const from = start(row);
+			input.position = from;
+			input.end = end(row);
+			const found = read(input, output, strict);
+			if (isAllRead(input, from, isFixed, isDay)) {
+				if (found) continue;
+			} else if (strict) throw incompletelyRead(input, from, shownType);
+			else if (found) output.pop(1);
+			if (missing === undefined) output.appendDefault();
+			else output.append(missing);
+			if (onBad === "null") nulls[row] = 1;
+		}
+	} catch (error) {
+		throw markTextError(error);
 	}
 	const values = output.finish();
 	return onBad === "null" ? new ColumnNullable(values, nulls) : values;
@@ -322,7 +326,7 @@ export function parseWholeTexts(
 				throw incompletelyRead(input, start(row), type);
 			}
 		} catch (error) {
-			if (!orDefault || !(error instanceof DbError)) throw error;
+			if (!orDefault || !(error instanceof DbError)) throw markTextError(error);
 			while (output.size > row) output.pop(1);
 			output.appendDefault();
 		}

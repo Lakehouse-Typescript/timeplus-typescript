@@ -1,4 +1,4 @@
-import { type Value, vectorWidth, type VectorKind } from "../../columns/index.ts";
+import { type Value, type VectorKind, vectorWidth } from "../../columns/index.ts";
 import {
 	type DataType,
 	isDateTime,

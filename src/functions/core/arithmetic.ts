@@ -24,9 +24,9 @@ import {
 	type Argument,
 	type ArgumentInfo,
 	executeFunction,
-	findFunction,
 	type FunctionContext,
 	type FunctionDefinition,
+	findFunction,
 	resolveReturnType,
 } from "../function.ts";
 import { isAggregateState, multiplyStates, plusStates } from "./aggregate-states.ts";
@@ -55,19 +55,19 @@ import { register } from "./define.ts";
 import { floatToWide } from "./extended.ts";
 import {
 	areInts,
-	type IntLoop,
-	runInts,
 	type BigLoop,
 	bigintReader,
 	convertIntegers,
 	type DoubleLoop,
 	doubleSource,
+	type IntLoop,
 	integerLimits,
 	type NumberShape,
 	numberShape,
 	runBigints,
 	runBigs,
 	runDoubles,
+	runInts,
 	toSignedKind,
 	typeOfShape,
 	wrapBigint,

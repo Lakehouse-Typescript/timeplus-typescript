@@ -29,6 +29,32 @@ export class DbError extends Error {
 	}
 }
 
+const textErrors: ReadonlySet<string> = new Set(["CANNOT_PARSE_NUMBER", "CANNOT_PARSE_UUID", "CANNOT_PARSE_IPV4", "CANNOT_PARSE_IPV6"]);
+
+/** True for errors that Proton throws as a `ParsingException`, which name their place at the end of the text. */
+export function isTextError({ codeName, message }: DbError): boolean {
+	switch (codeName) {
+		case "CANNOT_PARSE_INPUT_ASSERTION_FAILED":
+			return !/^(Found garbage|Cannot parse (infinity|NaN))/.test(message);
+		case "CANNOT_PARSE_DATETIME":
+			return message.startsWith("Cannot read DateTime");
+		case "CANNOT_READ_ALL_DATA":
+			return /^(Unexpected (end of stream|EOF)|Cannot read all array|Input doesn't)/.test(message);
+		case "CANNOT_PARSE_QUOTED_STRING":
+			return message.startsWith("Cannot parse JSON string");
+		case "CANNOT_READ_ARRAY_FROM_TEXT":
+			return message.startsWith("Cannot read array");
+		default:
+			return textErrors.has(codeName);
+	}
+}
+
+/** Gives errors in the text of data the name that they have when nobody knows their place. */
+export function markTextError(error: unknown, place = ""): unknown {
+	if (error instanceof DbError && error.place === undefined && isTextError(error)) error.place = place;
+	return error;
+}
+
 /** An error of the network or of the operating system, which a server passes on as it is. */
 export class SystemError extends DbError {
 	readonly number: number;

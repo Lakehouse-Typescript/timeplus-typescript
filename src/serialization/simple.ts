@@ -418,7 +418,8 @@ export class BoolSerialization extends FixedWidthSerialization {
 				return word("false") ? false : undefined;
 			case 49:
 			case 48:
-				return input.u8() === 49;
+				// The digit stays in the input, as in Proton, so that arrays such as [1] cannot be read.
+				return input.peek() === 49;
 			case 39: {
 				input.position++;
 				const value = this.#parseWord(input, settings, strict, (byte) => byte === 39);

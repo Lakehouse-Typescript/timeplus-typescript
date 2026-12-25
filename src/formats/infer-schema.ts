@@ -1,9 +1,8 @@
 import type { Header } from "../common/block.ts";
 import { ByteReader } from "../common/bytes.ts";
-import { DbError, toDbError } from "../common/errors.ts";
+import { DbError, markTextError, toDbError } from "../common/errors.ts";
 import { VERSION } from "../common/version.ts";
 import type { FormatSettings } from "../serialization/index.ts";
-import { markTextError } from "./input-format.ts";
 import { joinBytes } from "./read-blocks.ts";
 import { findFormat } from "./registry.ts";
 

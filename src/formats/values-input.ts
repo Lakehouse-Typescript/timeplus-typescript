@@ -3,14 +3,14 @@ import { concatColumns } from "../columns/index.ts";
 import type { Header } from "../common/block.ts";
 import { bytesToString } from "../common/bstr.ts";
 import { ByteReader } from "../common/bytes.ts";
-import { DbError } from "../common/errors.ts";
+import { DbError, isTextError } from "../common/errors.ts";
 import type { Expression } from "../parser/ast.ts";
 import { expressionRule } from "../parser/expressions.ts";
 import { Token } from "../parser/lexer.ts";
 import { Parser } from "../parser/parser.ts";
 import type { FormatSettings } from "../serialization/index.ts";
 import { expectByte, matchAnyCase, nextBytes, notExpected, skipByteOrderMark, skipSpaces, tryByte } from "../serialization/read-text.ts";
-import { CellReader, type InputBlock, InputFormat, type InputParams, isParseError, isTextError } from "./input-format.ts";
+import { CellReader, type InputBlock, InputFormat, type InputParams, isParseError } from "./input-format.ts";
 
 const quote = 39;
 const open = 40;
