@@ -65,20 +65,23 @@ function restore(actions: ActionsDag, name: string): void {
 	if (node) actions.outputs.push(node);
 }
 
-/** Decides what to read for a query after its analysis. */
+/**
+ * Decides what to read for a query after its analysis. New rows of a stream pass by `PREWHERE`, so the policy for rows must not go there
+ * in streaming queries.
+ */
 export async function planReading(
 	table: Table,
 	columns: Header,
 	{ arrayJoin }: ResolvedQuery,
 	{ prewhere: condition, droppedAfterPrewhere }: Analysis,
 	rowFilter: FilterAnalysis | undefined,
-	movesToPrewhere: boolean,
+	{ movesToPrewhere, streaming }: { movesToPrewhere: boolean; streaming: boolean },
 	context: QueryContext,
 	rewriteContext: RewriteContext,
 ): Promise<ReadingPlan> {
 	const plan: ReadingPlan = { columns, prewhere: undefined, rowFilter, hasRowPolicy: rowFilter !== undefined, aliases: undefined };
 	let prewhere = condition && { actions: condition.actions, column: condition.column, removeColumn: condition.remove };
-	if (rowFilter && (prewhere || (table.features.prewhere && movesToPrewhere))) {
+	if (rowFilter && !streaming && (prewhere || (table.features.prewhere && movesToPrewhere))) {
 		rowFilter.actions.projectsInput = false;
 		plan.rowFilter = undefined;
 		if (!prewhere) prewhere = { actions: rowFilter.actions, column: rowFilter.column, removeColumn: rowFilter.remove };

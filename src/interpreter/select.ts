@@ -290,7 +290,7 @@ class SelectAnalysis {
 					analysis.resolved,
 					analysis.analysis,
 					rowFilter,
-					movesToPrewhere,
+					{ movesToPrewhere, streaming: streaming !== undefined },
 					this.#context,
 					this.#rewrite,
 				)
@@ -583,6 +583,7 @@ class SelectAnalysis {
 		if (table && left?.sample) neededAfterPrewhere.push(...(table.queryMetadata.samplingKey?.actions.requiredNames ?? []));
 		if (table && left?.final) neededAfterPrewhere.push(...(table.queryMetadata.sortingKey?.actions.requiredNames ?? []));
 		if (additionalFilter) neededAfterPrewhere.push(...additionalFilter.actions.requiredNames);
+		if (rowFilter && streaming) neededAfterPrewhere.push(...rowFilter.actions.requiredNames);
 
 		const right = this.#tables.right;
 		const joinPlan =
