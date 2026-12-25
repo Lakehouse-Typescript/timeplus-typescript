@@ -5,13 +5,15 @@ import { type AnyNode, dumpTree, formatLiteral, formatNode, statementTree, walk 
 import { explainPipeline, explainPlan, explainPlanJson } from "../../processors/explain.ts";
 import { PipelineGraph } from "../../processors/pipeline-graph.ts";
 import type { PlanStep } from "../../processors/plan.ts";
+import { ExpressionStep, FilterStep } from "../../processors/steps/expression.ts";
 import { ReadFromMergeTree } from "../../storage/mergetree/read-step.ts";
 import { RowsTable } from "../../storage/rows-table.ts";
 import { registerTableFunctions } from "../../storage/table-functions/registry.ts";
 import { types } from "../../types/index.ts";
+import { CompiledActions } from "../actions.ts";
 import type { QueryContext } from "../context.ts";
 import { applySettingsOf, registerStatement } from "../execute.ts";
-import { interpretQuery } from "../query.ts";
+import { interpretQuery, type SelectOptions } from "../query.ts";
 import { completePlan, prepareSteps } from "../run-query.ts";
 import { type SelectInterpreter, showView } from "../select.ts";
 import { rowsOf } from "./common.ts";
@@ -87,11 +89,24 @@ async function explainSyntax(query: Statement, context: QueryContext): Promise<s
 	return formatNode(query, { multiline: true });
 }
 
+/** The plan of a query that will not run. What is wrong with the types of arguments comes up as if it did. */
+async function planOf(query: SelectUnion, context: QueryContext, options: Partial<SelectOptions> = {}): Promise<PlanStep> {
+	const plan = await (await interpretQuery(query, context, options)).plan();
+	const check = (step: PlanStep): void => {
+		step.inputs.forEach(check);
+		if (!(step instanceof ExpressionStep || step instanceof FilterStep)) return;
+		const { header } = step.input;
+		new CompiledActions(step.actions, header).check(header);
+	};
+	check(plan);
+	return plan;
+}
+
 const namesOfEstimate = ["database", "table", "parts", "rows", "marks"] as const;
 
 /** What a query would read of each table with parts. */
 async function explainEstimate(query: SelectUnion, context: QueryContext): Promise<Block> {
-	const plan = await completePlan(await (await interpretQuery(query, context)).plan(), context);
+	const plan = await completePlan(await planOf(query, context), context);
 	const estimates = new Map<string, { database: string; table: string; parts: number; rows: number; marks: number }>();
 	const visit = (step: PlanStep): void => {
 		if (step instanceof ReadFromMergeTree) {
@@ -126,7 +141,7 @@ async function explain(explained: ExplainQuery, context: QueryContext): Promise<
 		case "plan": {
 			if (query?.kind !== "union") throw new DbError("INCORRECT_QUERY", "Only SELECT is supported for EXPLAIN query");
 			const { optimize, json, ...options } = readSettings(settings, "PLAN", planSettings);
-			let plan = await (await interpretQuery(query, context, { isExplain: true })).plan();
+			let plan = await planOf(query, context, { isExplain: true });
 			if (optimize) plan = await completePlan(plan, context);
 			else if (options.actions || options.indexes) await prepareSteps(plan, context);
 			return json ? [explainPlanJson(plan, options)] : explainPlan(plan, options);
@@ -137,7 +152,7 @@ async function explain(explained: ExplainQuery, context: QueryContext): Promise<
 				throw new DbError("INCORRECT_QUERY", "Only SELECT and INSERT is supported for EXPLAIN PIPELINE query");
 			}
 			const { graph, header, compact } = readSettings(settings, "PIPELINE", { header: false, graph: false, compact: true });
-			const plan = await completePlan(await (await interpretQuery(query, context, { isExplain: true })).plan(), context);
+			const plan = await completePlan(await planOf(query, context, { isExplain: true }), context);
 			if (!graph) return explainPipeline(plan, context, { header });
 			const pipeline = new PipelineGraph(plan, context);
 			return compact ? pipeline.compactLines(header) : pipeline.lines();
