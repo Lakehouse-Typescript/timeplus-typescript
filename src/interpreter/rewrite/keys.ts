@@ -200,9 +200,9 @@ export function removeMonotonicFunctions(select: SelectQuery, { tables, sortingK
 		}
 		if (!inner || grouped.has(treeKey(node)) || isWindowCall(node) || isAggregateCall(node, context)) return undefined;
 		const found = context.findFunction(node.name);
-		if (!found) return undefined;
+		if (!found?.monotonicity) return undefined;
 		const type = context.typeOf({ ...node, args: [{ kind: "identifier", parts: ["tmp"] }] }, [{ name: "tmp", type: inner.type }]);
-		const change = found.monotonicity?.(inner.type, null, null, [{ name: "tmp", type: inner.type }]);
+		const change = found.monotonicity(inner.type, null, null, [{ name: "tmp", type: inner.type }]);
 		if (!change) return undefined;
 		return { column: inner.column, type, increasing: inner.increasing === change.increasing };
 	};
