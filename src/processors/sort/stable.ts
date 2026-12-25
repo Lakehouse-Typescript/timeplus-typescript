@@ -180,11 +180,16 @@ class StableSort {
 	readonly #order: Uint32Array;
 	/** Compares by the keys from one on. */
 	readonly #compares: Compare[] = [];
+	/** Equal rows make the order useless, so nothing more is done when some are found. */
+	readonly #isStrict: boolean;
+	/** There are rows that are equal in all keys. */
+	hasTies = false;
 
-	constructor(keys: readonly SortKey[], steps: readonly Step[], order: Uint32Array) {
+	constructor(keys: readonly SortKey[], steps: readonly Step[], order: Uint32Array, isStrict: boolean) {
 		this.#keys = keys;
 		this.#steps = steps;
 		this.#order = order;
+		this.#isStrict = isStrict;
 	}
 
 	/** The rest of a key and what comes after it. The rows are the same in what was compared already. */
@@ -194,7 +199,11 @@ class StableSort {
 
 	/** Sorts a range of rows that are equal in all steps before this one. For strings, `skip` bytes are the same too. */
 	sort(from: number, to: number, index: number, skip = 0): void {
-		if (index === this.#steps.length || to - from < 2) return;
+		if (to - from < 2 || (this.hasTies && this.#isStrict)) return;
+		if (index === this.#steps.length) {
+			this.hasTies = true;
+			return;
+		}
 		const step = this.#steps[index]!;
 		const { by, nulls } = step;
 		const order = this.#order;
@@ -255,21 +264,39 @@ class StableSort {
 		for (let i = from + 1; i < to; i++) {
 			const row = order[i]!;
 			let place = i;
-			for (; place > from && compare(order[place - 1]!, row) > 0; place--) order[place] = order[place - 1]!;
+			for (; place > from; place--) {
+				const result = compare(order[place - 1]!, row);
+				if (result === 0) this.hasTies = true;
+				if (result <= 0) break;
+				order[place] = order[place - 1]!;
+			}
 			order[place] = row;
 		}
 	}
 
 	#compare(from: number, to: number, compare: Compare): void {
 		const order = this.#order;
+		const check: Compare = (a, b) => {
+			const result = compare(a, b);
+			if (result !== 0) return result;
+			this.hasTies = true;
+			return a - b;
+		};
 		let row = from + 1;
-		while (row < to && compare(order[row - 1]!, order[row]!) <= 0) row++;
-		if (row < to) order.subarray(from, to).sort((a, b) => compare(a, b) || a - b);
+		while (row < to && check(order[row - 1]!, order[row]!) <= 0) row++;
+		if (row < to) order.subarray(from, to).sort(check);
 	}
 }
 
-/** The rows in the order of some keys, equal ones as they were before. Nothing if they are in order already. */
-export function stableOrder(keys: readonly SortKey[], rows: number): Uint32Array | undefined {
+interface Order {
+	/** Nothing if the rows are in order already. */
+	readonly order: Uint32Array | undefined;
+	/** There are rows that are equal in all keys. */
+	readonly hasTies: boolean;
+}
+
+/** `isStrict` stops at the first rows that are found to be equal. */
+function orderOf(keys: readonly SortKey[], rows: number, isStrict: boolean): Order {
 	const list = keys.filter(({ column }) => !column.isConst);
 	const steps: Step[] = [];
 	let equal: Uint8Array | undefined;
@@ -280,14 +307,26 @@ export function stableOrder(keys: readonly SortKey[], rows: number): Uint32Array
 			steps.push(step);
 			if (!isSorted) continue;
 			const found = marks(step, rows, equal);
-			if (found?.count === 0) return undefined;
+			if (found?.count === 0) return { order: undefined, hasTies: false };
 			if (found) equal = found.equal;
 			else isSorted = false;
 		}
 	}
-	if (isSorted) return undefined;
+	if (isSorted) return { order: undefined, hasTies: rows > 1 };
 	const order = new Uint32Array(rows);
 	for (let row = 0; row < rows; row++) order[row] = row;
-	new StableSort(list, steps, order).sort(0, rows, 0);
-	return order;
+	const sort = new StableSort(list, steps, order, isStrict);
+	sort.sort(0, rows, 0);
+	return { order, hasTies: sort.hasTies };
+}
+
+/** The rows in the order of some keys, equal ones as they were before. Nothing if they are in order already. */
+export function stableOrder(keys: readonly SortKey[], rows: number): Uint32Array | undefined {
+	return orderOf(keys, rows, false).order;
+}
+
+/** The rows in the order of some keys if no two of them are equal, else nothing. */
+export function strictOrder(keys: readonly SortKey[], rows: number): Uint32Array | undefined {
+	const { order, hasTies } = orderOf(keys, rows, true);
+	return hasTies ? undefined : (order ?? new Uint32Array(rows).map((_, row) => row));
 }

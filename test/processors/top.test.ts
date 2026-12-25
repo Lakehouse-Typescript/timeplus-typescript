@@ -2,6 +2,7 @@ import assert from "node:assert/strict";
 import { test } from "node:test";
 import { type Column, ColumnNullable, ColumnString, ColumnVector } from "../../src/columns/index.ts";
 import { rowsCompare, type SortKey } from "../../src/processors/sort/compare.ts";
+import { strictOrder } from "../../src/processors/sort/stable.ts";
 import { firstRows } from "../../src/processors/sort/top.ts";
 
 let seed = 7;
@@ -79,4 +80,29 @@ test("the first rows are those of a full sort, unless some of them are equal", (
 		if (first) found++;
 	}
 	assert.ok(found > 300 && found < 1100, `${found}`);
+});
+
+test("rows that are all different have one order, others none", () => {
+	let found = 0;
+	for (let round = 0; round < 600; round++) {
+		const rows = [2, 30, 300, 2000][random(4)]!;
+		const range = [300, 100_000, 100_000_000][random(3)]!;
+		const keys = Array.from(
+			{ length: 1 + random(3) },
+			(_, i): SortKey => ({
+				column: makers[i === 0 ? round % makers.length : random(makers.length)]!(rows, range),
+				direction: random(2) === 0 ? 1 : -1,
+				nullsDirection: random(2) === 0 ? 1 : -1,
+			}),
+		);
+		const compare = rowsCompare(keys);
+		const all = Array.from({ length: rows }, (_, row) => row).sort(compare);
+		if (round % 5 === 0) for (const [i, key] of keys.entries()) keys[i] = { ...key, column: key.column.gather(Uint32Array.from(all)) };
+		const isClear = all.every((row, i) => i === 0 || compare(all[i - 1]!, row) !== 0);
+		const expected = round % 5 === 0 ? all.map((_, i) => i) : all;
+		const order = strictOrder(keys, rows);
+		assert.deepEqual(order && [...order], isClear ? expected : undefined, `round ${round}`);
+		if (order) found++;
+	}
+	assert.ok(found > 100 && found < 550, `${found}`);
 });

@@ -8,7 +8,7 @@ import { GeneratorOperator, type Operator } from "../operator.ts";
 import { compareAcross } from "../sort/compare.ts";
 import { concatRows, mergeRuns, mergeRunsUnordered, SortKeys } from "../sort/merge-runs.ts";
 import { mergedBlocks, unionBelow } from "../sort/merged-blocks.ts";
-import { sortPermutation } from "../sort/permutation.ts";
+import { sortPermutation, type Ties } from "../sort/permutation.ts";
 import type { SortingSettings } from "../steps/sorting.ts";
 
 /** From this limit on, rows that come after the limit of an earlier chunk are left out before a chunk is sorted. */
@@ -37,6 +37,7 @@ export class SortingTransform extends GeneratorOperator {
 	readonly #known: SortKeys;
 	readonly #limit: number;
 	readonly #settings: SortingSettings;
+	readonly #ties: Ties = {};
 	#rowsRead = 0;
 	readonly #memory: SortMemory;
 
@@ -82,7 +83,7 @@ export class SortingTransform extends GeneratorOperator {
 	/** Sorts the rows of one chunk. Only the first ones are kept if there is a limit. */
 	#sort({ columns, rows, constant }: Rows): Rows {
 		const keys = this.#keys.of(columns.map((column, i) => (constant?.[i] ? new ColumnConst(column.slice(0, 1), rows) : column)));
-		const order = sortPermutation(keys, rows, this.#limit, this.#keyCount);
+		const order = sortPermutation(keys, rows, this.#limit, this.#keyCount, this.#ties);
 		return order ? { columns: columns.map((column) => column.gather(order)), rows: order.length } : { columns, rows };
 	}
 

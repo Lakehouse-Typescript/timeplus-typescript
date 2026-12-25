@@ -2,11 +2,20 @@ import { type Column, type ColumnLowCardinality, ColumnNullable, type ColumnTupl
 import type { NullableType, TupleType } from "../../types/index.ts";
 import { type Compare, dictionaryRanks, keyCompare, type SortKey, usedDictionary } from "./compare.ts";
 import { radixKeys, radixSort } from "./radix.ts";
+import { strictOrder } from "./stable.ts";
 import { firstRows } from "./top.ts";
 import { partialSort, trySort, unstableSort } from "./unstable.ts";
 
 /** Columns of numbers from this size on are sorted digit by digit. */
 const RADIX_FROM = 256;
+
+/** From this number of rows on, it is worth to find out first if all rows are different. */
+const STRICT_FROM = 1024;
+
+/** Notes that rows with equal keys came, for the blocks that follow. */
+export interface Ties {
+	seen?: boolean;
+}
 
 /** Places `[from, to)` whose rows are equal so far. */
 type Range = readonly [from: number, to: number];
@@ -171,13 +180,26 @@ function sortOne(key: SortKey, rows: number, limit: number): Uint32Array {
 /**
  * The numbers of rows in sorted order. With a `limit` only that many are given, except 0, which means all. The order of rows with equal
  * keys is that of Proton for a block. Nothing if all columns are constant, so that rows stay as they are. `count` is the number of keys if
- * constant ones are not among `keys`: with a single key equal rows get another order.
+ * constant ones are not among `keys`: with a single key equal rows get another order. If all rows are different there is only one order, which
+ * a quicker way of sorting finds. That is not tried again after `ties` were seen.
  */
-export function sortPermutation(keys: readonly SortKey[], rows: number, limit = 0, count = keys.length): Uint32Array | undefined {
+export function sortPermutation(
+	keys: readonly SortKey[],
+	rows: number,
+	limit = 0,
+	count = keys.length,
+	ties: Ties = {},
+): Uint32Array | undefined {
 	const list = keys.filter(({ column }) => !column.isConst);
 	if (list.length === 0) return undefined;
 	const first = limit > 0 ? firstRows(list, rows, limit) : undefined;
 	if (first) return first;
+	const isWhole = limit === 0 || limit >= rows;
+	if (isWhole && !ties.seen && rows >= STRICT_FROM && (list.length > 1 || list[0]!.column.kind === "string")) {
+		const strict = strictOrder(list, rows);
+		if (strict) return strict;
+		ties.seen = true;
+	}
 	let order: Uint32Array;
 	if (count === 1) order = sortOne(list[0]!, rows, limit);
 	else {
