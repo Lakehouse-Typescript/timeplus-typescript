@@ -1,0 +1,180 @@
+import assert from "node:assert/strict";
+import { describe, test } from "node:test";
+import { bytesToString, stringToBytes } from "../../src/common/bstr.ts";
+import { LocalEngine } from "../../src/engine.ts";
+import { QueryContext, Session } from "../../src/interpreter/context.ts";
+import { executeQuery } from "../../src/interpreter/execute.ts";
+import { MemoryFiles } from "../../src/storage/files.ts";
+
+/** The bucket `data` of a server of S3, in place of `fetch`. */
+class Bucket {
+	readonly objects = new Map<string, Uint8Array>();
+	readonly read: string[] = [];
+	isFull = false;
+
+	get size(): number {
+		return this.objects.size;
+	}
+
+	readonly fetch: typeof fetch = async (address, { method = "GET", headers, body } = {}) => {
+		const { pathname, searchParams: query } = new URL(String(address));
+		const key = decodeURIComponent(pathname).slice("/data/".length);
+		const given = new Headers(headers);
+		const failed = (status: number, code: string): Response =>
+			new Response(`<Error><Code>${code}</Code><Message>${code}</Message></Error>`, { status });
+		if (method === "POST") {
+			for (const [, name] of bytesToString(body as Uint8Array).matchAll(/<Key>(.*?)<\/Key>/g)) this.objects.delete(name!);
+			return new Response("<DeleteResult/>");
+		}
+		if (method === "PUT") {
+			if (this.isFull) return failed(403, "QuotaExceeded");
+			const from = given.get("x-amz-copy-source")?.slice("/data/".length);
+			this.objects.set(key, from ? this.objects.get(from)! : new Uint8Array(body as Uint8Array));
+			return new Response("<CopyObjectResult/>", { headers: { etag: '"1"' } });
+		}
+		if (query.has("list-type")) {
+			const keys = [...this.objects.keys()].filter((name) => name.startsWith(query.get("prefix")!)).sort();
+			const entries = keys.map((name) => `<Contents><Key>${name}</Key><Size>${this.objects.get(name)!.length}</Size></Contents>`);
+			return new Response(`<ListBucketResult><IsTruncated>false</IsTruncated>${entries.join("")}</ListBucketResult>`);
+		}
+		const bytes = this.objects.get(key);
+		if (!bytes) return failed(404, "NoSuchKey");
+		const [, start = "0", end = ""] = /bytes=(\d+)-(\d*)/.exec(given.get("range") ?? "") ?? [];
+		const part = new Uint8Array(bytes.subarray(Number(start), end === "" ? undefined : Number(end) + 1));
+		if (method === "GET") this.read.push(key);
+		const length = { "content-length": String(part.length) };
+		return new Response(method === "HEAD" ? null : part, { status: given.has("range") ? 206 : 200, headers: length });
+	};
+}
+
+async function open(files: MemoryFiles, bucket: Pick<Bucket, "fetch">): Promise<LocalEngine> {
+	const engine = new LocalEngine({ files, web: { fetch: bucket.fetch, streamsBodies: false } });
+	await engine.start();
+	return engine;
+}
+
+async function run(engine: LocalEngine, sql: string): Promise<unknown[][]> {
+	const { rows } = await executeQuery(sql, new QueryContext(new Session(engine)));
+	const result: unknown[][] = [];
+	for await (const { columns, rows: count } of rows ?? []) {
+		for (let i = 0; i < count; i++) result.push(columns.map((column) => column.get(i)));
+	}
+	return result;
+}
+
+const s3 = (name: string, type = "s3"): string =>
+	`CREATE DISK ${name} disk(type = ${type}, endpoint = 'http://s3.test/data/${name}/', access_key_id = 'k', secret_access_key = 's')`;
+const columns = "(a uint32, b string, c low_cardinality(string), INDEX i b TYPE bloom_filter GRANULARITY 1)";
+const table = (disk: string): string => `${columns} ENGINE = MergeTree ORDER BY a SETTINGS disk = '${disk}', index_granularity = 100`;
+const rows = (count: number): string => `SELECT number, 'b' || to_string(number), 'c' || to_string(number % 3) FROM numbers(${count})`;
+
+describe("disks of objects", () => {
+	test("a table in S3 with merges, mutations and a restart", async () => {
+		const [files, bucket] = [new MemoryFiles(), new Bucket()];
+		let engine = await open(files, bucket);
+		await run(engine, s3("far"));
+		assert.equal(bucket.size, 0);
+		await run(engine, `CREATE STREAM t ${table("far")}`);
+		await run(engine, `INSERT INTO t (a, b, c) ${rows(1000)}`);
+		await run(engine, `INSERT INTO t (a, b, c) ${rows(10)}`);
+		const sums = "SELECT count(), sum(a), max(c) FROM t";
+		assert.deepEqual(await run(engine, sums), [[1010n, 499545n, "c2"]]);
+		await run(engine, "OPTIMIZE STREAM t FINAL");
+		await run(engine, "ALTER STREAM t UPDATE c = 'x' WHERE a = 7 SETTINGS mutations_sync = 2");
+		await run(engine, "ALTER STREAM t DELETE WHERE a >= 500 SETTINGS mutations_sync = 2");
+		assert.deepEqual(await run(engine, sums), [[510n, 124795n, "x"]]);
+		assert.deepEqual(await run(engine, "CHECK TABLE t"), [[1]]);
+		await engine.stop();
+
+		engine = await open(files, bucket);
+		assert.deepEqual(await run(engine, "SELECT a, c FROM t WHERE b = 'b7' ORDER BY a"), [
+			[7, "x"],
+			[7, "x"],
+		]);
+		await run(engine, "DROP STREAM t SYNC");
+		await engine.stop();
+		assert.equal(bucket.size, 0);
+	});
+
+	test("rows count only when all objects are there", async () => {
+		const [files, bucket] = [new MemoryFiles(), new Bucket()];
+		const engine = await open(files, bucket);
+		await run(engine, s3("far"));
+		await run(engine, `CREATE STREAM t ${table("far")}`);
+		await run(engine, `INSERT INTO t (a, b, c) ${rows(10)}`);
+		bucket.isFull = true;
+		await assert.rejects(run(engine, `INSERT INTO t (a, b, c) ${rows(20)}`), { codeName: "S3_ERROR", message: /QuotaExceeded/ });
+		assert.deepEqual(await run(engine, "SELECT count() FROM t"), [[10n]]);
+		bucket.isFull = false;
+		await run(engine, `INSERT INTO t (a, b, c) ${rows(20)}`);
+		assert.deepEqual(await run(engine, "SELECT count() FROM t"), [[30n]]);
+		await engine.stop();
+	});
+
+	test("all that is known is in the bucket", async () => {
+		const bucket = new Bucket();
+		const first = await open(new MemoryFiles(), bucket);
+		await run(first, s3("re", "s3_plain_rewritable"));
+		await run(first, `CREATE STREAM t ${table("re")}`);
+		await run(first, `INSERT INTO t (a, b, c) ${rows(300)}`);
+		await run(first, `INSERT INTO t (a, b, c) ${rows(300)}`);
+		await run(first, "OPTIMIZE STREAM t FINAL");
+		await assert.rejects(run(first, "ALTER STREAM t DELETE WHERE a = 1"), {
+			codeName: "SUPPORT_IS_DISABLED",
+			message: "Mutations are not supported for immutable disk 're'",
+		});
+		const [[uuid]] = (await run(first, "SELECT to_string(uuid) FROM system.tables WHERE name = 't'")) as [[string]];
+		await first.stop();
+
+		const second = await open(new MemoryFiles(), bucket);
+		await run(second, s3("re", "s3_plain_rewritable"));
+		await run(second, `ATTACH STREAM u UUID '${uuid}' ${table("re")}`);
+		assert.deepEqual(await run(second, "SELECT count(), sum(a), max(b) FROM u"), [[600n, 89700n, "b99"]]);
+		await second.stop();
+	});
+
+	test("a cache keeps what was read", async () => {
+		const [files, bucket] = [new MemoryFiles(), new Bucket()];
+		const engine = await open(files, bucket);
+		await run(engine, s3("far"));
+		await run(engine, "CREATE DISK near disk(type = cache, disk = 'far', path = 'near', max_size = 1000000)");
+		await run(engine, `CREATE STREAM t ${table("near")}`);
+		await run(engine, `INSERT INTO t (a, b, c) ${rows(1000)}`);
+		await run(engine, "SELECT * FROM t");
+		const count = bucket.read.length;
+		assert.ok(count > 0);
+		assert.equal((await run(engine, "SELECT * FROM t")).length, 1000);
+		assert.equal(bucket.read.length, count);
+		assert.deepEqual(await run(engine, "SHOW FILESYSTEM CACHES"), [["near"]]);
+		assert.deepEqual(await run(engine, "SELECT count() > 0 FROM system.filesystem_cache"), [[1]]);
+		await engine.stop();
+	});
+
+	test("a table on a web server", async () => {
+		const files = new MemoryFiles();
+		const writer = await open(files, new Bucket());
+		await run(writer, `CREATE STREAM t ${table("default")}`);
+		await run(writer, `INSERT INTO t (a, b, c) ${rows(300)}`);
+		const [[uuid]] = (await run(writer, "SELECT to_string(uuid) FROM system.tables WHERE name = 't'")) as [[string]];
+		await writer.stop();
+
+		const root = files.isFolder("store") ? "" : "storage/";
+		const web = async (address: string | URL | Request): Promise<Response> => {
+			const path = `${root}${decodeURIComponent(new URL(String(address)).pathname.slice(1))}`;
+			if (!path.endsWith("/.index"))
+				return files.exists(path) ? new Response(new Uint8Array(files.read(path))) : new Response(null, { status: 404 });
+			const folder = path.slice(0, -"/.index".length);
+			const lines = files.list(folder).map((name) => {
+				const inner = `${folder}/${name}`;
+				return files.isFolder(inner) ? `${name}\t1\n` : `${name}\t0\t${files.size(inner)}\n`;
+			});
+			return new Response(new Uint8Array(stringToBytes(lines.join(""))));
+		};
+		const reader = await open(new MemoryFiles(), { fetch: web });
+		await run(reader, "CREATE DISK w disk(type = web, endpoint = 'http://web.test/')");
+		await run(reader, `ATTACH STREAM t UUID '${uuid}' ${table("w")}`);
+		assert.deepEqual(await run(reader, "SELECT a, c FROM t WHERE b = 'b77'"), [[77, "c2"]]);
+		await assert.rejects(run(reader, "INSERT INTO t (a) VALUES (1)"), { codeName: "STREAM_IS_READ_ONLY" });
+		await reader.stop();
+	});
+});

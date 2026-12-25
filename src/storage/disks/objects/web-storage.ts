@@ -23,7 +23,7 @@ export class WebStorage implements ObjectStorage {
 
 	/** Gives nothing if there is no such file. */
 	async #get(path: string, range?: string): Promise<{ bytes: Uint8Array; isPart: boolean } | undefined> {
-		const url = `${this.#url}${path.split("/").map(encodeURIComponent).join("/")}`;
+		const url = `${this.#url}${path}`;
 		for (let attempt = 1; ; attempt++) {
 			try {
 				const headers = { "Accept-Encoding": "identity", ...(range && { Range: range }) };

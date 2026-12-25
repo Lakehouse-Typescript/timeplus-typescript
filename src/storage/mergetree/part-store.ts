@@ -162,6 +162,7 @@ export class PartStore {
 		const { places, folder } = this;
 		const file = `${folder}/format_version.txt`;
 		const version = this.dateColumn ? 0 : 1;
+		if (!attach && places.main.kind.readOnly) throw new DbError("NOT_IMPLEMENTED", "Only read-only operations are supported");
 		let found: number | undefined;
 		for (const disk of places.disks) {
 			const { files } = disk;

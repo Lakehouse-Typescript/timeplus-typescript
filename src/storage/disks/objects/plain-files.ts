@@ -113,7 +113,7 @@ export class PlainFiles implements Files {
 		const folderOf = (key: string): string => {
 			const known = paths.get(key);
 			if (known !== undefined) return known;
-			if (key.length < storage.prefix.length) return "";
+			if (key === "" || key.length < storage.prefix.length) return "";
 			const [parent, name] = split(key);
 			return join(folderOf(parent), name);
 		};
