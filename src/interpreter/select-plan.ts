@@ -256,6 +256,7 @@ class SelectPlanner {
 				final: left?.final ?? false,
 				sample: sample && { size: ratio(sample), offset: sampleOffset ? ratio(sampleOffset) : 0 },
 				prewhere: reading.prewhere,
+				additionalFilter,
 				limit,
 				limitAfterFilter: select.orderBy ? 0 : enough,
 				limitAfterSorting: select.orderBy ? enough : 0,

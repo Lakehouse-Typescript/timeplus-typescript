@@ -454,7 +454,9 @@ function describeCondition(condition: Condition<KeyAtom>, print: Describe): { ca
 }
 
 function printAtom(atom: KeyAtom, column: string, keyType: DataType): string {
-	const text = atom.steps.reduce((inner, step) => step.print(inner), column);
+	// Proton writes what comes after the arguments in the same order as what comes before them: `f(g(x), 1)` for `f(g(x, 1))`.
+	const calls = atom.steps.toReversed().map((step) => step.text);
+	const text = calls.map(([before]) => before).join("") + column + calls.map(([, after]) => after).join("");
 	switch (atom.kind) {
 		case "range":
 			return `(${text}${atom.negated ? " not" : ""} in ${atom.range.print(atom.type)})`;

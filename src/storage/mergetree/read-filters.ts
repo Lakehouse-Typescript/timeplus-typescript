@@ -83,24 +83,31 @@ export interface ReadConditions {
 	readonly own?: ActionsDag | undefined;
 }
 
-/**
- * Collects what filters say. `before` are those that the table applies itself, `after` those of later steps. Queries around the one that
- * reads the table can have added some of the latter; only with `usesAll` the primary key is used for them too.
- */
-export function conditionsOf(
-	before: readonly ReadFilter[],
-	after: readonly ReadFilter[],
-	where: Expression | undefined,
-	usesAll: boolean,
-	context: QueryContext,
-): ReadConditions {
+export interface ReadFilters {
+	/** Those that the table applies itself. */
+	readonly before: readonly ReadFilter[];
+	/** Those of later steps. Queries around the one that reads the table can have added some of them. */
+	readonly after: readonly ReadFilter[];
+	/** The one of `additional_table_filters`, which is among those of later steps. */
+	readonly additional?: ReadFilter | undefined;
+	/** The condition of the query that reads the table. */
+	readonly where: Expression | undefined;
+	/** The primary key is used for all filters, and not just for what the query says. */
+	readonly usesAll: boolean;
+	/** Later steps do not matter for other indexes than the primary key. */
+	readonly laterAreForKey: boolean;
+}
+
+/** Collects what filters say. */
+export function conditionsOf(filters: ReadFilters, context: QueryContext): ReadConditions {
+	const { before, after, additional, where, usesAll, laterAreForKey } = filters;
 	const plain = new FilterBuilder(context, false);
-	const all = plain.build([...before, ...after].map((filter) => plain.add(filter)));
+	const all = plain.build((laterAreForKey ? before : [...before, ...after]).map((filter) => plain.add(filter)));
 	if (usesAll) return { all, own: all };
 	const builder = new FilterBuilder(context, true);
 	const early = before.map((filter) => builder.add(filter));
 	const late = after.map((filter) => builder.add(filter));
 	const isOwn = ownFilters(after, where);
 	const own = late.filter((_, i) => isOwn.has(after[i]!));
-	return { all, own: builder.build([...own, ...early.toReversed()]) };
+	return { all, own: builder.build([...own, ...early.toReversed(), ...(additional ? [builder.add(additional)] : [])]) };
 }

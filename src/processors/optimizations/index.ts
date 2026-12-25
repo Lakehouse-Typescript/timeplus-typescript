@@ -71,6 +71,14 @@ function handOverFilters(source: FilterableSource, above: readonly PlanStep[]): 
 	}
 }
 
+/** Tells tables what the query says about their keys, in a plan that stays as it is. */
+export function findKeyFilters(plan: PlanStep, above: readonly PlanStep[] = []): void {
+	for (const input of plan.inputs) findKeyFilters(input, [...above, plan]);
+	if (!(plan instanceof FilterableSource)) return;
+	handOverFilters(plan, above);
+	plan.filtersAreForKey = true;
+}
+
 /**
  * Makes a plan faster without changing what it gives. To be called once for each complete plan, before {@link PlanStep.prepare}.
  * The steps of the given plan are changed or used again.

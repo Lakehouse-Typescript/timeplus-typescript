@@ -3,6 +3,7 @@ import { DbError } from "../../common/errors.ts";
 import type { ExplainQuery, LiteralValue, SelectQuery, SelectUnion, SettingChange, Statement } from "../../parser/ast.ts";
 import { type AnyNode, dumpTree, formatLiteral, formatNode, statementTree, walk } from "../../parser/index.ts";
 import { explainPipeline, explainPlan, explainPlanJson } from "../../processors/explain.ts";
+import { findKeyFilters } from "../../processors/optimizations/index.ts";
 import { PipelineGraph } from "../../processors/pipeline-graph.ts";
 import type { PlanStep } from "../../processors/plan.ts";
 import { checkArguments } from "../../processors/steps/expression.ts";
@@ -13,7 +14,7 @@ import { types } from "../../types/index.ts";
 import type { QueryContext } from "../context.ts";
 import { applySettingsOf, registerStatement } from "../execute.ts";
 import { interpretQuery, type SelectOptions } from "../query.ts";
-import { completePlan, prepareSteps } from "../run-query.ts";
+import { completePlan } from "../run-query.ts";
 import { type SelectInterpreter, showView } from "../select.ts";
 import { rowsOf } from "./common.ts";
 import { explainInsert } from "./insert.ts";
@@ -122,6 +123,12 @@ async function explainEstimate(query: SelectUnion, context: QueryContext): Promi
 	);
 }
 
+/** Finds out which parts a plan would read, if it is to tell about them. */
+async function chooseParts(step: PlanStep, context: QueryContext): Promise<void> {
+	for (const input of step.inputs) await chooseParts(input, context);
+	if (step instanceof ReadFromMergeTree) await step.prepare(context);
+}
+
 async function explain(explained: ExplainQuery, context: QueryContext): Promise<string[] | Block> {
 	const { type, query, settings } = explained;
 	switch (type) {
@@ -135,8 +142,9 @@ async function explain(explained: ExplainQuery, context: QueryContext): Promise<
 			if (query?.kind !== "union") throw new DbError("INCORRECT_QUERY", "Only SELECT is supported for EXPLAIN query");
 			const { optimize, json, ...options } = readSettings(settings, "PLAN", planSettings);
 			let plan = await planOf(query, context, { isExplain: true });
-			if (optimize) plan = await completePlan(plan, context);
-			else if (options.actions || options.indexes) await prepareSteps(plan, context);
+			if (optimize) plan = await completePlan(plan, context, true);
+			else findKeyFilters(plan);
+			if (options.actions || options.indexes) await chooseParts(plan, context);
 			return json ? [explainPlanJson(plan, options)] : explainPlan(plan, options);
 		}
 		case "pipeline": {

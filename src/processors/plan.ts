@@ -79,9 +79,12 @@ export abstract class PlanStep {
 		return this.output.streaming;
 	}
 
+	/** Works out how the indexes of a table can answer the conditions of the query. Called for all steps of a plan when it is complete. */
+	useFilters?(context: QueryContext): void | Promise<void>;
+
 	/**
-	 * Finds out what takes waiting, such as the parts of a table that have to be read. Called once for all steps of a plan when it is
-	 * complete, before {@link build} and before all kinds of `EXPLAIN` that tell about it.
+	 * Finds out what takes waiting, such as the parts of a table that have to be read. Called once for all steps of a plan after
+	 * {@link useFilters}, before {@link build} and before all kinds of `EXPLAIN` that tell about it.
 	 */
 	prepare?(context: QueryContext): void | Promise<void>;
 
@@ -129,6 +132,8 @@ export abstract class FilterableSource extends PlanStep {
 
 	/** Conditions that all rows of the result meet. The steps that they come from still check them. */
 	readonly filters: { readonly actions: ActionsDag; readonly column: string }[] = [];
+	/** The plan was not optimized: {@link filters} are only there for the primary key, which goes by the text of the query. */
+	filtersAreForKey = false;
 
 	/** The condition by which the table leaves out rows itself: the one of PREWHERE. */
 	get ownFilter(): { readonly actions: ActionsDag; readonly column: string } | undefined {

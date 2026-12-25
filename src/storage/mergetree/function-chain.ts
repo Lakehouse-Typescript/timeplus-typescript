@@ -71,19 +71,19 @@ export class FunctionStep {
 		return result;
 	}
 
-	/** Puts the function around the text of its argument. */
-	print(inner: string): string {
+	/** What stands before and after the argument in the text of a call. */
+	get text(): readonly [before: string, after: string] {
 		const { constant } = this;
 		const { name } = this.definition;
-		if (!constant) return `${name}(${inner})`;
-		const text = printValue(constant.column.get(0), constant.type);
-		return constant.first ? `${name}(${text}, ${inner})` : `${name}(${inner}, ${text})`;
+		if (!constant) return [`${name}(`, ")"];
+		const value = printValue(constant.column.get(0), constant.type);
+		return constant.first ? [`${name}(${value}, `, ")"] : [`${name}(`, `, ${value})`];
 	}
 }
 
 class CastStep extends FunctionStep {
-	override print(inner: string): string {
-		return `${this.definition.name}(${inner})`;
+	override get text(): readonly [before: string, after: string] {
+		return [`${this.definition.name}(`, ")"];
 	}
 }
 

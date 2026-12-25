@@ -220,17 +220,30 @@ async function filterParts(parts: readonly DataPart[], { schema, filter, context
 	return parts.filter(({ name }) => wanted.has(name.toString()));
 }
 
-/** Leaves out parts whose partition cannot have rows that match. */
-async function filterPartitions(
-	parts: readonly DataPart[],
-	{ schema, context, filter, lastBlocks }: SelectOptions,
-): Promise<{ parts: DataPart[]; steps: IndexStep[] }> {
-	const partitionKey = schema.partitionTypes.length > 0 ? schema.metadata.partitionKey : undefined;
-	const names = schema.partitionColumns.map(({ name }) => name);
+/** What a query says about the partitions of a table. */
+interface PartitionConditions {
+	/** About the columns of the partition key. */
+	readonly minMax: KeyCondition;
+	/** About the key itself. */
+	readonly pruner: KeyCondition;
+}
+
+async function partitionConditions({ schema, context, filter }: SelectOptions): Promise<PartitionConditions | undefined> {
+	const { partitionKey } = schema.metadata;
+	if (!partitionKey || schema.partitionTypes.length === 0) return undefined;
 	const sets = new IndexSets(context);
-	const minMax = partitionKey && (await KeyCondition.make(filter, names, new ActionsDag(context, schema.partitionColumns), sets, context));
-	const pruner =
-		partitionKey && (await KeyCondition.make(filter, partitionKey.names, partitionKey.actions, sets, context, { singlePoint: true }));
+	const names = schema.partitionColumns.map(({ name }) => name);
+	return {
+		minMax: await KeyCondition.make(filter, names, new ActionsDag(context, schema.partitionColumns), sets, context),
+		pruner: await KeyCondition.make(filter, partitionKey.names, partitionKey.actions, sets, context, { singlePoint: true }),
+	};
+}
+
+/** Leaves out parts whose partition cannot have rows that match. */
+function filterPartitions({ candidates, partitions: conditions, options }: Indexes): { parts: DataPart[]; steps: IndexStep[] } {
+	const { schema, context, lastBlocks } = options;
+	const { minMax, pruner } = conditions ?? {};
+	const names = schema.partitionColumns.map(({ name }) => name);
 	if (minMax?.isUseless && pruner!.isUseless && context.settings.bool("force_index_by_date")) {
 		const text = `Neither MinMax index by columns (${names.join(", ")}) nor partition expr is used and setting 'force_index_by_date' is set`;
 		throw new DbError("INDEX_NOT_USED", text);
@@ -250,7 +263,7 @@ async function filterPartitions(
 		return answer;
 	};
 	const selected: DataPart[] = [];
-	for (const part of parts) {
+	for (const part of candidates) {
 		if (part.rows === 0) continue;
 		if (lastBlocks && part.name.maxBlock > (lastBlocks.get(part.name.partition) ?? -1)) continue;
 		const { granules } = part.granularity;
@@ -278,24 +291,42 @@ function estimateRows(parts: readonly DataPart[], key: KeyCondition, settings: S
 	return rows;
 }
 
-/** Chooses what has to be read. All rows that match are among it, and some that do not. */
-export async function selectGranules(parts: readonly DataPart[], options: SelectOptions): Promise<Selection> {
-	const { schema, context, keyFilter, sample } = options;
-	const { settings } = context;
+/** What a query says about the keys and the indexes of a table. */
+export interface Indexes {
+	readonly options: SelectOptions;
+	readonly key: KeyCondition;
+	readonly partitions: PartitionConditions | undefined;
+	/** Parts that conditions on virtual columns leave. */
+	readonly candidates: readonly DataPart[];
+	readonly offsets: KeyCondition | undefined;
+	readonly useful: readonly UsefulIndex[];
+}
+
+/** Finds out what the indexes can tell about the conditions of a query, without a look into them. */
+export async function buildIndexes(parts: readonly DataPart[], options: SelectOptions): Promise<Indexes> {
+	const { schema, context, keyFilter } = options;
 	const names = schema.primaryKey.map(({ name }) => name);
 	const { primaryKey, sortingKey } = schema.metadata;
 	const actions = (primaryKey ?? sortingKey)?.actions ?? new ActionsDag(context);
-	const condition = await KeyCondition.make(keyFilter, names, actions, new IndexSets(context), context);
+	const key = await KeyCondition.make(keyFilter, names, actions, new IndexSets(context), context);
+	const partitions = await partitionConditions(options);
 	const candidates = await filterParts(parts, options);
-	const offsets = await offsetCondition(options);
-	const useful = await usefulIndexes(options);
+	return { options, key, partitions, candidates, offsets: await offsetCondition(options), useful: await usefulIndexes(options) };
+}
+
+/** Chooses what has to be read. All rows that match are among it, and some that do not. */
+export async function selectGranules(indexes: Indexes): Promise<Selection> {
+	const { options, key: condition, candidates, offsets, useful } = indexes;
+	const { schema, context, sample } = options;
+	const { settings } = context;
+	const names = schema.primaryKey.map(({ name }) => name);
 	if (candidates.length === 0) return { parts: [], steps: [], sampleFactor: 1 };
 	if (condition.isUseless && settings.bool("force_primary_key")) {
 		throw new DbError("INDEX_NOT_USED", `Primary key (${names.join(", ")}) is not used and setting 'force_primary_key' is set`);
 	}
 	if (condition.isNever) return { parts: [], steps: [], sampleFactor: 1 };
 
-	const { parts: left, steps } = await filterPartitions(candidates, options);
+	const { parts: left, steps } = filterPartitions(indexes);
 	const sampling = sampleKey(condition, sample, schema, context, () => estimateRows(left, condition, settings));
 	if (!sampling) return { parts: [], steps, sampleFactor: 1 };
 	if (usesSkipIndexes(options)) checkForcedIndexes(useful, settings);

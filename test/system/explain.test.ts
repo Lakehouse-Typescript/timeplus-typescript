@@ -98,3 +98,26 @@ test("each condition is once in the indexes, DISTINCT", async () => {
 	]);
 	assert.deepEqual(await lines("actions = 1 SELECT DISTINCT x, y, z, 1 AS c FROM t", /Columns: (.*)/g), ["1, z, y, x", "1, z, y, x"]);
 });
+
+test("EXPLAIN looks into the parts only if it tells about them", async () => {
+	const client = new TestClient();
+	await client.run(
+		"CREATE STREAM t (a int32, b int32) ENGINE = MergeTree ORDER BY (a, b) PARTITION BY a",
+		"INSERT INTO t VALUES (1, 1), (2, 1), (3, 3)",
+	);
+	const query = "SELECT a FROM t WHERE int_div(1, a - 1) = 1";
+	const plan = "Expression ((Projection + Before ORDER BY))\n  Filter (WHERE)\n    ReadFromMergeTree (default.t)";
+	assert.equal(await client.run(`EXPLAIN ${query} FORMAT TSVRaw`), plan);
+	for (const options of ["indexes = 1", "actions = 1", "optimize = 0, indexes = 1"]) {
+		assert.match(await client.run(`EXPLAIN ${options} ${query}`), /Division by zero/);
+	}
+	const key = async (sql: string): Promise<string | undefined> => {
+		const text = await client.run(`EXPLAIN ${sql} FORMAT TSVRaw`);
+		return Array.from(text.matchAll(/Condition: (.*)/g), (match) => match[1]!).at(-1);
+	};
+	assert.equal(await key("indexes = 1 SELECT a FROM t WHERE to_string(a - 1) = '1'"), "(to_string(minus(a), 1) in ['1', '1'])");
+	const both = "and((a in [1, 1]), and((b in [2, 2]), (a in [1, 1])))";
+	assert.equal(await key("indexes = 1, optimize = 0 SELECT a FROM t PREWHERE a = 1 WHERE b = 2"), both);
+	const filtered = "SELECT a FROM t WHERE a > 2 SETTINGS additional_table_filters = {'t': 'b = 7'}";
+	assert.equal(await key(`indexes = 1 ${filtered}`), "and((b in [7, 7]), (a in [3, +inf)))");
+});

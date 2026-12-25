@@ -16,7 +16,15 @@ import { conditionsOf } from "./read-filters.ts";
 import { type MergeGroup, MergePartsOperator, ReadPartsOperator } from "./read-operator.ts";
 import { shareParts } from "./read-pool.ts";
 import type { PartSchema } from "./schema.ts";
-import { checkPartitions, type IndexStep, type SelectedPart, type Selection, selectGranules } from "./select.ts";
+import {
+	buildIndexes,
+	checkPartitions,
+	type Indexes,
+	type IndexStep,
+	type SelectedPart,
+	type Selection,
+	selectGranules,
+} from "./select.ts";
 import { virtualColumns } from "./virtuals.ts";
 
 /** Parts and what is needed to know about their table to read them. */
@@ -70,6 +78,7 @@ export class ReadFromMergeTree extends FilterableSource {
 	readonly #virtuals: ReadonlyMap<string, NameAndType>;
 	readonly #filters: readonly ReadFilter[];
 	readonly #header: Header;
+	#indexes: Indexes | undefined;
 	#selection: Selection | undefined;
 
 	constructor(source: PartSource, request: ReadRequest) {
@@ -122,14 +131,22 @@ export class ReadFromMergeTree extends FilterableSource {
 		return this.#request.prewhere;
 	}
 
-	override async prepare(context: QueryContext): Promise<void> {
+	override async useFilters(context: QueryContext): Promise<void> {
 		const { schema, parts, lastBlocks } = this.source;
-		const { query, final } = this.#request;
+		const { query, final, additionalFilter: additional } = this.#request;
 		const usesAll = !query || context.settings.bool("query_plan_optimize_primary_key");
-		const { all, own } = conditionsOf(this.#filters, this.filters, query?.where, usesAll, context);
+		const { all, own } = conditionsOf(
+			{ before: this.#filters, after: this.filters, additional, where: query?.where, usesAll, laterAreForKey: this.filtersAreForKey },
+			context,
+		);
 		const table = query?.from?.find((element) => element.kind === "table")?.table;
 		const sample = table?.sample && { size: table.sample, offset: table.sampleOffset };
-		this.#selection = await selectGranules(parts, { schema, context, filter: all, keyFilter: own, query, final, sample, lastBlocks });
+		this.#indexes = await buildIndexes(parts, { schema, context, filter: all, keyFilter: own, query, final, sample, lastBlocks });
+	}
+
+	override async prepare(context: QueryContext): Promise<void> {
+		if (!this.#indexes) await this.useFilters(context);
+		this.#selection = await selectGranules(this.#indexes!);
 	}
 
 	/** What is read. There after {@link prepare}. */

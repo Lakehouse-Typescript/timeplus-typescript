@@ -211,6 +211,8 @@ export interface ReadRequest {
 	readonly final: boolean;
 	readonly sample?: { readonly size: number; readonly offset: number } | undefined;
 	readonly prewhere?: PrewhereDescription | undefined;
+	/** The condition of `additional_table_filters`, which a later step checks. */
+	readonly additionalFilter?: { readonly actions: ActionsDag; readonly column: string } | undefined;
 	/** The query sorts by this, or groups by it if `limit` is 0. Rows may come in that order. */
 	readonly order?: { readonly columns: SortDescription; readonly limit: number } | undefined;
 	/** The query needs no more than this many rows, whichever they are; 0 means all. */
