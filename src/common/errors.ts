@@ -123,10 +123,11 @@ export function fail(codeName: ErrorCodeName, message: string): never {
 /** Turns anything thrown into a {@link DbError}. */
 export function toDbError(error: unknown): DbError {
 	if (error instanceof DbError) return error;
-	if (error instanceof RangeError && /call stack/i.test(error.message)) {
+	// Firefox has an error of its own for the stack.
+	if (error instanceof Error && /call stack size exceeded|too much recursion/i.test(error.message)) {
 		return new DbError("TOO_DEEP_RECURSION", "Stack size too large", { cause: error });
 	}
-	if (error instanceof RangeError && /array buffer allocation/i.test(error.message)) {
+	if (error instanceof RangeError && /array buffer allocation|array length: \d{9}/i.test(error.message)) {
 		return new DbError("MEMORY_LIMIT_EXCEEDED", "Memory limit (total) exceeded: there is not enough memory for the query", {
 			cause: error,
 		});
