@@ -104,6 +104,7 @@ const mistakes: readonly (readonly [error: RegExp, name: string, query?: RegExp]
 	[/because it is constant but values of constants are different/, "EXCEPT and INTERSECT of constants", / (EXCEPT|INTERSECT) /],
 	[/must be a constant/, "a constant that a key of a join and the order of a window have", /JOIN[\s\S]*OVER|OVER[\s\S]*JOIN/],
 	[/columns with identical name must have identical structure/, "a filter on a union whose parts have other types", / UNION /],
+	[/Error in columns mapping in JOIN: /, "a join whose sides have columns of the same names"],
 	[/Cannot convert null value to non-nullable type/, "the value of a subquery is null while types are looked for", /JOIN[\s\S]*\(SELECT /],
 ];
 
@@ -112,6 +113,12 @@ const hasIdleQuery = (sql: string): boolean =>
 	Array.from(sql.matchAll(/\b(q\d+) AS \(/g), ([, name]) => name).some((name) => sql.match(new RegExp(`\\b${name}\\b`, "g"))!.length === 1);
 
 const inAnyOrder = (text: string): string => text.split("\n").sort().join("\n");
+
+/** The smallest and the largest values, which come last, depend on the order of the rows if there are nulls. */
+function withoutExtremes(text: string, settings: RandomQuery["settings"]): string {
+	const end = settings.extremes === "1" ? text.lastIndexOf("\n\n") : -1;
+	return end < 0 ? text : text.slice(0, end);
+}
 
 /**
  * If a block has one key besides null, Proton takes the rows with null for rows with that key as well. With blocks of one row, or with a
@@ -236,9 +243,12 @@ export async function compareAll(queries: Iterable<RandomQuery>, prepare?: () =>
 			continue;
 		}
 		const mayTurn = / UNION | EXCEPT | INTERSECT | GROUPING SETS /.test(sql) || changesOrder(settings);
-		if (code === 0 && theirs.code === 0 && mayTurn && inAnyOrder(ours) === inAnyOrder(theirs.text)) {
-			turns++;
-			continue;
+		if (code === 0 && theirs.code === 0 && mayTurn) {
+			const [here, there] = [ours, theirs.text].map((text) => inAnyOrder(withoutExtremes(text, settings)));
+			if (here === there) {
+				turns++;
+				continue;
+			}
 		}
 		let name = mistakes.find(([error, , query]) => error.test(theirs.text) && (!query || query.test(sql)))?.[1];
 		if (code === 0 && theirs.code !== 0 && hasIdleQuery(sql)) name ??= "a constant in a query of WITH that nobody reads";
