@@ -27,7 +27,9 @@ npm install github:Lakehouse-Typescript/timeplus-typescript
 
 npm gets the code from GitHub with git and builds it, which takes about a minute.
 npm 12 does that if the file `.npmrc` of your project has the line
-`allow-git=root`. pnpm tells which line it wants in `pnpm-workspace.yaml`.
+`allow-git=root`. pnpm tells which line it wants in `pnpm-workspace.yaml`. yarn 1
+builds it from the long address,
+`git+https://github.com/Lakehouse-Typescript/timeplus-typescript.git`.
 
 Save this as `first.mts`, and run it with `node first.mts`. Node.js before 22.18
 wants `node --experimental-strip-types first.mts`.
