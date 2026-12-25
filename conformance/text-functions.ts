@@ -606,7 +606,11 @@ Object.assign(groups, {
 			].flatMap((pattern) =>
 				[...samples, "'127.0.0.1'", "'12'", "'2020-01-01 00:00:00'", "'line\\nend'"].flatMap((text) => calls("grok", [text, pattern])),
 			),
-			...kinds.flatMap((kind) => [...calls("grok", [kind, "'a'"]), ...calls("grok", ["'a'", kind])]),
+			// Proton crashes with a text of low_cardinality.
+			...kinds.flatMap((kind) => [
+				...(kind.includes("low_cardinality") ? [] : calls("grok", [kind, "'a'"])),
+				...calls("grok", ["'a'", kind]),
+			]),
 		];
 	},
 	markup() {
