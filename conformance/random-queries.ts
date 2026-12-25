@@ -80,6 +80,7 @@ const mistakes: readonly (readonly [RegExp, string])[] = [
 	[/Invalid number of rows in Chunk/, "ANTI JOIN with a constant or a dictionary"],
 	[/\(result column not found\): /, "a constant of WITH FILL that is in a window too"],
 	[/Unknown column: .*there are only columns/, "GROUP BY a constant that is an argument too"],
+	[/Input columns should not be constant: While executing MergeSorting/, "ORDER BY what is constant in some blocks only"],
 	[/Not found column .*: {2}in block .*OVER/, "ORDER BY a constant that is in the frame of a window too"],
 ];
 
