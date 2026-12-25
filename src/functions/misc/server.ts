@@ -42,6 +42,8 @@ export interface ServerFacts {
 	/** The lists in `top_level_domains_lists` of the configuration, by name. */
 	readonly domainLists?: ReadonlyMap<string, DomainList>;
 	readonly macros?: ReadonlyMap<string, string>;
+	/** The files with the messages of the server, by the names of the streams in `system` that read them. */
+	readonly logFiles?: ReadonlyMap<string, string>;
 	/** Milliseconds since 1970 when the engine started. */
 	readonly startTime?: number;
 	/** Space of the disk with a name; undefined if there is no such disk. */

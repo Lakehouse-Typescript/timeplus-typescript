@@ -104,7 +104,7 @@ SETTINGS index_granularity = 8192`,
   \`message\` string ALIAS extract(raw, '} <\\\\w+> (.*)')
 )
 ENGINE = ExternalStream
-SETTINGS type = 'log', log_files = 'proton-server.err.log', log_dir = '{log_dir}', row_delimiter = '(\\\\d{4}\\\\.\\\\d{2}\\\\.\\\\d{2} \\\\d{2}:\\\\d{2}:\\\\d{2}\\\\.\\\\d+) \\\\[ \\\\d+ \\\\] \\\\{', timestamp_regex = '^(\\\\d{4}\\\\.\\\\d{2}\\\\.\\\\d{2} \\\\d{2}:\\\\d{2}:\\\\d{2}\\\\.\\\\d+)', local = true
+SETTINGS type = 'log', log_files = '{log_file}', log_dir = '{log_dir}', row_delimiter = '(\\\\d{4}\\\\.\\\\d{2}\\\\.\\\\d{2} \\\\d{2}:\\\\d{2}:\\\\d{2}\\\\.\\\\d+) \\\\[ \\\\d+ \\\\] \\\\{', timestamp_regex = '^(\\\\d{4}\\\\.\\\\d{2}\\\\.\\\\d{2} \\\\d{2}:\\\\d{2}:\\\\d{2}\\\\.\\\\d+)', local = true
 COMMENT 'version 1'`,
 	proton_log: `CREATE EXTERNAL STREAM system.proton_log
 (
@@ -114,7 +114,7 @@ COMMENT 'version 1'`,
   \`message\` string ALIAS extract(raw, '} <\\\\w+> (.*)')
 )
 ENGINE = ExternalStream
-SETTINGS type = 'log', log_files = 'proton-server.log', log_dir = '{log_dir}', row_delimiter = '(\\\\d{4}\\\\.\\\\d{2}\\\\.\\\\d{2} \\\\d{2}:\\\\d{2}:\\\\d{2}\\\\.\\\\d+) \\\\[ \\\\d+ \\\\] \\\\{', timestamp_regex = '^(\\\\d{4}\\\\.\\\\d{2}\\\\.\\\\d{2} \\\\d{2}:\\\\d{2}:\\\\d{2}\\\\.\\\\d+)', local = true
+SETTINGS type = 'log', log_files = '{log_file}', log_dir = '{log_dir}', row_delimiter = '(\\\\d{4}\\\\.\\\\d{2}\\\\.\\\\d{2} \\\\d{2}:\\\\d{2}:\\\\d{2}\\\\.\\\\d+) \\\\[ \\\\d+ \\\\] \\\\{', timestamp_regex = '^(\\\\d{4}\\\\.\\\\d{2}\\\\.\\\\d{2} \\\\d{2}:\\\\d{2}:\\\\d{2}\\\\.\\\\d+)', local = true
 COMMENT 'version 1'`,
 	stream_metric_log: `CREATE STREAM system.stream_metric_log
 (

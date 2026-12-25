@@ -54,18 +54,33 @@ function makeStored(text: string, engine: Engine): Table {
 	return table;
 }
 
+/** Streams that read what the server writes about itself, and where that is if nobody says it. */
+const logFiles: ReadonlyMap<string, string> = new Map([
+	["proton_log", "log/proton-server.log"],
+	["proton_err_log", "log/proton-server.err.log"],
+]);
+
 /** Makes `system.part_log` and the like. */
 export function makeSystemTable(name: string, engine: Engine): Table {
-	const text = definitions[name]!.replace("'{log_dir}'", () => quoteString(fullPath(engine.files, "log/")));
+	const usualFile = logFiles.get(name);
+	if (usualFile === undefined) return makeStored(definitions[name]!, engine);
+	const file = engine.services.server?.logFiles?.get(name) ?? fullPath(engine.files, usualFile);
+	const start = file.lastIndexOf("/") + 1;
+	const text = definitions[name]!.replace("'{log_file}'", () => quoteString(file.slice(start))).replace("'{log_dir}'", () =>
+		quoteString(file.slice(0, start) || "./"),
+	);
 	return makeStored(text, engine);
 }
 
 const isSchemaView = (name: string): boolean => name === name.toUpperCase();
 
-export const storedTables = (engine: Engine): TableMaker[] =>
-	Object.keys(definitions)
-		.filter((name) => !isSchemaView(name))
+export function storedTables(engine: Engine): TableMaker[] {
+	const known = engine.services.server?.logFiles;
+	const isThere = (name: string): boolean => !known || !logFiles.has(name) || known.has(name);
+	return Object.keys(definitions)
+		.filter((name) => !isSchemaView(name) && isThere(name))
 		.map((name) => [name, () => makeSystemTable(name, engine)]);
+}
 
 /** The views of the SQL standard. They are there twice, with names in capital letters and in small ones. */
 export function schemaViews(engine: Engine, database: "INFORMATION_SCHEMA" | "information_schema"): TableMaker[] {

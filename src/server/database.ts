@@ -103,6 +103,12 @@ function readStreamLogs(config: Configuration): Partial<LogOptions> {
 	return limits;
 }
 
+/** Where the server writes its messages, by the names of the streams that read them. */
+function logFilesIn(config: Configuration): Map<string, string> {
+	const files = { proton_log: config.string("logger.log"), proton_err_log: config.string("logger.errorlog") };
+	return new Map(Object.entries(files).flatMap(([name, file]) => (file === "" ? [] : [[name, encodeUtf8(file)]])));
+}
+
 /** The file that says who may do what; the configuration itself if it does not name another. */
 export function usersFile(config: Configuration, configPath = ""): string {
 	const file = config.get("user_directories.users_xml.path") || config.get("users_config");
@@ -176,6 +182,7 @@ export function openDatabase({ config, live, configPath, displayName, ports, log
 				ports,
 				...(tcpPort !== undefined && { tcpPort }),
 				macros: live.macros,
+				logFiles: logFilesIn(config),
 			},
 			access: new AccessControl({ files, config, users: readUsers(config, usersPath), usersPath, network: nodeNetwork, timeZone }),
 			logLevel,

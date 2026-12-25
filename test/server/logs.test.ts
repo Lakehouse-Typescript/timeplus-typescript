@@ -7,6 +7,7 @@ import { Loggers } from "../../src/common/loggers.ts";
 import { Configuration } from "../../src/server/config/node.ts";
 import { parseXml } from "../../src/server/config/xml.ts";
 import { Logs, levelsIn } from "../../src/server/logs.ts";
+import { startServer } from "./support.ts";
 
 describe("where messages go", () => {
 	const folder = mkdtempSync(join(tmpdir(), "logs-"));
@@ -50,5 +51,18 @@ describe("where messages go", () => {
 			"<Error> a: third",
 		]);
 		assert.deepEqual(lines("errors.log"), ["<Error> a: first", "<Error> a: second", "<Error> a: third"]);
+	});
+
+	it("a stream in system reads the file, and is only there if there is one", async () => {
+		const file = join(folder, "own.log");
+		new Logs(read(`<log>${file}</log>`)).write("error", "Disks", "all is lost");
+		const { http, stop } = await startServer({ "logger.log": file, "logger.errorlog": "" });
+		const ask = async (query: string): Promise<string> => {
+			const headers = { "X-ClickHouse-User": "proton", "X-ClickHouse-Key": "proton@t+" };
+			return (await fetch(`http://127.0.0.1:${http}/`, { method: "POST", body: query, headers })).text();
+		};
+		assert.equal(await ask("SELECT level, message FROM table(system.proton_log)"), "Error\tDisks: all is lost\n");
+		assert.match(await ask("SELECT raw FROM table(system.proton_err_log)"), /UNKNOWN_STREAM/);
+		await stop();
 	});
 });
