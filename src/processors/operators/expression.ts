@@ -1,0 +1,125 @@
+import { type Column, ColumnConst } from "../../columns/index.ts";
+import { type ActionNode, type ActionsDag, CompiledActions } from "../../interpreter/actions.ts";
+import type { Chunk } from "../chunk.ts";
+import { constantCondition, rowFilter } from "../filter.ts";
+import { type Next, type Operator, Transform } from "../operator.ts";
+import { ColumnSet } from "../sets.ts";
+import { filteredHeader } from "../steps/expression.ts";
+
+/** Computes columns. */
+export class ExpressionTransform extends Transform {
+	readonly name = "ExpressionTransform";
+	readonly #actions: CompiledActions;
+	#totals: Chunk | undefined;
+
+	constructor(input: Operator, actions: ActionsDag) {
+		const compiled = new CompiledActions(actions, input.header);
+		super(compiled.header, input);
+		this.#actions = compiled;
+	}
+
+	protected transform(chunk: Chunk): Chunk {
+		const { columns, rows } = this.#actions.run(chunk.columns, chunk.rows);
+		return chunk.with(columns, rows);
+	}
+
+	override totals(): Chunk | undefined {
+		const totals = this.input.totals();
+		if (totals) this.#totals ??= this.transform(totals);
+		return this.#totals;
+	}
+
+	override extremes(): Chunk | undefined {
+		const extremes = this.input.extremes();
+		return extremes && this.transform(extremes);
+	}
+}
+
+/** Computes columns and keeps the rows where one of them is not 0. */
+export class FilterTransform extends Transform {
+	readonly name = "FilterTransform";
+	readonly #actions: CompiledActions;
+	/** Position of the condition among the computed columns. */
+	readonly #position: number;
+	readonly #remove: boolean;
+	readonly #streaming: boolean;
+	readonly #condition: boolean | undefined;
+	/** The set of `column in (…)`, if that is the whole condition. */
+	readonly #set: ColumnSet | undefined;
+	#started = false;
+
+	constructor(input: Operator, actions: ActionsDag, filterColumn: string, removeFilter: boolean, streaming: boolean) {
+		const compiled = new CompiledActions(actions, input.header);
+		super(filteredHeader(compiled.header, filterColumn, removeFilter), input);
+		this.#actions = compiled;
+		this.#position = compiled.header.findIndex(({ name }) => name === filterColumn);
+		this.#remove = removeFilter;
+		this.#streaming = streaming;
+		const { type, constant } = compiled.header[this.#position]!;
+		this.#condition = constant ? constantCondition(new ColumnConst(constant, 1)) : constantCondition(type.createColumn());
+		this.#set = setOfCondition(actions.find(filterColumn));
+	}
+
+	override next(): Next {
+		if (!this.#started) {
+			this.#started = true;
+			if (!this.#streaming && (this.#condition === false || (this.#set?.set.ready && this.#set.set.size === 0))) this.stop();
+		}
+		return super.next();
+	}
+
+	protected transform(chunk: Chunk): Chunk | undefined {
+		const { columns, rows } = this.#actions.run(chunk.columns, chunk.rows);
+		const known = this.#condition ?? constantCondition(columns[this.#position]!);
+		if (known) return this.#result(chunk, columns, rows);
+		if (known === false) {
+			// The value of a constant does not change with the next chunk.
+			if (!this.#streaming) this.stop();
+			return this.#empty(chunk, columns);
+		}
+		const { mask, count } = rowFilter(columns[this.#position]!);
+		if (count === 0) return this.#empty(chunk, columns);
+		const { type } = this.#actions.header[this.#position]!;
+		const kept = columns.map((column, i) => {
+			if (i === this.#position) return new ColumnConst(type.columnOf([1]), count);
+			return count === rows ? column : column.filter(mask, count);
+		});
+		return this.#result(chunk, kept, count);
+	}
+
+	#empty(chunk: Chunk, columns: readonly Column[]): Chunk | undefined {
+		if (!this.#streaming && !chunk.context) return undefined;
+		return this.#result(
+			chunk,
+			columns.map((column) => column.slice(0, 0)),
+			0,
+		);
+	}
+
+	#result(chunk: Chunk, columns: Column[], rows: number): Chunk {
+		if (this.#remove) columns.splice(this.#position, 1);
+		return chunk.with(columns, rows);
+	}
+
+	/** Totals are not filtered. */
+	override totals(): Chunk | undefined {
+		return this.#onlyComputed(this.input.totals());
+	}
+
+	override extremes(): Chunk | undefined {
+		return this.#onlyComputed(this.input.extremes());
+	}
+
+	#onlyComputed(chunk: Chunk | undefined): Chunk | undefined {
+		if (!chunk) return undefined;
+		const { columns, rows } = this.#actions.run(chunk.columns, chunk.rows);
+		return this.#result(chunk, columns, rows);
+	}
+}
+
+/** The set, if a condition is just `x in set`. There are no rows if the set turns out to be empty. */
+function setOfCondition(node: ActionNode | undefined): ColumnSet | undefined {
+	if (node?.function?.name !== "in" && node?.function?.name !== "global_in") return undefined;
+	const set = node.children[1]?.constant;
+	return set instanceof ColumnSet ? set : undefined;
+}

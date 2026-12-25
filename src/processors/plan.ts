@@ -1,7 +1,10 @@
 import type { Header } from "../common/block.ts";
+import { DbError } from "../common/errors.ts";
 import type { QueryContext } from "../interpreter/context.ts";
 import type { SortDescription } from "./descriptions.ts";
+import type { JsonMap } from "./json-text.ts";
 import type { Operator } from "./operator.ts";
+import { PipelineModel } from "./pipeline-model.ts";
 
 /** What is known about the rows that a step gives. */
 export interface PlanOutput {
@@ -12,6 +15,8 @@ export interface PlanOutput {
 	readonly sorted?: { readonly columns: SortDescription; readonly scope: "chunk" | "stream" | "global" } | undefined;
 	/** No two rows have the same values in these columns. */
 	readonly distinct?: readonly string[] | undefined;
+	/** Proton runs the step in one thread, whatever `max_threads` says. Seen in `EXPLAIN` and by some optimizations. */
+	readonly singleStream?: boolean | undefined;
 	/** The rows are split by these columns already. */
 	readonly shuffledBy?: { readonly columns: readonly string[]; readonly kind: "light" | "substream" } | undefined;
 }
@@ -26,13 +31,31 @@ export abstract class PlanStep {
 	/** Shown in brackets behind the name. */
 	description = "";
 	inputs: PlanStep[];
+	#known: { readonly inputs: readonly PlanOutput[]; readonly output: PlanOutput } | undefined;
 
 	constructor(inputs: PlanStep[] = []) {
 		this.inputs = inputs;
 	}
 
 	/** Worked out from the inputs as they are now, since optimizations change the tree. */
-	abstract get output(): PlanOutput;
+	get output(): PlanOutput {
+		const inputs = this.inputs.map((input) => input.output);
+		const known = this.#known;
+		if (known && known.inputs.length === inputs.length && known.inputs.every((input, i) => input === inputs[i])) return known.output;
+		const output = this.computeOutput(inputs);
+		this.#known = { inputs, output };
+		return output;
+	}
+
+	/** Gives {@link output}, which keeps the result for as long as the inputs give the same. */
+	protected computeOutput(_inputs: readonly PlanOutput[]): PlanOutput {
+		throw new DbError("LOGICAL_ERROR", `QueryPlanStep ${this.name} does not have output stream.`);
+	}
+
+	/** Must be called after a change of anything that {@link computeOutput} looks at, except the inputs. */
+	protected changed(): void {
+		this.#known = undefined;
+	}
 
 	get header(): Header {
 		return this.output.header;
@@ -53,6 +76,19 @@ export abstract class PlanStep {
 	/** Lines of `EXPLAIN indexes = 1`. */
 	describeIndexes(): ExplainLines {
 		return [];
+	}
+
+	/** The same as {@link describeActions} for `json = 1`. */
+	describeActionsJson(_map: JsonMap): void {}
+
+	describeIndexesJson(_map: JsonMap): void {}
+
+	/**
+	 * Adds the processors that Proton has for this step, for `EXPLAIN PIPELINE`. Steps without inputs start a model with
+	 * {@link PipelineModel.source}.
+	 */
+	modelPipeline(inputs: readonly PipelineModel[], _context: QueryContext): PipelineModel {
+		return inputs[0] ?? new PipelineModel(this.header).source(this.name, 1);
 	}
 }
 

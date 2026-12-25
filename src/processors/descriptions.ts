@@ -109,7 +109,12 @@ export interface JoinDescription {
 	/** Columns of the right side that the result has, in this order after all columns of the left side. */
 	readonly addedColumns: readonly { readonly name: string; readonly type: DataType }[];
 	/** Keys of the right side that the result needs and that have the value of the left key, as `USING` has it. */
-	readonly rightKeysFromLeft: readonly { readonly name: string; readonly leftName: string }[];
+	readonly rightKeysFromLeft: readonly {
+		readonly name: string;
+		readonly leftName: string;
+		/** Type of the key on the right side, if it is not that of the left key. */
+		readonly type?: DataType;
+	}[];
 	readonly limits: SizeLimits;
 	readonly maxBlockSize: number;
 	/** Rows of the right side replace earlier rows with the same key, for the engine `Join` with `join_any_take_last_row`. */
