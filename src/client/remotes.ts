@@ -13,6 +13,8 @@ import {
 import type { FunctionContext } from "../functions/function.ts";
 import { castColumn } from "../interpreter/cast.ts";
 import { stages } from "../interpreter/query.ts";
+import { Chunk } from "../processors/chunk.ts";
+import { readMarks } from "../server/wire/marks.ts";
 import { matchColumns } from "../storage/remote/match-columns.ts";
 import { types } from "../types/index.ts";
 import { NetError, RemoteFailure } from "./errors.ts";
@@ -110,13 +112,10 @@ async function next(link: TcpLink): Promise<Packet> {
 	return packet;
 }
 
-async function* ask(
-	database: RemoteDatabase,
-	query: string,
-	header?: Header,
-	options: RemoteQueryOptions = {},
-): AsyncGenerator<Block, void> {
-	const context = contextOf(database.settings);
+type DataPacket = Extract<Packet, { block: Block }>;
+
+/** The packets with rows, or with marks that say how far the server is. */
+async function* receive(database: RemoteDatabase, query: string, options: RemoteQueryOptions): AsyncGenerator<DataPacket, void> {
 	const link = await open(database);
 	options.signal?.addEventListener("abort", () => link.close());
 	try {
@@ -124,14 +123,38 @@ async function* ask(
 		await start(link, database, query, options);
 		for (let packet = await next(link); packet.kind !== "end"; packet = await next(link)) {
 			if (packet.kind !== "data" && packet.kind !== "totals" && packet.kind !== "extremes") continue;
-			if (packet.block.rows === 0) continue;
-			const block = convert(packet.block, header, context);
-			if (packet.kind === "data") yield block;
-			else if (packet.kind === "totals") options.onTotals?.(block);
-			else options.onExtremes?.(block);
+			if (packet.block.rows > 0 || packet.marks?.[0]) yield packet;
 		}
 	} finally {
 		link.close();
+	}
+}
+
+async function* ask(
+	database: RemoteDatabase,
+	query: string,
+	header?: Header,
+	options: RemoteQueryOptions = {},
+): AsyncGenerator<Block, void> {
+	const context = contextOf(database.settings);
+	for await (const packet of receive(database, query, options)) {
+		if (packet.block.rows === 0) continue;
+		const block = convert(packet.block, header, context);
+		if (packet.kind === "data") yield block;
+		else if (packet.kind === "totals") options.onTotals?.(block);
+		else options.onExtremes?.(block);
+	}
+}
+
+async function* follow(database: RemoteDatabase, query: string, header: Header, options: RemoteQueryOptions): AsyncGenerator<Chunk, void> {
+	const context = contextOf(database.settings);
+	for await (const { block, marks } of receive(database, query, options)) {
+		const { columns, rows } = block.rows > 0 ? convert(block, header, context) : Block.empty(header);
+		yield new Chunk(
+			columns.map(({ column }) => column),
+			rows,
+			marks && readMarks(marks),
+		);
 	}
 }
 
@@ -176,6 +199,10 @@ export class NativeRemotes implements RemoteDatabases {
 	query(database: RemoteDatabase, query: string, header?: Header, options?: RemoteQueryOptions): AsyncIterable<Block> {
 		if (database.kind === "timeplus" || database.kind === "clickhouse") return ask(database, query, header, options);
 		return requireRemote(this.#others, database).query(database, query, header, options);
+	}
+
+	follow(database: RemoteDatabase, query: string, header: Header, options: RemoteQueryOptions = {}): AsyncIterable<Chunk> {
+		return follow(database, query, header, options);
 	}
 
 	insert(database: RemoteDatabase, query: string): Promise<RemoteInsert> {

@@ -4,11 +4,12 @@ import { DbError } from "../../common/errors.ts";
 import type { RemoteInsert } from "../../dictionaries/sources/remote.ts";
 import type { QueryContext } from "../../interpreter/context.ts";
 import { defaultOptions, isAfter, type Stage } from "../../interpreter/query.ts";
+import type { SeekPoint } from "../../interpreter/rewrite/seek.ts";
 import { SelectInterpreter } from "../../interpreter/select.ts";
 import { call, identifier, replaceDeep, replaceInSelect } from "../../interpreter/tree.ts";
 import type { Expression, FunctionCall, Identifier, SelectQuery } from "../../parser/ast.ts";
 import { backQuoteIfNeeded, cloneNode, formatNode, walk } from "../../parser/index.ts";
-import { Chunk } from "../../processors/chunk.ts";
+import type { Chunk } from "../../processors/chunk.ts";
 import { Operator } from "../../processors/operator.ts";
 import { PipelineModel } from "../../processors/pipeline-model.ts";
 import { type PlanOutput, PlanStep } from "../../processors/plan.ts";
@@ -16,9 +17,11 @@ import { isInteger, types } from "../../types/index.ts";
 import type { ColumnsDescription } from "../columns.ts";
 import { TableDescriber } from "../describe.ts";
 import { metadataOf, pickColumns } from "../rows-table.ts";
+import { pointsOfShards } from "../stream/read.ts";
 import { Sharding } from "../stream/sharding.ts";
 import { type ReadRequest, type Sink, Table, type TableFeatures, type TableId } from "../table.ts";
-import type { RemoteServers } from "./servers.ts";
+import { type FollowedShard, FollowRemoteStep } from "./follow.ts";
+import { chunkOf, type RemoteServers } from "./servers.ts";
 
 const virtuals: readonly NameAndType[] = [
 	{ name: "_table", type: types.string },
@@ -31,12 +34,6 @@ const virtuals: readonly NameAndType[] = [
 	{ name: "_row_exists", type: types.uint8 },
 	{ name: "_shard_num", type: types.uint32 },
 ];
-
-const chunkOf = ({ columns, rows }: Block): Chunk =>
-	new Chunk(
-		columns.map(({ column }) => column),
-		rows,
-	);
 
 /** Whether there is such a call in a query or an expression. */
 function uses(node: Expression | SelectQuery, isWanted: (call: FunctionCall) => boolean): boolean {
@@ -159,6 +156,8 @@ export interface RemoteTableOptions {
 	readonly target: TableId;
 	/** Which shard new rows go to. */
 	readonly shardingKey?: Expression | undefined;
+	/** New rows may go to any shard. */
+	readonly anyShard?: boolean;
 }
 
 /** A table of other servers, each of which can have a part of the rows. */
@@ -241,8 +240,31 @@ export class RemoteTable extends Table {
 		return header.map(({ name, type, constant }) => ({ name, type, ...(isConstant && constant && { constant }) }));
 	}
 
+	/** Reads without an end. The servers only pick the columns; everything else is done here. */
+	#follow(request: ReadRequest, seekTo: readonly SeekPoint[]): PlanStep {
+		const { servers } = this.#options;
+		const { shards } = servers;
+		const points = pointsOfShards(seekTo, shards.length);
+		// Something has to come, so that the rows can be counted.
+		const columns = request.columns.length > 0 ? request.columns : [this.metadata.columns.physical[0]!.name];
+		const header = pickColumns(this, columns);
+		const query = this.#query({ ...request, columns });
+		const followed = shards.map((shard, i): FollowedShard => {
+			const { host, port } = shard.addresses[0]!;
+			const options = { shard: shard.part ?? { number: i + 1, count: shards.length } };
+			const { by, point, text } = points[i]!;
+			return {
+				description: `server=${host}:${port},shard=${options.shard.number - 1}`,
+				start: by === "time" ? new Date(Number(point)).toISOString() : text,
+				ask: (start, context, signal) => servers.follow(shard, query, context, header, { ...options, signal, seekTo: start }),
+			};
+		});
+		return new FollowRemoteStep(header, followed);
+	}
+
 	override async read(request: ReadRequest): Promise<PlanStep> {
 		const { servers } = this.#options;
+		if (request.streaming) return this.#follow(request, request.streaming.seekTo);
 		const { shards } = servers;
 		const { context, stage } = request;
 		const header = await this.#headerOf(request);
@@ -252,7 +274,7 @@ export class RemoteTable extends Table {
 			shards.map(async function* (shard, i) {
 				const options = {
 					...(stage !== "fetch_columns" && { stage }),
-					shard: { number: i + 1, count: shards.length },
+					shard: shard.part ?? { number: i + 1, count: shards.length },
 					signal,
 					onTotals: (block: Block) => {
 						last.totals = chunkOf(block);
@@ -285,7 +307,7 @@ export class RemoteTable extends Table {
 		const { servers, target, shardingKey } = this.#options;
 		const { shards } = servers;
 		const only = settings.number("insert_shard_id");
-		const anyShard = settings.bool("insert_distributed_one_random_shard");
+		const anyShard = this.#options.anyShard || settings.bool("insert_distributed_one_random_shard");
 		if (!only && !anyShard && !shardingKey && shards.length > 1) {
 			throw new DbError(
 				"STORAGE_REQUIRES_PARAMETER",

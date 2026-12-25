@@ -242,7 +242,9 @@ async function skipUnused(sharding: Sharding, all: readonly number[], request: R
 
 /** Numbers of the shards that a query reads. None at all if there cannot be a row, which only happens if the query ends. */
 export async function shardsToRead(sharding: Sharding, request: ReadRequest): Promise<readonly number[]> {
-	const { settings } = request.context;
+	const { settings, origin } = request.context;
+	// Another server that spreads a query over the shards of this stream asks for them one by one.
+	if (origin?.shardNumber && origin.shardCount === sharding.count) return [origin.shardNumber - 1];
 	const setting = settings.string("shards");
 	if (setting) return parseShards(setting, sharding.count);
 	const all = Array.from({ length: sharding.count }, (_, shard) => shard);

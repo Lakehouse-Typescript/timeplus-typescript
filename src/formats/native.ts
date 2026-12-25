@@ -215,13 +215,16 @@ export class NativeReader {
 
 	readInfo(input: ByteReader): BlockInfo {
 		let { isOverflows, bucket } = usualInfo;
+		let marks: [bigint, bigint, bigint] | undefined;
 		for (;;) {
 			const field = input.varUInt();
-			if (field === 0) return { isOverflows, bucket };
+			if (field === 0) return { isOverflows, bucket, ...(marks && { marks }) };
 			if (field === 1) isOverflows = input.u8() !== 0;
 			else if (field === 2) bucket = input.i32();
-			else if (field >= FIRST_MARK && field < FIRST_MARK + 3) input.u64();
-			else throw new DbError("UNKNOWN_BLOCK_INFO_FIELD", `Unknown BlockInfo field number: ${field}`);
+			else if (field >= FIRST_MARK && field < FIRST_MARK + 3) {
+				marks ??= [0n, 0n, 0n];
+				marks[field - FIRST_MARK] = input.u64();
+			} else throw new DbError("UNKNOWN_BLOCK_INFO_FIELD", `Unknown BlockInfo field number: ${field}`);
 		}
 	}
 

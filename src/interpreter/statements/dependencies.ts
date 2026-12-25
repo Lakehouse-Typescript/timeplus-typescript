@@ -1,5 +1,7 @@
-import type { CreateQuery, Expression, FunctionCall, TableExpression } from "../../parser/ast.ts";
+import type { CreateQuery, Expression, FunctionCall, StorageDefinition, TableExpression } from "../../parser/ast.ts";
 import { type AnyNode, walk } from "../../parser/index.ts";
+import { addressesOf } from "../../storage/external/timeplus/hosts.ts";
+import { isOwnAddress } from "../../storage/remote/addresses.ts";
 import type { TableId } from "../../storage/table.ts";
 import type { QueryContext } from "../context.ts";
 import { isParameterizedView } from "../parameters.ts";
@@ -17,6 +19,15 @@ function tableIn(argument: Expression | undefined, { currentDatabase }: QueryCon
 function namedTable({ name, args }: FunctionCall): Expression | undefined {
 	if (name === "join_get" || name === "dict_has" || name === "dict_is_in" || name.startsWith("dict_get")) return args[0];
 	return isInOperator(name) ? args[1] : undefined;
+}
+
+/** The stream that an external stream reads from this very server. */
+function followedStream({ settings = [] }: StorageDefinition, { engine }: QueryContext): TableId | undefined {
+	const given = new Map(settings.map(({ name, value }) => [name, value && "value" in value ? String(value.value) : ""]));
+	const [name, hosts, isSecure] = [given.get("stream"), given.get("hosts"), ["1", "true"].includes(given.get("secure") ?? "")];
+	if (given.get("type") !== "timeplus" || !name || !hosts) return undefined;
+	if (!addressesOf(hosts, isSecure).some((address) => isOwnAddress(address, isSecure, engine))) return undefined;
+	return { database: given.get("db") || "default", name };
 }
 
 /** Tables that have to be there for the table with this definition to work. */
@@ -41,6 +52,7 @@ export function dependenciesOf(query: CreateQuery, context: QueryContext): Table
 		});
 	}
 	if (storage?.engine?.name === "Dictionary") add(tableIn(storage.engine.args[0], context));
+	if (storage?.engine?.name === "ExternalStream") add(followedStream(storage, context));
 	if (to) add({ database: to.database ?? context.currentDatabase, name: to.table });
 	found.delete(JSON.stringify([query.database, query.table]));
 	return [...found.values()].filter((id) => context.catalog.find(id));

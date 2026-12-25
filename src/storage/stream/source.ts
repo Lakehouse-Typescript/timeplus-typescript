@@ -111,6 +111,10 @@ export class StreamSource extends StreamingSource {
 	readonly #records: RecordReader;
 	readonly #timeout: number;
 	readonly #mostBytes: number;
+	/** The query is that of another server, which wants to know how far it is. */
+	readonly #tellsSequence: boolean;
+	/** The last record that chunks have told of. */
+	#told: number;
 	#entries: readonly LogEntry[] = [];
 	#next = 0;
 	/** The last record that the query knows. */
@@ -131,6 +135,8 @@ export class StreamSource extends StreamingSource {
 		this.#options = options;
 		this.#reader = shard.log.reader(start);
 		this.#processed = this.#reader.next - 1;
+		this.#told = this.#processed;
+		this.#tellsSequence = settings.bool("remote_fetch");
 		this.#records = new RecordReader(schemas.view(), columns.stored);
 		this.#timeout = settings.number("record_consume_timeout_ms") || 100;
 		this.#mostBytes = (settings.number("record_consume_batch_count") || 1000) * 8192;
@@ -197,14 +203,23 @@ export class StreamSource extends StreamingSource {
 			traffic.readRows += chunk.rows;
 			traffic.readBytes += chunk.byteSize;
 		}
-		return chunk;
+		if (!this.#tellsSequence) return chunk;
+		this.#told = facts.sn;
+		return chunk.withContext({ sequence: facts.sn });
+	}
+
+	/** Records without rows count too. */
+	#heartbeat(): Chunk {
+		if (!this.#tellsSequence || this.#processed <= this.#told) return this.silence();
+		this.#told = this.#processed;
+		return this.silence({ sequence: this.#told });
 	}
 
 	#wait(): Next {
 		const { shard } = this.#options;
 		if (this.#history) return this.#readHistory(this.#history);
 		if (shard.isStopped) return undefined;
-		return this.#reader.wait(this.#timeout)?.then(() => (shard.isStopped ? undefined : (this.#take() ?? this.silence())));
+		return this.#reader.wait(this.#timeout)?.then(() => (shard.isStopped ? undefined : (this.#take() ?? this.#heartbeat())));
 	}
 
 	/** Rows of the next record that has some, if there is one now. */
@@ -244,7 +259,7 @@ export class StreamSource extends StreamingSource {
 
 	async #readHistory(history: AsyncGenerator<Chunk, void>): Promise<Chunk> {
 		const { value } = await history.next();
-		return value ?? this.silence();
+		return value ?? this.#heartbeat();
 	}
 
 	/** Rows of the records before `end`, which are not in the log any more, from the parts. */

@@ -19,6 +19,7 @@ import { BlockOutput } from "../wire/block-output.ts";
 import { ByteInput } from "../wire/byte-input.ts";
 import { ByteOutput } from "../wire/byte-output.ts";
 import { readClientInfo, type WireClientInfo } from "../wire/client-info.ts";
+import { marksOf } from "../wire/marks.ts";
 import { networkCodec } from "../wire/network-codec.ts";
 import { ClientPacket, INTERSERVER_USER, PROTOCOL_REVISION, revisions, ServerPacket } from "../wire/protocol.ts";
 import { writeTableColumns } from "../wire/table-columns.ts";
@@ -508,15 +509,19 @@ class TcpQuery {
 				count,
 			);
 		const isShown = format !== "Null";
+		// Another server that goes on with the query wants to know how far this one is, also when there are no rows.
+		const isForServer = this.#connection.isProton && this.#context.settings.bool("remote_fetch");
 		let [count, blocks, bytes] = [0, 0, 0];
 		try {
 			await output.send(this.#blocks.packet(ServerPacket.data, Block.empty(header)));
 			for await (const chunk of rows) {
-				if (chunk.rows === 0) continue;
+				const { sequence } = chunk.context ?? {};
+				if (chunk.rows === 0 && !(isForServer && sequence !== undefined)) continue;
 				count += chunk.rows;
 				blocks++;
 				bytes += chunk.byteSize;
-				if (isShown) await output.send(this.#blocks.packet(ServerPacket.data, blockOf(chunk)));
+				const marks = isForServer ? marksOf(chunk.context) : undefined;
+				if (isShown) await output.send(this.#blocks.packet(ServerPacket.data, blockOf(chunk), "", false, marks));
 			}
 		} finally {
 			rows.close();

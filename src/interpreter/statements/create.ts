@@ -203,7 +203,9 @@ export async function buildTable(
 		table = await makeTable({ query, id, path, columns, context, attach: query.attach ?? false });
 	}
 	if (columns.size === 0 && table.metadata.columns.size > 0 && query.object !== "dictionary" && !isParameterizedView(query)) {
-		query.columns = { kind: "columns_definition", ...query.columns, columns: declarationsOf(table.metadata.columns) };
+		// Defaults that an external stream has found somewhere else are not a part of its definition.
+		const found = table.engine === "ExternalStream" ? ColumnsDescription.of(table.metadata.columns) : table.metadata.columns;
+		query.columns = { kind: "columns_definition", ...query.columns, columns: declarationsOf(found) };
 	}
 	table.definition = definitionOf(query, id);
 	return table;

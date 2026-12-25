@@ -109,8 +109,9 @@ export class ProxyTable extends Table {
 			streaming = false,
 			trivialCount = true,
 			evenReading = false,
+			remote = false,
 		} = this.sourceTable?.features ?? {};
-		return { subcolumns, final, indexForIn, streaming, trivialCount, evenReading };
+		return { subcolumns, final, indexForIn, streaming, trivialCount, evenReading, remote };
 	}
 
 	override get virtuals(): readonly NameAndType[] {
@@ -166,7 +167,9 @@ export class ProxyTable extends Table {
 	}
 
 	override stage(wanted: Stage, query: SelectQuery, context: QueryContext): Stage {
-		return this.sourceTable?.stage(wanted, query, context) ?? "fetch_columns";
+		// Only `table` changes nothing that other servers would have to know.
+		const isPlain = this.options.func === "table" && !this.options.inner;
+		return (isPlain && this.sourceTable?.stage(wanted, query, context)) || "fetch_columns";
 	}
 
 	/** The proxy of `tumble`, `hop` or `session`: this one or one inside of it. */

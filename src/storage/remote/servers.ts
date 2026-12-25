@@ -12,23 +12,34 @@ import { ActionsDag, CompiledActions } from "../../interpreter/actions.ts";
 import { castFunction } from "../../interpreter/cast.ts";
 import { QueryContext, Session } from "../../interpreter/context.ts";
 import { executeQuery } from "../../interpreter/execute.ts";
-import type { Chunk } from "../../processors/chunk.ts";
+import { Chunk, type ChunkContext } from "../../processors/chunk.ts";
 import { types } from "../../types/index.ts";
+import { isOwnAddress } from "./addresses.ts";
 import { matchColumns } from "./match-columns.ts";
 
 export interface RemoteShard {
 	readonly addresses: readonly RemoteAddress[];
+	/** Which of the shards of the stream there it is, counted from 1. Without it the shards have the numbers of their places here. */
+	readonly part?: { readonly number: number; readonly count: number };
 }
 
-const isLoopback = (host: string): boolean => host === "localhost" || host === "[::1]" || /^127\.\d+\.\d+\.\d+$/.test(host);
-
 /** Settings for a part of a query. Limits for the result are for the whole of it. */
-function settingsForPart(settings: Settings): Settings {
+function settingsForPart(settings: Settings, changes: Readonly<Record<string, string>> = {}): Settings {
 	const own = settings.clone();
 	own.set("query_mode", "table");
+	for (const [name, value] of Object.entries(changes)) own.set(name, value);
 	for (const name of ["max_result_rows", "max_result_bytes", "limit", "offset"]) own.set(name, "0");
 	return own;
 }
+
+const initialOf = ({ currentUser, queryId }: QueryContext): RemoteQueryOptions["initial"] => ({ user: currentUser, queryId });
+
+export const chunkOf = ({ columns, rows }: Block, context?: ChunkContext): Chunk =>
+	new Chunk(
+		columns.map(({ column }) => column),
+		rows,
+		context,
+	);
 
 /** Runs queries on servers, one of which can be this one. */
 export class RemoteServers {
@@ -42,22 +53,25 @@ export class RemoteServers {
 
 	/** The address of a shard that is this server. Without a server around the engine all ports of the machine mean the engine itself. */
 	#ownAddress({ addresses }: RemoteShard, { engine }: QueryContext): RemoteAddress | undefined {
-		const own = engine.services.server?.tcpPort;
-		if (this.#isSecure && own !== undefined) return undefined;
-		return addresses.find(({ host, port }) => isLoopback(host) && (port === own || (own === undefined && !engine.remotes)));
+		return addresses.find((address) => isOwnAddress(address, this.#isSecure, engine));
 	}
 
-	#database({ addresses }: RemoteShard, context: QueryContext): RemoteDatabase {
-		const settings = settingsForPart(context.settings);
+	#database({ addresses }: RemoteShard, context: QueryContext, changes?: Readonly<Record<string, string>>): RemoteDatabase {
+		const settings = settingsForPart(context.settings, changes);
 		return { kind: "timeplus", addresses, database: "", isSecure: this.#isSecure, quotaKey: "", settings };
 	}
 
 	/** A context for a query of the user of an address. It ends with the query that it is for. */
-	async #contextAs({ user, password }: RemoteAddress, context: QueryContext, options: RemoteQueryOptions = {}): Promise<QueryContext> {
+	async #contextAs(
+		{ user, password }: RemoteAddress,
+		context: QueryContext,
+		options: RemoteQueryOptions = {},
+		changes?: Readonly<Record<string, string>>,
+	): Promise<QueryContext> {
 		const { engine } = context;
 		const session = (await engine.logIn?.(user, password)) ?? new Session(engine, user, { interface: "background" });
 		const inner = new QueryContext(session, {
-			settings: settingsForPart(context.settings),
+			settings: settingsForPart(context.settings, changes),
 			...(options.stage && { stage: options.stage }),
 		});
 		const { shard } = options;
@@ -82,8 +96,7 @@ export class RemoteServers {
 		if (own) yield* this.#queryHere(own, query, context, header, options);
 		else {
 			const database = this.#database(shard, context);
-			const initial = { user: context.currentUser, queryId: context.queryId };
-			yield* requireRemote(context.engine.remotes, database).query(database, query, header, { ...options, initial });
+			yield* requireRemote(context.engine.remotes, database).query(database, query, header, { ...options, initial: initialOf(context) });
 		}
 	}
 
@@ -94,9 +107,42 @@ export class RemoteServers {
 		header: Header | undefined,
 		options: RemoteQueryOptions,
 	): AsyncGenerator<Block, void> {
-		const { rows, header: given } = await received(address, async () =>
-			executeQuery(query, await this.#contextAs(address, context, options)),
-		);
+		const inner = received(address, () => this.#contextAs(address, context, options));
+		for await (const [block] of this.#runHere(address, query, await inner, header, options)) if (block.rows > 0) yield block;
+	}
+
+	/** Reads from one shard without an end. The setting `seek_to` says where that begins. */
+	async *follow(
+		shard: RemoteShard,
+		query: string,
+		context: QueryContext,
+		header: Header,
+		{ seekTo, ...options }: RemoteQueryOptions & { readonly seekTo: string },
+	): AsyncGenerator<Chunk, void> {
+		const changes = { query_mode: "streaming", exec_mode: "normal", seek_to: seekTo, remote_fetch: "1" };
+		const own = this.#ownAddress(shard, context);
+		if (own) {
+			const inner = await received(own, () => this.#contextAs(own, context, options, changes));
+			for await (const [block, marks] of this.#runHere(own, query, inner, header, options)) {
+				if (block.rows > 0 || marks?.sequence !== undefined) yield chunkOf(block, marks);
+			}
+			return;
+		}
+		const database = this.#database(shard, context, changes);
+		const remotes = requireRemote(context.engine.remotes, database);
+		if (!remotes.follow) throw new DbError("NOT_IMPLEMENTED", "Streams of other servers cannot be read here");
+		yield* remotes.follow(database, query, header, { ...options, initial: initialOf(context) });
+	}
+
+	/** All chunks of a query as blocks with the columns of the header. */
+	async *#runHere(
+		address: RemoteAddress,
+		query: string,
+		context: QueryContext,
+		header: Header | undefined,
+		options: RemoteQueryOptions,
+	): AsyncGenerator<[block: Block, marks: ChunkContext | undefined], void> {
+		const { rows, header: given } = await received(address, () => executeQuery(query, context));
 		if (!rows) return;
 		const positions = header ? matchColumns(given, header) : given.map((_, i) => i);
 		const source = positions.map((position) => given[position]!);
@@ -117,7 +163,7 @@ export class RemoteServers {
 			for (;;) {
 				const { value, done } = await received(address, () => chunks.next());
 				if (done) break;
-				if (value.rows > 0) yield blockOf(value);
+				yield [blockOf(value), value.context];
 			}
 			const [totals, extremes] = [rows.totals(), rows.extremes()];
 			if (totals) options.onTotals?.(blockOf(totals));
@@ -153,6 +199,6 @@ async function received<Result>({ host, port }: RemoteAddress, work: () => Promi
 		return await work();
 	} catch (error) {
 		const { code, message } = toDbError(error);
-		throw new DbError(code, `Received from ${host}:${port}. DB::Exception: ${message}`);
+		throw new DbError(code, `Received from ${host}:${port}. DB::Exception: ${message}.`);
 	}
 }

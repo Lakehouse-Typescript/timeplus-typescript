@@ -3,6 +3,7 @@ import { ByteWriter } from "../../common/bytes.ts";
 import { appendCompressedBlock, type CompressionCodec, DEFAULT_BLOCK_SIZE } from "../../common/compression/index.ts";
 import { type BlockInfo, type ClickHouseTypes, NativeWriter } from "../../formats/index.ts";
 import type { FormatSettings } from "../../serialization/index.ts";
+import type { Marks } from "./marks.ts";
 
 export interface BlockOutputOptions {
 	readonly revision: number;
@@ -25,9 +26,11 @@ export class BlockOutput {
 		this.#options = options;
 	}
 
-	/** The bytes of a packet with a block. */
-	packet(type: number, block: Block, name = "", isPlain = false): Uint8Array {
-		const { revision, codec, settings, removeLowCardinality = false, info, clickhouse } = this.#options;
+	/** The bytes of a packet with a block. The marks are left out if the other side does not know them. */
+	packet(type: number, block: Block, name = "", isPlain = false, marks?: Marks): Uint8Array {
+		const { revision, codec, settings, removeLowCardinality = false, clickhouse } = this.#options;
+		let { info } = this.#options;
+		if (info?.marks && marks) info = { ...info, marks };
 		const output = new ByteWriter(this.#size);
 		output.varUInt(type);
 		output.string(name);

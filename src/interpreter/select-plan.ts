@@ -119,7 +119,9 @@ class SelectPlanner {
 		this.#limits = limitsOf(query.select, query.context);
 		this.#order = sortDescriptionOf(query.select, query.context);
 		this.#to = query.options.stage;
-		this.#from = (!query.options.onlyAnalyze && query.table?.stage(this.#to, query.select, query.context)) || "fetch_columns";
+		// Queries that do not end are computed here.
+		const isShared = !query.options.onlyAnalyze && !query.streaming;
+		this.#from = (isShared && query.table?.stage(this.#to, query.select, query.context)) || "fetch_columns";
 	}
 
 	async plan(): Promise<PlanStep> {

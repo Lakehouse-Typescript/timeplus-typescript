@@ -1,4 +1,5 @@
 import { DbError } from "../../common/errors.ts";
+import type { Engine } from "../../interpreter/context.ts";
 
 /** Names of servers can stand for many: `host{1..3}`, `host{a,b}`, and lists with `,` for shards and `|` for copies of one shard. */
 
@@ -63,6 +64,9 @@ export function expandAddresses(pattern: string, separator: "," | "|", most: num
 	return found;
 }
 
+/** The port of the native protocol. */
+export const nativePort = (isSecure: boolean): number => (isSecure ? 9440 : 8463);
+
 /** `host`, `host:port` or `[::1]:port` */
 export function parseAddress(text: string, defaultPort: number): { host: string; port: number } {
 	if (text === "") throw new DbError("BAD_ARGUMENTS", "Empty address passed to function parseAddress");
@@ -83,4 +87,13 @@ export function parseAddress(text: string, defaultPort: number): { host: string;
 		throw new DbError("BAD_ARGUMENTS", `Illegal port passed to function parseAddress: ${port}`);
 	}
 	return { host: text.slice(0, colon), port: Number(port) };
+}
+
+const isLoopback = (host: string): boolean => host === "localhost" || host === "[::1]" || /^127\.\d+\.\d+\.\d+$/.test(host);
+
+/** Whether the address is that of this server. Without a server and without connections all addresses of this computer are. */
+export function isOwnAddress({ host, port }: { readonly host: string; readonly port: number }, isSecure: boolean, engine: Engine): boolean {
+	const own = engine.services.server?.tcpPort;
+	if (isSecure && own !== undefined) return false;
+	return isLoopback(host) && (port === own || (own === undefined && !engine.remotes));
 }

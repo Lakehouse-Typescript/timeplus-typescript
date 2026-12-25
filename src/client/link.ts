@@ -11,6 +11,7 @@ import { BlockOutput } from "../server/wire/block-output.ts";
 import { ByteInput } from "../server/wire/byte-input.ts";
 import { ByteOutput } from "../server/wire/byte-output.ts";
 import { emptyClientInfo, writeClientInfo } from "../server/wire/client-info.ts";
+import type { Marks } from "../server/wire/marks.ts";
 import { networkCodec } from "../server/wire/network-codec.ts";
 import { ClientPacket, PROTOCOL_REVISION, revisions, ServerPacket, serverPacketName } from "../server/wire/protocol.ts";
 import { readTableColumns } from "../server/wire/table-columns.ts";
@@ -30,7 +31,7 @@ export interface QueryProgress {
 }
 
 export type Packet =
-	| { readonly kind: "data" | "totals" | "extremes" | "log" | "events"; readonly block: Block }
+	| { readonly kind: "data" | "totals" | "extremes" | "log" | "events"; readonly block: Block; readonly marks?: Marks | undefined }
 	| { readonly kind: "progress"; readonly progress: QueryProgress }
 	| { readonly kind: "rows before limit"; readonly rows: number }
 	| { readonly kind: "columns"; readonly columns: readonly ColumnDescription[] }
@@ -281,7 +282,8 @@ export class TcpLink implements ServerLink {
 				queryKind: initial ? 2 : 1,
 				...(initial && { initialUser: initial.user, initialQueryId: initial.queryId, initialAddress: "0.0.0.0:0", distributedDepth: 1 }),
 				osUser: process.env.USER ?? "",
-				clientName: CLIENT_NAME,
+				// Servers tell others more if they have this name.
+				clientName: initial ? `proton ${CLIENT_NAME}` : CLIENT_NAME,
 				version,
 				revision: PROTOCOL_REVISION,
 				quotaKey: this.#options.quotaKey,
@@ -328,7 +330,7 @@ export class TcpLink implements ServerLink {
 		const message = await input.string();
 		await input.string();
 		await input.u8();
-		return { code, text: `DB::Exception: Received from ${this.#description}. ${message}` };
+		return { code, text: `DB::Exception: Received from ${this.#description}. ${message}.` };
 	}
 
 	async receive(): Promise<Packet> {
@@ -345,7 +347,8 @@ export class TcpLink implements ServerLink {
 				case ServerPacket.extremes: {
 					await input.string();
 					const block = await this.#blockInput.read();
-					return { kind: packet === ServerPacket.data ? "data" : packet === ServerPacket.totals ? "totals" : "extremes", block };
+					const { marks } = this.#blockInput.info;
+					return { kind: packet === ServerPacket.data ? "data" : packet === ServerPacket.totals ? "totals" : "extremes", block, marks };
 				}
 				case ServerPacket.log:
 				case ServerPacket.profileEvents:

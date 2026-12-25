@@ -2,6 +2,7 @@ import type { Block, Header } from "../../common/block.ts";
 import { DbError } from "../../common/errors.ts";
 import type { Settings } from "../../common/settings.ts";
 import type { Stage } from "../../interpreter/query.ts";
+import type { Chunk } from "../../processors/chunk.ts";
 
 export type RemoteKind = "timeplus" | "clickhouse" | "mysql" | "postgresql";
 
@@ -53,6 +54,8 @@ export interface RemoteInsert {
 export interface RemoteDatabases {
 	/** Runs a query there. The rows come in the columns of the header, or in those of the result if there is none. */
 	query(database: RemoteDatabase, query: string, header?: Header, options?: RemoteQueryOptions): AsyncIterable<Block>;
+	/** Runs a query that does not end. Chunks without rows tell how far the server is. */
+	follow?(database: RemoteDatabase, query: string, header: Header, options?: RemoteQueryOptions): AsyncIterable<Chunk>;
 	/** Starts `INSERT … FORMAT Native` there. */
 	insert?(database: RemoteDatabase, query: string): Promise<RemoteInsert>;
 }
