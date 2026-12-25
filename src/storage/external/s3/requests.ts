@@ -7,7 +7,6 @@ import { parseS3Url, regionOf, type S3Location } from "../../../connectors/s3/lo
 import type { UploadOptions } from "../../../connectors/s3/upload.ts";
 import { bandwidth } from "../../../interpreter/bandwidth.ts";
 import type { Engine, QueryContext } from "../../../interpreter/context.ts";
-import type { DataPlace } from "../../formatted-rows.ts";
 import { checkUrl, networkError } from "../../http.ts";
 import type { ExternalSettings } from "../settings.ts";
 
@@ -92,8 +91,6 @@ export async function asking<Result>(
 	}
 }
 
-type Bytes = ReadableStream<Uint8Array> | undefined;
-
 /** Opens a file. The key is named if asking again cannot help. */
 export async function reading(
 	location: S3Location,
@@ -120,35 +117,4 @@ export async function reading(
 		},
 		{ highWaterMark: 0 },
 	);
-}
-
-/** Whoever reads the bytes hears that they could not be had. */
-// biome-ignore lint/correctness/useYield: it stands in for bytes
-async function* failing(error: unknown): AsyncGenerator<Uint8Array, void> {
-	throw error;
-}
-
-/** Opens up to `most` files before they are read, so that nobody waits for each of them. */
-export async function* openAhead<File>(
-	files: AsyncIterable<File>,
-	most: number,
-	open: (file: File) => Promise<Bytes>,
-	place: (file: File) => Omit<DataPlace, "open">,
-): AsyncGenerator<DataPlace, void> {
-	const opened: { readonly file: File; readonly bytes: Promise<Bytes> }[] = [];
-	const next = (): DataPlace => {
-		const { file, bytes } = opened.shift()!;
-		return { ...place(file), open: () => bytes.then((stream) => stream as unknown as AsyncIterable<Uint8Array> | undefined, failing) };
-	};
-	try {
-		for await (const file of files) {
-			const bytes = open(file);
-			bytes.catch(() => {});
-			opened.push({ file, bytes });
-			if (opened.length > most) yield next();
-		}
-		while (opened.length > 0) yield next();
-	} finally {
-		for (const { bytes } of opened) bytes.then((stream) => stream?.cancel()).catch(() => {});
-	}
 }

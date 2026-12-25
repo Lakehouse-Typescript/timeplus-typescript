@@ -41,6 +41,40 @@ export interface DataPlace {
 
 type Places = Iterable<DataPlace> | AsyncIterable<DataPlace>;
 
+/** Bytes that are on their way, or nothing if a place is to be left out. */
+type Opened = { cancel(): unknown } | undefined;
+
+/** Whoever reads the bytes hears that they could not be had. */
+// biome-ignore lint/correctness/useYield: it stands in for bytes
+async function* failing(error: unknown): AsyncGenerator<Uint8Array, void> {
+	throw error;
+}
+
+/** Opens up to `most` files before they are read, so that nobody waits for each of them. */
+export async function* openAhead<File>(
+	files: Iterable<File> | AsyncIterable<File>,
+	most: number,
+	open: (file: File) => Promise<Opened>,
+	place: (file: File) => Omit<DataPlace, "open">,
+): AsyncGenerator<DataPlace, void> {
+	const opened: { readonly file: File; readonly bytes: Promise<Opened> }[] = [];
+	const next = (): DataPlace => {
+		const { file, bytes } = opened.shift()!;
+		return { ...place(file), open: () => bytes.then((stream) => stream as unknown as AsyncIterable<Uint8Array> | undefined, failing) };
+	};
+	try {
+		for await (const file of files) {
+			const bytes = open(file);
+			bytes.catch(() => {});
+			opened.push({ file, bytes });
+			if (opened.length > most) yield next();
+		}
+		while (opened.length > 0) yield next();
+	} finally {
+		for (const { bytes } of opened) bytes.then((stream) => stream?.cancel()).catch(() => {});
+	}
+}
+
 /** Formats whose rows can be told apart without knowing what is in them. */
 const textRows = /^(CSV|TabSeparated|TSV|TabSeparatedRaw|TSVRaw|CustomSeparated)$/;
 

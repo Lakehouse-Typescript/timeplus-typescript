@@ -9,11 +9,11 @@ import { FilterableSource, type PlanOutput } from "../../../processors/plan.ts";
 import { PipelineModel } from "../../../processors/pipeline-model.ts";
 import { types } from "../../../types/index.ts";
 import { filterOf } from "../../filter-of.ts";
-import type { DataPlace, FormatReading } from "../../formatted-rows.ts";
+import { type DataPlace, type FormatReading, openAhead } from "../../formatted-rows.ts";
 import { globToRegExp } from "../../globs.ts";
 import { type ReadRequest, streamsOf } from "../../table.ts";
 import { filterBlock, splitFilter } from "../../virtual-filter.ts";
-import { asking, openAhead, reading } from "./requests.ts";
+import { asking, reading } from "./requests.ts";
 
 /** Reads files from a bucket. */
 

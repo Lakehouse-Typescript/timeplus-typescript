@@ -208,11 +208,11 @@ export class Download implements AsyncIterable<Uint8Array> {
 			if (this.isEmpty) return;
 			for (let bytes = await this.#next(); bytes; bytes = await this.#next()) yield bytes;
 		} finally {
-			this.close();
+			this.cancel();
 		}
 	}
 
-	close(): void {
+	cancel(): void {
 		this.#reader?.cancel().catch(() => {});
 		this.#reader = undefined;
 	}
@@ -232,7 +232,7 @@ export class Download implements AsyncIterable<Uint8Array> {
 			try {
 				return await this.#read();
 			} catch (error) {
-				this.close();
+				this.cancel();
 				const known = networkError(error, this.#url);
 				const isFinal =
 					known instanceof HttpError ? final.has(known.status) : !(known instanceof SystemError || known.codeName === "DNS_ERROR");

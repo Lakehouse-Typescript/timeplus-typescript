@@ -31,6 +31,31 @@ test("url() does not wait for ever, neither for a connection nor for an answer",
 	assert.deepEqual(answers, [late, late]);
 });
 
+test("url() asks as many servers at a time as there are threads", async () => {
+	let [now, most] = [0, 0];
+	const fetch = async (url: unknown): Promise<Response> => {
+		most = Math.max(most, ++now);
+		await new Promise((done) => setTimeout(done, 20));
+		now--;
+		const place = new URL(String(url)).pathname.slice(1);
+		if (place === "5") throw new TypeError("fetch failed", { cause: Object.assign(new Error("no"), { code: "ECONNREFUSED" }) });
+		return new Response(`${place}\n`);
+	};
+	const read = async (places: string, threads: number, rest = ""): Promise<readonly [string, number]> => {
+		most = 0;
+		const client = new TestClient({ web: { fetch } });
+		const from = `url('http://web.test/${places}', 'CSV', 'a int32')`;
+		const rows = await client.run(`SELECT a FROM ${from} ${rest} SETTINGS max_threads = ${threads}, http_max_tries = 1`);
+		return [rows.replaceAll("\n", " "), most];
+	};
+	assert.deepEqual(await read("{1..4}", 1), ["1 2 3 4", 1]);
+	assert.deepEqual(await read("{1..4}", 3), ["1 2 3 4", 3]);
+	assert.deepEqual(await read("{1..4}", 16), ["1 2 3 4", 4]);
+	assert.deepEqual(await read("{1..4}", 2, "LIMIT 1"), ["1", 1]);
+	assert.deepEqual(await read("{1..4}", 2, "WHERE a > 0 LIMIT 1"), ["1", 2]);
+	assert.match((await read("{1..5}", 16))[0], /Code: 1000/);
+});
+
 test("fetch of Node.js with a limit for the connection", async () => {
 	const sockets = new Set<Socket>();
 	const server: Server = createServer((socket) => {

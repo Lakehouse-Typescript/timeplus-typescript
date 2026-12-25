@@ -9,13 +9,13 @@ import type { PlanStep } from "../../processors/plan.ts";
 import { formatSettingsFrom } from "../../serialization/index.ts";
 import { type CollectionKeys, checkKeys, collectionOf } from "../collection-arguments.ts";
 import type { ColumnsDescription } from "../columns.ts";
-import { type DataPlace, FormatReading, FormatSink, findColumns } from "../formatted-rows.ts";
+import { type DataPlace, FormatReading, FormatSink, findColumns, openAhead } from "../formatted-rows.ts";
 import { expandAddresses } from "../globs.ts";
 import { checkUrl, Download, firstAvailable, type HttpHeaders, lastChange, Upload, urlParts } from "../http.ts";
 import type { NamedCollection } from "../named-collections.ts";
 import { checkPartitionName, PartitionedSink } from "../partitioned-sink.ts";
 import { readWithSources } from "../rows-table.ts";
-import { type ReadRequest, type Sink, Table, type TableFeatures, type TableId, type TableMetadata } from "../table.ts";
+import { type ReadRequest, type Sink, streamsOf, Table, type TableFeatures, type TableId, type TableMetadata } from "../table.ts";
 import { PARTITION_PLACE } from "../user-files.ts";
 import { type DataFormat, tableFormatSettings, textArgument } from "./file.ts";
 import { plainMetadata } from "./plain-metadata.ts";
@@ -113,14 +113,12 @@ export class UrlTable extends Table {
 		const servers = addresses(url, context);
 		const skipsMissing = hasPatterns(url) && settings.bool("http_skip_not_found_url_for_globs");
 		const options = { web: engine.web, headers, settings, skipsMissing };
-		const places = servers.map(
-			(urls): DataPlace => ({
-				path: encodeUtf8(urls[0]!),
-				compression,
-				open: () => (urls.length === 1 ? new Download(urls[0]!, options) : firstAvailable(urls, options)),
-			}),
-		);
-		return readWithSources(this, request, reading.header, () => reading.source(places), {
+		const open = (urls: readonly string[]): Promise<Download> =>
+			urls.length === 1 ? new Download(urls[0]!, options).open() : firstAvailable(urls, options);
+		const place = (urls: readonly string[]) => ({ path: encodeUtf8(urls[0]!), compression });
+		// The next servers are asked while one is read, as many together as there are threads.
+		const ahead = Math.min(servers.length, streamsOf(request)) - 1;
+		return readWithSources(this, request, reading.header, () => reading.source(openAhead(servers, ahead, open, place)), {
 			processor: this.engine,
 			streams: servers.length,
 		});
