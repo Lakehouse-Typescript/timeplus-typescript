@@ -409,8 +409,34 @@ export class BytesTable {
 		return this.#bytes.subarray(this.#offsets[number]!, this.#offsets[number + 1]!);
 	}
 
+	/** The keys in the order of the table, one after the other. */
+	*keys(): Generator<Uint8Array, void> {
+		for (const number of this.order()) yield this.key(number);
+	}
+
+	/** The bytes of all keys in the order of the table, and where each one begins. The last offset is the end. */
+	joinedKeys(): { offsets: Uint32Array; bytes: Uint8Array } {
+		const own = this.#bytes;
+		const starts = this.#offsets;
+		const offsets = new Uint32Array(this.size + 1);
+		const bytes = new Uint8Array(starts[this.size]!);
+		let to = 0;
+		let row = 0;
+		for (const number of this.order()) {
+			const end = starts[number + 1]!;
+			let from = starts[number]!;
+			if (end - from < 32) while (from < end) bytes[to++] = own[from++]!;
+			else {
+				bytes.set(own.subarray(from, end), to);
+				to += end - from;
+			}
+			offsets[++row] = to;
+		}
+		return { offsets, bytes };
+	}
+
 	addAll(other: BytesTable): void {
-		for (const number of other.order()) this.add(other.key(number));
+		for (const key of other.keys()) this.add(key);
 	}
 
 	clone(): BytesTable {

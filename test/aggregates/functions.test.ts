@@ -163,6 +163,12 @@ const sections: readonly (readonly [title: string, rows: readonly Expected[]])[]
 			],
 			[["group_uniq_array", ["float64"], [-0, 0, -0]], "array(float64)", "[0]", "010000000000000000"],
 			[["group_uniq_array", ["string"], ["bc", "a", "bc", "def"]], "array(string)", "['a','def','bc']", "03016103646566026263"],
+			[
+				["group_uniq_array", ["string"], ["bc", "", "a text that is longer than thirty-two bytes", "bc", "def"]],
+				"array(string)",
+				"['','a text that is longer than thirty-two bytes','def','bc']",
+				"04002B6120746578742074686174206973206C6F6E676572207468616E207468697274792D74776F20627974657303646566026263",
+			],
 			[["group_uniq_array(2)", ["uint8"], [1, 2, 3]], "array(uint8)", "[2,1]", "020201"],
 			[["group_concat(', ')", ["int32"], [1, 2, 3]], "string", "1, 2, 3", "07312C20322C2033"],
 		],

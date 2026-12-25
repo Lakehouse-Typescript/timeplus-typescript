@@ -1,5 +1,5 @@
 /** Sets of rows of any types, as `_distinct`, `group_uniq_array` and others keep them. */
-import type { Column, ColumnVector } from "../columns/index.ts";
+import { type Column, ColumnString, type ColumnVector } from "../columns/index.ts";
 import { bytesToString, stringToBytes } from "../common/bstr.ts";
 import type { ByteReader, ByteWriter } from "../common/bytes.ts";
 import type { DataType } from "../types/index.ts";
@@ -156,11 +156,15 @@ class BytesSets implements RowSets<BytesTable> {
 	clone(set: BytesTable): BytesTable {
 		return set.clone();
 	}
-	#columns(keys: readonly Uint8Array[]): Column[] {
+	#columns(keys: Iterable<Uint8Array>): Column[] {
 		return this.#plain ? [plainColumn(this.#types[0]!, keys)] : arenaColumns(this.#types, keys);
 	}
 	columns(set: BytesTable): Column[] {
-		return this.#columns(Array.from(set.order(), (number) => set.key(number)));
+		if (this.#plain && this.#types[0]!.id === "string") {
+			const { offsets, bytes } = set.joinedKeys();
+			return [new ColumnString(offsets, bytes)];
+		}
+		return this.#columns(set.keys());
 	}
 	write(set: BytesTable, output: ByteWriter): void {
 		if (this.#width > 0) set.write(output);
