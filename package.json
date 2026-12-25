@@ -40,7 +40,7 @@
 		"lint": "biome lint .",
 		"format": "biome format --write .",
 		"format:check": "biome format .",
-		"test": "node --experimental-strip-types --no-warnings --test --test-force-exit \"test/**/*.test.ts\"",
+		"test": "node --experimental-strip-types --no-warnings --test --test-timeout=600000 \"test/**/*.test.ts\"",
 		"check:built": "node --experimental-strip-types --no-warnings scripts/check-docs.ts && node --experimental-strip-types --no-warnings scripts/check-package.ts",
 		"check": "npm run format:check && npm run lint && npm run typecheck && npm test && npm run build && npm run check:built"
 	},
