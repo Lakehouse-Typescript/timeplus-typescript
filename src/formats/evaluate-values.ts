@@ -1,4 +1,4 @@
-import type { Column, ColumnBuilder, Value } from "../columns/index.ts";
+import type { Column, ColumnBuilder, ColumnTuple, Value } from "../columns/index.ts";
 import type { Header, NameAndType } from "../common/block.ts";
 import { DbError } from "../common/errors.ts";
 import { findFunction } from "../functions/function.ts";
@@ -35,6 +35,7 @@ import type { EvaluatedCells, InputParams } from "./input-format.ts";
 interface Pattern {
 	readonly expression: Expression;
 	readonly constants: { readonly value: LiteralValue; readonly type: DataType }[];
+	readonly hasCasts: boolean;
 }
 
 const notReplaceable = (): DbError => new DbError("LOGICAL_ERROR", "Unexpected literal type");
@@ -65,12 +66,14 @@ function typeOfConstant(literal: LiteralValue): DataType | undefined {
 /** Puts the constants of an expression into columns. Throws if something in it cannot be computed for many rows at once. */
 function patternOf(node: Expression, withNulls: boolean): Pattern {
 	const constants: Pattern["constants"] = [];
+	let hasCasts = false;
 	const visit = (inner: Expression): Expression => {
 		if (inner.kind === "literal") {
 			const found = typeOfConstant(inner.value);
 			if (!found) return inner;
 			const type = withNulls && found.canBeNullable ? makeNullable(found) : found;
 			constants.push({ value: inner.value, type });
+			hasCasts ||= inner.beforeCast === true;
 			return identifier(`_dummy_${constants.length - 1}`);
 		}
 		if (inner.kind === "parameter") return inner;
@@ -84,7 +87,21 @@ function patternOf(node: Expression, withNulls: boolean): Pattern {
 			throw new DbError("BAD_ARGUMENTS", `Function ${inner.name} is supported only if second argument is constant`);
 		return { ...inner, args: inner.args.map((arg, i) => (definition.constantArguments?.includes(i) ? arg : visit(arg))) };
 	};
-	return { expression: visit(node), constants };
+	const expression = visit(node);
+	return { expression, constants, hasCasts };
+}
+
+/** Calls that Proton computes before all others, since `::` made the constants in them. */
+function* constantParts(node: Expression): Generator<Expression> {
+	if (node.kind !== "function" || node.lambda) return;
+	const isMade = (inner: Expression): boolean => {
+		if (inner.kind === "literal") return inner.beforeCast === true;
+		if (inner.kind !== "function" || inner.lambda || inner.args.length === 0) return false;
+		const constant = findFunction(inner.name)?.constantArguments;
+		return inner.args.every((arg, i) => constant?.includes(i) || isMade(arg));
+	};
+	if (isMade(node)) yield node;
+	else for (const arg of node.args) yield* constantParts(arg);
 }
 
 const setFunction = /^(global_)?(not_)?(null_)?in$/;
@@ -92,39 +109,52 @@ const text = (value: string): Expression => ({ kind: "literal", value: { type: "
 
 /** How to compute all expressions that look the same. */
 class Template {
-	readonly #header: Header;
 	readonly #actions: CompiledActions;
 	readonly #type: DataType;
+	readonly #findNulls: boolean;
 	readonly #context: QueryContext;
 	readonly #builders: readonly ColumnBuilder[];
 	readonly rows: number[] = [];
+	/** Proton computes constants with `::` one by one, which can be seen in errors. */
+	readonly hasCasts: boolean;
 
-	private constructor(header: Header, actions: CompiledActions, type: DataType, context: QueryContext) {
-		this.#header = header;
+	private constructor(
+		header: Header,
+		actions: CompiledActions,
+		type: DataType,
+		findNulls: boolean,
+		hasCasts: boolean,
+		context: QueryContext,
+	) {
 		this.#actions = actions;
 		this.#type = type;
+		this.#findNulls = findNulls;
+		this.hasCasts = hasCasts;
 		this.#context = context;
 		this.#builders = header.map(({ type }) => type.builder());
 	}
 
-	static async make({ expression, constants }: Pattern, type: DataType, findNulls: boolean, context: QueryContext): Promise<Template> {
+	static async make(
+		{ expression, constants, hasCasts }: Pattern,
+		type: DataType,
+		findNulls: boolean,
+		context: QueryContext,
+	): Promise<Template> {
 		const header: NameAndType[] = constants.map((constant, i) => ({ name: `_dummy_${i}`, type: constant.type }));
-		const casted = call("_cast", expression, text(type.name));
-		const list = [{ ...casted, alias: "_value" }];
+		let value = call("_cast", expression, text(type.name));
 		if (findNulls) {
-			header.push({ name: "_default", type });
 			const isNull = call("is_null", expression);
-			list[0] = { ...call("if", isNull, identifier("_default"), casted), alias: "_value" };
-			list.push({ ...isNull, alias: "_is_null" });
+			value = call("tuple_cast", call("if", isNull, call("default_value_of_type_name", text(type.name)), value), isNull);
 		}
-		const { actions } = await resolveExpressions(list, header, context, new QueryRewriteContext(context), { aliases: true, project: true });
+		const list = [{ ...value, alias: "_value" }];
+		const { actions } = await resolveExpressions(list, header, context, new QueryRewriteContext(context), { aliases: true });
 		if (actions.hasArrayJoin) {
 			throw new DbError(
 				"BAD_ARGUMENTS",
 				"The array joins are not allowed in constant expressions for IN, VALUES, LIMIT and similar sections.",
 			);
 		}
-		const template = new Template(header, new CompiledActions(actions, header), type, context);
+		const template = new Template(header, new CompiledActions(actions, header), type, findNulls, hasCasts, context);
 		// Without rows this only finds out if the types fit.
 		template.compute();
 		return template;
@@ -138,12 +168,15 @@ class Template {
 	/** Gives the values, and if they are null in case somebody wants to know. */
 	compute(): Column[] {
 		const { rows } = this;
-		const constants = this.#header.map(({ name, type }, i) =>
-			name === "_default" ? type.defaults(rows.length) : this.#builders[i]!.finish(),
-		);
+		const constants = this.#builders.map((builder) => builder.finish());
 		const { columns } = this.#actions.run(constants, rows.length);
-		const [value, ...others] = columns.map((column) => column.full());
-		return [castColumn(value!, this.#actions.header[0]!.type, this.#type, this.#context), ...others];
+		const { header } = this.#actions;
+		const at = header.findIndex(({ name }) => name === "_value");
+		const column = columns[at]!.full();
+		const { type } = header[at]!;
+		if (!this.#findNulls) return [castColumn(column, type, this.#type, this.#context)];
+		const [value, areNull] = (column as ColumnTuple).elements;
+		return [castColumn(value!, (type as TupleType).elements[0]!, this.#type, this.#context), areNull!];
 	}
 }
 
@@ -225,11 +258,20 @@ export function valuesEvaluator(context: QueryContext): NonNullable<InputParams[
 			}
 			alone.push({ row, value: await evaluateAlone(node, type, settings) });
 		};
+		const compute = async (template: Template): Promise<Column[]> => {
+			try {
+				return await whenReady(() => template.compute());
+			} catch (error) {
+				if (template.hasCasts)
+					for (const row of template.rows) for (const part of constantParts(cells[row]!)) await evaluateConstant(part, context);
+				throw error;
+			}
+		};
 		try {
 			for (const [row, node] of cells.entries()) await evaluate(node, row);
 		} catch (error) {
 			// What is wrong in the rows before comes first.
-			for (const template of templates.values()) if (template) await whenReady(() => template.compute());
+			for (const template of templates.values()) if (template) await compute(template);
 			throw error;
 		}
 
@@ -246,7 +288,7 @@ export function valuesEvaluator(context: QueryContext): NonNullable<InputParams[
 		}
 		for (const template of templates.values()) {
 			if (!template || template.rows.length === 0) continue;
-			const [values, areNull] = await whenReady(() => template.compute());
+			const [values, areNull] = await compute(template);
 			const start = builder.size;
 			builder.appendRange(values!, 0, values!.size);
 			for (const [i, row] of template.rows.entries()) {

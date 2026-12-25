@@ -411,7 +411,7 @@ export const castOperatorRule: Rule<FunctionCall> = rule("CAST operator", (parse
 	const target = typeRule(parser);
 	if (!target) return undefined;
 	const text = parser.sql.slice(begin, end);
-	return castTo(stringLiteral(type === Token.StringLiteral ? unquote(text) : text), target);
+	return castTo({ ...stringLiteral(type === Token.StringLiteral ? unquote(text) : text), beforeCast: true }, target);
 });
 
 const OPENING = [Token.OpeningSquareBracket, Token.OpeningRoundBracket];

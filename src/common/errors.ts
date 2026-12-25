@@ -35,7 +35,7 @@ export class DbError extends Error {
 	}
 }
 
-const textErrors: ReadonlySet<string> = new Set(["CANNOT_PARSE_NUMBER", "CANNOT_PARSE_UUID", "CANNOT_PARSE_IPV4", "CANNOT_PARSE_IPV6"]);
+const textErrors: ReadonlySet<string> = new Set(["CANNOT_PARSE_NUMBER", "CANNOT_PARSE_UUID"]);
 
 /** True for errors that Proton throws as a `ParsingException`, which name their place at the end of the text. */
 export function isTextError({ codeName, message }: DbError): boolean {
@@ -50,6 +50,9 @@ export function isTextError({ codeName, message }: DbError): boolean {
 			return message.startsWith("Cannot parse JSON string");
 		case "CANNOT_READ_ARRAY_FROM_TEXT":
 			return message.startsWith("Cannot read array");
+		case "CANNOT_PARSE_IPV4":
+		case "CANNOT_PARSE_IPV6":
+			return !message.startsWith("Invalid");
 		default:
 			return textErrors.has(codeName);
 	}

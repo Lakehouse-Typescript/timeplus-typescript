@@ -60,6 +60,8 @@ export interface Literal extends WithAlias {
 	columnName?: string;
 	/** Name the column of a tuple as `tuple(1, 2)` and not as `(1, 2)`. */
 	legacyTupleName?: boolean;
+	/** The text of what was written in front of `::`. */
+	beforeCast?: boolean;
 }
 
 export interface FunctionCall extends WithAlias {
@@ -329,6 +331,5 @@ export interface QueryOutput {
 	settings?: SettingChange[];
 }
 
-export type { TypeNode };
-
 export { cloneNode } from "./children.ts";
+export type { TypeNode };
