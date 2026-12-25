@@ -28,7 +28,7 @@ import type { SeekPoint } from "./rewrite/seek.ts";
 import { semanticOf } from "./rewrite/semantic.ts";
 import { startPlan } from "./run-query.ts";
 import { checkStreamJoin } from "./stream-join.ts";
-import { interpretSubquery } from "./subquery.ts";
+import { interpretSubquery, withTypesOf } from "./subquery.ts";
 import type { JoinAlgorithm, TableJoin } from "./table-join.ts";
 
 const supportsMerge = ({ kind, strictness, clauses }: TableJoin): boolean => {
@@ -165,7 +165,7 @@ export class JoinPlan {
 			if (position >= 0) rename.outputs[position] = rename.addAlias(rename.inputs[position]!, alias);
 		}
 		const renamed = new ExpressionStep(source, rename, "Rename joined columns");
-		return new ExpressionStep(renamed, computed.actions, "Joined actions");
+		return new ExpressionStep(withTypesOf(renamed, join.joinedColumns, context), computed.actions, "Joined actions");
 	}
 
 	/** Brings both sides to the same types of keys, and chooses the algorithm. Gives what has to be done on the left side. */

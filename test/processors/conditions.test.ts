@@ -52,3 +52,12 @@ test("additional filters with IN", async () => {
 	assert.equal(await filtered("n IN (1, 2)"), "1\n2");
 	assert.equal(await filtered("n IN (SELECT 3)"), "3");
 });
+
+test("what IN gives for a low_cardinality in a subquery has the type that the query around it expects", async () => {
+	const inner = "(SELECT 1 AS k, to_low_cardinality(null_if('a', 'a')) IN (SELECT '1') AS x)";
+	assert.equal(await run(`SELECT x, to_type_name(x), x = 1 FROM ${inner}`), "\\N\tlow_cardinality(nullable(bool))\t\\N");
+	assert.equal(
+		await run(`SELECT r.x, to_type_name(r.x) FROM (SELECT 1 AS k) AS l JOIN ${inner} AS r ON l.k = r.k`),
+		"\\N\tlow_cardinality(nullable(bool))",
+	);
+});

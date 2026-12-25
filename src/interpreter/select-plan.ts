@@ -60,7 +60,7 @@ import { interpretQuery, isAfter, type Stage, subqueryOptions } from "./query.ts
 import { sequenceColumn } from "./rewrite/walk.ts";
 import type { PreparedSelect } from "./select.ts";
 import { streamingAggregationParams } from "./streaming-aggregation.ts";
-import { subqueryContext } from "./subquery.ts";
+import { subqueryContext, withTypesOf } from "./subquery.ts";
 
 /** Makes the steps of a query after its analysis. */
 export async function planSelect(prepared: PreparedSelect): Promise<PlanStep> {
@@ -240,7 +240,7 @@ class SelectPlanner {
 			const names = source.map(({ name }) => name);
 			const inner = await interpretQuery(subquery, subqueryContext(context), subqueryOptions({ ...options, modifyInPlace: false }), names);
 			if (this.#analyzer.hasAggregation) inner.ignoreTotals();
-			this.#step = await inner.plan();
+			this.#step = withTypesOf(await inner.plan(), source, context);
 		} else if (table) {
 			const left = select.from?.find((element) => element.kind === "table")?.table;
 			const { sample, sampleOffset } = left ?? {};

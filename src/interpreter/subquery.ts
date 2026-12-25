@@ -1,5 +1,11 @@
+import type { Header } from "../common/block.ts";
 import type { Expression, Identifier, SelectQuery, Subquery, TableExpression } from "../parser/ast.ts";
 import { cloneNode } from "../parser/index.ts";
+import type { PlanStep } from "../processors/plan.ts";
+import { ExpressionStep } from "../processors/steps/index.ts";
+import { types } from "../types/index.ts";
+import { ActionsDag } from "./actions.ts";
+import { castFunction } from "./cast.ts";
 import type { QueryContext } from "./context.ts";
 import { isRowSource, setKey } from "./expression.ts";
 import { findTable, getTable, resolveTableId, tableOfCall } from "./find-table.ts";
@@ -16,6 +22,23 @@ export function subqueryContext(context: QueryContext): QueryContext {
 	child.settings.set("max_result_bytes", "0");
 	child.settings.set("extremes", "0");
 	return child;
+}
+
+/**
+ * Gives the columns of a subquery the types that its analysis said. They differ for `IN` with a set that the analysis does not have, which
+ * makes a `low_cardinality` of one.
+ */
+export function withTypesOf(step: PlanStep, analyzed: Header, context: QueryContext): PlanStep {
+	const known = new Map(Array.from(analyzed, ({ name, type }) => [name, type]));
+	const wanted = step.header.map((column) => {
+		const type = known.get(column.name) ?? column.type;
+		return type.equals(column.type) ? column : { name: column.name, type };
+	});
+	if (wanted.every((column, i) => column === step.header[i])) return step;
+	return new ExpressionStep(
+		step,
+		ActionsDag.converting(context, step.header, wanted, "name", castFunction(), types.string, { ignoreConstants: true }),
+	);
 }
 
 type RowSource = Pick<TableExpression, "table" | "func" | "subquery">;
