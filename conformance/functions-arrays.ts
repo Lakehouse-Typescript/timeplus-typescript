@@ -31,6 +31,10 @@ const pools: Readonly<Record<string, readonly string[]>> = {
 	"nullable(int64)": ["0", "-1", "NULL", "5"],
 	"nullable(string)": ["''", "'a'", "NULL", "'b'"],
 	"nullable(float64)": ["0", "-0.0", "NULL", "nan"],
+	// Without the empty text: Proton only sometimes finds it.
+	"low_cardinality(string)": ["'a'", "'b'", "'ab'"],
+	"low_cardinality(nullable(string))": ["'a'", "'b'", "NULL"],
+	"low_cardinality(uint16)": ["1", "2", "65535"],
 	"array(uint8)": ["[]", "[1]", "[1,2]", "[0]"],
 	"array(nullable(string))": ["[]", "['a']", "[NULL]", "['a',NULL]"],
 	"tuple(uint8, string)": ["(1,'a')", "(0,'')", "(1,'b')"],
@@ -202,12 +206,16 @@ await compareRandom((random) => {
 	const constants = columns.filter(() => random.once(4));
 	const used = columns.filter((column) => !constants.includes(column));
 	const rows = Array.from({ length: 1 + random.below(6) }, (_, row) => `(${[row, ...used.map(([, { make }]) => make())].join(", ")})`);
-	const structure = used.map(([name, { type }]) => `, ${name} ${type}`).join("");
+	// Nulls cannot be put into low_cardinality columns directly.
+	const plain = (type: string): string => type.replace(/low_cardinality\((.*?\)?)\)/, "$1");
+	const structure = used.map(([name, { type }]) => `, ${name} ${plain(type)}`).join("");
+	const values = `values('row uint8${escape(structure)}', ${rows.join(", ")})`;
+	const cast = (name: string, type: string): string => (plain(type) === type ? name : `CAST(${name}, '${escape(type)}') AS ${name}`);
+	const isPlain = used.every(([, { type }]) => plain(type) === type);
+	const source = isPlain ? values : `(SELECT ${["row", ...used.map(([name, { type }]) => cast(name, type))].join(", ")} FROM ${values})`;
 	const withs = constants.map(([name, { type, make }]) => `CAST(${make()}, '${escape(type)}') AS ${name}`);
 	return {
-		sql:
-			`${withs.length > 0 ? `WITH ${withs.join(", ")} ` : ""}SELECT ${call} AS r, to_type_name(r) ` +
-			`FROM values('row uint8${escape(structure)}', ${rows.join(", ")}) ORDER BY row`,
+		sql: `${withs.length > 0 ? `WITH ${withs.join(", ")} ` : ""}SELECT ${call} AS r, to_type_name(r) FROM ${source} ORDER BY row`,
 		settings: {},
 	};
 });
