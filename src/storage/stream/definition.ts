@@ -6,8 +6,8 @@ import type { ColumnsDescription } from "../columns.ts";
 import { TableDescriber } from "../describe.ts";
 import { checkDefinition } from "../mergetree/check-definition.ts";
 import { applySettings, checkFloatPartitions, describeTable, keysOf, type MergeTreeDefinition, policyOf } from "../mergetree/definition.ts";
-import { poolTasks } from "../mergetree/maintenance.ts";
 import { type MergingRules, ordinaryMerging } from "../mergetree/merging-rules.ts";
+import { poolTasks } from "../mergetree/pool.ts";
 import { StorageSettings } from "../mergetree/settings.ts";
 import type { StorageSemantic } from "../table.ts";
 import { Sharding } from "./sharding.ts";
@@ -114,7 +114,7 @@ export function defineStream(input: StreamDefinitionInput): StreamDefinition {
 		}
 		checkFloatPartitions(metadata.partitionKey, settings);
 	}
-	settings.check(poolTasks);
+	settings.check(poolTasks(context.engine));
 	checkDefinition(metadata, settings, rules, { attach, policy: policyOf(settings, context.engine.disks) });
 	return { metadata, settings, rules, semantic, sharding };
 }

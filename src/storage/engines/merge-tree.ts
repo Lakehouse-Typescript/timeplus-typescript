@@ -1,6 +1,6 @@
 import { checkDefinition } from "../mergetree/check-definition.ts";
 import { defineMergeTree, mergeTreeEngines, policyOf, withOwnDisk } from "../mergetree/definition.ts";
-import { poolTasks } from "../mergetree/maintenance.ts";
+import { poolTasks } from "../mergetree/pool.ts";
 import { MergeTreeTable } from "../mergetree/table.ts";
 import { withFolder } from "../remote-files.ts";
 import { type EngineArguments, registerTableEngine } from "./registry.ts";
@@ -18,7 +18,7 @@ function makeTable(given: EngineArguments): MergeTreeTable | Promise<MergeTreeTa
 		context,
 	});
 	const { metadata, settings, rules } = definition;
-	settings.check(poolTasks);
+	settings.check(poolTasks(context.engine));
 	const policy = policyOf(settings, context.engine.disks);
 	checkDefinition(metadata, settings, rules, { attach, policy });
 	return withFolder(policy.disks, path, () => new MergeTreeTable(id, definition, { engine, path, context, attach, restore }));

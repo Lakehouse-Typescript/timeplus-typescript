@@ -65,6 +65,7 @@ import { MemoryFiles } from "./storage/files.ts";
 import { newFormatServices } from "./storage/format-services.ts";
 import type { WebAccess } from "./storage/http.ts";
 import { LocalCatalog } from "./storage/local-catalog.ts";
+import { type MergeRunner, mergesHere } from "./storage/mergetree/merge-runner.ts";
 import type { PartEvent } from "./storage/mergetree/part-log.ts";
 import { NamedCollections } from "./storage/named-collections.ts";
 import type { LogOptions } from "./storage/nativelog/log.ts";
@@ -135,6 +136,8 @@ export interface EngineOptions {
 	readonly remotes?: RemoteDatabases;
 	/** How large and old the logs of streams get, where a stream does not say it itself. */
 	readonly streamLogs?: Partial<LogOptions>;
+	/** Does the work of merges, if that is not to be the thread of the engine. */
+	readonly merges?: MergeRunner;
 	/** How often the states of queries are saved and how long they are kept. */
 	readonly checkpointLimits?: Partial<CheckpointLimits>;
 	/** The folder with these states; `checkpoint` beside the data if it is left out. */
@@ -174,6 +177,7 @@ export class LocalEngine implements Engine {
 	readonly userFunctions: UserFunctionStore;
 	readonly catalog: LocalCatalog;
 	readonly logs: LogStore;
+	readonly merges: MergeRunner;
 	readonly checkpoints: CheckpointCoordinator;
 	readonly tasks: Tasks;
 	readonly alerts: Alerts;
@@ -258,6 +262,7 @@ export class LocalEngine implements Engine {
 			defaults: options.streamLogs,
 			log: (level, message) => this.log(level, "LogStore", message),
 		});
+		this.merges = options.merges ?? mergesHere;
 		this.checkpoints = new CheckpointCoordinator(this, { files: options.checkpointFiles, limits: options.checkpointLimits });
 		this.tasks = new Tasks(this);
 		this.alerts = new Alerts(this);
@@ -301,6 +306,7 @@ export class LocalEngine implements Engine {
 			await this.checkpoints.stop();
 			if (this.files.root !== undefined && this.#systemLogs.some(({ hasRows }) => hasRows)) await this.flushLogs();
 			await this.catalog.shutdown();
+			await this.merges.close();
 			this.logs.stop();
 			this.dictionaries.stop();
 			await this.background.stop();

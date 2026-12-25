@@ -7,18 +7,16 @@ import type { Disk, Reservation } from "../disks/disk.ts";
 import type { Files } from "../files.ts";
 import type { MergeLimits, PartRange } from "./merge-select.ts";
 import { expiredRows, oldCompression, selectExpired, selectParts } from "./merge-select.ts";
-import { mergedName, mergeParts } from "./merge-task.ts";
+import { mergedName } from "./merge-task.ts";
 import type { MutationQueue } from "./mutation-queue.ts";
 import type { DataPart } from "./part.ts";
 import { type MergeReason, newProgress, type PartEvent, type PartProgress } from "./part-log.ts";
 import type { PartName } from "./part-name.ts";
 import { moveRules } from "./part-places.ts";
 import type { PartStore } from "./part-store.ts";
+import { poolTasks } from "./pool.ts";
 import { hasTtl, knowsAllTtl } from "./ttl.ts";
 import { PartTtl } from "./ttl-info.ts";
-
-/** How many merges and mutations of all tables can run at once. */
-export const poolTasks = 32;
 
 /** Merges and mutations need more space than the parts that they read. */
 const spaceToSelect = 2;
@@ -266,7 +264,7 @@ export class Maintenance {
 	#mostBytesToMerge(): number {
 		const { settings } = this.#store.schema;
 		const { busy } = this.#pool;
-		const free = poolTasks - busy;
+		const free = poolTasks(this.#store.engine) - busy;
 		const enough = settings.number("number_of_free_entries_in_pool_to_lower_max_size_of_merge");
 		const most = settings.number("max_bytes_to_merge_at_max_space_in_pool");
 		const least = settings.number("max_bytes_to_merge_at_min_space_in_pool");
@@ -276,8 +274,9 @@ export class Maintenance {
 
 	#mostBytesToMutate(): number {
 		const { busy } = this.#pool;
-		const isFree =
-			busy <= 1 || poolTasks - busy >= this.#store.schema.settings.number("number_of_free_entries_in_pool_to_execute_mutation");
+		const { engine, schema } = this.#store;
+		const free = poolTasks(engine) - busy;
+		const isFree = busy <= 1 || free >= schema.settings.number("number_of_free_entries_in_pool_to_execute_mutation");
 		return isFree ? Math.floor(this.#store.places.policy.unreserved / spaceToReserve) : 0;
 	}
 
@@ -528,7 +527,7 @@ export class Maintenance {
 			if (forTtl) pool.ttlMerges++;
 			try {
 				files.remove(`${folder}/${temporary}`);
-				const part = await mergeParts({
+				const part = await store.engine.merges.merge({
 					files,
 					parts,
 					schema,

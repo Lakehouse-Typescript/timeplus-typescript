@@ -16,6 +16,7 @@ import type { Catalog } from "../storage/catalog.ts";
 import type { Disks } from "../storage/disks/disks.ts";
 import type { Files } from "../storage/files.ts";
 import type { WebAccess } from "../storage/http.ts";
+import type { MergeRunner } from "../storage/mergetree/merge-runner.ts";
 import type { PartEvent } from "../storage/mergetree/part-log.ts";
 import type { NamedCollections } from "../storage/named-collections.ts";
 import type { LogStore } from "../storage/nativelog/log-store.ts";
@@ -73,6 +74,8 @@ export interface Engine {
 	readonly catalog: Catalog;
 	/** The logs of streams, which take new rows first. */
 	readonly logs: LogStore;
+	/** Does the work of merges. */
+	readonly merges: MergeRunner;
 	/** The states of queries that can go on after a restart. */
 	readonly checkpoints: CheckpointCoordinator;
 	/** Settings that new sessions start with. */

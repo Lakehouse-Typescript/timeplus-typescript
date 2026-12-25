@@ -31,7 +31,7 @@ import { countRowsOfParts } from "./count-rows.ts";
 import { type MergeTreeDefinition, policyOf } from "./definition.ts";
 import { ReadNoPartsStep } from "./empty-source.ts";
 import { InsertSink } from "./insert-sink.ts";
-import { Maintenance, poolTasks } from "./maintenance.ts";
+import { Maintenance } from "./maintenance.ts";
 import { mutatePart } from "./mutate.ts";
 import { MutationPlan } from "./mutation-plan.ts";
 import { MutationQueue } from "./mutation-queue.ts";
@@ -43,6 +43,7 @@ import { PartPlaces } from "./part-places.ts";
 import { PartStore } from "./part-store.ts";
 import { partitionIdOf } from "./partition-commands.ts";
 import { PartitionWork } from "./partitions.ts";
+import { poolTasks } from "./pool.ts";
 import { ReadFromMergeTree } from "./read-step.ts";
 import { PartSchema } from "./schema.ts";
 
@@ -267,7 +268,7 @@ export class MergeTreeTable extends Table {
 			if (last) await maintenance.waitForMutation(last.version, context);
 		}
 		const settings = metadata.settings.length > 0 ? old.renew(metadata.settings) : old;
-		settings.check(poolTasks);
+		settings.check(poolTasks(context.engine));
 		const policy = policyOf(settings, context.engine.disks);
 		if (policy !== store.places.policy) this.#checkPolicy(policy);
 		await save();
