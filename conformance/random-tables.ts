@@ -455,7 +455,7 @@ export class StatementMaker {
 			() => `${random.pick(["DROP", "DETACH", "DROP", "ATTACH", "DROP DETACHED"])} PARTITION ${partition()}`,
 			() => `REPLACE PARTITION ${partition()} FROM ${withParts()}`,
 			() => `ATTACH PARTITION ${partition()} FROM ${withParts()}`,
-			() => `MOVE PARTITION ${partition()} TO STREAM ${this.#table().name}`,
+			() => `MOVE PARTITION ${partition()} TO TABLE ${this.#table().name}`,
 		];
 		return random.pick(commands)();
 	}
@@ -626,7 +626,7 @@ export class StatementMaker {
 			case 9:
 				return `DELETE FROM ${name} WHERE ${this.#condition(table.columns)}`;
 			default:
-				return `CHECK STREAM ${name}`;
+				return `CHECK TABLE ${name}`;
 		}
 	}
 }

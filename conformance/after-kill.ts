@@ -94,7 +94,7 @@ export function isPart(sql: string, tables: readonly Table[], before: View, now:
 	}
 	const [, inserted] = /^INSERT INTO (\w+)/.exec(sql) ?? [];
 	const [, cleared] = /^(?:TRUNCATE|OPTIMIZE) STREAM (?:IF EXISTS )?(\w+)/.exec(sql) ?? [];
-	const [, changed, target] = /^ALTER STREAM (\w+) (?=.*(?:DROP|REPLACE|MOVE) PARTITION)(?:.* TO STREAM (\w+))?/.exec(sql) ?? [];
+	const [, changed, target] = /^ALTER STREAM (\w+) (?=.*(?:DROP|REPLACE|MOVE) PARTITION)(?:.* TO TABLE (\w+))?/.exec(sql) ?? [];
 	// Each shard is told on its own.
 	const [, updated] = /^(?:ALTER STREAM|DELETE FROM) (\w+) .*\b(?:UPDATE|DELETE|WHERE|MATERIALIZE)\b/.exec(sql) ?? [];
 	const hasShards = (name: string): boolean => /shards = [2-9]/.test(after.get(`SHOW CREATE ${name}`) ?? "");
