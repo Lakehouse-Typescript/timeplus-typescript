@@ -132,6 +132,78 @@ export function columnTtls(columns: ColumnsDescription, describer: TableDescribe
 	return new Map(list.map(({ name, ttl }) => [name, describer.columnTtl(ttl!)]));
 }
 
+/** Expressions of the clauses about keys. */
+export interface TableKeys {
+	readonly partition: Expression | undefined;
+	readonly order: Expression;
+	readonly primary: Expression;
+	readonly sample: Expression | undefined;
+}
+
+/** The keys that `ORDER BY` and the other clauses of a definition give. */
+export function keysOf(storage: StorageDefinition): TableKeys {
+	if (!storage.orderBy && storage.primaryKey) storage.orderBy = cloneNode(storage.primaryKey);
+	if (!storage.orderBy) {
+		throw wrongArguments(
+			"You must provide an ORDER BY or PRIMARY KEY expression in the stream definition. If you don't want this stream to be sorted, use ORDER BY/PRIMARY KEY tuple()",
+		);
+	}
+	return {
+		partition: storage.partitionBy,
+		order: storage.orderBy,
+		primary: storage.primaryKey ?? storage.orderBy,
+		sample: storage.sampleBy,
+	};
+}
+
+export interface TableDescription {
+	readonly keys: TableKeys;
+	/** A column that rows with the same key are ordered by. */
+	readonly additional?: string | undefined;
+	readonly storage: StorageDefinition;
+	readonly definition: ColumnsDefinition | undefined;
+	readonly columns: ColumnsDescription;
+	readonly comment: string;
+	readonly describer: TableDescriber;
+	/** Leave out indexes, projections and `TTL`, which the old syntax does not have. */
+	readonly onlyKeys?: boolean;
+	readonly version?: number;
+}
+
+/** Works out the keys, indexes and all else of a table whose rows are kept in parts. */
+export function describeTable(input: TableDescription): TableMetadata {
+	const { keys, additional, storage, definition, columns, comment, describer, onlyKeys = false, version = 0 } = input;
+	const partitionKey = describer.partitionKey(keys.partition);
+	const sortingKey = describer.key(keys.order, additional)!;
+	const primaryKey = describer.key(keys.primary)!;
+	const minMax = describer.minMaxCount(rangeColumns(partitionKey), partitionKey, primaryKey);
+	const { indices = [], projections = [] } = (!onlyKeys && definition) || {};
+	return {
+		columns,
+		comment,
+		settings: storage.settings ?? [],
+		partitionKey,
+		sortingKey,
+		primaryKey,
+		samplingKey: describer.key(keys.sample),
+		ttl: storage.ttl && !onlyKeys ? describer.ttl(storage.ttl, primaryKey) : undefined,
+		indexes: indices.map((index) => describer.index(index)),
+		projections: [...projections.map((projection) => describer.projection(projection)), minMax],
+		constraints: constraintsOf(definition, describer),
+		columnTtl: onlyKeys ? new Map() : columnTtls(columns, describer),
+		version,
+	};
+}
+
+export function checkFloatPartitions(partitionKey: KeyDescription | undefined, settings: StorageSettings): void {
+	if (settings.bool("allow_floating_point_partition_key")) return;
+	for (const [i, type] of (partitionKey?.types ?? []).entries()) {
+		if (!isFloat(type)) continue;
+		const name = partitionKey!.names[i]!.replaceAll("modulo_legacy(", "modulo(");
+		throw wrongArguments(`Floating point partition key is not supported: ${name}`);
+	}
+}
+
 /** Reads what `CREATE … ENGINE = MergeTree` says. */
 export function defineMergeTree(input: MergeTreeDefinitionInput): MergeTreeDefinition {
 	const { engine, args, storage, definition, columns, comment, attach, context } = input;
@@ -153,20 +225,9 @@ export function defineMergeTree(input: MergeTreeDefinitionInput): MergeTreeDefin
 	const additional = rules.mode === "versioned_collapsing" ? rules.version : undefined;
 
 	let dateColumn: string | undefined;
-	let keys: { partition: Expression | undefined; order: Expression; primary: Expression; sample: Expression | undefined };
+	let keys: TableKeys;
 	if (extended) {
-		if (!storage.orderBy && storage.primaryKey) storage.orderBy = cloneNode(storage.primaryKey);
-		if (!storage.orderBy) {
-			throw wrongArguments(
-				"You must provide an ORDER BY or PRIMARY KEY expression in the stream definition. If you don't want this stream to be sorted, use ORDER BY/PRIMARY KEY tuple()",
-			);
-		}
-		keys = {
-			partition: storage.partitionBy,
-			order: storage.orderBy,
-			primary: storage.primaryKey ?? storage.orderBy,
-			sample: storage.sampleBy,
-		};
+		keys = keysOf(storage);
 	} else {
 		dateColumn = nameOf(rest[0]);
 		if (dateColumn === undefined) throw wrongArguments(`Date column name must be an unquoted string${help}`);
@@ -175,28 +236,8 @@ export function defineMergeTree(input: MergeTreeDefinitionInput): MergeTreeDefin
 		keys = { partition: call("to_YYYYMM", rest[0]!), order, primary: order, sample };
 	}
 
-	const partitionKey = describer.partitionKey(keys.partition);
-	const sortingKey = describer.key(keys.order, additional)!;
-	const primaryKey = describer.key(keys.primary)!;
-	const minMax = describer.minMaxCount(rangeColumns(partitionKey), partitionKey, primaryKey);
-	const samplingKey = describer.key(keys.sample);
-	const ttl = storage.ttl && extended ? describer.ttl(storage.ttl, primaryKey) : undefined;
 	if (extended) applySettings(settings, storage);
-	const metadata: TableMetadata = {
-		columns,
-		comment,
-		settings: storage.settings ?? [],
-		partitionKey,
-		sortingKey,
-		primaryKey,
-		samplingKey,
-		ttl,
-		indexes: extended ? (definition?.indices ?? []).map((index) => describer.index(index)) : [],
-		projections: [...(extended ? (definition?.projections ?? []) : []).map((projection) => describer.projection(projection)), minMax],
-		constraints: constraintsOf(definition, describer),
-		columnTtl: extended ? columnTtls(columns, describer) : new Map(),
-		version: 0,
-	};
+	const metadata = describeTable({ keys, additional, storage, definition, columns, comment, describer, onlyKeys: !extended });
 
 	if (!extended) {
 		const granularity = rest.at(-1)!;
@@ -206,13 +247,7 @@ export function defineMergeTree(input: MergeTreeDefinitionInput): MergeTreeDefin
 		settings.set("index_granularity", Number(granularity.value.value));
 		if (storage.ttl && !attach) throw wrongArguments("TTL is not allowed for the current engine in old syntax");
 	}
-	if (!attach && !settings.bool("allow_floating_point_partition_key")) {
-		for (const [i, type] of (partitionKey?.types ?? []).entries()) {
-			if (!isFloat(type)) continue;
-			const name = partitionKey!.names[i]!.replaceAll("modulo_legacy(", "modulo(");
-			throw wrongArguments(`Floating point partition key is not supported: ${name}`);
-		}
-	}
+	if (!attach) checkFloatPartitions(metadata.partitionKey, settings);
 	if (extended && rest.length > 0) throw wrongArguments("Wrong number of engine arguments.");
 	return { metadata, settings, rules, dateColumn };
 }
@@ -223,7 +258,7 @@ export function rangeColumns(partitionKey: KeyDescription | undefined): string[]
 }
 
 /** Takes the settings of a definition, and writes the granularity into it so that a change of the default does no harm. */
-function applySettings(settings: StorageSettings, storage: StorageDefinition): void {
+export function applySettings(settings: StorageSettings, storage: StorageDefinition): void {
 	if (storage.settings) {
 		try {
 			settings.apply(storage.settings);
