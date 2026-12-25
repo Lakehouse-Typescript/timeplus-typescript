@@ -4,7 +4,7 @@ import type { DataType } from "../../types/index.ts";
 import type { SortDescription } from "../descriptions.ts";
 import { type Compare, dictionaryRanks, rowsCompare, type SortKey, usedDictionary } from "./compare.ts";
 import { MergeQueue } from "./merge-queue.ts";
-import { type RadixKeys, radixKeys, radixSort } from "./radix.ts";
+import { type RadixKeys, radixKeys, radixSortInSteps } from "./radix.ts";
 
 /** Columns of an order, taken out of the columns of a chunk. */
 export class SortKeys {
@@ -58,11 +58,12 @@ function numbersOf(key: SortKey): RadixKeys | undefined {
 }
 
 /** Sorts all rows by one key if its values can be sorted digit by digit. Rows with equal keys stay in their order. */
-function sortByNumbers(key: SortKey, rows: number): Uint32Array | undefined {
+function* sortByNumbers(key: SortKey, rows: number): Generator<void, Uint32Array | undefined> {
 	const { column } = key;
 	const nulls = column instanceof ColumnNullable ? column.nulls : undefined;
 	const numbers = numbersOf(nulls ? { ...key, column: (column as ColumnNullable).nested } : key);
 	if (!numbers) return undefined;
+	yield;
 	const order = new Uint32Array(rows);
 	let start = 0;
 	let end = rows;
@@ -76,23 +77,52 @@ function sortByNumbers(key: SortKey, rows: number): Uint32Array | undefined {
 		let filled = start;
 		for (let row = 0; row < rows; row++) order[nulls[row] === 0 ? filled++ : empty++] = row;
 	} else for (let row = 0; row < rows; row++) order[row] = row;
-	radixSort(order, start, end, numbers);
+	yield* radixSortInSteps(order, start, end, numbers);
 	return order;
 }
 
+/** So many rows are merged without a break. */
+const STEP = 1 << 17;
+
+/** Two sorted ranges that lie next to each other, and how far they are merged. */
+interface Pair {
+	left: number;
+	readonly middle: number;
+	right: number;
+	readonly end: number;
+}
+
+/** Fills the places `[at, last)` with the next rows of two ranges. */
+function mergeSome(from: Uint32Array, pair: Pair, to: Uint32Array, at: number, last: number, compare: Compare): void {
+	const { middle, end } = pair;
+	let { left, right } = pair;
+	while (at < last) {
+		if (right >= end || (left < middle && compare(from[left]!, from[right]!) <= 0)) to[at++] = from[left++]!;
+		else to[at++] = from[right++]!;
+	}
+	pair.left = left;
+	pair.right = right;
+}
+
 /** Merges two sorted ranges that lie next to each other. The first `limit` rows are enough. */
-function mergeTwo(from: Uint32Array, start: number, middle: number, end: number, to: Uint32Array, limit: number, compare: Compare): number {
-	let left = start;
-	let right = middle;
-	let at = start;
+function* mergeTwo(
+	from: Uint32Array,
+	start: number,
+	middle: number,
+	end: number,
+	to: Uint32Array,
+	limit: number,
+	compare: Compare,
+): Generator<void, number> {
 	const last = Math.min(end, start + limit);
 	if (middle < end && middle > start && compare(from[middle - 1]!, from[middle]!) <= 0) {
 		to.set(from.subarray(start, last), start);
 		return last;
 	}
-	while (at < last) {
-		if (right >= end || (left < middle && compare(from[left]!, from[right]!) <= 0)) to[at++] = from[left++]!;
-		else to[at++] = from[right++]!;
+	const pair: Pair = { left: start, middle, right: middle, end };
+	for (let at = start; at < last; at += STEP) {
+		if (at > start) yield;
+		mergeSome(from, pair, to, at, Math.min(at + STEP, last), compare);
 	}
 	return last;
 }
@@ -106,7 +136,7 @@ export function* mergeRuns(keys: readonly SortKey[], ends: readonly number[], li
 	const most = limit > 0 ? limit : rows;
 	const varying = keys.filter(({ column }) => !column.isConst);
 	if (varying.length === 1 && rows > 1024) {
-		const order = sortByNumbers(varying[0]!, rows);
+		const order = yield* sortByNumbers(varying[0]!, rows);
 		if (order) return order.subarray(0, Math.min(rows, most));
 	}
 	const compare = rowsCompare(varying);
@@ -127,7 +157,7 @@ export function* mergeRuns(keys: readonly SortKey[], ends: readonly number[], li
 			// a run that was cut leaves a gap behind it
 			const middle = end;
 			if (next.start !== end) from.copyWithin(end, next.start, next.end);
-			merged.push({ start, end: mergeTwo(from, start, middle, middle + next.end - next.start, to, most, compare) });
+			merged.push({ start, end: yield* mergeTwo(from, start, middle, middle + next.end - next.start, to, most, compare) });
 			yield;
 		}
 		runs = merged;
