@@ -1,4 +1,5 @@
 import { bytesToString, writeString } from "../common/bstr.ts";
+import { type Kernels, kernels } from "../common/kernels/index.ts";
 import { Column, type ColumnBuilder, type RowIndexes, type Value } from "./column.ts";
 
 function compareBytes(a: Uint8Array, aStart: number, aEnd: number, b: Uint8Array, bStart: number, bEnd: number): number {
@@ -9,6 +10,10 @@ function compareBytes(a: Uint8Array, aStart: number, aEnd: number, b: Uint8Array
 	}
 	return Math.sign(aEnd - aStart - (bEnd - bStart));
 }
+
+/** So many rows and more are gathered by a kernel, but not more than so many bytes. */
+const LEAST_FOR_KERNEL = 64;
+const MOST_FOR_KERNEL = 1 << 24;
 
 /** Byte strings of any length. Row `i` is `chars[offsets[i], offsets[i + 1])`; the first offset need not be zero. */
 export class ColumnString extends Column {
@@ -80,6 +85,15 @@ export class ColumnString extends Column {
 			newOffsets[i + 1] = total;
 		}
 		const newChars = new Uint8Array(total);
+		const read = offsets[this.size]! - offsets[0]!;
+		// The kernel needs a copy of all texts, which has to pay off.
+		if (rows.length >= LEAST_FOR_KERNEL && read <= Math.min(MOST_FOR_KERNEL, 2 * total) && total <= MOST_FOR_KERNEL) {
+			const quick = kernels();
+			if (quick) {
+				this.#gatherInKernel(quick, rows, newChars);
+				return new ColumnString(newOffsets, newChars);
+			}
+		}
 		for (let i = 0; i < rows.length; i++) {
 			const row = rows[i]!;
 			if (row < 0) continue;
@@ -90,6 +104,21 @@ export class ColumnString extends Column {
 			else while (from < end) newChars[to++] = chars[from++]!;
 		}
 		return new ColumnString(newOffsets, newChars);
+	}
+
+	#gatherInKernel(quick: Kernels, rows: RowIndexes, target: Uint8Array): void {
+		const { offsets, size } = this;
+		const first = offsets[0]!;
+		const chars = this.chars.subarray(first, offsets[size]!);
+		const offsetsAt = 4 * rows.length;
+		const charsAt = offsetsAt + 4 * (size + 1);
+		const targetAt = charsAt + chars.length + 16;
+		const memory = quick.bytes(targetAt + target.length + 16);
+		memory.set(new Uint8Array(rows.buffer, rows.byteOffset, rows.byteLength));
+		memory.set(new Uint8Array(offsets.buffer, offsets.byteOffset, 4 * (size + 1)), offsetsAt);
+		memory.set(chars, charsAt);
+		quick.run.texts_gather(0, rows.length, offsetsAt, charsAt - first, targetAt);
+		target.set(memory.subarray(targetAt, targetAt + target.length));
 	}
 
 	compare(row: number, other: Column, otherRow: number): number {

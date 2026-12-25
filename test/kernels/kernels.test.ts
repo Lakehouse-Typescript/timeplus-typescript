@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { after, test } from "node:test";
 import { assembleKernels } from "../../scripts/generate-kernels.ts";
-import type { ColumnString } from "../../src/columns/index.ts";
+import { ColumnString } from "../../src/columns/index.ts";
 import { ByteReader, ByteWriter } from "../../src/common/bytes.ts";
 import { lz4Bound, lz4CompressInto, lz4Decode, lz4DecompressInto } from "../../src/common/compression/lz4.ts";
 import { cityHash64, cityHash128Into } from "../../src/common/hash/city.ts";
@@ -137,4 +137,21 @@ test("columns of texts are read as without kernels", () => {
 	}
 	useKernels(true);
 	assert.ok(failed > 20, `${failed} inputs are refused`);
+});
+
+test("texts are gathered as without kernels", () => {
+	for (let round = 0; round < 200; round++) {
+		const size = 1 + random(500);
+		const all = ColumnString.of(
+			Array.from({ length: size }, () => Buffer.from(randomBytes(random([1, 16, 40, 500][round % 4]!))).toString("latin1")),
+		);
+		const first = random(size);
+		const column = round % 2 === 0 ? all : all.slice(first, size);
+		const rows = Int32Array.from({ length: 64 + random(900) }, () => (random(9) === 0 ? -1 : random(column.size)));
+		useKernels(true);
+		const quick = column.gather(rows);
+		useKernels(false);
+		assert.deepEqual(quick, column.gather(rows), `round ${round}`);
+	}
+	useKernels(true);
 });
