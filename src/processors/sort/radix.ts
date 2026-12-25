@@ -26,8 +26,8 @@ function floatKeys(words: Uint32Array, values: ArrayLike<number>, wide: boolean,
 	return { low, high };
 }
 
-/** The keys of a column of numbers of up to 64 bits; nothing for other columns. */
-export function radixKeys(column: Column, nullsDirection: number): RadixKeys | undefined {
+/** The keys of a column of numbers of up to 64 bits; nothing for other columns. With `both`, upper halves are there even if all are the same. */
+export function radixKeys(column: Column, nullsDirection: number, both = false): RadixKeys | undefined {
 	if (!(column instanceof ColumnVector)) return undefined;
 	const { kind, data } = column;
 	const rows = data.length;
@@ -46,7 +46,7 @@ export function radixKeys(column: Column, nullsDirection: number): RadixKeys | u
 			high[row] = words[2 * row + 1]! ^ flip;
 			if (high[row] !== high[0]) same = false;
 		}
-		return { low, high: same ? undefined : high };
+		return { low, high: same && !both ? undefined : high };
 	}
 	const numbers = data as Int32Array;
 	const flip = kind === "i32" ? 0x80000000 : kind === "i16" ? 0x8000 : kind === "i8" ? 0x80 : 0;

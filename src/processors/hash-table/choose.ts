@@ -92,15 +92,15 @@ export function distinctTable(columns: readonly Column[], types?: readonly DataT
 export type JoinMethod = "key8" | "key16" | "key32" | "key64" | "keys128" | "keys256" | "string" | "hashed";
 
 /** Types whose values Proton takes for numbers when it chooses a method for a join: not decimals, and nothing made of them. */
-function isJoinNumber(type: DataType): boolean {
-	return !/^(decimal|datetime64|time64|ipv)/.test(type.id);
+export function isJoinNumber(id: string): boolean {
+	return /^(u?int|interval|float|date|bool|enum)/.test(id) && id !== "datetime64";
 }
 
 /** Chooses by the keys of the right side, which are neither nullable nor constant and have no dictionaries. */
 export function joinMethod(columns: readonly Column[], types: readonly DataType[]): JoinMethod {
 	const [first] = columns;
 	const widths = widthsOf(columns);
-	if (columns.length === 1 && isJoinNumber(types[0]!)) {
+	if (columns.length === 1 && isJoinNumber(types[0]!.id)) {
 		if (first instanceof ColumnVector) return (["key8", "key16", "key32", "key64"] as const)[Math.log2(widths![0]!)]!;
 		if (first instanceof ColumnWide) return first.words === 2 ? "keys128" : "keys256";
 	}
