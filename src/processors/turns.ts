@@ -9,7 +9,7 @@ const later: (run: () => void) => void =
 		? (run) => void setImmediate(run)
 		: (run) => {
 				const { port1, port2 } = new MessageChannel();
-				const receiver = port1 as { onmessage?: () => void; close(): void };
+				const receiver = port1 as unknown as { onmessage?: () => void; close(): void };
 				receiver.onmessage = () => {
 					receiver.close();
 					run();

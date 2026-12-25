@@ -110,7 +110,7 @@ class MergeThread {
 			resourceLimits: { maxOldGenerationSizeMb: memory },
 		});
 		this.#worker.on("message", (message: FromThread) => this.#receive(message));
-		this.#worker.on("error", (error) => this.#end(error));
+		this.#worker.on("error", (error: unknown) => this.#end(error instanceof Error ? error : new Error(String(error))));
 		this.#worker.on("exit", () => this.#end(undefined));
 		this.#worker.unref();
 	}
