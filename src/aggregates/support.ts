@@ -218,6 +218,10 @@ export class BoundStates<S> implements MaskedStates<S> {
 		this.aggregate.merge(this.states[group]!, state);
 	}
 
+	restore(group: number, state: S): void {
+		this.states[group] = state;
+	}
+
 	reset(group: number): void {
 		this.states[group] = this.aggregate.create();
 	}

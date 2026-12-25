@@ -9,6 +9,7 @@ import type { PlanOutput, PlanStep } from "../processors/plan.ts";
 import { TransformStep } from "../processors/steps/step.ts";
 import { types } from "../types/index.ts";
 import { StreamingAggregatingOperator, SubstreamAggregatingOperator } from "./aggregating-operators.ts";
+import type { ColdSettings } from "./cold/cold-store.ts";
 import type { EmitParams } from "./emit-params.ts";
 import { checkHybridFunctions } from "./hybrid-limits.ts";
 import { emitVersionColumn } from "./names.ts";
@@ -35,6 +36,8 @@ export interface StreamingAggregationParams extends AggregationParams {
 	readonly onlyRealUpdates: boolean;
 	/** `default_hash_table = 'hybrid'` */
 	readonly hybrid: boolean;
+	/** For {@link hybrid}: when groups leave the memory, and when they are forgotten. */
+	readonly cold?: ColdSettings | undefined;
 	/** `EMIT AFTER SESSION CLOSE` */
 	readonly sessionKey?: SessionKeyParams | undefined;
 }

@@ -4,6 +4,7 @@ import { DbError } from "../common/errors.ts";
 import type { CheckpointRequest, CheckpointStates } from "../processors/checkpoint.ts";
 import { Chunk, emptyChunk, MIN_WATERMARK, TIMEOUT_WATERMARK, type Watermark } from "../processors/chunk.ts";
 import type { Operator } from "../processors/operator.ts";
+import type { TemporaryData, UnnamedFile } from "../storage/temporary-data.ts";
 import type { StreamingAggregationParams } from "./aggregation.ts";
 import { AggregationLayout, GlobalState, laterOf, OwnEmitState, SessionState, WindowState } from "./aggregation-states.ts";
 import type { Clock } from "./clock.ts";
@@ -188,18 +189,32 @@ export class StreamingAggregatingOperator extends QueueOperator {
 	readonly #parts: readonly SharedGroups[];
 	/** What is sent on instead of a chunk without rows. */
 	readonly #quiet: Chunk;
+	/** For groups that are not in memory. */
+	#files: TemporaryData | undefined;
 
 	constructor(name: string, header: Header, input: Operator, params: StreamingAggregationParams, isApart: boolean, clock: Clock) {
 		super(header, input);
 		this.name = name;
 		this.#quiet = emptyChunk(header);
-		const layout = new AggregationLayout(input.header, params);
+		const { cold } = params;
+		const makeTape = (bytes: number) => this.#openFile(bytes);
+		const layout = new AggregationLayout(input.header, params, cold && { ...cold, now: () => Date.now(), makeTape });
 		const { streams } = input;
 		this.#parts = Array.from({ length: isApart ? streams : 1 }, () => new SharedGroups(layout, header, isApart ? 1 : streams, clock));
 	}
 
 	override get streams(): number {
 		return this.#parts.length;
+	}
+
+	#openFile(bytes: number): UnnamedFile | undefined {
+		this.#files ??= this.pace?.temporaryData?.("Aggregation");
+		return this.#files?.open(bytes);
+	}
+
+	override close(): void {
+		this.#files?.close();
+		super.close();
 	}
 
 	async #save(checkpoint: CheckpointRequest): Promise<void> {

@@ -2,6 +2,7 @@ import { type Column, ColumnVector } from "../columns/index.ts";
 import type { ByteReader, ByteWriter } from "../common/bytes.ts";
 import { NumberMap } from "../processors/hash-table/maps.ts";
 import type { DataType } from "../types/index.ts";
+import { Buffers } from "./cold/expiry.ts";
 import { type GroupLayout, type GroupRows, Groups } from "./groups.ts";
 import type { SavedLayout } from "./saved-layout.ts";
 import { loadColumn, saveColumn } from "./state-columns.ts";
@@ -103,7 +104,8 @@ export class WindowGroups {
 	#sorted: bigint[] = [];
 
 	constructor(layout: GroupLayout) {
-		this.#layout = layout;
+		const { cold } = layout;
+		this.#layout = cold ? { ...layout, cold: { ...cold, buffers: new Buffers(cold.options) } } : layout;
 	}
 
 	/** The names of all buckets in order. */
@@ -140,12 +142,17 @@ export class WindowGroups {
 
 	/** Adds rows of the same bucket. `window` gives the values of its keys, one row each. */
 	addToBucket(name: bigint, window: () => readonly Column[], input: GroupRows): void {
-		this.#bucket(name, window).groups.add(input);
+		const { groups } = this.#bucket(name, window);
+		groups.add(input);
+		groups.spill();
 	}
 
 	/** Like {@link addToBucket}, but gives the results after each row as well. */
 	addEachToBucket(name: bigint, window: () => readonly Column[], input: GroupRows): Column[] {
-		return this.#bucket(name, window).groups.addEach(input);
+		const { groups } = this.#bucket(name, window);
+		const results = groups.addEach(input);
+		groups.spill();
+		return results;
 	}
 
 	#bucket(name: bigint, window: () => readonly Column[]): Bucket {
@@ -174,7 +181,11 @@ export class WindowGroups {
 	/** Forgets the buckets up to one, including it. */
 	removeUpTo(last: bigint): void {
 		let count = 0;
-		while (count < this.#sorted.length && this.#sorted[count]! <= last) this.#buckets.delete(this.#sorted[count++]!);
+		while (count < this.#sorted.length && this.#sorted[count]! <= last) {
+			const name = this.#sorted[count++]!;
+			this.#buckets.get(name)!.groups.close();
+			this.#buckets.delete(name);
+		}
 		if (count > 0) this.#sorted = this.#sorted.slice(count);
 	}
 

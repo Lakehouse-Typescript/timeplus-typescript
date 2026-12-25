@@ -8,7 +8,16 @@ import type { GroupLayout } from "./groups.ts";
 export interface SavedLayout {
 	readonly functions: number;
 	readonly tracking: GroupLayout["tracking"];
+	/** Groups come in parts, with the times at which they were written. */
+	readonly hasCold: boolean;
 }
+
+/** The first byte: which kind of table it was. */
+const MEMORY = 0;
+const HYBRID = 1;
+const HYBRID_IN_PARTS = 2;
+
+const isInParts = ({ cold, keyTypes }: GroupLayout): boolean => cold !== undefined && keyTypes.length > 0;
 
 const trackings = ["none", "updates", "retractions"] as const;
 const trackingNames = ["None", "Updates", "UpdatesWithRetract"];
@@ -60,7 +69,7 @@ const withTwoLevels = (name: string): string =>
 const failed = (text: string): DbError => new DbError("RECOVER_CHECKPOINT_FAILED", text);
 
 export function saveLayout(output: ByteWriter, layout: GroupLayout, hybrid: boolean): void {
-	output.u8(hybrid ? 1 : 0);
+	output.u8(isInParts(layout) ? HYBRID_IN_PARTS : hybrid ? HYBRID : MEMORY);
 	output.string(methodName(layout, hybrid));
 	output.u8(trackings.indexOf(layout.tracking));
 	output.u8(layout.counts ? 1 : 0);
@@ -69,7 +78,8 @@ export function saveLayout(output: ByteWriter, layout: GroupLayout, hybrid: bool
 
 /** Reads what {@link saveLayout} has written. Fails if a query with this layout cannot go on with such groups. */
 export function loadLayout(input: ByteReader, layout: GroupLayout, hybrid: boolean): SavedLayout {
-	const wasHybrid = input.u8() === 1;
+	const kind = input.u8();
+	const wasHybrid = kind !== MEMORY;
 	const savedMethod = input.string();
 	const tracking = input.u8();
 	const counts = input.u8() === 1;
@@ -100,5 +110,5 @@ export function loadLayout(input: ByteReader, layout: GroupLayout, hybrid: boole
 		if (tracking > ownTracking)
 			throw failed("Failed to recover hybrid aggregated state: expected none of updates state, but got updates state");
 	}
-	return { functions, tracking: trackings[tracking]! };
+	return { functions, tracking: trackings[tracking]!, hasCold: kind === HYBRID_IN_PARTS };
 }

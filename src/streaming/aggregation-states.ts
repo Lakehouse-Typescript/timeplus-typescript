@@ -8,10 +8,12 @@ import { positionsOf } from "../processors/aggregator.ts";
 import { Chunk, TIMEOUT_WATERMARK, type Watermark } from "../processors/chunk.ts";
 import { plainColumn } from "../processors/plain-column.ts";
 import type { StreamingAggregationParams } from "./aggregation.ts";
+import type { ColdRules } from "./cold/cold-store.ts";
 import { onlyUpdates } from "./emit-params.ts";
 import { type GroupLayout, type GroupRows, Groups } from "./groups.ts";
 import { checkHybridKeys, hybridKeys } from "./hybrid-limits.ts";
 import {
+	changedTogether,
 	joinAll,
 	joinChanged,
 	joinInputs,
@@ -41,7 +43,8 @@ export class AggregationLayout {
 	/** The types of keys were found to be good, for which Proton waits until there are rows. */
 	#isChecked = false;
 
-	constructor(input: Header, params: StreamingAggregationParams) {
+	/** With `cold` groups that are not used for a while leave the memory. */
+	constructor(input: Header, params: StreamingAggregationParams, cold?: ColdRules) {
 		const { keys, windowKeys, aggregates, maxBlockSize, tracking, grouping, hybrid, delta } = params;
 		this.input = input;
 		this.params = params;
@@ -57,6 +60,7 @@ export class AggregationLayout {
 			tracking: grouping === "user defined" ? "updates" : tracking,
 			counts: tracking === "retractions" || (hybrid && delta !== undefined && keys.length > 0),
 			maxBlockSize,
+			cold,
 		};
 	}
 
@@ -120,6 +124,9 @@ export abstract class AggregationState {
 	/** Nothing was added yet. */
 	abstract get isEmpty(): boolean;
 
+	/** Lets go of files. */
+	close(): void {}
+
 	/** Adds the version, which is the same for all chunks of a result. */
 	protected versioned(chunks: Chunk[]): Chunk[] {
 		if (!this.layout.params.emitVersion) return chunks;
@@ -174,6 +181,15 @@ const allOf = (groups: Groups): PickedGroups => ({ groups, picked: groups.order(
 
 const filledOf = (groups: Groups): PickedGroups => ({ groups, picked: groups.filled(groups.order()) });
 
+/** All groups of a table that was made for this result. */
+function* allOfResult(result: Groups, pick: (groups: Groups) => PickedGroups): Generator<PickedGroups> {
+	try {
+		for (const view of result.views()) yield pick(view);
+	} finally {
+		result.close();
+	}
+}
+
 /** Results of some groups, or those that they had before they changed. */
 function* chunksOf(groups: Groups, picked: Uint32Array, previous = false): Generator<Chunk> {
 	for (const piece of groups.pieces(picked)) yield new Chunk(groups.columns(piece, previous), piece.length);
@@ -201,12 +217,16 @@ export class GlobalState extends AggregationState {
 		this.hasNewRows = true;
 		const part = this.#parts[input]!;
 		part.add(this.layout.rowsOf(chunk));
+		part.spill();
 		this.layout.checkSize(part.size);
 		return chunk.context?.watermark;
 	}
 
 	addEach(chunk: Chunk): Column[] {
-		return this.versionedEach(this.#parts[0]!.addEach(this.layout.rowsOf(chunk)), chunk.rows);
+		const [part] = this.#parts;
+		const results = part!.addEach(this.layout.rowsOf(chunk));
+		part!.spill();
+		return this.versionedEach(results, chunk.rows);
 	}
 
 	/** The rows of the next result. */
@@ -215,11 +235,16 @@ export class GlobalState extends AggregationState {
 		const { emitChangelog, emit } = this.layout.params;
 		if (emitChangelog) return this.#changelog();
 		const isUpdate = onlyUpdates(emit);
-		const { groups, picked } = isUpdate ? this.#changed() : this.#all();
-		const chunks = this.versioned([...chunksOf(groups, picked)]);
+		const chunks: Chunk[] = [];
+		for (const { groups, picked } of isUpdate ? this.#changed() : this.#all()) chunks.push(...chunksOf(groups, picked));
 		if (isUpdate) this.#settle();
-		else if (emit.delta) this.#parts = this.#parts.map(() => new Groups(this.layout.groups));
-		return chunks;
+		else if (emit.delta) {
+			this.#parts = this.#parts.map((part) => {
+				part.close();
+				return new Groups(this.layout.groups);
+			});
+		}
+		return this.versioned(chunks);
 	}
 
 	/** The hybrid table of Proton gives only groups that have rows, except for changes of a single input. */
@@ -227,21 +252,22 @@ export class GlobalState extends AggregationState {
 		return this.layout.params.hybrid && this.layout.groups.counts;
 	}
 
-	#all(): PickedGroups {
+	*#all(): Generator<PickedGroups> {
 		const filled = this.#parts.filter((part) => part.size > 0);
-		const groups = filled.length > 1 ? joinAll(this.layout.groups, [], filled) : (filled[0] ?? this.#parts[0]!);
-		return this.#leavesEmptyOut ? filledOf(groups) : allOf(groups);
+		const pick = this.#leavesEmptyOut ? filledOf : allOf;
+		if (filled.length > 1) yield* allOfResult(joinAll(this.layout.groups, [], filled), pick);
+		else for (const view of (filled[0] ?? this.#parts[0]!).views()) yield pick(view);
 	}
 
-	#changed(): PickedGroups {
-		const [groups] = this.#parts;
-		if (this.#parts.length === 1) return { groups: groups!, picked: this.#isInTurn ? groups!.changedInTurn() : groups!.changedInOrder() };
+	*#changed(): Generator<PickedGroups> {
 		const { keys, hybrid } = this.layout.params;
-		if (hybrid && keys.length > 0) {
-			const joined = joinOwnChanges(this.layout.groups, this.#parts);
-			return this.#leavesEmptyOut ? filledOf(joined) : allOf(joined);
-		}
-		return allOf(joinChanged(this.layout.groups, [], this.#parts, this.#isInTurn));
+		if (this.#parts.length === 1) {
+			for (const groups of this.#parts[0]!.views(true)) {
+				yield { groups, picked: this.#isInTurn ? groups.changedInTurn() : groups.changedInOrder() };
+			}
+		} else if (hybrid && keys.length > 0) {
+			yield* allOfResult(joinOwnChanges(this.layout.groups, this.#parts), this.#leavesEmptyOut ? filledOf : allOf);
+		} else yield allOf(joinChanged(this.layout.groups, [], this.#parts, this.#isInTurn));
 	}
 
 	#settle(): void {
@@ -265,15 +291,16 @@ export class GlobalState extends AggregationState {
 
 	#changes(): { before: Iterable<Chunk>; now: Iterable<Chunk> } {
 		const { keys, hybrid } = this.layout.params;
-		const { groups, picked } = this.#changed();
-		if (keys.length === 0) {
-			// The one group is there even if it has no rows.
-			return { before: groups.hasPrevious ? chunksOf(groups, picked, true) : [], now: chunksOf(groups, picked) };
+		const before: Chunk[] = [];
+		const now: Chunk[] = [];
+		for (const { groups, picked } of this.#changed()) {
+			// The one group without keys is there even if it has no rows.
+			const [old, filled] = keys.length > 0 ? [groups.filledBefore(picked), groups.filled(picked)] : [picked, picked];
+			if (keys.length > 0 || groups.hasPrevious) before.push(...chunksOf(groups, old, true));
+			now.push(...chunksOf(groups, filled));
 		}
-		const filled = groups.filled(picked);
 		// The hybrid table of Proton says nothing at all if none of the changed groups has rows any more.
-		if (hybrid && filled.length === 0) return { before: [], now: [] };
-		return { before: chunksOf(groups, groups.filledBefore(picked), true), now: chunksOf(groups, filled) };
+		return hybrid && now.length === 0 ? { before: [], now: [] } : { before, now };
 	}
 
 	#joinedChanges(): { before: Iterable<Chunk>; now: Iterable<Chunk> } {
@@ -282,10 +309,19 @@ export class GlobalState extends AggregationState {
 		const parts = this.#parts;
 		const chunks = ({ groups: joined, picked }: PickedGroups): Iterable<Chunk> => chunksOf(joined, picked);
 		if (hybrid && keys.length > 0) {
-			const { before, now } = parts.some((part) => part.keepsPrevious)
-				? joinUntilChanged(groups, parts)
-				: { before: new Groups(groups), now: joinAll(groups, [], parts) };
-			return { before: chunks(filledOf(before)), now: chunks(filledOf(now)) };
+			if (!parts.some((part) => part.keepsPrevious)) {
+				const now: Chunk[] = [];
+				for (const all of allOfResult(joinAll(groups, [], parts), filledOf)) now.push(...chunks(all));
+				return { before: [], now };
+			}
+			const old: Chunk[] = [];
+			const current: Chunk[] = [];
+			for (const some of changedTogether(groups, [], parts)) {
+				const { before, now } = joinUntilChanged(groups, some);
+				old.push(...chunks(filledOf(before)));
+				current.push(...chunks(filledOf(now)));
+			}
+			return { before: old, now: current };
 		}
 		const before = joinPrevious(groups, parts, this.#isInTurn);
 		// Groups that have lost all their rows are not left out of what is true now.
@@ -331,7 +367,9 @@ export class OwnEmitState extends AggregationState {
 	}
 
 	addEach(chunk: Chunk): Column[] {
-		return this.versionedEach(this.#groups.addEach(this.layout.rowsOf(chunk)), chunk.rows);
+		const results = this.#groups.addEach(this.layout.rowsOf(chunk));
+		this.#groups.spill();
+		return this.versionedEach(results, chunk.rows);
 	}
 
 	/** Results that functions have ready after the last rows; a group may have several, or none. */
@@ -340,6 +378,7 @@ export class OwnEmitState extends AggregationState {
 		const groups = this.#groups.changedInOrder();
 		const { columns, rows } = repeating(() => this.#groups.columnsOfEach(groups, (state) => call!.flush!(state)));
 		this.#groups.settle();
+		this.#groups.spill();
 		this.#added = undefined;
 		return rows > 0 ? new Chunk(this.versionedEach(columns, rows), rows) : undefined;
 	}
@@ -360,39 +399,64 @@ export class OwnEmitState extends AggregationState {
 const isSameWhenMerged = ({ name }: AggregateFunction): boolean =>
 	/^(count|sum|avg|min|max|any|earliest|latest|arg_min|arg_max)(_if|_null)*$/.test(name);
 
-/** The groups of a window or only those that have changed, and the values of `window_start` and `window_end`; nothing if there are none. */
-function pickWindow(
+/** Groups of a window with the values of `window_start` and `window_end`. */
+interface PickedWindow extends PickedGroups {
+	readonly values: readonly Column[];
+}
+
+/** The groups of a window or only those that have changed. They come in several parts if they do not fit into memory together. */
+function* pickWindow(
 	{ groups: layout, params }: AggregationLayout,
 	inputs: readonly WindowGroups[],
 	{ buckets: names }: WindowOfBuckets,
 	onlyChanged: boolean,
-): (PickedGroups & { values: readonly Column[] }) | undefined {
+): Generator<PickedWindow> {
 	const bucketsOf = (input: WindowGroups): Bucket[] => names.flatMap((name) => input.bucket(name) ?? []);
 	const pieces = inputs.map((input) => bucketsOf(input).map(({ groups }) => groups));
 	const [some] = inputs.flatMap(bucketsOf);
-	if (!some || (onlyChanged && !pieces.flat().some((piece) => piece.hasChanges))) return undefined;
+	if (!some || (onlyChanged && !pieces.flat().some((piece) => piece.hasChanges))) return;
 	const { window: values } = some;
 	const [only] = pieces;
 	if (inputs.length === 1 && only!.length === 1 && (!onlyChanged || params.hybrid || layout.functions.every(isSameWhenMerged))) {
-		const [groups] = only!;
-		return { groups: groups!, picked: onlyChanged ? groups!.inNewTable(groups!.changedInOrder()) : groups!.order(), values };
+		for (const groups of only![0]!.views(onlyChanged)) {
+			yield { groups, picked: onlyChanged ? groups.inNewTable(groups.changedInOrder()) : groups.order(), values };
+		}
+		return;
 	}
 	const isWhole = names.length === 1;
 	if (!isWhole && !params.hybrid && keepsPiecesApart(layout)) {
 		const found = names.map((name) => inputs.flatMap((input) => input.bucket(name) ?? []));
 		const wanted = found.filter((parts) => parts.length > 0 && (!onlyChanged || parts.some(({ groups }) => groups.hasChanges)));
 		const apart = wanted.map((parts) => ({ window: parts[0]!.window, parts: parts.map(({ groups }) => groups) }));
-		return { ...allOf(joinPiecesApart(layout, apart, !onlyChanged && inputs.length > 1)), values };
+		yield { ...allOf(joinPiecesApart(layout, apart, !onlyChanged && inputs.length > 1)), values };
+		return;
 	}
 	// A piece alone says nothing about the window, so that its times do not count.
 	const window = isWhole ? values : layout.windowTypes.map((type) => timeColumn(type, 0n));
+	if (params.hybrid) {
+		const all = pieces.flat();
+		if (!onlyChanged) {
+			for (const joined of allOfResult(joinAll(layout, window, all), allOf)) yield { ...joined, values };
+			return;
+		}
+		for (const parts of changedTogether(layout, window, all)) {
+			const ofInputs: Groups[][] = [];
+			let next = 0;
+			for (const { length } of pieces) ofInputs.push(parts.slice(next, (next += length)));
+			yield { ...allOf(joinInputs(layout, window, ofInputs)), values };
+		}
+		return;
+	}
 	if (onlyChanged) {
-		if (params.hybrid && inputs.length > 1) return { ...allOf(joinInputs(layout, window, pieces)), values };
 		const all = names.flatMap((name) => inputs.flatMap((input) => input.bucket(name)?.groups ?? []));
-		return { ...allOf(joinChanged(layout, window, all, false)), values };
+		yield { ...allOf(joinChanged(layout, window, all, false)), values };
+		return;
+	}
+	if (inputs.length === 1) {
+		yield { ...allOf(joinAll(layout, window, only!)), values };
+		return;
 	}
 	const filled = inputs.filter((input) => input.buckets.length > 0);
-	if (inputs.length === 1 || params.hybrid) return { ...allOf(joinAll(layout, window, pieces.flat())), values };
 	const joined = names.flatMap((name) => {
 		const parts = filled.flatMap((input) => input.bucket(name) ?? []);
 		if (parts.length === 0) return [];
@@ -404,7 +468,7 @@ function pickWindow(
 					parts.map(({ groups }) => groups),
 				);
 	});
-	return { ...allOf(isWhole ? joined[0]! : joinAll(layout, window, joined)), values };
+	yield { ...allOf(isWhole ? joined[0]! : joinAll(layout, window, joined)), values };
 }
 
 /** Groups by the windows of `tumble` and `hop`. */
@@ -483,15 +547,15 @@ export class WindowState extends AggregationState {
 		const isTumble = this.layout.params.emit.window!.kind === "tumble";
 		const chunks: Chunk[] = [];
 		for (const window of windows) {
-			const found = pickWindow(this.layout, this.#parts, window, this.#onlyUpdates);
-			if (!found || found.picked.length === 0) {
-				if (countsAll) this.skipVersion();
-				continue;
+			const parts: Chunk[] = [];
+			for (const { groups, picked, values } of pickWindow(this.layout, this.#parts, window, this.#onlyUpdates)) {
+				const rows = picked.length;
+				if (rows === 0) continue;
+				const times = isTumble ? values.map((value) => new ColumnConst(value, rows)) : this.layout.windowColumns(window, rows);
+				parts.push(new Chunk([...times, ...groups.columns(picked)], rows));
 			}
-			const { groups, picked, values } = found;
-			const rows = picked.length;
-			const times = isTumble ? values.map((value) => new ColumnConst(value, rows)) : this.layout.windowColumns(window, rows);
-			chunks.push(...this.versioned([new Chunk([...times, ...groups.columns(picked)], rows)]));
+			if (parts.length > 0) chunks.push(...this.versioned(parts));
+			else if (countsAll) this.skipVersion();
 		}
 		return chunks;
 	}

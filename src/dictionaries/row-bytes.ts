@@ -2,6 +2,8 @@ import {
 	allocateVector,
 	type Column,
 	ColumnArray,
+	ColumnFixedString,
+	ColumnLowCardinality,
 	ColumnNullable,
 	ColumnString,
 	ColumnVector,
@@ -108,6 +110,12 @@ export function readValues(sample: Column, bytes: Uint8Array, places: Uint32Arra
 		return new ColumnWide(sample.kind, data);
 	}
 	if (sample instanceof ColumnString) return readStrings(bytes, places);
+	if (sample instanceof ColumnFixedString) {
+		const chars = new Uint8Array(places.length * sample.width);
+		readFixed(bytes, places, sample.width, chars);
+		return new ColumnFixedString(sample.width, chars);
+	}
+	if (sample instanceof ColumnLowCardinality) return ColumnLowCardinality.encode(readValues(sample.dictionary, bytes, places));
 	if (sample instanceof ColumnNullable) return readNullable(sample, bytes, places);
 	return readArrays(sample as ColumnArray, bytes, places);
 }

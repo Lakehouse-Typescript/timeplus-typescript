@@ -1,6 +1,6 @@
 import {
-	type ArrayBuilder,
 	type AggregateStateValue,
+	type ArrayBuilder,
 	type Column,
 	type ColumnAggregateState,
 	type ColumnArray,
@@ -16,7 +16,14 @@ import {
 import type { ByteReader, ByteWriter } from "../common/bytes.ts";
 import { DbError, fail } from "../common/errors.ts";
 import { ArrayType, type DataType, MapType, NullableType, types } from "../types/index.ts";
-import { type AggregateFunction, type AggregateFunctionType, createGroups, type GroupedStates, wrapState } from "./aggregate-function.ts";
+import {
+	type AggregateFunction,
+	type AggregateFunctionType,
+	createGroups,
+	type GroupedStates,
+	restoreState,
+	wrapState,
+} from "./aggregate-function.ts";
 import { LibcxxMap } from "./hash-map-order.ts";
 import { stateKeyOf, stateTypeOf } from "./state-types.ts";
 import { BoundAggregate, BoundStates, bindAdd, bindNegate, grown, type MaskedStates, nestedGroups, type RowStep } from "./support.ts";
@@ -179,6 +186,9 @@ class ArrayGroups<S> implements GroupedStates<S> {
 	merge(group: number, state: S): void {
 		this.#nested.merge(group, state);
 	}
+	restore(group: number, state: S): void {
+		restoreState(this.#nested, group, state);
+	}
 
 	reset(group: number): void {
 		this.#nested.reset(group);
@@ -252,6 +262,9 @@ class StateGroups<S> implements MaskedStates<S> {
 	}
 	merge(group: number, state: S): void {
 		this.#nested.merge(group, state);
+	}
+	restore(group: number, state: S): void {
+		restoreState(this.#nested, group, state);
 	}
 	reset(group: number): void {
 		this.#nested.reset(group);
@@ -336,6 +349,9 @@ class MergeGroups<S> implements GroupedStates<S> {
 	}
 	merge(group: number, state: S): void {
 		this.#nested.merge(group, state);
+	}
+	restore(group: number, state: S): void {
+		restoreState(this.#nested, group, state);
 	}
 	reset(group: number): void {
 		this.#nested.reset(group);
@@ -628,6 +644,10 @@ class OrFillGroups<S> implements MaskedStates<FilledState<S>> {
 	merge(group: number, state: FilledState<S>): void {
 		this.#nested.merge(group, state.nested);
 		this.#filled[group]! |= state.filled;
+	}
+	restore(group: number, state: FilledState<S>): void {
+		restoreState(this.#nested, group, state.nested);
+		this.#filled[group] = state.filled;
 	}
 	reset(group: number): void {
 		this.#nested.reset(group);

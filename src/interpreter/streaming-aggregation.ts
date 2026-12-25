@@ -3,6 +3,7 @@ import { DbError } from "../common/errors.ts";
 import type { Settings } from "../common/settings.ts";
 import type { AggregationParams } from "../processors/aggregation-params.ts";
 import type { SessionKeyParams, StreamingAggregationParams, StreamingGrouping } from "../streaming/aggregation.ts";
+import { coldSettings } from "../streaming/cold/cold-store.ts";
 import { type EmitParams, onlyUpdates } from "../streaming/emit-params.ts";
 import { windowEnd, windowStart } from "../streaming/names.ts";
 import { DateTime64Type } from "../types/index.ts";
@@ -74,6 +75,7 @@ export function streamingAggregationParams({
 		emitChangelog,
 		onlyRealUpdates: settings.bool("optimize_aggregation_emit_on_updates"),
 		hybrid,
+		cold: hybrid ? coldSettings(settings, "aggregate_state_ttl_sec") : undefined,
 		sessionKey: emit.session && sessionKeyOf(emit.session, input, settings),
 	};
 }

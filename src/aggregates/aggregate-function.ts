@@ -60,7 +60,7 @@ export interface GroupedStates<S = unknown> {
 	get(group: number): S;
 	/** Adds a state to that of a group. */
 	merge(group: number, state: S): void;
-	/** Takes a state from a checkpoint for a group that has got nothing yet. Without this it is merged. */
+	/** Takes a state for a group that has got nothing yet; see {@link restoreState}. */
 	restore?(group: number, state: S): void;
 	/** Writes the states of many groups at once. Without this they are written one by one; see {@link saveStates}. */
 	save?(groups: Uint32Array, output: ByteWriter): void;
@@ -86,6 +86,15 @@ export function mergeSaved<S>(
 ): void {
 	if (states.mergeSaved) states.mergeSaved(input, groups, count);
 	else for (let i = 0; i < count; i++) states.merge(groups[i]!, aggregate.deserialize(input));
+}
+
+/**
+ * Gives a group that has got nothing yet a state that nobody else needs. Some functions, such as `top_k`, have values in an order that
+ * changes when states are merged; so the state is taken as it is, unless the function says that it does not matter.
+ */
+export function restoreState<S>(states: GroupedStates<S>, group: number, state: S): void {
+	if (states.restore) states.restore(group, state);
+	else states.merge(group, state);
 }
 
 /** {@link GroupedStates} for functions that have none of their own. */
@@ -128,6 +137,10 @@ export class ObjectStates<S> implements GroupedStates<S> {
 
 	merge(group: number, state: S): void {
 		this.#function.merge(this.#states[group]!, state);
+	}
+
+	restore(group: number, state: S): void {
+		this.#states[group] = state;
 	}
 
 	reset(group: number): void {

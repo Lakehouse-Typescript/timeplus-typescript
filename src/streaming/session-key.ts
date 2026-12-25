@@ -1,4 +1,4 @@
-import { createGroups, type GroupedStates } from "../aggregates/aggregate-function.ts";
+import { createGroups, type GroupedStates, restoreState } from "../aggregates/aggregate-function.ts";
 import { type Column, type ColumnVector, concatColumns } from "../columns/index.ts";
 import type { ByteReader, ByteWriter } from "../common/bytes.ts";
 import { DbError } from "../common/errors.ts";
@@ -7,28 +7,21 @@ import { streamingTable } from "../processors/hash-table/choose.ts";
 import { KeyColumns } from "../processors/hash-table/key-table.ts";
 import { type AggregationLayout, AggregationState } from "./aggregation-states.ts";
 import type { Clock } from "./clock.ts";
-import { type GroupRows, restoreState } from "./groups.ts";
+import { ColdGroups } from "./cold/cold-groups.ts";
+import { WaitingList } from "./cold/waiting-list.ts";
+import type { GroupRows } from "./groups.ts";
 import { orderOfKeys } from "./key-order.ts";
 import type { SavedLayout } from "./saved-layout.ts";
 import { loadColumn, saveColumn } from "./state-columns.ts";
-
-/** A session that waits to be closed by the timeout. */
-interface Waiting {
-	readonly group: number;
-	readonly since: number;
-	isDone: boolean;
-}
 
 /** The open session of a key. */
 interface OpenSession {
 	/** Times of its first and last event. */
 	first: bigint;
 	last: bigint;
-	waiting: Waiting | undefined;
+	/** Its number among those that wait to be closed by the timeout, or -1. */
+	waiting: number;
 }
-
-/** Forgotten keys are removed when there are more than this and more than of the others. */
-const MANY_FORGOTTEN = 1024;
 
 /** The rows of a result: numbers of rows of the input that have the keys, and the values. */
 class SessionResults {
@@ -57,21 +50,25 @@ export class SessionKeyState extends AggregationState {
 	#table;
 	#keys = new KeyColumns();
 	#states: GroupedStates[];
-	/** The session of each key that was seen, if it is open. */
+	/** The session of each key that has a group, if it is open. */
 	#sessions: (OpenSession | undefined)[] = [];
-	#open = 0;
-	/** Sessions by age, the oldest first. */
-	#waiting: Waiting[] = [];
+	/** Knows which sessions are open and in memory, and keeps the others. */
+	readonly #cold: ColdGroups;
+	readonly #waiting = new WaitingList();
 
 	constructor(layout: AggregationLayout, now: Clock) {
 		super(layout);
 		this.#now = now;
 		this.#table = streamingTable(layout.groups.keyTypes.length > 0 ? layout.groups.keyTypes : [layout.input[0]!.type]);
 		this.#states = layout.functions.map(createGroups);
+		this.#cold = new ColdGroups(layout.groups.cold!, (contents, address) => {
+			contents.position += 16;
+			this.#waiting.move(contents.f64(), -1 - address);
+		});
 	}
 
 	get isEmpty(): boolean {
-		return this.#open === 0;
+		return this.#cold.recency.size === 0 && this.#cold.store.size === 0;
 	}
 
 	add(): Watermark | undefined {
@@ -92,14 +89,13 @@ export class SessionKeyState extends AggregationState {
 		if (chunk.rows === 0) this.#closeOld(new Set(), parts);
 		else {
 			const input = this.layout.rowsOf(chunk);
-			const groups = new Uint32Array(chunk.rows);
-			if (this.#table.insert(input.keys, chunk.rows, groups) > 0) {
-				this.#keys.append(input.keys, this.#table.fresh.subarray(0, this.#table.added));
-				for (const states of this.#states) states.ensure(this.#table.size);
-			}
+			const groups = this.#find(input.keys, chunk.rows);
+			const missing = this.#cold.touch(groups, chunk.rows, this.#table.size);
+			if (missing.length > 0) this.#fetch(input.keys, groups, missing);
 			if (start === undefined && end === undefined) this.#addRows(chunk, input, groups, parts);
 			else this.#addByConditions(chunk, input, groups, parts);
-			this.#forget();
+			this.#spill();
+			this.#closeGaps(this.#cold.mostGaps);
 		}
 		// The version counts how often there was a look at the sessions, not only the results.
 		const columns = parts.length === 0 ? [] : parts[0]!.map((_, i) => concatColumns(parts.map((part) => part[i]!)));
@@ -107,28 +103,90 @@ export class SessionKeyState extends AggregationState {
 		return result!.rows > 0 ? result : undefined;
 	}
 
+	/** The groups of keys, which are made if they are new. */
+	#find(keys: readonly Column[], rows: number): Uint32Array {
+		const groups = new Uint32Array(rows);
+		if (this.#table.insert(keys, rows, groups) > 0) {
+			this.#keys.append(keys, this.#table.fresh.subarray(0, this.#table.added));
+			for (const states of this.#states) states.ensure(this.#table.size);
+		}
+		return groups;
+	}
+
+	/** Brings the sessions of some rows back into memory, if they are open. */
+	#fetch(keys: readonly Column[], groups: Uint32Array, rows: Uint32Array): void {
+		const { store } = this.#cold;
+		if (store.size === 0) return;
+		const found = store.find(
+			keys.map((column) => column.gather(rows)),
+			rows.length,
+			true,
+		);
+		for (let i = 0; i < found.size; i++) this.#read(groups[rows[found.wanted[i]!]!]!, found.contents(i));
+	}
+
+	/** Writes all that is known about a session. */
+	#write(group: number, output: ByteWriter): boolean {
+		const { first, last, waiting } = this.#sessions[group]!;
+		output.u64(first);
+		output.u64(last);
+		output.f64(waiting);
+		output.f64(this.#waiting.since(waiting));
+		for (const [i, call] of this.layout.functions.entries()) call.serialize(this.#states[i]!.get(group), output);
+		return false;
+	}
+
+	/** Opens a session with what {@link #write} wrote, when there were so many functions. Returns when it began to wait. */
+	#read(group: number, input: ByteReader, functions = this.layout.functions.length): number {
+		const session = this.#openSession(group);
+		session.first = input.u64();
+		session.last = input.u64();
+		session.waiting = input.f64();
+		this.#waiting.move(session.waiting, group);
+		const since = input.f64();
+		for (const [i, call] of this.layout.functions.slice(0, functions).entries()) {
+			restoreState(this.#states[i]!, group, call.deserialize(input));
+		}
+		return since;
+	}
+
+	/** Moves the sessions out of memory that had no rows for the longest time, if there are too many. */
+	#spill(): void {
+		const cold = this.#cold;
+		if (cold.excess > 0) this.#putAway(cold.excess);
+	}
+
+	#putAway(count: number): void {
+		const cold = this.#cold;
+		cold.putAway(
+			cold.recency.takeOldest(count),
+			(groups) => this.#keys.columns!.map((column) => column.gather(groups)),
+			(group, output) => this.#write(group, output),
+			(group, address) => {
+				const { waiting } = this.#sessions[group]!;
+				if (address === undefined) this.#waiting.remove(waiting);
+				else this.#waiting.move(waiting, -1 - address);
+				this.#sessions[group] = undefined;
+			},
+		);
+	}
+
 	#timesOf({ columns }: Chunk): ArrayLike<number | bigint> {
 		return (columns[this.layout.params.sessionKey!.time]!.full() as ColumnVector).data;
 	}
 
 	#openSession(group: number): OpenSession {
-		const session = { first: (1n << 64n) - 1n, last: 0n, waiting: undefined };
+		const session = { first: (1n << 64n) - 1n, last: 0n, waiting: -1 };
 		for (const states of this.#states) states.reset(group);
 		this.#sessions[group] = session;
-		this.#open++;
+		this.#cold.recency.touch(group);
 		return session;
 	}
 
 	#close(group: number): void {
-		const { waiting } = this.#sessions[group]!;
-		if (waiting) waiting.isDone = true;
+		this.#waiting.remove(this.#sessions[group]!.waiting);
 		this.#sessions[group] = undefined;
-		this.#open--;
-	}
-
-	#wait(group: number, session: OpenSession, since: number): void {
-		session.waiting = { group, since, isDone: false };
-		this.#waiting.push(session.waiting);
+		this.#cold.recency.remove(group);
 	}
 
 	/** Notes the time of an event. Returns whether the session is as long as it may be. */
@@ -163,7 +221,7 @@ export class SessionKeyState extends AggregationState {
 		const now = this.#now();
 		for (const group of fresh) {
 			const session = this.#sessions[group];
-			if (session && !session.waiting) this.#wait(group, session, now);
+			if (session && session.waiting < 0) session.waiting = this.#waiting.add(group, now);
 		}
 	}
 
@@ -192,7 +250,7 @@ export class SessionKeyState extends AggregationState {
 		const open = (row: number, group: number): void => {
 			const session = this.#openSession(group);
 			extend(row, session);
-			this.#wait(group, session, now);
+			session.waiting = this.#waiting.add(group, now);
 		};
 
 		for (let row = 0; row < rows; row++) {
@@ -221,26 +279,39 @@ export class SessionKeyState extends AggregationState {
 	/** Closes sessions that have been open for too long. A key in `closed` had one that was closed just now, and does not wait any more. */
 	#closeOld(closed: ReadonlySet<number>, parts: Column[][]): void {
 		const { timeout, onlyMaxSpan } = this.layout.params.sessionKey!;
-		const now = this.#now();
-		const old: Waiting[] = [];
-		let count = 0;
-		for (const waiting of this.#waiting) {
-			if (!waiting.isDone && !closed.has(waiting.group)) {
-				if (now <= waiting.since + timeout) break;
-				old.push(waiting);
+		const old = this.#waiting.takeOld(this.#now() - timeout, (place) => place >= 0 && closed.has(place));
+		if (old.places.length === 0) return;
+		const groups: number[] = [];
+		const since: number[] = [];
+		const addresses: number[] = [];
+		for (const [i, place] of old.places.entries()) {
+			if (place < 0) addresses.push(-1 - place);
+			else {
+				groups.push(place);
+				since.push(old.since[i]!);
 			}
-			count++;
 		}
-		if (count > 0) this.#waiting = this.#waiting.slice(count);
-		if (old.length > 0 && !onlyMaxSpan) parts.push(this.#resultsOf(this.#sortByAge(old)));
-		for (const { group } of old) this.#close(group);
+		if (addresses.length > 0) {
+			const rows = this.#cold.store.takeAt(Float64Array.from(addresses));
+			if (rows.size > 0) {
+				const found = this.#find(rows.keys(this.layout.groups.keyTypes), rows.size);
+				this.#cold.touch(found, 0, this.#table.size);
+				for (const [i, group] of found.entries()) {
+					groups.push(group);
+					since.push(this.#read(group, rows.contents(i)));
+				}
+			}
+		}
+		if (groups.length > 0 && !onlyMaxSpan) parts.push(this.#resultsOf(this.#sortByAge(groups, since)));
+		for (const group of groups) this.#close(group);
 	}
 
 	/** Sessions that began in the same millisecond come in the order of their keys. */
-	#sortByAge(sessions: readonly Waiting[]): Uint32Array {
-		const groups = Uint32Array.from(sessions, ({ group }) => group);
+	#sortByAge(sessions: readonly number[], since: readonly number[]): Uint32Array {
+		const order = [...sessions.keys()].sort((a, b) => since[a]! - since[b]!);
+		const groups = Uint32Array.from(order, (i) => sessions[i]!);
 		for (let start = 0, end = 0; start < groups.length; start = end) {
-			while (end < groups.length && sessions[end]!.since === sessions[start]!.since) end++;
+			while (end < groups.length && since[order[end]!] === since[order[start]!]) end++;
 			if (end - start === 1) continue;
 			const run = groups.slice(start, end);
 			const keys = this.#keys.columns!.map((column) => column.gather(run));
@@ -249,25 +320,21 @@ export class SessionKeyState extends AggregationState {
 		return groups;
 	}
 
-	/** Makes new tables without the keys that have no session. */
-	#forget(): void {
-		const size = this.#table.size;
-		const forgotten = size - this.#open;
-		if (forgotten <= MANY_FORGOTTEN || forgotten <= this.#open) return;
-		const numbers = new Map<number, number>();
-		const kept: number[] = [];
-		for (let group = 0; group < size; group++) {
-			if (!this.#sessions[group]) continue;
-			numbers.set(group, kept.length);
-			kept.push(group);
-		}
+	/** Makes new tables without the keys that have no session in memory, if there are more than so many. */
+	#closeGaps(most: number): void {
+		const { size } = this.#table;
+		const cold = this.#cold;
+		const open = cold.recency.size;
+		if (size - open <= Math.max(most, open)) return;
+		const kept = Uint32Array.from({ length: size }, (_, group) => group).filter((group) => this.#sessions[group]);
 		const old = this.#states;
-		const keys = this.#keys.columns!.map((column) => column.gather(Uint32Array.from(kept)));
-		this.#fill(keys, kept.length);
-		for (const [i, states] of this.#states.entries()) for (const [group, number] of numbers) states.merge(number, old[i]!.get(group));
-		this.#sessions = kept.map((group) => this.#sessions[group]);
-		this.#waiting = this.#waiting.filter(({ isDone }) => !isDone).map((waiting) => ({ ...waiting, group: numbers.get(waiting.group)! }));
-		for (const waiting of this.#waiting) this.#sessions[waiting.group]!.waiting = waiting;
+		this.#fill(kept.length > 0 ? this.#keys.columns!.map((column) => column.gather(kept)) : [], kept.length);
+		for (const [i, states] of this.#states.entries()) {
+			for (const [number, group] of kept.entries()) restoreState(states, number, old[i]!.get(group));
+		}
+		this.#sessions = Array.from(kept, (group) => this.#sessions[group]);
+		for (const [number, session] of this.#sessions.entries()) this.#waiting.move(session!.waiting, number);
+		cold.renumber(kept);
 	}
 
 	#fill(keys: readonly Column[], count: number): void {
@@ -281,44 +348,61 @@ export class SessionKeyState extends AggregationState {
 		for (const states of this.#states) states.ensure(count);
 	}
 
-	protected *saveGroups(output: ByteWriter): Generator<void> {
-		const groups = [...this.#sessions.keys()].filter((group) => this.#sessions[group]);
-		output.varUInt(groups.length);
-		if (groups.length === 0) return;
-		const picked = Uint32Array.from(groups);
-		for (const [i, type] of this.layout.groups.keyTypes.entries()) saveColumn(output, type, this.#keys.columns![i]!.gather(picked));
-		const waiting = new Map(this.#waiting.map((entry, i) => [entry, i + 1]));
-		for (const [at, group] of groups.entries()) {
-			if (at % 1024 === 1023) yield;
-			const session = this.#sessions[group]!;
-			output.u64(session.first);
-			output.u64(session.last);
-			output.varUInt((session.waiting && waiting.get(session.waiting)) ?? 0);
-			output.f64(session.waiting?.since ?? 0);
-			for (const [i, call] of this.layout.functions.entries()) call.serialize(this.#states[i]!.get(group), output);
-		}
+	override close(): void {
+		this.#cold.store.close();
 	}
 
-	protected loadGroups(input: ByteReader, saved: SavedLayout): void {
-		const count = input.varUInt();
-		if (count === 0) return;
-		this.#fill(
-			this.layout.groups.keyTypes.map((type) => loadColumn(input, type, count)),
-			count,
-		);
-		const order: { place: number; entry: Waiting }[] = [];
-		for (let group = 0; group < count; group++) {
-			const session: OpenSession = { first: input.u64(), last: input.u64(), waiting: undefined };
-			const place = input.varUInt();
-			const since = input.f64();
-			if (place > 0) {
-				session.waiting = { group, since, isDone: false };
-				order.push({ place, entry: session.waiting });
+	/** Open sessions in parts, those in memory first: their keys, what is known about each, and when that was written. */
+	protected *saveGroups(output: ByteWriter): Generator<void> {
+		const cold = this.#cold;
+		const { keyTypes } = this.layout.groups;
+		cold.prepareToSave();
+		output.varUInt(cold.recency.size + cold.store.size);
+		output.varUInt(cold.store.expiry.files);
+		output.f64(this.#waiting.first);
+		const hot = cold.recency.inOrder().filter((group) => !cold.isOver(group));
+		if (hot.length > 0) {
+			output.varUInt(hot.length);
+			for (const [i, type] of keyTypes.entries()) saveColumn(output, type, this.#keys.columns![i]!.gather(hot));
+			for (const [at, group] of hot.entries()) {
+				if (at % 1024 === 1023) yield;
+				this.#write(group, output);
+				output.u32(cold.written[group]!);
 			}
-			this.#sessions[group] = session;
-			for (let i = 0; i < saved.functions; i++) restoreState(this.#states[i]!, group, this.layout.functions[i]!, input);
 		}
-		this.#open = count;
-		this.#waiting = order.sort((a, b) => a.place - b.place).map(({ entry }) => entry);
+		for (const rows of cold.store.all()) {
+			yield;
+			output.varUInt(rows.size);
+			for (const [i, column] of rows.keys(keyTypes).entries()) saveColumn(output, keyTypes[i]!, column);
+			for (let row = 0; row < rows.size; row++) {
+				const contents = rows.contents(row);
+				output.append(contents.take(contents.remaining));
+				output.u32(rows.written[row]!);
+			}
+		}
+		output.varUInt(0);
+	}
+	protected loadGroups(input: ByteReader, saved: SavedLayout): void {
+		if (!saved.hasCold) throw new DbError("RECOVER_CHECKPOINT_FAILED", "The sessions were saved by an older version");
+		const cold = this.#cold;
+		const { keyTypes } = this.layout.groups;
+		const isSmall = input.varUInt() <= cold.mostHot;
+		const files = input.varUInt();
+		this.#waiting.first = input.f64();
+		for (let count = input.varUInt(); count > 0; count = input.varUInt()) {
+			const groups = this.#find(
+				keyTypes.map((type) => loadColumn(input, type, count)),
+				count,
+			);
+			cold.touch(groups, 0, this.#table.size);
+			for (const group of groups) {
+				const since = this.#read(group, input, saved.functions);
+				const { waiting } = this.#sessions[group]!;
+				if (waiting >= this.#waiting.first) this.#waiting.restore(waiting, group, since);
+				cold.written[group] = input.u32();
+			}
+			if (!isSmall) this.#putAway(count);
+		}
+		cold.store.expiry.files = files;
 	}
 }

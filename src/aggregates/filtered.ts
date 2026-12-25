@@ -2,7 +2,7 @@ import { type Column, type ColumnBuilder, ColumnNullable, type ColumnVector, typ
 import type { ByteReader, ByteWriter } from "../common/bytes.ts";
 import { DbError } from "../common/errors.ts";
 import { type DataType, NullableType } from "../types/index.ts";
-import { type AggregateFunction, type GroupedStates, mergeSaved, saveStates } from "./aggregate-function.ts";
+import { type AggregateFunction, type GroupedStates, mergeSaved, restoreState, saveStates } from "./aggregate-function.ts";
 import { alignedBytes, writePicked } from "./numbers.ts";
 import { stateKeyOf } from "./state-types.ts";
 import { countOnes } from "./sums.ts";
@@ -323,6 +323,16 @@ class FilteredGroups<S> implements MaskedStates<S | PresentState<S>> {
 		if (presence === "flag") this.#present[group]! |= present;
 		else this.#present[group]! += present;
 		this.#nested.merge(group, nested);
+	}
+
+	restore(group: number, state: S | PresentState<S>): void {
+		if (this.#function.presence === "none") {
+			restoreState(this.#nested, group, state as S);
+			return;
+		}
+		const { present, nested } = state as PresentState<S>;
+		this.#present[group] = present;
+		restoreState(this.#nested, group, nested);
 	}
 
 	save(groups: Uint32Array, output: ByteWriter): void {
