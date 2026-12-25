@@ -3,6 +3,7 @@ import { DbError } from "../../common/errors.ts";
 import { type ActionsDag, arrayJoinElement } from "../../interpreter/actions.ts";
 import type { QueryContext } from "../../interpreter/context.ts";
 import { describeActions, describeActionsJson } from "../explain-actions.ts";
+import { rowFilter } from "../filter.ts";
 import type { JsonMap } from "../json-text.ts";
 import type { Operator } from "../operator.ts";
 import { ArrayJoinTransform } from "../operators/array-join.ts";
@@ -60,6 +61,7 @@ export function filteredHeader(header: Header, column: string, remove: boolean):
 	if (remove) return header.filter((_, i) => i !== position);
 	const condition = header[position]!;
 	if (condition.constant) return header;
+	rowFilter(condition.type.columnOf([]));
 	return header.map((item, i): NameAndType => (i === position ? { ...item, constant: condition.type.columnOf([1]) } : item));
 }
 

@@ -366,7 +366,7 @@ export class QueryAnalyzer {
 		const column = columnName(node);
 		step.require(column);
 		const { type } = actions.get(column);
-		if (!isCondition(type)) {
+		if (clause !== "HAVING" && !isCondition(type)) {
 			throw new DbError("ILLEGAL_TYPE_OF_COLUMN_FOR_FILTER", `Invalid type for filter in ${clause}: ${type.name}`);
 		}
 		return { actions, column, remove: false, constant: this.#constantCondition(actions, column, input) };

@@ -12,6 +12,7 @@ import { WindowTransform } from "../operators/window.ts";
 import type { PipelineModel } from "../pipeline-model.ts";
 import type { PlanOutput, PlanStep } from "../plan.ts";
 import { hasSortPrefix, sortDescriptionJson, sortDescriptionText } from "../sort-description.ts";
+import { checkWindow } from "../window/frame.ts";
 import { describeList, TransformStep } from "./step.ts";
 
 export interface SortingSettings {
@@ -234,6 +235,7 @@ export class WindowStep extends TransformStep {
 
 	constructor(input: PlanStep, window: WindowDescription, description = "") {
 		super(input);
+		checkWindow(window);
 		this.window = window;
 		this.description = description;
 	}

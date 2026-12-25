@@ -134,11 +134,12 @@ export class WindowCalculation implements WindowView {
 		this.#partitionBy = partitionBy.map(position);
 		this.#orderBy = orderBy.map(position);
 		this.#direction = orderBy[0]?.direction ?? 1;
-		if (frame.type === "range" && (frame.begin === "offset" || frame.end === "offset")) {
+		const { beginOffset, endOffset } = frame;
+		if (frame.type === "range" && (beginOffset || endOffset)) {
 			const { type } = header[this.#orderBy[0]!]!;
 			const ascending = this.#direction > 0;
-			if (frame.begin === "offset") this.#begin = new RangeOffset(type, frame.beginOffset, frame.beginPreceding === ascending);
-			if (frame.end === "offset") this.#end = new RangeOffset(type, frame.endOffset, frame.endPreceding === ascending);
+			if (beginOffset) this.#begin = new RangeOffset(type, beginOffset, frame.beginPreceding === ascending);
+			if (endOffset) this.#end = new RangeOffset(type, endOffset, frame.endPreceding === ascending);
 		}
 	}
 
@@ -211,7 +212,7 @@ export class WindowCalculation implements WindowView {
 		}
 		const end = this.#partitionEnd;
 		if (this.#isRows) {
-			const row = this.row + (beginPreceding ? -Number(beginOffset) : Number(beginOffset));
+			const row = this.row + (beginPreceding ? -Number(beginOffset!.value) : Number(beginOffset!.value));
 			this.frameStart = Math.max(this.#partitionStart, Math.min(row, end));
 			return row < end || this.#partitionEnded;
 		}
@@ -247,7 +248,7 @@ export class WindowCalculation implements WindowView {
 			return this.#partitionEnded;
 		}
 		if (this.#isRows) {
-			const offset = bound === "current" ? 0 : endPreceding ? -Number(endOffset) : Number(endOffset);
+			const offset = bound === "current" ? 0 : endPreceding ? -Number(endOffset!.value) : Number(endOffset!.value);
 			const row = this.row + offset + 1;
 			this.frameEnd = Math.max(this.#partitionStart, Math.min(row, end));
 			return row <= end || this.#partitionEnded;

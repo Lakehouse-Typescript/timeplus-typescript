@@ -1,7 +1,8 @@
-import type { Column, ColumnVector, Value } from "../../columns/index.ts";
+import type { Column, ColumnVector } from "../../columns/index.ts";
 import { DbError } from "../../common/errors.ts";
 import { convertValueOrThrow } from "../../interpreter/convert-value.ts";
-import { type DataType, type FloatType, isDecimal, types } from "../../types/index.ts";
+import { type DataType, type FloatType, isDecimal } from "../../types/index.ts";
+import type { FrameOffset } from "../descriptions.ts";
 import { hasIntegerFields } from "./fields.ts";
 
 /** The numbers of a column that rows are sorted by. Big integers are there only if a float cannot hold some of them. */
@@ -38,13 +39,13 @@ export class RangeOffset {
 	readonly #isFloat32: boolean;
 
 	/** `type` is that of the column that rows are sorted by. */
-	constructor(type: DataType, offset: Value, isPreceding: boolean) {
+	constructor(type: DataType, offset: FrameOffset, isPreceding: boolean) {
 		const { kind } = type as FloatType;
 		const isFloat = kind === "f32" || kind === "f64";
 		if (!isFloat && !hasIntegerFields(type) && type.id !== "int128") {
 			throw new DbError("NOT_IMPLEMENTED", `The RANGE OFFSET frame for '${columnClass(type)}' ORDER BY column is not implemented`);
 		}
-		const converted = convertValueOrThrow(offset, typeOf(offset), type) as number | bigint;
+		const converted = convertValueOrThrow(offset.value, offset.type, type) as number | bigint;
 		if (converted < 0) throw new DbError("BAD_ARGUMENTS", `Window frame start offset must be nonnegative, ${converted} given`);
 		this.#offset = converted <= EXACT ? Number(converted) : converted;
 		this.#isPreceding = isPreceding;
@@ -63,13 +64,6 @@ export class RangeOffset {
 		}
 		return value < bound ? -1 : value <= bound ? 0 : 1;
 	}
-}
-
-/** The type of a literal. */
-function typeOf(value: Value): DataType {
-	if (typeof value === "string") return types.string;
-	if (typeof value === "number" && !Number.isInteger(value)) return types.float64;
-	return (value as number | bigint) < 0 ? types.int64 : types.uint64;
 }
 
 /** Numbers of a column whose type {@link RangeOffset} takes. */

@@ -109,3 +109,30 @@ test("totals and states", async () => {
 	);
 	assert.equal(await run("SELECT row_number() OVER () FROM numbers(3) WHERE number > 5"), "");
 });
+
+test("frames that no row can have", async () => {
+	const of = (window: string): Promise<string> => run(`SELECT count() OVER (${window}) FROM numbers(2)`);
+	const failed = (message: string): string => `Code: 36. DB::Exception: ${message}. (BAD_ARGUMENTS)`;
+	assert.equal(
+		await of("ROWS BETWEEN 2147483647 PRECEDING AND 1 FOLLOWING"),
+		failed("Frame start offset for 'ROWS' frame must be a nonnegative 32-bit integer, '2147483647' of type 'UInt64' given"),
+	);
+	assert.equal(
+		await of("ROWS BETWEEN 1 PRECEDING AND 'a' FOLLOWING"),
+		failed("Frame end offset for 'ROWS' frame must be a nonnegative 32-bit integer, ''a'' of type 'String' given"),
+	);
+	assert.equal(
+		await of("ROWS BETWEEN 1 PRECEDING AND 2 PRECEDING"),
+		failed("Frame start offset 1 PRECEDING does not precede the frame end offset 2 PRECEDING"),
+	);
+	assert.equal(
+		await of("ORDER BY number RANGE BETWEEN '1' PRECEDING AND 3 PRECEDING"),
+		failed("Frame start offset 1 PRECEDING does not precede the frame end offset 3 PRECEDING"),
+	);
+	assert.equal(
+		await of("ROWS BETWEEN 1 FOLLOWING AND CURRENT ROW"),
+		failed("Window frame 'ROWS BETWEEN 1 FOLLOWING AND CURRENT ROW' is invalid"),
+	);
+	assert.equal(await of("RANGE 1 PRECEDING"), failed("The RANGE OFFSET window frame requires exactly one ORDER BY column, 0 given"));
+	assert.equal(await of("ORDER BY number RANGE BETWEEN '3' PRECEDING AND 1 PRECEDING"), "0\n1");
+});

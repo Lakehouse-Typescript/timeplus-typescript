@@ -14,6 +14,7 @@ import {
 import { columnName, formatNode } from "../parser/index.ts";
 import type {
 	AggregateDescription,
+	FrameOffset,
 	SortColumn,
 	SortDescription,
 	WindowDescription,
@@ -184,25 +185,26 @@ const defaultFrame: WindowFrame = {
 	isDefault: true,
 	type: "range",
 	begin: "unbounded",
-	beginOffset: 0,
 	beginPreceding: true,
 	end: "current",
-	endOffset: 0,
 	endPreceding: false,
 };
 
 function describeFrame({ frame }: WindowDefinition, context: FunctionContext): WindowFrame {
 	if (!frame) return defaultFrame;
-	const offsetOf = ({ type, offset }: WindowBound): Value => (type === "offset" ? evaluateSync(offset!, context).value : 0);
+	const offsetOf = ({ offset }: WindowBound): FrameOffset => {
+		const { value, type } = evaluateSync(offset!, context);
+		return { value, type };
+	};
 	const { type, begin, end } = frame;
 	return {
 		isDefault: false,
 		type,
 		begin: begin.type,
-		beginOffset: offsetOf(begin),
+		...(begin.type === "offset" && { beginOffset: offsetOf(begin) }),
 		beginPreceding: begin.preceding,
 		end: end.type,
-		endOffset: offsetOf(end),
+		...(end.type === "offset" && { endOffset: offsetOf(end) }),
 		endPreceding: end.preceding,
 	};
 }

@@ -48,15 +48,20 @@ export interface AggregateDescription {
 
 export type FrameBound = "unbounded" | "current" | "offset";
 
+export interface FrameOffset {
+	readonly value: Value;
+	readonly type: DataType;
+}
+
 export interface WindowFrame {
 	/** Nobody wrote a frame. */
 	readonly isDefault: boolean;
 	readonly type: "rows" | "groups" | "range";
 	readonly begin: FrameBound;
-	readonly beginOffset: Value;
+	readonly beginOffset?: FrameOffset;
 	readonly beginPreceding: boolean;
 	readonly end: FrameBound;
-	readonly endOffset: Value;
+	readonly endOffset?: FrameOffset;
 	readonly endPreceding: boolean;
 }
 
