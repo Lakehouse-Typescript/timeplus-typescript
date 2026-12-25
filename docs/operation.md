@@ -245,6 +245,10 @@ all queries together: if they want more, the one that takes most ends with the
 error 241. Without it, that is 80 % of the memory of the machine or container
 (`max_server_memory_usage_to_ram_ratio`).
 
+This counts what queries hold, not the whole process as Proton does. The process
+took up to twice as much in our tests, so half of what the server may take is a
+good value.
+
 Node.js itself has a limit for its objects, which large states of views can
 reach. Shortly before, the server ends the query that takes most. This gives it
 8 GB:
