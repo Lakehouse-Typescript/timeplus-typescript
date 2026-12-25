@@ -149,6 +149,7 @@ const sections: readonly (readonly [title: string, rows: readonly Expected[]])[]
 				"[100,5,9,1,3]",
 				"056400000005000000090000000100000003000000",
 			],
+			[["group_uniq_array", ["float64"], [-0, 0, -0]], "array(float64)", "[0]", "010000000000000000"],
 			[["group_uniq_array", ["string"], ["bc", "a", "bc", "def"]], "array(string)", "['a','def','bc']", "03016103646566026263"],
 			[["group_uniq_array(2)", ["uint8"], [1, 2, 3]], "array(uint8)", "[2,1]", "020201"],
 			[["group_concat(', ')", ["int32"], [1, 2, 3]], "string", "1, 2, 3", "07312C20322C2033"],

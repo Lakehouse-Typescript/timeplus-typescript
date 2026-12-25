@@ -1,10 +1,10 @@
 /** Sets of rows of any types, as `_distinct`, `group_uniq_array` and others keep them. */
-import type { Column } from "../columns/index.ts";
+import type { Column, ColumnVector } from "../columns/index.ts";
 import { bytesToString, stringToBytes } from "../common/bstr.ts";
 import type { ByteReader, ByteWriter } from "../common/bytes.ts";
 import type { DataType } from "../types/index.ts";
 import { arenaColumns, arenaRows, isPlain, plainColumn, plainRows } from "./arena-values.ts";
-import { BytesTable, columnWords, wideHash, WordTable, writeWords } from "./hash-tables.ts";
+import { BytesTable, columnWords, WordTable, wideHash, writeWords } from "./hash-tables.ts";
 import { columnFromWords, numericWidth } from "./numbers.ts";
 
 /** A row outside of a table: words of a number as one integer, or the bytes of the row. */
@@ -36,6 +36,22 @@ export interface RowSets<T = unknown> {
 const lowWord = (key: bigint): number => Number(BigInt.asIntN(32, key));
 const highWord = (key: bigint): number => Number(BigInt.asIntN(32, key >> 32n));
 
+/** The words of the numbers of a column, with 0 for -0: tables of Proton have one place for both. */
+function setWords(column: Column): { readonly words: Int32Array; readonly wide: boolean } {
+	const { words, wide } = columnWords(column);
+	const { kind } = column as ColumnVector;
+	if (kind !== "f32" && kind !== "f64") return { words, wide };
+	const isMinusZero = (at: number): boolean => words[at] === -0x80000000 && (!wide || words[at - 1] === 0);
+	const step = wide ? 2 : 1;
+	let changed: Int32Array | undefined;
+	for (let at = step - 1; at < words.length; at += step) {
+		if (!isMinusZero(at)) continue;
+		changed ??= words.slice();
+		changed[at] = 0;
+	}
+	return { words: changed ?? words, wide };
+}
+
 class NumberSets implements RowSets<WordTable> {
 	readonly #type: DataType;
 	readonly #width: number;
@@ -52,7 +68,7 @@ class NumberSets implements RowSets<WordTable> {
 		return set.size;
 	}
 	bind(args: readonly Column[]): (set: WordTable, row: number) => boolean {
-		const { words, wide } = columnWords(args[0]!);
+		const { words, wide } = setWords(args[0]!);
 		if (wide) return (set, row) => set.add(words[2 * row]!, words[2 * row + 1]!);
 		return (set, row) => set.add(words[row]!, 0);
 	}
@@ -73,7 +89,7 @@ class NumberSets implements RowSets<WordTable> {
 	}
 
 	keys(args: readonly Column[]): (row: number) => bigint {
-		const { words, wide } = columnWords(args[0]!);
+		const { words, wide } = setWords(args[0]!);
 		if (wide) return (row) => (BigInt(words[2 * row + 1]! >>> 0) << 32n) | BigInt(words[2 * row]! >>> 0);
 		return (row) => BigInt(words[row]! >>> 0);
 	}
