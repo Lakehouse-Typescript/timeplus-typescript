@@ -63,6 +63,8 @@ export type TableRequest =
 			readonly mode: "auto" | "streaming" | "batch";
 			/** Functions to call at the end. */
 			readonly last: readonly string[];
+			/** Variables that the code gets when it has run, before any function is called. */
+			readonly variables: Readonly<Record<string, string>>;
 	  }
 	/** Calls the function. Without data in the answer, the rows come step by step. */
 	| { readonly do: "start" }

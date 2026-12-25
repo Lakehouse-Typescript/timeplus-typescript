@@ -559,6 +559,7 @@ def serve():
             self.wanted = request["wanted"]
             self.mode = request["mode"]
             self.module = Module(request)
+            self.module.globals.update(request["variables"])
             self.is_open = True
             tables.append(self)
             try:

@@ -4,6 +4,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { after, test } from "node:test";
 import { programPath } from "../../src/storage/node-scripts.ts";
+import { Server } from "../access/support.ts";
 import { TestClient } from "../system/support.ts";
 
 const python = programPath("python3");
@@ -94,4 +95,20 @@ test("names of packages are checked before pip is asked", options, async () => {
 	assert.match(await install("'a' '1 2'"), /^Code: 36\. .*Invalid version format '1 2'/);
 	assert.match(await install("REQUIREMENTS '-r more.txt'"), /^Code: 36\. .*Requirements line '-r more\.txt' is not supported/);
 	assert.match(await new TestClient().run("SYSTEM LIST PYTHON PACKAGES"), /^Code: 2004\./);
+});
+
+test("code can log in to the server that it runs in", options, async () => {
+	const server = new Server(undefined, { userFunctions: { python: () => python } });
+	const body = "return [(__timeplus_local_api_user, __timeplus_local_api_password)]";
+	const [user, password] = (
+		await server.as("proton", stream("me(user string, password string)", `def me():\n    ${body}`), "SELECT * FROM me")
+	).split("\t") as [string, string];
+	assert.equal(user, "local_api_user");
+	assert.match(password, /^[0-9a-f]{64}$/);
+	assert.equal(await server.as(`${user}:${password}`, "SELECT current_user()"), user);
+	const top = stream("top(user string)", "seen = '__timeplus_local_api_user' in globals()\ndef top():\n    return [str(seen)]");
+	assert.equal(await server.as("proton", top, "SELECT * FROM top"), "False");
+	const f =
+		"CREATE FUNCTION f(x int8) RETURNS bool LANGUAGE PYTHON AS $$\ndef f(xs):\n    return ['__timeplus_local_api_user' in globals()]\n$$";
+	assert.equal(await server.as("proton", f, "SELECT f(1::int8)"), "false");
 });

@@ -2,7 +2,7 @@ import { AccessControl } from "../../src/access/access-control.ts";
 import { Block } from "../../src/common/block.ts";
 import { encodeUtf8 } from "../../src/common/bstr.ts";
 import { DbError } from "../../src/common/errors.ts";
-import { LocalEngine } from "../../src/engine.ts";
+import { type EngineOptions, LocalEngine } from "../../src/engine.ts";
 import { createOutput, formatSettingsFrom } from "../../src/formats/index.ts";
 import { QueryContext, type Session } from "../../src/interpreter/context.ts";
 import { executeQuery } from "../../src/interpreter/execute.ts";
@@ -31,8 +31,8 @@ export class Server {
 	readonly #engine: LocalEngine;
 	readonly #sessions = new Map<string, Session>();
 
-	constructor(files: Files = new MemoryFiles()) {
-		this.#engine = new LocalEngine({ access: new AccessControl({ config, files }) });
+	constructor(files: Files = new MemoryFiles(), options: EngineOptions = {}) {
+		this.#engine = new LocalEngine({ ...options, access: new AccessControl({ config, files }) });
 	}
 
 	/**

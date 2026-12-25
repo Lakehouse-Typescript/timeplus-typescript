@@ -15,8 +15,11 @@ import { PythonSource } from "./source.ts";
 
 const modes = ["auto", "streaming", "batch"] as const;
 
-const openProgram = (code: TableCode, use: TableUse, context: QueryContext): TableProgram =>
-	context.engine.userFunctions.code.openTable(code, use, context);
+/** Starts the code, which can log in to the server that it runs in. */
+export function openProgram(code: TableCode, use: TableUse, context: QueryContext): TableProgram {
+	const { access, userFunctions } = context.engine;
+	return userFunctions.code.openTable(code, { ...use, user: access?.localUser }, context);
+}
 
 /** The step for a function that gives rows. The function is called at once, which tells whether it gives them step by step. */
 export async function readFromFunction(engine: string, code: TableCode, columns: Header, request: ReadRequest): Promise<PlanStep> {

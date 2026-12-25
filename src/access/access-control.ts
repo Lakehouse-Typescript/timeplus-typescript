@@ -128,6 +128,15 @@ export class AccessControl {
 		return id === undefined ? undefined : this.storages.read("user", id)?.auth;
 	}
 
+	/** The name and the password with which code that runs in the server can ask it something. */
+	get localUser(): { readonly name: string; readonly password: string } | undefined {
+		const name = "local_api_user";
+		const id = this.storages.find("user", name);
+		if (id === undefined || this.storages.storageOf(id)?.name !== "local_api") return undefined;
+		const method = this.authenticationOf(name);
+		return method?.password === undefined ? undefined : { name, password: method.password };
+	}
+
 	/** Checks who a client is, and gives a session with the settings of the user. */
 	async logIn(engine: Engine, name: string, credentials: Credentials, client: ClientInfo): Promise<Session> {
 		const { address = "" } = client;

@@ -13,6 +13,7 @@ import type { TableCode, TableProgram } from "../../../udf/python/table-program.
 import type { ColumnsDescription } from "../../columns.ts";
 import { metadataOf, pickColumns } from "../../rows-table.ts";
 import { type ReadRequest, Table, type TableFeatures, type TableId } from "../../table.ts";
+import { openProgram } from "./stream.ts";
 
 /** `python_table(stream, source, column, …)`: the function of a stream gets rows of something else, and makes its own out of them. */
 
@@ -101,7 +102,7 @@ class ReadThroughFunction extends PlanStep {
 		const { code, columns, inputs } = this.#options;
 		const input = buildPlan(this.#source, context);
 		const use = { columns: [...columns], wanted: this.header.map(({ name }) => name), isEndless: this.streaming };
-		return new PythonTableTransform(input, context.engine.userFunctions.code.openTable(code, use, context), inputs);
+		return new PythonTableTransform(input, openProgram(code, use, context), inputs);
 	}
 
 	override modelPipeline(_inputs: readonly PipelineModel[], context: QueryContext): PipelineModel {

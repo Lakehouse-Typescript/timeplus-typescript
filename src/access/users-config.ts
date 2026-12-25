@@ -317,9 +317,10 @@ export function localUser(config: Configuration): AccessStorage | undefined {
 	const role = randomUuid();
 	storage.set(role, { ...newRole("local_api_role"), rights: AccessRights.from([{ flags: rightFlags(...rights), grantOption: true }]) });
 	const user = newUser("local_api_user");
+	const password = `${randomUuid()}${randomUuid()}`.replaceAll("-", "");
 	storage.set(randomUuid(), {
 		...user,
-		auth: { type: "plaintext_password", password: randomUuid() },
+		auth: { type: "plaintext_password", password },
 		hosts: { ...user.hosts, local: true },
 		roles: grantRole(user.roles, role, false),
 	});

@@ -30,6 +30,8 @@ export interface TableUse {
 	readonly wanted: readonly string[];
 	/** Nobody expects the code to come to an end. */
 	readonly isEndless?: boolean;
+	/** With whose name the code can log in to the server. */
+	readonly user?: { readonly name: string; readonly password: string } | undefined;
 }
 
 type PythonTuple = Extract<PythonWire, { kind: "tuple" }>;
@@ -41,7 +43,7 @@ export class TableProgram {
 	readonly #host: CodeHost;
 	readonly #program: CodeProgram;
 
-	constructor(host: CodeHost, { source, name, mode, init, last }: TableCode, { columns, wanted }: TableUse) {
+	constructor(host: CodeHost, { source, name, mode, init, last }: TableCode, { columns, wanted, user }: TableUse) {
 		this.#host = host;
 		this.#program = host.open();
 		const places = wanted.map((one) => columns.findIndex((column) => column.name === one));
@@ -56,6 +58,7 @@ export class TableProgram {
 			wanted: places,
 			mode,
 			last: last.map(decodeUtf8),
+			variables: user ? { __timeplus_local_api_user: user.name, __timeplus_local_api_password: user.password } : {},
 		};
 		this.#program.send(request);
 	}
