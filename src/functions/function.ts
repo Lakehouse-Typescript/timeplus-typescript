@@ -195,9 +195,17 @@ export class ColumnFunction extends Column {
 		return new ColumnFunction(this.size, this.captured, this.parameterCount, returnType, run);
 	}
 
-	#map(size: number, change: (column: Column) => Column): ColumnFunction {
-		const captured = this.captured.map((argument) => ({ ...argument, column: change(argument.column) }));
+	/** The same body with other captured values. */
+	withCaptured(size: number, columns: readonly Column[]): ColumnFunction {
+		const captured = this.captured.map((argument, i) => ({ ...argument, column: columns[i]! }));
 		return new ColumnFunction(size, captured, this.parameterCount, this.returnType, this.#run);
+	}
+
+	#map(size: number, change: (column: Column) => Column): ColumnFunction {
+		return this.withCaptured(
+			size,
+			this.captured.map(({ column }) => change(column)),
+		);
 	}
 
 	get(): Value {
@@ -232,8 +240,52 @@ export class ColumnFunction extends Column {
 		return this.captured.reduce((total, argument) => total + argument.column.byteSize(), 0);
 	}
 
-	builder(): ColumnBuilder {
-		throw new DbError("NOT_IMPLEMENTED", "Cannot build a column of lambdas");
+	builder(capacity?: number): ColumnBuilder {
+		return new FunctionColumnBuilder(this, capacity);
+	}
+}
+
+/** Collects rows of a lambda, which are those of the values that it captured. */
+class FunctionColumnBuilder implements ColumnBuilder {
+	readonly #column: ColumnFunction;
+	readonly #captured: readonly ColumnBuilder[];
+	size = 0;
+
+	constructor(column: ColumnFunction, capacity?: number) {
+		this.#column = column;
+		this.#captured = column.captured.map((argument) => argument.column.full().builder(capacity));
+	}
+
+	append(): never {
+		throw new DbError("NOT_IMPLEMENTED", "Cannot add a value to lambdas");
+	}
+
+	appendDefault(): void {
+		for (const builder of this.#captured) builder.appendDefault();
+		this.size++;
+	}
+
+	appendFrom(source: ColumnFunction, row: number): void {
+		this.appendRange(source, row, row + 1);
+	}
+
+	appendRange({ captured }: ColumnFunction, start: number, end: number): void {
+		for (const [i, builder] of this.#captured.entries()) builder.appendRange(captured[i]!.column.full(), start, end);
+		this.size += end - start;
+	}
+
+	pop(count: number): void {
+		for (const builder of this.#captured) builder.pop(count);
+		this.size -= count;
+	}
+
+	finish(): ColumnFunction {
+		const { size } = this;
+		this.size = 0;
+		return this.#column.withCaptured(
+			size,
+			this.#captured.map((builder) => builder.finish()),
+		);
 	}
 }
 

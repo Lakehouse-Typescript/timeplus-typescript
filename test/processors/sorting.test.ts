@@ -186,3 +186,11 @@ test("a condition that all rows fulfil makes a constant key", async () => {
 	assert.equal(await sorted("(n != 5, 'a')"), "[0,1,2,3,4,6,7,8,9]");
 	assert.equal(await sorted("(n < 50, 'a')"), "[4,0,6,1,7,2,8,3,9]");
 });
+
+test("lambdas among the columns", async () => {
+	const joined = "(SELECT number AS n FROM numbers(6)) LEFT ARRAY JOIN array_sort(x -> x + n, [2, 1]) AS e";
+	assert.equal(
+		await run(`SELECT n, e FROM ${joined} ORDER BY n % 3, n, e LIMIT 1 BY n`, { max_block_size: "4" }),
+		"0\t1\n3\t1\n1\t1\n4\t1\n2\t1\n5\t1",
+	);
+});
