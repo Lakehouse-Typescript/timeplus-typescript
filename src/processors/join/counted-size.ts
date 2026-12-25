@@ -67,8 +67,8 @@ const isDecimal = ({ id }: DataType): boolean => id.startsWith("decimal") || id 
 const textBytes = ({ offsets, size }: ColumnString, making: Making): number =>
 	arrayBytes((size === 0 ? 0 : offsets[size]! - offsets[0]!) + size, 1, inPieces(making));
 
-/** A dictionary of Proton has places for null and for the default value also if no row has them. */
-function dictionaryBytes(dictionary: Column, type: DataType): number {
+/** Bytes in a dictionary of Proton for null and for the default value, which have places there also if no row has them. */
+function extraBytes(dictionary: Column): number {
 	const [nulls, values] = dictionary instanceof ColumnNullable ? [dictionary.nulls, dictionary.nested] : [undefined, dictionary];
 	const isText = values instanceof ColumnString;
 	const width = isText ? 9 : fixedWidth(values);
@@ -81,8 +81,30 @@ function dictionaryBytes(dictionary: Column, type: DataType): number {
 	};
 	let missing = width;
 	for (let row = 0; row < values.size && missing > 0; row++) if (isDefault(row)) missing = 0;
-	const forNull = nulls ? ARRAY * (isText ? 3 : 2) + 1 + (nulls.includes(1) ? 0 : width + 1) : 0;
-	return columnBytes(dictionary, type, { by: "size" }) + DICTIONARY + missing + forNull;
+	return missing + (nulls && !nulls.includes(1) ? width : 0);
+}
+
+function dictionaryBytes(dictionary: Column, type: DataType): number {
+	const nulls = dictionary instanceof ColumnNullable ? dictionary.nulls : undefined;
+	const isText = (dictionary instanceof ColumnNullable ? dictionary.nested : dictionary) instanceof ColumnString;
+	const forNull = nulls ? ARRAY * (isText ? 3 : 2) + 1 + (nulls.includes(1) ? 0 : 1) : 0;
+	return columnBytes(dictionary, type, { by: "size" }) + DICTIONARY + extraBytes(dictionary) + forNull;
+}
+
+/** Bytes for the numbers of so many entries of a dictionary. */
+const numberWidth = (entries: number): number => (entries <= 2 ** 8 ? 1 : entries <= 2 ** 16 ? 2 : 4);
+
+/** The bytes of the values themselves, without free room. */
+export function plainBytes(column: Column): number {
+	if (column instanceof ColumnLowCardinality) {
+		const { dictionary, size } = column;
+		const values = dictionary instanceof ColumnNullable ? dictionary.nested : dictionary;
+		return size * numberWidth(dictionary.size) + values.byteSize() + extraBytes(dictionary);
+	}
+	if (column instanceof ColumnArray) return column.size * 8 + plainBytes(column.compact().data);
+	if (column instanceof ColumnTuple) return column.elements.reduce((sum, element) => sum + plainBytes(element), 0);
+	if (column instanceof ColumnMap) return plainBytes(column.nested);
+	return column.byteSize();
 }
 
 function columnBytes(column: Column, type: DataType, making: Making): number {
@@ -96,8 +118,7 @@ function columnBytes(column: Column, type: DataType, making: Making): number {
 	}
 	if (column instanceof ColumnLowCardinality) {
 		const { dictionary } = column;
-		const width = dictionary.size <= 2 ** 8 ? 1 : dictionary.size <= 2 ** 16 ? 2 : 4;
-		return arrayBytes(size, width, making) + dictionaryBytes(dictionary, (type as LowCardinalityType).nested);
+		return arrayBytes(size, numberWidth(dictionary.size), making) + dictionaryBytes(dictionary, (type as LowCardinalityType).nested);
 	}
 	if (column instanceof ColumnArray) {
 		const { nested } = type as ArrayType;

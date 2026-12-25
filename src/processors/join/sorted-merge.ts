@@ -4,7 +4,7 @@ import type { JoinDescription } from "../descriptions.ts";
 import type { Compare } from "./compare.ts";
 import { joinedHeader, positionOf } from "./join.ts";
 import { Joiner, type Pairs } from "./joiner.ts";
-import { compareSides, SideKeys, sameKeys } from "./merge-join.ts";
+import { compareSides, SideKeys, sameKeys } from "./side-keys.ts";
 import { NumberList, type RightRows } from "./right-rows.ts";
 
 /** The rows of one side that come sorted by its keys, and where its chunks end. */
@@ -283,7 +283,7 @@ export function* mergeSorted(join: JoinDescription, left: SortedInput, right: So
 	const { kind, strictness, clauses } = join;
 	const [clause] = clauses;
 	const keysOf = ({ header, columns, rows }: RightRows, names: readonly string[]) =>
-		new SideKeys(header, names, undefined, false).of(
+		new SideKeys(header, names, undefined, false).take(
 			columns.map((column) => column.slice(0, rows)),
 			rows,
 		);

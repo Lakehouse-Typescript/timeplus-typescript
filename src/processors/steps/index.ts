@@ -25,7 +25,7 @@ export {
 	UnionStep,
 } from "./combining.ts";
 export { ArrayJoinStep, ExpressionStep, FilterStep } from "./expression.ts";
-export { CreateSetAndFilterOnTheFlyStep, FilledJoinStep, type JoinAlgorithm, type JoinOptions, JoinStep } from "./join.ts";
+export { CreateSetAndFilterOnTheFlyStep, FilledJoinStep, type JoinAlgorithm, type JoinOptions, JoinStep, mergeSettings } from "./join.ts";
 export { type DistinctOptions, DistinctStep, ExtremesStep, LimitByStep, type LimitOptions, LimitStep, OffsetStep } from "./limits.ts";
 export { FillingStep, type InterpolateDescription, type SortingSettings, SortingStep, sortingSettings, WindowStep } from "./sorting.ts";
 export { type PreparedSourceOptions, ReadFromPreparedSourceStep, ReadNothingStep } from "./sources.ts";

@@ -37,7 +37,7 @@ export const querySettings: NamesByReason = {
 		remote_filesystem_read_method remote_filesystem_read_prefetch remote_fs_read_backoff_max_tries remote_fs_read_max_backoff_ms
 		remote_read_min_bytes_for_seek s3_allow_parallel_part_upload s3_disable_checksum s3_max_connections s3_max_redirects
 		s3_use_adaptive_timeouts secondary_indices_enable_bulk_filtering skip_download_if_exceeds_query_cache storage_commit_pool_size
-		tcp_keep_alive_timeout temporary_files_codec throw_on_error_from_cache_on_write_operations timer_service_pool_size
+		tcp_keep_alive_timeout throw_on_error_from_cache_on_write_operations timer_service_pool_size
 		use_uncompressed_cache workload
 	`),
 	"other servers: replicas, shards, copies of data": words(`

@@ -4,6 +4,7 @@ import type { Settings } from "../common/settings.ts";
 import type { TableExpression } from "../parser/ast.ts";
 import type { JoinDescription } from "../processors/descriptions.ts";
 import { checkAsofKey, type JoinSide } from "../processors/join/join.ts";
+import { checkMerge } from "../processors/join/merge-join.ts";
 import type { PlanStep } from "../processors/plan.ts";
 import type { PlanRun } from "../processors/run.ts";
 import {
@@ -12,6 +13,7 @@ import {
 	FilledJoinStep,
 	type JoinAlgorithm as JoinImplementation,
 	JoinStep,
+	mergeSettings,
 	SortingStep,
 	TransferStep,
 	sortingSettings,
@@ -76,18 +78,6 @@ const unsupported = (join: TableJoin): DbError =>
 		`Can't execute any of specified join algorithms (${join.algorithms.join(", ").toUpperCase()}) for this strictness/kind and right storage type. ` +
 			"If it is direct join, make sure there is an existing primary index or secondary index which can service the direct lookup for the join column",
 	);
-
-/** Rows are only sorted on disk if it is known how many may stay in memory. */
-function checkMergeLimits({ limits }: TableJoin, settings: Settings): void {
-	if (settings.number("join_on_disk_max_files_to_merge") < 2) {
-		throw new DbError("PARAMETER_OUT_OF_BOUND", "max_files_to_merge cannot be less than 2");
-	}
-	if (limits.maxRows > 0 || limits.maxBytes > 0 || settings.number("default_max_bytes_in_join") > 0) return;
-	throw new DbError(
-		"PARAMETER_OUT_OF_BOUND",
-		"No limit for MergeJoin (max_rows_in_join, max_bytes_in_join or default_max_bytes_in_join have to be set)",
-	);
-}
 
 const appendFacts: StreamFacts = { ...semanticOf("append"), aggregates: false };
 
@@ -211,8 +201,11 @@ export class JoinPlan {
 			return "HashJoin";
 		}
 		const algorithm = chooseAlgorithm(join, askForKeys);
-		if (algorithm === "PartialMergeJoin") checkMergeLimits(join, settings);
-		else if (algorithm === "GraceHashJoin") {
+		if (algorithm === "PartialMergeJoin") {
+			const { maxRows, maxBytes, overflow } = join.limits;
+			const limits = { maxRows, maxBytes: maxBytes || (maxRows > 0 ? 0 : settings.number("default_max_bytes_in_join")), overflow };
+			checkMerge({ ...mergeSettings(settings), limits });
+		} else if (algorithm === "GraceHashJoin") {
 			if (settings.number("grace_hash_join_max_buckets") === 0) throw new DbError("LOGICAL_ERROR", "No buckets created");
 		} else if (algorithm === "HashJoin" || algorithm === "ConcurrentHashJoin") {
 			const isHybrid = this.#streaming && settings.string("default_hash_join") === "hybrid" && join.clauses.length === 1;

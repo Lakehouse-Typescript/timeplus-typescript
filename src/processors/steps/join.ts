@@ -1,12 +1,13 @@
 import type { Header } from "../../common/block.ts";
 import { DbError } from "../../common/errors.ts";
+import type { Settings } from "../../common/settings.ts";
 import type { QueryContext } from "../../interpreter/context.ts";
 import type { JoinDescription } from "../descriptions.ts";
 import { checkJoin, type JoinSide, joinedHeader } from "../join/join.ts";
 import type { JsonMap } from "../json-text.ts";
 import type { Operator } from "../operator.ts";
 import { JoinKeyFilterTransform, JoinKeys } from "../operators/join-key-filter.ts";
-import { FilledJoinTransform, JoinOperator, MergeJoinOperator } from "../operators/joining.ts";
+import { FilledJoinTransform, JoinOperator, type JoinRunOptions, MergeJoinOperator } from "../operators/joining.ts";
 import { modelOf, type PipelineModel } from "../pipeline-model.ts";
 import { type PlanOutput, PlanStep } from "../plan.ts";
 import { TransformStep } from "./step.ts";
@@ -51,6 +52,13 @@ export interface JoinOptions {
 	readonly keepLeftOrder?: boolean;
 }
 
+/** How a join sorts the right side for `partial_merge`. */
+export const mergeSettings = (settings: Settings): JoinRunOptions["merge"] => ({
+	blockSize: settings.number("partial_merge_join_rows_in_right_blocks"),
+	mostFiles: settings.number("join_on_disk_max_files_to_merge"),
+	codec: settings.string("temporary_files_codec"),
+});
+
 const refusesTotals = (algorithm: JoinAlgorithm): boolean => algorithm === "FullSortingMergeJoin" || algorithm === "GraceHashJoin";
 
 /** Joins two inputs. The first is the left side. */
@@ -90,18 +98,20 @@ export class JoinStep extends PlanStep {
 
 	build([left, right]: readonly Operator[], context: QueryContext): Operator {
 		const { algorithm } = this.options;
+		const { settings } = context;
 		// Refuses totals.
 		if (refusesTotals(algorithm)) modelOf(this, context);
 		if (algorithm === "FullSortingMergeJoin") {
-			return new MergeJoinOperator(left!, right!, this.header, this.#join, context.settings.number("max_block_size"));
+			return new MergeJoinOperator(left!, right!, this.header, this.#join, settings.number("max_block_size"));
 		}
 		return new JoinOperator(left!, right!, this.header, this.#join, {
 			algorithm,
-			mostBytes: context.settings.number("default_max_bytes_in_join"),
+			mostBytes: settings.number("default_max_bytes_in_join"),
 			buckets: {
-				initial: context.settings.number("grace_hash_join_initial_buckets"),
-				max: context.settings.number("grace_hash_join_max_buckets"),
+				initial: settings.number("grace_hash_join_initial_buckets"),
+				max: settings.number("grace_hash_join_max_buckets"),
 			},
+			merge: mergeSettings(settings),
 		});
 	}
 

@@ -10,7 +10,7 @@ import {
 	DEFAULT_BLOCK_SIZE,
 	decompressBlockInto,
 } from "../common/compression/blocks.ts";
-import { defaultCodec } from "../common/compression/index.ts";
+import { type CompressionCodec, defaultCodec } from "../common/compression/index.ts";
 import type { EventCounters } from "../common/counters.ts";
 import { DbError } from "../common/errors.ts";
 import type { Settings } from "../common/settings.ts";
@@ -96,13 +96,14 @@ export interface TemporaryBlock {
 	readonly rows: number;
 }
 
-/** Blocks in a file. They are written first and then read, each block once. */
+/** Blocks in a file. They are written first and then read. */
 export class TemporaryFile {
 	/** Where the file was made. */
 	readonly path: string;
 	readonly #file: UnnamedFile;
 	readonly #buffers: Buffers;
 	readonly #usage: Usage;
+	readonly #codec: CompressionCodec;
 	readonly #onClose: () => void;
 	readonly #blocks: Place[] = [];
 	#next = 0;
@@ -114,11 +115,12 @@ export class TemporaryFile {
 	/** Rows that were not read yet. */
 	rows = 0;
 
-	constructor(file: UnnamedFile, buffers: Buffers, usage: Usage, onClose: () => void) {
+	constructor(file: UnnamedFile, buffers: Buffers, usage: Usage, codec: CompressionCodec, onClose: () => void) {
 		this.path = file.path;
 		this.#file = file;
 		this.#buffers = buffers;
 		this.#usage = usage;
+		this.#codec = codec;
 		this.#onClose = onClose;
 	}
 
@@ -135,7 +137,7 @@ export class TemporaryFile {
 		fill(plain);
 		const size = plain.length;
 		for (let at = 0; at < size; at += DEFAULT_BLOCK_SIZE) {
-			appendCompressedBlock(packed, defaultCodec, plain.bytes, at, Math.min(at + DEFAULT_BLOCK_SIZE, size));
+			appendCompressedBlock(packed, this.#codec, plain.bytes, at, Math.min(at + DEFAULT_BLOCK_SIZE, size));
 		}
 		this.#usage.take(packed.length);
 		this.#blocks.push({ at: this.packed, packed: packed.length, size, rows });
@@ -145,21 +147,24 @@ export class TemporaryFile {
 		this.#file.append(packed.view());
 	}
 
-	/** The next block; nothing at the end, or if the file was closed. */
+	/** The next block; nothing at the end, when the file is closed. */
 	read(): TemporaryBlock | undefined {
-		if (!this.#isOpen) return undefined;
-		const place = this.#blocks[this.#next++];
-		if (!place) {
-			this.close();
-			return undefined;
-		}
+		const block = this.at(this.#next++);
+		if (block) this.rows -= block.rows;
+		else this.close();
+		return block;
+	}
+
+	/** One of the blocks, as often as it is asked for; nothing if there is none or if the file was closed. */
+	at(index: number): TemporaryBlock | undefined {
+		const place = this.#isOpen ? this.#blocks[index] : undefined;
+		if (!place) return undefined;
 		const packed = this.#file.read(place.at, place.packed);
 		const plain = new Uint8Array(place.size);
 		for (let at = 0, size = 0; size < plain.length; at += blockSize(packed, at)!) {
 			checkedContentSize(packed, at);
 			size = decompressBlockInto(packed, at, plain, size);
 		}
-		this.rows -= place.rows;
 		return { input: new ByteReader(plain), rows: place.rows };
 	}
 
@@ -203,11 +208,11 @@ export class TemporaryData {
 	}
 
 	/** Makes a file for about so many bytes. */
-	create(bytes: number): TemporaryFile {
+	create(bytes: number, codec = defaultCodec): TemporaryFile {
 		if (this.#closed) throw new DbError("QUERY_WAS_CANCELLED", "Query was cancelled");
 		const file = this.#storage.open(`For${this.#purpose}`, bytes + this.#keepFree);
 		this.#counters.add("ExternalProcessingFilesTotal");
-		const made = new TemporaryFile(file, this.#buffers, this.#usage, () => this.#open.delete(made));
+		const made = new TemporaryFile(file, this.#buffers, this.#usage, codec, () => this.#open.delete(made));
 		this.#open.add(made);
 		return made;
 	}
@@ -236,8 +241,13 @@ export class TemporaryData {
 		return made;
 	}
 
+	/** Notes more files than there are, for data that has several files in Proton. */
+	countFiles(count: number): void {
+		this.#counters.add("ExternalProcessingFilesTotal", count);
+	}
+
 	/** Notes that all of a file is written. */
-	countWritten({ packed, size }: TemporaryFile): void {
+	countWritten({ packed, size }: Pick<TemporaryFile, "packed" | "size">): void {
 		const purpose = this.#purpose;
 		this.#counters.add(`External${purpose}WritePart`);
 		this.#counters.add(`External${purpose}CompressedBytes`, packed);

@@ -12,6 +12,7 @@ import type { JoinProbe, JoinSide } from "../join/join.ts";
 import { adaptColumn } from "../join/keys.ts";
 import { PartialMergeSide } from "../join/merge-join.ts";
 import { RightRows } from "../join/right-rows.ts";
+import type { SortedBlocksOptions } from "../join/sorted-blocks.ts";
 import { joinedLeftHeader, mergeSorted } from "../join/sorted-merge.ts";
 import type { TemporaryData } from "../../storage/temporary-data.ts";
 import { GeneratorOperator, hasTotals, type Operator } from "../operator.ts";
@@ -111,6 +112,8 @@ export interface JoinRunOptions {
 	/** How large the right side may get in memory if the join itself has no limits; for joins that can put it on disk. */
 	readonly mostBytes: number;
 	readonly buckets: BucketSettings;
+	/** How the right side is sorted. */
+	readonly merge: Omit<SortedBlocksOptions, "limits">;
 }
 
 /** Reads the right side first and then joins the left one with it. */
@@ -177,10 +180,14 @@ export class JoinOperator extends JoiningOperator {
 	}
 
 	async #filled(right: Operator): Promise<HashJoin | PartialMergeSide> {
-		const side =
-			this.#options.algorithm === "PartialMergeJoin"
-				? new PartialMergeSide(this.join, right.header, this.#largest)
-				: new HashJoin(this.join, right.header);
+		const breathe = (): Promise<void> => this.breathe();
+		if (this.#options.algorithm === "PartialMergeJoin") {
+			const side = this.#sorted(right);
+			for await (const { columns, rows } of this.chunks(right)) await side.add(columns, rows, breathe);
+			await side.finish(breathe);
+			return side;
+		}
+		const side = new HashJoin(this.join, right.header);
 		this.heldBytes = () => side.byteSize;
 		for await (const { columns, rows } of this.chunks(right)) if (!side.add(columns, rows)) break;
 		return side;
@@ -188,20 +195,30 @@ export class JoinOperator extends JoiningOperator {
 
 	/** Starts with a hash table, and sorts the right side instead when it gets too large. */
 	async #switching(right: Operator): Promise<HashJoin | PartialMergeSide> {
+		const breathe = (): Promise<void> => this.breathe();
 		const hash = new HashJoin({ ...this.join, limits: noLimits }, right.header, { counts: true, keepsKeys: true });
+		this.heldBytes = () => hash.byteSize;
 		let sorted: PartialMergeSide | undefined;
-		this.heldBytes = () => (sorted ?? hash).byteSize;
 		for await (const { columns, rows } of this.chunks(right)) {
 			if (sorted) {
-				sorted.add(columns, rows);
+				await sorted.add(columns, rows, breathe);
 				continue;
 			}
 			hash.add(columns, rows);
 			if (fits(this.#largest, hash.size, hash.countedBytes)) continue;
-			sorted = new PartialMergeSide(this.join, right.header, this.#largest);
-			for (const block of hash.rows.take()) sorted.add(block.columns, block.columns[0]!.size);
+			const blocks = hash.rows.take();
+			sorted = this.#sorted(right);
+			for (const { columns } of blocks) await sorted.add(columns, columns[0]!.size, breathe);
 		}
+		await sorted?.finish(breathe);
 		return sorted ?? hash;
+	}
+
+	#sorted({ header }: Operator): PartialMergeSide {
+		this.#data = this.pace?.temporaryData?.("Join");
+		const side = new PartialMergeSide(this.join, header, { ...this.#options.merge, limits: this.#largest }, this.#data);
+		this.heldBytes = () => side.byteSize;
+		return side;
 	}
 }
 

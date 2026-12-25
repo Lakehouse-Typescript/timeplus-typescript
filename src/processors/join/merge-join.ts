@@ -1,238 +1,172 @@
-import { type Column, ColumnLowCardinality, ColumnNullable, ColumnVector } from "../../columns/index.ts";
+import type { Column } from "../../columns/index.ts";
 import type { Header } from "../../common/block.ts";
-import { removeLowCardinality, types } from "../../types/index.ts";
+import { DbError } from "../../common/errors.ts";
+import type { TemporaryData } from "../../storage/temporary-data.ts";
 import type { Chunk } from "../chunk.ts";
-import type { JoinDescription, SizeLimits, SortDescription } from "../descriptions.ts";
-import { mergeRuns, mergeRunsUnordered, SortKeys } from "../sort/merge-runs.ts";
-import { sortPermutation } from "../sort/permutation.ts";
-import { type Compare, comparison } from "./compare.ts";
-import { type JoinProbe, type JoinSide, positionOf } from "./join.ts";
+import type { JoinDescription } from "../descriptions.ts";
+import { concatRows } from "../sort/merge-runs.ts";
+import { plainBytes } from "./counted-size.ts";
+import type { JoinProbe, JoinSide } from "./join.ts";
 import { Joiner, type Pairs } from "./joiner.ts";
-import { failedRows } from "./keys.ts";
-import { NumberList, RightRows } from "./right-rows.ts";
+import { NumberList, type StoredRows } from "./right-rows.ts";
+import { compareSides, SideKeys, sameKeys } from "./side-keys.ts";
+import { BlockSorter, type SortedBlocks, type SortedBlocksOptions } from "./sorted-blocks.ts";
 
-/** Rows of one side, sorted by the keys of the join. */
-interface SortedSide {
-	/** Without dictionaries. */
+/** Throws if the right side cannot be sorted like this. */
+export function checkMerge({ limits, blockSize, mostFiles }: SortedBlocksOptions): void {
+	if (blockSize === 0) throw new DbError("PARAMETER_OUT_OF_BOUND", "partial_merge_join_rows_in_right_blocks cannot be zero");
+	if (mostFiles < 2) throw new DbError("PARAMETER_OUT_OF_BOUND", "max_files_to_merge cannot be less than 2");
+	if (limits.maxRows > 0 || limits.maxBytes > 0) return;
+	throw new DbError(
+		"PARAMETER_OUT_OF_BOUND",
+		"No limit for MergeJoin (max_rows_in_join, max_bytes_in_join or default_max_bytes_in_join have to be set)",
+	);
+}
+
+/** A block of the right side: the rows `[start, end)` of its columns. */
+interface RightBlock {
+	readonly columns: readonly Column[];
 	readonly keys: readonly Column[];
-	/** The rows from the least key to the greatest. Rows with a null in some key come after those that have the same keys before it. */
-	readonly order: Uint32Array;
+	readonly start: number;
+	readonly end: number;
 }
 
-interface MergeOptions {
-	/** Each row comes with all rows that match, otherwise only with the first one. */
-	readonly all: boolean;
-	/** Rows of the left side without a match come with this number of a right row. */
-	readonly rightNone?: number | undefined;
-	/** Rows after which a part of the result ends. */
-	readonly limit: number;
-	/** Called when a part of the result ends within the rows of one key. */
-	readonly onCut: () => void;
-	/** Marks rows of the right side that have a match. */
-	readonly used?: Uint8Array | undefined;
-}
+/** Stands for the right row of a left row without a match. */
+const NONE = 0xffffffff;
 
-/** Compares keys of two sides. A null is greater than everything else and the same as another null only where `nullsMatch` says so. */
-export function compareSides(left: readonly Column[], right: readonly Column[], nullsMatch: readonly boolean[]): Compare {
-	const parts = left.map((leftKey, i) => {
-		const rightKey = right[i]!;
-		const [leftNulls, leftValues] = leftKey instanceof ColumnNullable ? [leftKey.nulls, leftKey.nested] : [undefined, leftKey];
-		const [rightNulls, rightValues] = rightKey instanceof ColumnNullable ? [rightKey.nulls, rightKey.nested] : [undefined, rightKey];
-		const compare = comparison(leftValues, rightValues);
-		if (!leftNulls && !rightNulls) return compare;
-		return (a: number, b: number): number => {
-			if (leftNulls?.[a]) return nullsMatch[i] && rightNulls?.[b] ? 0 : 1;
-			return rightNulls?.[b] ? -1 : compare(a, b);
-		};
-	});
-	if (parts.length === 1) return parts[0]!;
-	return (a, b) => {
-		for (const part of parts) {
-			const result = part(a, b);
-			if (result !== 0) return result;
-		}
-		return 0;
-	};
-}
-
-/** Tells whether two rows of one side have the same keys. */
-export function sameKeys(keys: readonly Column[]): (a: number, b: number) => boolean {
-	const parts = keys.map((key) => {
-		const [nulls, values] = key instanceof ColumnNullable ? [key.nulls, key.nested] : [undefined, key];
-		const compare = comparison(values, values);
-		if (!nulls) return (a: number, b: number): boolean => compare(a, b) === 0;
-		return (a: number, b: number): boolean => (nulls[a] || nulls[b] ? nulls[a] === nulls[b] : compare(a, b) === 0);
-	});
-	return (a, b) => parts.every((part) => part(a, b));
-}
-
-/** Rows in each sorted block that Proton makes of the right side: `partial_merge_join_rows_in_right_blocks`. */
-const RIGHT_BLOCK = 65536;
-
-/** Walks through both sides at the same time and gives the pairs of rows with equal keys. */
-function* mergePairs(left: SortedSide, right: SortedSide, options: MergeOptions): Generator<Pairs, void> {
-	const { all, rightNone, limit, used, onCut } = options;
-	const compare = compareSides(left.keys, right.keys, []);
-	const [sameLeft, sameRight] = [sameKeys(left.keys), sameKeys(right.keys)];
-	const [leftOrder, rightOrder] = [left.order, right.order];
-	let [leftRows, rightRows] = [new NumberList(), new NumberList()];
-	const add = (leftRow: number, rightRow: number): void => {
-		leftRows.push(leftRow);
-		rightRows.push(rightRow);
-	};
-	const take = (): Pairs => {
-		const pairs = { left: leftRows.items, right: rightRows.items, count: leftRows.length };
-		[leftRows, rightRows] = [new NumberList(), new NumberList()];
-		return pairs;
-	};
-	/** Puts each of the left rows `[from, to)` together with each of the right rows `[start, end)`. */
-	const addAll = (from: number, to: number, start: number, end: number): void => {
-		const rows = leftOrder.subarray(from, to);
-		if (rows.length < 16) for (let at = start; at < end; at++) for (const row of rows) add(row, rightOrder[at]!);
-		else
-			for (let at = start; at < end; at++) {
-				leftRows.extend(rows.length).set(rows);
-				rightRows.extend(rows.length).fill(rightOrder[at]!);
-			}
-	};
-	let i = 0;
-	let j = 0;
-	/** The rows of the right side from `j` to here have the same keys. */
-	let sameUntil = 0;
-	while (i < leftOrder.length && j < rightOrder.length) {
-		const [leftRow, rightRow] = [leftOrder[i]!, rightOrder[j]!];
-		const order = compare(leftRow, rightRow);
-		if (order < 0) {
-			if (rightNone !== undefined) add(leftRow, rightNone);
-			i++;
-			continue;
-		}
-		if (order > 0) {
-			j++;
-			continue;
-		}
-		let leftEnd = i + 1;
-		while (leftEnd < leftOrder.length && sameLeft(leftRow, leftOrder[leftEnd]!)) leftEnd++;
-		const most = all ? Math.min((Math.floor(j / RIGHT_BLOCK) + 1) * RIGHT_BLOCK, rightOrder.length) : rightOrder.length;
-		let rightEnd = Math.max(j + 1, sameUntil);
-		while (rightEnd < most && sameRight(rightRow, rightOrder[rightEnd]!)) rightEnd++;
-		sameUntil = rightEnd;
-		if (all) {
-			const [size, left] = [leftEnd - i, Math.max(limit - leftRows.length, 0)];
-			const isCut = size * (rightEnd - j) > left;
-			if (isCut) rightEnd = j + Math.max(Math.floor(left / size), 1);
-			addAll(i, leftEnd, j, rightEnd);
-			if (used) for (let at = j; at < rightEnd; at++) used[rightOrder[at]!] = 1;
-			j = rightEnd;
-			if (j === rightOrder.length || !sameRight(rightRow, rightOrder[j]!)) i = leftEnd;
-			if (isCut) {
-				yield take();
-				onCut();
-			}
-			continue;
-		}
-		addAll(i, leftEnd, j, j + 1);
-		if (used) for (let at = j; at < rightEnd; at++) used[rightOrder[at]!] = 1;
-		i = leftEnd;
-		j = rightEnd;
+/** The first place from `start` on that does not come before what is looked for. It looks nearby first. */
+function placeAfter(start: number, end: number, isBefore: (place: number) => boolean): number {
+	let low = start - 1;
+	let high = start;
+	for (let step = 1; high < end && isBefore(high); step *= 2) {
+		low = high;
+		high += step;
 	}
-	if (rightNone !== undefined) for (; i < leftOrder.length; i++) add(leftOrder[i]!, rightNone);
-	if (leftRows.length > 0) yield take();
+	high = Math.min(high, end);
+	while (high - low > 1) {
+		const middle = (low + high) >> 1;
+		if (isBefore(middle)) low = middle;
+		else high = middle;
+	}
+	return high;
 }
 
-/** Finds the keys of a side in its columns. A condition of `ON` counts as a first key that is null where it does not hold. */
-export class SideKeys {
-	readonly #positions: readonly number[];
-	readonly #condition: number;
-	readonly sorting: SortKeys;
+const hasCondition = ({ clauses: [clause] }: JoinDescription): boolean => !!(clause!.leftCondition || clause!.rightCondition);
 
-	constructor(header: Header, keys: readonly string[], condition: string | undefined, hasCondition: boolean) {
-		this.#positions = keys.map((name) => positionOf(header, name));
-		this.#condition = condition ? positionOf(header, condition) : hasCondition ? header.length : -1;
-		const own = keys.map((_, i) => ({ name: String(i), type: removeLowCardinality(header[this.#positions[i]!]!.type) }));
-		const all = this.#condition < 0 ? own : [{ name: "", type: types.uint8 }, ...own];
-		const order: SortDescription = all.map(({ name }) => ({ name, direction: 1, nullsDirection: 1 }));
-		this.sorting = new SortKeys(order, all);
-	}
-
-	of(columns: readonly Column[], rows: number): Column[] {
-		const keys = this.#positions.map((position) => {
-			const full = columns[position]!.full();
-			return full instanceof ColumnLowCardinality ? full.decode() : full;
-		});
-		if (this.#condition < 0) return keys;
-		const failed = failedRows(columns[this.#condition], rows) ?? new Uint8Array(rows);
-		return [new ColumnNullable(new ColumnVector("u8", new Uint8Array(rows).fill(1)), failed), ...keys];
-	}
-
-	sort(keys: readonly Column[], rows: number): Uint32Array {
-		return sortPermutation(this.sorting.of(keys), rows) ?? Uint32Array.from({ length: rows }, (_, row) => row);
-	}
-}
-
-/** `join_algorithm = 'partial_merge'`: the right side is sorted as a whole, the left one chunk by chunk. */
+/**
+ * `join_algorithm = 'partial_merge'`: the right side is sorted as a whole, on disk if it is too large, and the left one chunk by chunk. The
+ * right side has to be finished before the first {@link probe}.
+ */
 export class PartialMergeSide implements JoinSide {
-	readonly rows: RightRows;
-	readonly #keys: SideKeys;
-	readonly #ends: number[] = [];
-	readonly #limits: SizeLimits;
-	#sorted: SortedSide | undefined;
+	readonly totalsHeader: Header;
 	totals: Chunk | undefined;
+	readonly #keys: SideKeys;
+	readonly #sorter: BlockSorter;
+	#blocks: SortedBlocks = { kind: "memory", sizes: [], stored: { header: [], rows: 0, columns: [] } };
+	/** The first and the last keys of each block. */
+	#bounds: readonly Column[] = [];
+	/** The keys of all blocks in memory, and where the blocks start. */
+	#allKeys: readonly Column[] = [];
+	#starts: readonly number[] = [];
+	/** Blocks that were read last, the latest one at the end. */
+	readonly #read = new Map<number, { readonly block: RightBlock; readonly bytes: number }>();
+	#readBytes = 0;
 
-	/** `limits` tell from which size on Proton would put rows on disk. */
-	constructor(join: JoinDescription, right: Header, limits = join.limits) {
-		this.rows = new RightRows(right);
-		this.#limits = limits;
+	/** Without `data` nothing goes to disk. */
+	constructor(join: JoinDescription, right: Header, options: SortedBlocksOptions, data: TemporaryData | undefined) {
+		checkMerge(options);
+		this.totalsHeader = right;
 		const [clause] = join.clauses;
-		const hasCondition = !!(clause!.leftCondition || clause!.rightCondition);
-		this.#keys = new SideKeys(right, clause!.rightKeys, clause!.rightCondition, hasCondition);
-	}
-
-	get totalsHeader(): Header {
-		return this.rows.header;
+		this.#keys = new SideKeys(right, clause!.rightKeys, clause!.rightCondition, hasCondition(join));
+		this.#sorter = new BlockSorter(right, this.#keys, options, data);
 	}
 
 	get empty(): boolean {
-		return this.rows.rows === 0;
+		return this.#sorter.rows === 0;
 	}
 
-	/** Bytes of the rows, which are there twice while they are merged. Proton puts them on disk if the join has limits. */
 	get byteSize(): number {
-		const { rows, byteSize } = this.rows;
-		const { maxRows, maxBytes } = this.#limits;
-		const most = Math.min(
-			maxBytes || Number.POSITIVE_INFINITY,
-			maxRows && rows > 0 ? (byteSize / rows) * maxRows : Number.POSITIVE_INFINITY,
-		);
-		return byteSize > most ? most : 2 * byteSize;
+		return this.#sorter.byteSize + this.#readBytes;
 	}
 
-	add(columns: readonly Column[], rows: number): boolean {
-		if (rows === 0) return true;
+	async add(columns: readonly Column[], rows: number, breathe: () => Promise<void>): Promise<void> {
+		if (rows === 0) return;
 		const full = columns.map((column) => column.full());
-		const order = this.#keys.sort(this.#keys.of(full, rows), rows);
-		this.rows.add(
-			full.map((column) => column.gather(order)),
-			rows,
-		);
-		this.#ends.push(this.rows.rows);
-		return true;
+		const keys = this.#keys.take(full, rows);
+		const order = this.#keys.sort(keys, rows);
+		const sorted = full.map((column) => column.gather(order));
+		await this.#sorter.add({ columns: sorted, rows }, this.#keys.byteSize(full, keys, rows), breathe);
 	}
 
-	get sorted(): SortedSide {
-		if (!this.#sorted) {
-			const { rows } = this.rows;
-			const keys = this.#keys.of(
-				this.rows.columns.map((column) => column.slice(0, rows)),
+	/** To be called when all rows are there. */
+	async finish(breathe: () => Promise<void>): Promise<void> {
+		const bounds: { columns: Column[] }[] = [];
+		const addBounds = (keys: readonly Column[], start: number, end: number): void => {
+			bounds.push({ columns: keys.map((key) => key.gather(Uint32Array.of(start, end - 1))) });
+		};
+		const blocks = await this.#sorter.finish(breathe, ({ columns, rows }) => addBounds(this.#keys.take(columns, rows), 0, rows));
+		this.#blocks = blocks;
+		if (blocks.kind === "memory") {
+			const { columns, rows } = blocks.stored;
+			this.#allKeys = this.#keys.take(
+				columns.map((column) => column.slice(0, rows)),
 				rows,
 			);
-			const { sorting } = this.#keys;
-			const merging = (sorting.unordered ? mergeRunsUnordered : mergeRuns)(sorting.of(keys), this.#ends, 0);
-			let step = merging.next();
-			while (!step.done) step = merging.next();
-			this.#sorted = { keys, order: step.value };
+			const starts: number[] = [];
+			let start = 0;
+			for (const size of blocks.sizes) {
+				starts.push(start);
+				addBounds(this.#allKeys, start, start + size);
+				start += size;
+			}
+			this.#starts = starts;
 		}
-		return this.#sorted;
+		if (bounds.length > 0) this.#bounds = concatRows(bounds);
+	}
+
+	/** The rows of all blocks, if they are in memory. */
+	get stored(): StoredRows | undefined {
+		return this.#blocks.kind === "memory" ? this.#blocks.stored : undefined;
+	}
+
+	/** How many blocks there are. */
+	get count(): number {
+		return this.#blocks.sizes.length;
+	}
+
+	/** Rows of a block. */
+	size(index: number): number {
+		return this.#blocks.sizes[index]!;
+	}
+
+	/** Keys of which the rows `2 * i` and `2 * i + 1` are the first and the last ones of block `i`. */
+	get bounds(): readonly Column[] {
+		return this.#bounds;
+	}
+
+	block(index: number): RightBlock {
+		const blocks = this.#blocks;
+		if (blocks.kind === "memory") {
+			const start = this.#starts[index]!;
+			return { columns: blocks.stored.columns, keys: this.#allKeys, start, end: start + blocks.sizes[index]! };
+		}
+		const known = this.#read.get(index);
+		if (known) {
+			this.#read.delete(index);
+			this.#read.set(index, known);
+			return known.block;
+		}
+		const { columns, rows } = blocks.read(index);
+		const block = { columns, keys: this.#keys.take(columns, rows), start: 0, end: rows };
+		const bytes = columns.reduce((sum, column) => sum + plainBytes(column), 0);
+		this.#read.set(index, { block, bytes });
+		this.#readBytes += bytes;
+		for (const [oldest, { bytes }] of this.#read) {
+			if (this.#readBytes <= blocks.mostBytes || oldest === index) break;
+			this.#read.delete(oldest);
+			this.#readBytes -= bytes;
+		}
+		return block;
 	}
 
 	probe(join: JoinDescription, left: Header): JoinProbe {
@@ -240,56 +174,201 @@ export class PartialMergeSide implements JoinSide {
 	}
 }
 
+/** Rows out of several blocks that are needed for one chunk of the result. */
+class PickedRows implements StoredRows {
+	readonly header: Header;
+	rows = 0;
+	columns: readonly Column[] = [];
+	#parts: { readonly columns: readonly Column[] }[] = [];
+
+	constructor(header: Header) {
+		this.header = header;
+	}
+
+	/** Takes rows of a block, and puts their numbers here in the place of those that they have in the block. */
+	add({ columns }: RightBlock, rows: Uint32Array): void {
+		const picked = rows.includes(NONE) ? rows.filter((row) => row !== NONE) : rows;
+		if (picked.length === 0) return;
+		this.#parts.push({ columns: columns.map((column) => column.gather(picked)) });
+		for (let i = 0; i < rows.length; i++) if (rows[i] !== NONE) rows[i] = this.rows++;
+	}
+
+	/** To be called when all rows for the chunk are there. */
+	finish(): void {
+		this.columns = concatRows([...this.#parts, { columns: this.header.map(({ type }) => type.fillers(1).full()) }]);
+		this.#parts = [];
+	}
+
+	clear(): void {
+		this.rows = 0;
+		this.columns = [];
+	}
+}
+
+/** Rows of the left side in the order of their keys. */
+interface SortedLeft {
+	readonly keys: readonly Column[];
+	readonly order: Uint32Array;
+}
+
 class PartialMergeProbe implements JoinProbe {
 	readonly #side: PartialMergeSide;
-	readonly #joiner: Joiner;
 	readonly #join: JoinDescription;
 	readonly #keys: SideKeys;
-	readonly #used: Uint8Array | undefined;
+	/** The rows of the right side for the next chunk; nothing if all are in memory. */
+	readonly #picked: PickedRows | undefined;
+	readonly #joiner: Joiner;
+	/** Rows of each block that have a match, for `RIGHT` and `FULL`. */
+	readonly #used: Uint8Array[] | undefined;
+	#left = new NumberList();
+	#right = new NumberList();
+	/** The first pair with a row of the block that is at work now. */
+	#from = 0;
 
 	constructor(side: PartialMergeSide, join: JoinDescription, left: Header) {
 		this.#side = side;
 		this.#join = join;
-		this.#joiner = new Joiner(side.rows, join, left, true);
+		this.#picked = side.stored ? undefined : new PickedRows(side.totalsHeader);
+		this.#joiner = new Joiner(side.stored ?? this.#picked!, join, left, true);
 		const [clause] = join.clauses;
-		const hasCondition = !!(clause!.leftCondition || clause!.rightCondition);
-		this.#keys = new SideKeys(left, clause!.leftKeys, clause!.leftCondition, hasCondition);
-		if (join.kind === "right" || join.kind === "full") this.#used = new Uint8Array(side.rows.rows);
+		this.#keys = new SideKeys(left, clause!.leftKeys, clause!.leftCondition, hasCondition(join));
+		if (join.kind === "right" || join.kind === "full") {
+			this.#used = Array.from({ length: side.count }, (_, i) => new Uint8Array(side.size(i)));
+		}
 	}
 
 	*join(chunk: Chunk): Iterable<Chunk> {
-		const { kind, strictness, maxBlockSize } = this.#join;
-		const keys = this.#keys.of(chunk.columns, chunk.rows);
-		const left = { keys, order: this.#keys.sort(keys, chunk.rows) };
-		/** Proton sorts the rest of a chunk again before it goes on, and rows with the same key may change places then. */
-		const onCut = (): void => {
-			const again = this.#keys.sort(
-				keys.map((key) => key.gather(left.order)),
-				chunk.rows,
-			);
-			left.order.set(again.map((at) => left.order[at]!));
-		};
-		const keepsLeft = kind === "full" || (kind === "left" && strictness !== "semi");
-		const pairs = mergePairs(left, this.#side.sorted, {
-			all: strictness === "all",
-			rightNone: keepsLeft ? this.#side.rows.rows : undefined,
-			limit: maxBlockSize || Number.POSITIVE_INFINITY,
-			used: this.#used,
-			onCut,
-		});
+		const keys = this.#keys.take(chunk.columns, chunk.rows);
 		let given = false;
-		for (const part of pairs) {
+		for (const pairs of this.#pairs({ keys, order: this.#keys.sort(keys, chunk.rows) })) {
 			given = true;
-			yield this.#joiner.combine(chunk, part);
+			yield this.#joiner.combine(chunk, pairs);
+			this.#picked?.clear();
 		}
-		if (!given && chunk.context) yield this.#joiner.combine(chunk, { left: new Uint32Array(0), right: new Uint32Array(0), count: 0 });
+		if (!given && chunk.context) {
+			this.#picked?.finish();
+			yield this.#joiner.combine(chunk, { left: new Uint32Array(0), right: new Uint32Array(0), count: 0 });
+		}
+	}
+
+	/** Puts each of the rows `[from, to)` of the left side together with each of the rows `[start, end)` of the right one. */
+	#add(rows: Uint32Array, start: number, end: number): void {
+		for (let right = start; right < end; right++) {
+			if (rows.length === 1) {
+				this.#left.push(rows[0]!);
+				this.#right.push(right);
+				continue;
+			}
+			this.#left.extend(rows.length).set(rows);
+			this.#right.extend(rows.length).fill(right);
+		}
+	}
+
+	#addAlone(rows: Uint32Array): void {
+		if (rows.length > 0) this.#add(rows, NONE, NONE + 1);
+	}
+
+	/** To be called before rows of another block are added, and at the end. */
+	#leave(block: RightBlock | undefined): void {
+		if (block && this.#from < this.#right.length) this.#picked?.add(block, this.#right.items.subarray(this.#from));
+		this.#from = this.#right.length;
+	}
+
+	#take(): Pairs {
+		const pairs = { left: this.#left.items, right: this.#right.items, count: this.#left.length };
+		this.#picked?.finish();
+		const none = this.#joiner.right.rows;
+		if (this.#join.kind !== "inner") for (let i = 0; i < pairs.count; i++) if (pairs.right[i] === NONE) pairs.right[i] = none;
+		this.#left = new NumberList();
+		this.#right = new NumberList();
+		this.#from = 0;
+		return pairs;
+	}
+
+	/** Walks through both sides at the same time and gives the pairs of rows with equal keys. */
+	*#pairs({ keys, order }: SortedLeft): Generator<Pairs, void> {
+		const { kind, strictness, maxBlockSize } = this.#join;
+		const all = strictness === "all";
+		const keepsLeft = kind === "full" || (kind === "left" && strictness !== "semi");
+		const limit = maxBlockSize || Number.POSITIVE_INFINITY;
+		const side = this.#side;
+		const sameLeft = sameKeys(keys);
+		const compareBounds = compareSides(keys, side.bounds, []);
+		let i = 0;
+		/** So many rows from `i` on have the same keys, and have found rows already. More of them may be in the next block. */
+		let matched = 0;
+		for (let index = 0; index < side.count && i < order.length; index++) {
+			if (compareBounds(order[order.length - 1]!, 2 * index) < 0) break;
+			if (compareBounds(order[i]!, 2 * index + 1) > 0) continue;
+			const block = side.block(index);
+			const { start, end } = block;
+			const compare = compareSides(keys, block.keys, []);
+			const sameRight = sameKeys(block.keys);
+			const used = this.#used?.[index];
+			let j = start;
+			while (i < order.length && j < end) {
+				const row = order[i]!;
+				const difference = compare(row, j);
+				if (difference < 0) {
+					if (matched > 0) {
+						i += matched;
+						matched = 0;
+						continue;
+					}
+					const right = j;
+					const next = placeAfter(i + 1, order.length, (place) => compare(order[place]!, right) < 0);
+					if (keepsLeft) this.#addAlone(order.subarray(i, next));
+					i = next;
+					continue;
+				}
+				if (difference > 0) {
+					j = placeAfter(j + 1, end, (place) => compare(row, place) > 0);
+					continue;
+				}
+				const leftEnd = matched > 0 ? i + matched : placeAfter(i + 1, order.length, (place) => sameLeft(row, order[place]!));
+				const first = j;
+				let rightEnd = placeAfter(j + 1, end, (place) => sameRight(first, place));
+				const rows = order.subarray(i, leftEnd);
+				if (!all) {
+					this.#add(rows, j, j + 1);
+					i = leftEnd;
+					j = rightEnd;
+					continue;
+				}
+				const room = Math.max(limit - this.#left.length, 0);
+				const isCut = rows.length * (rightEnd - j) > room;
+				if (isCut) rightEnd = j + Math.max(Math.floor(room / rows.length), 1);
+				this.#add(rows, j, rightEnd);
+				used?.fill(1, j - start, rightEnd - start);
+				j = rightEnd;
+				matched = rows.length;
+				if (!isCut) continue;
+				this.#leave(block);
+				yield this.#take();
+				// Proton sorts the rest of a chunk again before it goes on, and rows with the same key may change places then.
+				const again = this.#keys.sort(
+					keys.map((key) => key.gather(order)),
+					order.length,
+				);
+				order.set(again.map((at) => order[at]!));
+			}
+			this.#leave(block);
+		}
+		if (keepsLeft) this.#addAlone(order.subarray(i + matched));
+		if (this.#left.length > 0) yield this.#take();
 	}
 
 	*unmatched(): Iterable<Chunk> {
-		const used = this.#used;
-		if (!used) return;
-		const rows = this.#side.sorted.order.filter((row) => used[row] === 0);
-		const size = this.#join.unmatchedBlockSize;
-		for (let at = 0; at < rows.length; at += size) yield this.#joiner.alone(rows.subarray(at, at + size));
+		if (!this.#used) return;
+		for (const [index, used] of this.#used.entries()) {
+			const block = this.#side.block(index);
+			for (let row = 0; row < used.length; row++) if (used[row] === 0) this.#right.push(block.start + row);
+			this.#leave(block);
+			if (this.#right.length >= this.#join.unmatchedBlockSize || index === this.#used.length - 1) {
+				if (this.#right.length === 0) return;
+				yield this.#joiner.alone(this.#take().right);
+				this.#picked?.clear();
+			}
+		}
 	}
 }
