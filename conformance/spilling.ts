@@ -101,7 +101,7 @@ const cases: readonly Case[] = [
 	},
 	{
 		name: "sort: many types",
-		sql: `SELECT if(number % 7 = 0, null, cityhash64(number) % 5000) AS k, to_low_cardinality(to_string(number % 100)) AS l, [number, number % 3] AS a,
+		sql: `SELECT if(number % 7 = 0, null, city_hash64(number) % 5000) AS k, to_low_cardinality(to_string(number % 100)) AS l, [number, number % 3] AS a,
 			(number, to_string(number)) AS t, map_cast('a', number) AS m, to_decimal64(number, 3) AS d, to_float64(number) / 3 AS f, number
 			FROM numbers(300000) ORDER BY k DESC NULLS LAST, l, number`,
 		settings: sort,
@@ -113,14 +113,14 @@ const cases: readonly Case[] = [
 	},
 	{
 		name: "sort: limit",
-		sql: "SELECT cityhash64(number) AS h, number FROM numbers(1000000) ORDER BY h LIMIT 100000, 50000",
+		sql: "SELECT city_hash64(number) AS h, number FROM numbers(1000000) ORDER BY h LIMIT 100000, 50000",
 		settings: sort,
 	},
-	{ name: "sort: small limit", sql: "SELECT cityhash64(number) AS h FROM numbers(1000000) ORDER BY h LIMIT 10", settings: sort },
+	{ name: "sort: small limit", sql: "SELECT city_hash64(number) AS h FROM numbers(1000000) ORDER BY h LIMIT 10", settings: sort },
 	{ name: "sort: limit by", sql: "SELECT number % 1000 AS a, number FROM numbers(500000) ORDER BY a, number LIMIT 2 BY a", settings: sort },
 	{
 		name: "sort: small blocks",
-		sql: "SELECT cityhash64(number) AS h FROM numbers(300000) ORDER BY h",
+		sql: "SELECT city_hash64(number) AS h FROM numbers(300000) ORDER BY h",
 		settings: sort.map((s) => ({ ...s, max_block_size: 1000 })),
 	},
 	{
