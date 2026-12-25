@@ -1,5 +1,6 @@
 import { type Column, setColumnFactory } from "../columns/index.ts";
 import { DbError } from "../common/errors.ts";
+import type { Expression } from "../parser/ast.ts";
 import {
 	ArrayType,
 	type DataType,
@@ -32,10 +33,14 @@ export type TypeArgument =
 	| { kind: "named"; name: string; type: TypeNode }
 	| { kind: "number"; value: number; text: string }
 	| { kind: "string"; value: string }
-	/** `'name' = 1` of an enum, or `key = value` of dynamic and json. */
-	| { kind: "equals"; key: string; value: number }
+	/** Parameter of an aggregate function. */
+	| { kind: "array"; elements: TypeArgument[] }
+	/** `'name' = 1` of an enum, or `key = value` of dynamic and json, where the key is not in quotes. */
+	| { kind: "equals"; key: string; value: number; quoted?: boolean }
 	/** `SKIP path` or `SKIP REGEXP 'pattern'` of a json type. */
-	| { kind: "skip"; path?: string; pattern?: string };
+	| { kind: "skip"; path?: string; parts?: string[]; pattern?: string }
+	/** Anything else, which no type can have as an argument. */
+	| { kind: "expression"; expression: Expression };
 
 type TypeMaker = (args: readonly TypeArgument[], node: TypeNode) => DataType;
 
@@ -233,6 +238,8 @@ alias("int64", "bigint");
 alias("uint32", "uint");
 alias("float32", "float");
 alias("float64", "double");
+alias("aggregate_function", "AggregateFunction");
+alias("simple_aggregate_function", "SimpleAggregateFunction");
 
 /** Types whose names may be written in any case. Aliases always may. */
 const anyCase = new Set(
@@ -359,6 +366,14 @@ class TypeTextParser {
 	#argument(owner: string): TypeArgument {
 		this.#space();
 		const start = this.#at;
+		if (this.#match(/\[/) !== undefined) {
+			const elements: TypeArgument[] = [];
+			if (this.#match(/\]/) !== undefined) return { kind: "array", elements };
+			do elements.push(this.#argument(owner));
+			while (this.#match(/,/) !== undefined);
+			if (this.#match(/\]/) === undefined) this.#fail();
+			return { kind: "array", elements };
+		}
 		if (this.#text[this.#at] === "'") {
 			const value = this.#quoted("'");
 			if (this.#match(/=/) === undefined) return { kind: "string", value };

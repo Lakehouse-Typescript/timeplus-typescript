@@ -1,0 +1,437 @@
+/**
+ * The open hash tables of Proton. States and results come in the order in which keys lie in these tables, so sizes, collisions and growth
+ * have to be the same. A key of zeros is kept apart and comes first.
+ */
+import type { Column, ColumnVector } from "../columns/index.ts";
+import type { ByteReader, ByteWriter } from "../common/bytes.ts";
+import { crc32cWords, hash128to64, high, intHash64Words } from "../common/hash/index.ts";
+import { grown } from "./support.ts";
+
+/** Up to this degree tables grow four times at once. */
+const FAST_GROWTH_DEGREE = 23;
+
+function degreeFor(count: number, initial: number): number {
+	return count <= 1 ? initial : Math.max(initial, 31 - Math.clz32(count - 1) + 2);
+}
+
+export type WordHash = "intHash64" | "crc32";
+
+/** The table of numbers with up to 64 bits, given as words. Numbers with fewer bits are filled up with zeros. */
+export class WordTable {
+	readonly #initial: number;
+	readonly #crc: boolean;
+	#degree: number;
+	/** Two words for each place. */
+	#cells: Int32Array;
+	/** For maps, the number of the key in each place. Keys are numbered as they come. */
+	#numbers: Int32Array | undefined;
+	#zeroNumber = -1;
+	#hasZero = false;
+	/** With the key of zeros. */
+	size = 0;
+
+	constructor(degree = 8, hash: WordHash = "intHash64", numbered = false) {
+		this.#initial = degree;
+		this.#degree = degree;
+		this.#crc = hash === "crc32";
+		this.#cells = new Int32Array(2 << degree);
+		if (numbered) this.#numbers = new Int32Array(1 << degree);
+	}
+
+	#hash(low: number, top: number): number {
+		return this.#crc ? crc32cWords(-1, low, top) : intHash64Words(low, top);
+	}
+
+	/** The place of a key or the empty place where it belongs. */
+	#find(low: number, top: number, hash: number): number {
+		const cells = this.#cells;
+		const mask = (1 << this.#degree) - 1;
+		let place = hash & mask;
+		for (;;) {
+			const l = cells[2 * place]!;
+			const h = cells[2 * place + 1]!;
+			if ((l === low && h === top) || (l | h) === 0) return place;
+			place = (place + 1) & mask;
+		}
+	}
+
+	/** Returns true if the key was not there. */
+	add(low: number, top: number): boolean {
+		if ((low | top) === 0) {
+			if (this.#hasZero) return false;
+			this.#hasZero = true;
+			this.#zeroNumber = this.size++;
+			return true;
+		}
+		const cells = this.#cells;
+		const place = this.#find(low, top, this.#hash(low, top));
+		if ((cells[2 * place]! | cells[2 * place + 1]!) !== 0) return false;
+		cells[2 * place] = low;
+		cells[2 * place + 1] = top;
+		if (this.#numbers) this.#numbers[place] = this.size;
+		if (++this.size > 1 << (this.#degree - 1)) this.#grow(this.#degree + (this.#degree >= FAST_GROWTH_DEGREE ? 1 : 2));
+		return true;
+	}
+
+	has(low: number, top: number): boolean {
+		if ((low | top) === 0) return this.#hasZero;
+		const place = this.#find(low, top, this.#hash(low, top));
+		return (this.#cells[2 * place]! | this.#cells[2 * place + 1]!) !== 0;
+	}
+
+	/** The number of a key, or -1. */
+	numberOf(low: number, top: number): number {
+		if ((low | top) === 0) return this.#zeroNumber;
+		const place = this.#find(low, top, this.#hash(low, top));
+		return (this.#cells[2 * place]! | this.#cells[2 * place + 1]!) !== 0 ? this.#numbers![place]! : -1;
+	}
+
+	/** The number of a key, which is added if it is new. */
+	number(low: number, top: number): number {
+		return this.add(low, top) ? this.size - 1 : this.numberOf(low, top);
+	}
+
+	#grow(degree: number): void {
+		const old = 1 << this.#degree;
+		this.#degree = degree;
+		const cells = new Int32Array(2 << degree);
+		cells.set(this.#cells);
+		this.#cells = cells;
+		if (this.#numbers) this.#numbers = grown(this.#numbers, 1 << degree);
+		// keys move to the right where they have to; those that had wrapped around to the start follow at the end
+		for (let place = 0; place < old || (cells[2 * place]! | cells[2 * place + 1]!) !== 0; place++) {
+			const low = cells[2 * place]!;
+			const top = cells[2 * place + 1]!;
+			if ((low | top) === 0) continue;
+			const target = this.#find(low, top, this.#hash(low, top));
+			if (target === place || (cells[2 * target]! | cells[2 * target + 1]!) !== 0) continue;
+			cells[2 * target] = low;
+			cells[2 * target + 1] = top;
+			cells[2 * place] = 0;
+			cells[2 * place + 1] = 0;
+			if (this.#numbers) this.#numbers[target] = this.#numbers[place]!;
+		}
+	}
+
+	/** Makes room before `count` keys are added, as Proton does when it reads a state. */
+	reserve(count: number): void {
+		const degree = degreeFor(count, this.#initial);
+		if (degree > this.#degree) this.#grow(degree);
+	}
+
+	each(take: (low: number, top: number, number: number) => void): void {
+		if (this.#hasZero) take(0, 0, this.#zeroNumber);
+		const cells = this.#cells;
+		const numbers = this.#numbers;
+		for (let i = 0; i < cells.length; i += 2) {
+			if ((cells[i]! | cells[i + 1]!) !== 0) take(cells[i]!, cells[i + 1]!, numbers ? numbers[i >> 1]! : -1);
+		}
+	}
+
+	/** Adds the keys of another table. */
+	addAll(other: WordTable): void {
+		other.each((low, top) => this.add(low, top));
+	}
+
+	/** All keys as words, in order. */
+	keys(): Int32Array {
+		const words = new Int32Array(2 * this.size);
+		let at = 0;
+		this.each((low, top) => {
+			words[at++] = low;
+			words[at++] = top;
+		});
+		return words;
+	}
+
+	clone(): WordTable {
+		const copy = new WordTable(this.#initial, this.#crc ? "crc32" : "intHash64");
+		copy.#degree = this.#degree;
+		copy.#cells = this.#cells.slice();
+		copy.#numbers = this.#numbers?.slice();
+		copy.#zeroNumber = this.#zeroNumber;
+		copy.#hasZero = this.#hasZero;
+		copy.size = this.size;
+		return copy;
+	}
+
+	/** Writes the number of keys and the keys, each with `width` bytes. */
+	write(output: ByteWriter, width: number): void {
+		output.varUInt(this.size);
+		output.reserve(this.size * width);
+		this.each((low, top) => writeWords(output, low, top, width));
+	}
+
+	/** Reads what {@link write} has written into an empty table. */
+	read(input: ByteReader, width: number): this {
+		const count = input.varUInt();
+		input.need(count * width);
+		this.reserve(count);
+		for (let i = 0; i < count; i++) {
+			const low = width === 1 ? input.u8() : width === 2 ? input.u16() : input.i32();
+			this.add(low, width === 8 ? input.i32() : 0);
+		}
+		return this;
+	}
+}
+
+export function writeWords(output: ByteWriter, low: number, top: number, width: number): void {
+	if (width === 1) output.u8(low);
+	else if (width === 2) output.u16(low);
+	else output.i32(low);
+	if (width === 8) output.i32(top);
+}
+
+/** Numbers with up to 64 bits as words: one for each row, or two if `wide`. */
+export interface ColumnWords {
+	readonly words: Int32Array;
+	readonly wide: boolean;
+}
+
+export function columnWords(column: Column): ColumnWords {
+	const { kind, data } = column as ColumnVector;
+	const width = data.BYTES_PER_ELEMENT;
+	if (width >= 4) return { words: new Int32Array(data.buffer, data.byteOffset, data.byteLength / 4), wide: width === 8 };
+	const words = new Int32Array(data.length);
+	const mask = width === 1 ? 0xff : 0xffff;
+	if (kind === "u8" || kind === "u16") words.set(data as Uint8Array);
+	else for (let i = 0; i < words.length; i++) words[i] = (data[i] as number) & mask;
+	return { words, wide: false };
+}
+
+/** The low word of the hash of bytes `[start, end)`. */
+export type BytesHash = (bytes: Uint8Array, start: number, end: number) => number;
+
+/** The table of strings or of other values as bytes. */
+export class BytesTable {
+	readonly #initial: number;
+	readonly #hash: BytesHash;
+	#degree: number;
+	/** The number of the key in each place, counted from 1. */
+	#cells: Int32Array;
+	#hashes = new Int32Array(8);
+	#offsets = new Uint32Array(9);
+	#bytes = new Uint8Array(64);
+	/** For values with a fixed number of bytes, whose bytes are all 0 in the key that is kept apart. Otherwise that is the empty string. */
+	readonly #width: number;
+	#zeroNumber = -1;
+	size = 0;
+
+	constructor(degree = 8, hash: BytesHash = stringHash, width = 0) {
+		this.#initial = degree;
+		this.#degree = degree;
+		this.#hash = hash;
+		this.#width = width;
+		this.#cells = new Int32Array(1 << degree);
+	}
+
+	#equal(number: number, bytes: Uint8Array, start: number, end: number): boolean {
+		const from = this.#offsets[number]!;
+		const size = this.#offsets[number + 1]! - from;
+		if (size !== end - start) return false;
+		const own = this.#bytes;
+		for (let i = 0; i < size; i++) if (own[from + i] !== bytes[start + i]) return false;
+		return true;
+	}
+
+	#isZero(bytes: Uint8Array, start: number, end: number): boolean {
+		if (this.#width === 0) return start === end;
+		for (let i = start; i < end; i++) if (bytes[i] !== 0) return false;
+		return true;
+	}
+
+	#find(bytes: Uint8Array, start: number, end: number, hash: number): number {
+		const cells = this.#cells;
+		const hashes = this.#hashes;
+		const mask = cells.length - 1;
+		let place = hash & mask;
+		for (;;) {
+			const number = cells[place]! - 1;
+			if (number < 0 || (hashes[number] === hash && this.#equal(number, bytes, start, end))) return place;
+			place = (place + 1) & mask;
+		}
+	}
+
+	#store(bytes: Uint8Array, start: number, end: number, hash: number): number {
+		const number = this.size++;
+		this.#hashes = grown(this.#hashes, this.size);
+		this.#offsets = grown(this.#offsets, this.size + 1);
+		const from = this.#offsets[number]!;
+		const to = from + end - start;
+		this.#bytes = grown(this.#bytes, to);
+		const own = this.#bytes;
+		if (end - start < 32) for (let i = start, j = from; i < end; i++, j++) own[j] = bytes[i]!;
+		else own.set(bytes.subarray(start, end), from);
+		this.#offsets[number + 1] = to;
+		this.#hashes[number] = hash;
+		return number;
+	}
+
+	/** Returns true if the key was not there. */
+	add(bytes: Uint8Array, start = 0, end: number = bytes.length): boolean {
+		const before = this.size;
+		this.number(bytes, start, end);
+		return this.size > before;
+	}
+
+	/** The number of a key, which is added if it is new. Keys are numbered as they come. */
+	number(bytes: Uint8Array, start = 0, end: number = bytes.length): number {
+		if (this.#isZero(bytes, start, end)) {
+			if (this.#zeroNumber < 0) this.#zeroNumber = this.#store(bytes, start, end, 0);
+			return this.#zeroNumber;
+		}
+		const hash = this.#hash(bytes, start, end) | 0;
+		const place = this.#find(bytes, start, end, hash);
+		const known = this.#cells[place]! - 1;
+		if (known >= 0) return known;
+		const number = this.#store(bytes, start, end, hash);
+		this.#cells[place] = number + 1;
+		if (this.size > 1 << (this.#degree - 1)) this.#grow(this.#degree + (this.#degree >= FAST_GROWTH_DEGREE ? 1 : 2));
+		return number;
+	}
+
+	numberOf(bytes: Uint8Array, start = 0, end: number = bytes.length): number {
+		if (this.#isZero(bytes, start, end)) return this.#zeroNumber;
+		return this.#cells[this.#find(bytes, start, end, this.#hash(bytes, start, end) | 0)]! - 1;
+	}
+
+	#grow(degree: number): void {
+		const old = 1 << this.#degree;
+		this.#degree = degree;
+		const cells = new Int32Array(1 << degree);
+		cells.set(this.#cells);
+		this.#cells = cells;
+		const hashes = this.#hashes;
+		const mask = cells.length - 1;
+		for (let place = 0; place < old || cells[place] !== 0; place++) {
+			const cell = cells[place]!;
+			if (cell === 0) continue;
+			let target = hashes[cell - 1]! & mask;
+			while (cells[target] !== 0 && cells[target] !== cell) target = (target + 1) & mask;
+			if (cells[target] === cell) continue;
+			cells[target] = cell;
+			cells[place] = 0;
+		}
+	}
+
+	reserve(count: number): void {
+		const degree = degreeFor(count, this.#initial);
+		if (degree > this.#degree) this.#grow(degree);
+	}
+
+	/** The numbers of the keys in the order of the table. */
+	order(): Int32Array {
+		const order = new Int32Array(this.size);
+		let at = 0;
+		if (this.#zeroNumber >= 0) order[at++] = this.#zeroNumber;
+		for (const cell of this.#cells) if (cell !== 0) order[at++] = cell - 1;
+		return order;
+	}
+
+	/** The bytes of a key by its number. */
+	key(number: number): Uint8Array {
+		return this.#bytes.subarray(this.#offsets[number]!, this.#offsets[number + 1]!);
+	}
+
+	addAll(other: BytesTable): void {
+		for (const number of other.order()) this.add(other.key(number));
+	}
+
+	clone(): BytesTable {
+		const copy = new BytesTable(this.#initial, this.#hash, this.#width);
+		copy.#degree = this.#degree;
+		copy.#cells = this.#cells.slice();
+		copy.#hashes = this.#hashes.slice();
+		copy.#offsets = this.#offsets.slice();
+		copy.#bytes = this.#bytes.slice();
+		copy.#zeroNumber = this.#zeroNumber;
+		copy.size = this.size;
+		return copy;
+	}
+
+	/** Writes the keys as strings with their lengths. */
+	writeStrings(output: ByteWriter): void {
+		output.varUInt(this.size);
+		for (const number of this.order()) {
+			const key = this.key(number);
+			output.varUInt(key.length);
+			output.append(key);
+		}
+	}
+
+	/** Reads what {@link writeStrings} has written. Proton does not make room first. */
+	readStrings(input: ByteReader): this {
+		const count = input.varUInt();
+		for (let i = 0; i < count; i++) this.add(input.take(input.varUInt()));
+		return this;
+	}
+
+	/** Writes keys that all have the same number of bytes. */
+	write(output: ByteWriter): void {
+		output.varUInt(this.size);
+		for (const number of this.order()) output.append(this.key(number));
+	}
+
+	read(input: ByteReader): this {
+		const count = input.varUInt();
+		this.reserve(count);
+		for (let i = 0; i < count; i++) this.add(input.take(this.#width));
+		return this;
+	}
+}
+
+const wordAt = (bytes: Uint8Array, at: number): number =>
+	bytes[at]! | (bytes[at + 1]! << 8) | (bytes[at + 2]! << 16) | (bytes[at + 3]! << 24);
+
+/** `StringRefHash` with the instructions of SSE 4.2: CRC-32C over whole words, and the last word again where the length is odd. */
+export const stringHash: BytesHash = (bytes, start, end) => {
+	const size = end - start;
+	if (size === 0) return 0;
+	if (size < 8) return shortHash(bytes, start, size);
+	let hash = -1;
+	let at = start;
+	do {
+		hash = crc32cWords(hash, wordAt(bytes, at), wordAt(bytes, at + 4));
+		at += 8;
+	} while (at + 8 < end);
+	return crc32cWords(hash, wordAt(bytes, end - 8), wordAt(bytes, end - 4));
+};
+
+/** CityHash64 of up to 7 bytes, its low word. */
+function shortHash(bytes: Uint8Array, start: number, size: number): number {
+	if (size >= 4) {
+		const first = wordAt(bytes, start);
+		const low = size + (first << 3);
+		return hash128to64(low, (first >>> 29) + Number(low >>> 0 < size), wordAt(bytes, start + size - 4), 0);
+	}
+	const y = bytes[start]! + (bytes[start + (size >> 1)]! << 8);
+	const z = size + (bytes[start + size - 1]! << 2);
+	let mixed = (BigInt(y) * 0x9ae16a3b2f90404fn) ^ (BigInt(z) * 0xc949d7c7509e6557n);
+	mixed = BigInt.asUintN(64, mixed);
+	return Number(BigInt.asIntN(32, (mixed ^ (mixed >> 47n)) * 0x9ae16a3b2f90404fn));
+}
+
+/** `DefaultHash` of numbers with 128 and 256 bits and of UUIDs. */
+export function wideHash(width: 16 | 32, signed: boolean): BytesHash {
+	if (width === 16 && signed) {
+		return (bytes, start) =>
+			intHash64Words(wordAt(bytes, start) ^ wordAt(bytes, start + 8), wordAt(bytes, start + 4) ^ wordAt(bytes, start + 12));
+	}
+	const half = (bytes: Uint8Array, start: number) =>
+		hash128to64(wordAt(bytes, start), wordAt(bytes, start + 4), wordAt(bytes, start + 8), wordAt(bytes, start + 12));
+	if (width === 16) return half;
+	if (signed) {
+		// Proton means to take in all four words, but shifts the last one out
+		return (bytes, start) =>
+			intHash64Words(
+				wordAt(bytes, start) ^ wordAt(bytes, start + 8) ^ wordAt(bytes, start + 16),
+				wordAt(bytes, start + 4) ^ wordAt(bytes, start + 12) ^ wordAt(bytes, start + 20),
+			);
+	}
+	return (bytes, start) => {
+		const low = half(bytes, start);
+		const top = high;
+		const next = half(bytes, start + 16);
+		return hash128to64(low, top, next, high);
+	};
+}

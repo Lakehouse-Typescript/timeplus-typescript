@@ -1,0 +1,207 @@
+/** What `aggregates.ts` runs: functions with parameters and expressions of `number` for their arguments. */
+
+export interface Case {
+	readonly name: string;
+	readonly parameters?: string;
+	/** SQL expressions of `number`. */
+	readonly args: readonly string[];
+	readonly rows?: number;
+	/** How the rows are sorted before they are used. */
+	readonly order?: string;
+	readonly settings?: Record<string, string>;
+	/** Do not compare the bytes of states, because they hold something random or bytes that are not set. */
+	readonly anyState?: boolean;
+}
+
+const hash = (salt: number): string => `city_hash64(number, ${salt})`;
+
+function integer(type: string, limits: readonly [string, string], salt: number): string {
+	const h = hash(salt);
+	return `multi_if(${h} % 5 = 0, cast(${hash(salt + 100)} % 10, '${type}'), ${h} % 41 = 1, to_${type}('${limits[0]}'), ${h} % 43 = 1, to_${type}('${limits[1]}'), cast(${hash(salt + 200)}, '${type}'))`;
+}
+
+const signedLimits = (bits: number): [string, string] => [String(-(1n << BigInt(bits - 1))), String((1n << BigInt(bits - 1)) - 1n)];
+const unsignedLimits = (bits: number): [string, string] => ["0", String((1n << BigInt(bits)) - 1n)];
+
+function wideInteger(type: string, limits: readonly [string, string], salt: number): string {
+	const h = hash(salt);
+	const big = `to_${type}(${hash(salt + 200)}) * to_${type}(${hash(salt + 300)})`;
+	return `multi_if(${h} % 5 = 0, to_${type}(${hash(salt + 100)} % 10), ${h} % 41 = 1, to_${type}('${limits[0]}'), ${h} % 43 = 1, to_${type}('${limits[1]}'), ${big})`;
+}
+
+function float(type: string, salt: number, odd: boolean): string {
+	const h = hash(salt);
+	const value = `cast((cast(${hash(salt + 100)} % 2000001, 'int64') - 1000000) / 997. * exp10(cast(${hash(salt + 200)} % 9, 'int32') - 4), '${type}')`;
+	const strange = odd
+		? `, ${h} % 31 = 1, cast(nan, '${type}'), ${h} % 37 = 1, cast(inf, '${type}'), ${h} % 59 = 1, cast(-inf, '${type}')`
+		: "";
+	return `multi_if(${h} % 5 = 0, cast(${hash(salt + 300)} % 5, '${type}')${strange}, ${value})`;
+}
+
+/** Expressions for values of each type. */
+export const values: Record<string, (salt: number) => string> = {
+	bool: (salt) => `${hash(salt)} % 3 = 0`,
+	uint8: (salt) => integer("uint8", unsignedLimits(8), salt),
+	uint16: (salt) => integer("uint16", unsignedLimits(16), salt),
+	uint32: (salt) => integer("uint32", unsignedLimits(32), salt),
+	uint64: (salt) => integer("uint64", unsignedLimits(64), salt),
+	int8: (salt) => integer("int8", signedLimits(8), salt),
+	int16: (salt) => integer("int16", signedLimits(16), salt),
+	int32: (salt) => integer("int32", signedLimits(32), salt),
+	int64: (salt) => integer("int64", signedLimits(64), salt),
+	uint128: (salt) => wideInteger("uint128", unsignedLimits(128), salt),
+	uint256: (salt) => wideInteger("uint256", unsignedLimits(256), salt),
+	int128: (salt) => wideInteger("int128", signedLimits(128), salt),
+	int256: (salt) => wideInteger("int256", signedLimits(256), salt),
+	float32: (salt) => float("float32", salt, true),
+	float64: (salt) => float("float64", salt, true),
+	/** Without nan and inf. */
+	real32: (salt) => float("float32", salt, false),
+	real64: (salt) => float("float64", salt, false),
+	/** Few different values. */
+	small: (salt) => `cast(${hash(salt)} % 12, 'uint8')`,
+	smallInt: (salt) => `cast(cast(${hash(salt)} % 12, 'int8') - 6, 'int32')`,
+	decimal32: (salt) => `to_decimal32((cast(${hash(salt)} % 20001, 'int32') - 10000) / 100., 3)`,
+	decimal64: (salt) => `to_decimal64((cast(${hash(salt)} % 2000001, 'int32') - 1000000) / 100., 4)`,
+	decimal128: (salt) => `to_decimal128((cast(${hash(salt)} % 2000001, 'int32') - 1000000) / 100., 5)`,
+	decimal256: (salt) => `to_decimal256((cast(${hash(salt)} % 2000001, 'int32') - 1000000) / 100., 6)`,
+	date: (salt) => `to_date(cast(${hash(salt)} % 65536, 'uint16'))`,
+	date32: (salt) => `to_date32(cast(${hash(salt)} % 140000, 'int32') - 20000)`,
+	datetime: (salt) => `to_datetime(cast(${hash(salt)}, 'uint32'), 'UTC')`,
+	datetime64: (salt) => `cast(cast(${hash(salt)} % 4000000000000, 'int64') / 1000., 'datetime64(3, \\'UTC\\')')`,
+	enum8: (salt) => `cast(cast(${hash(salt)} % 4, 'int8'), 'enum8(\\'a\\' = 0, \\'b\\' = 1, \\'c\\' = 2, \\'d\\' = 3)')`,
+	enum16: (salt) => `cast(cast(${hash(salt)} % 4, 'int16') * 300, 'enum16(\\'a\\' = 0, \\'b\\' = 300, \\'c\\' = 600, \\'d\\' = 900)')`,
+	string: (salt) =>
+		`multi_if(${hash(salt)} % 13 = 0, '', ${hash(salt)} % 2 = 0, to_string(${hash(salt + 100)} % 20), substring(hex(sip_hash128(number, ${salt})), 1, ${hash(salt + 200)} % 32))`,
+	fixed_string: (salt) => `to_fixed_string(substring(hex(${hash(salt)} % 50), 11, 5), 5)`,
+	uuid: (salt) => `reinterpret_as_uuid(sip_hash128(number % 50, ${salt}))`,
+	ipv4: (salt) => `to_ipv4(cast(${hash(salt)}, 'uint32'))`,
+	ipv6: (salt) => `to_ipv6(concat('::', hex(${hash(salt)} % 5000)))`,
+	array: (salt) => `array_map(x -> cast(city_hash64(x, number, ${salt}) % 10, 'int32'), range(${hash(salt)} % 4))`,
+	strings: (salt) => `array_map(x -> to_string(city_hash64(x, number, ${salt}) % 10), range(${hash(salt)} % 4))`,
+	floats: (salt) => `array_map(x -> cast(city_hash64(x, number, ${salt}) % 100, 'float64') / 7, range(${hash(salt)} % 4))`,
+	nullables: (salt) =>
+		`array_map(x -> if(city_hash64(x, number, ${salt}) % 3 = 0, null, city_hash64(x, number) % 10), range(${hash(salt)} % 4))`,
+	tuple: (salt) => `(cast(${hash(salt)} % 5, 'int32'), to_string(${hash(salt + 1)} % 5))`,
+	map: (salt) => `map_cast(to_string(${hash(salt)} % 5), ${hash(salt + 1)} % 5)`,
+};
+
+const integers = ["uint8", "uint16", "uint32", "uint64", "int8", "int16", "int32", "int64", "uint128", "uint256", "int128", "int256"];
+const floats = ["float32", "float64"];
+const decimals = ["decimal32", "decimal64", "decimal128", "decimal256"];
+const numbers = [...integers, ...floats];
+const others = ["bool", "date", "date32", "datetime", "datetime64", "enum8", "enum16", "string", "fixed_string", "uuid", "ipv4", "ipv6"];
+const nested = ["array", "strings", "nullables", "tuple", "map"];
+const everything = [...numbers, ...decimals, ...others, ...nested];
+
+const labels = new Map<string, string>();
+/** A short name for an expression. */
+export const labelOf = (expression: string): string => labels.get(expression) ?? expression;
+
+function named(expression: string, label: string): string {
+	labels.set(expression, label);
+	return expression;
+}
+
+const v = (type: string, salt = 1): string => named(values[type]!(salt), `${type}#${salt}`);
+export const nullable = (value: string, salt = 7): string =>
+	named(`if(${hash(salt)} % 4 = 0, null, ${value})`, `nullable#${salt} ${labelOf(value)}`);
+export const lowCardinality = (value: string): string => named(`to_low_cardinality(${value})`, `low_cardinality ${labelOf(value)}`);
+const condition = named(`${hash(50)} % 3 = 0`, "condition");
+
+function* unary(name: string, list: readonly string[], options: Partial<Case> = {}): Generator<Case> {
+	for (const type of list) {
+		yield { name, args: [v(type)], ...options };
+		if (!nested.includes(type)) yield { name, args: [nullable(v(type))], ...options };
+	}
+	const [first] = list;
+	yield { name, args: [v(first!)], rows: 0, ...options };
+	yield { name, args: [nullable(v(first!))], rows: 0, ...options };
+	yield { name, args: [v(first!)], rows: 3, ...options };
+}
+
+function* sums(): Generator<Case> {
+	yield { name: "count", args: [] };
+	yield* unary("count", ["int32", "string", "array"]);
+	yield { name: "count", args: [v("int8"), v("int8")] };
+	for (const name of ["sum", "sum_with_overflow", "avg", "sum_count", "sum_kahan"]) {
+		yield* unary(name, everything);
+		yield { name, args: [v("real64")], rows: 1000 };
+		yield { name, args: [v("real32")], rows: 1000 };
+		yield { name, args: [nullable(v("real64"))], rows: 1000 };
+		yield { name, args: [nullable(v("real32"))], rows: 1000 };
+		yield { name, args: [v("int8"), v("int8")] };
+		yield { name, args: [] };
+		yield { name, parameters: "1", args: [v("int8")] };
+	}
+	for (const name of ["group_bit_and", "group_bit_or", "group_bit_xor"]) yield* unary(name, everything);
+	for (const value of [...numbers, ...decimals, "string"]) {
+		for (const weight of ["uint8", "int32", "uint64", "int64", "real32", "real64", "decimal64", "int128", "string"]) {
+			yield { name: "avg_weighted", args: [v(value), v(weight, 2)] };
+			if (weight === "int32") yield { name: "avg_weighted", args: [nullable(v(value)), nullable(v(weight, 2), 8)] };
+		}
+	}
+}
+
+function* combinators(): Generator<Case> {
+	for (const type of ["int32", "uint64", "real64", "real32", "decimal64", "int128"]) {
+		for (const name of ["sum_if", "avg_if", "count_if", "sum_kahan_if", "sum_count_if"]) {
+			for (const rows of [0, 5, 200, 1000]) {
+				yield { name, args: [v(type), condition], rows };
+				yield { name, args: [nullable(v(type)), condition], rows };
+				yield { name, args: [v(type), nullable(condition, 9)], rows };
+				yield { name, args: [nullable(v(type)), nullable(condition, 9)], rows };
+			}
+		}
+		yield { name: "sum_or_null", args: [v(type)], rows: 0 };
+		yield { name: "sum_or_null", args: [v(type)] };
+		yield { name: "sum_or_default", args: [v(type)], rows: 0 };
+		yield { name: "sum_or_null_if", args: [v(type), condition] };
+		yield { name: "sum_or_null_if", args: [v(type), "0"] };
+		yield { name: "sum_or_null", args: [nullable(v(type))] };
+		yield { name: "sum_or_default", args: [nullable(v(type))] };
+		yield { name: "avg_or_null_or_default", args: [v(type)] };
+		yield { name: "sum_distinct", args: [v(type)] };
+		yield { name: "sum_distinct", args: [nullable(v(type))] };
+		yield { name: "avg_distinct", args: [v(type)], rows: 1000 };
+		yield { name: "sum_resample", parameters: "1, 9, 2", args: [v(type), v("small", 5)] };
+		yield { name: "sum_simple_state", args: [v(type)] };
+		yield { name: "avg_time_weighted", args: [v(type), "to_datetime(number * 3, 'UTC')"] };
+		yield { name: "avg_time_weighted", args: [nullable(v(type)), "to_datetime(number * 3, 'UTC')"] };
+		yield { name: "avg_time_weighted", args: [v(type), "to_date(cast(number * 3, 'uint16'))", "to_date('2100-01-01')"] };
+	}
+	for (const type of ["array", "floats", "nullables"]) {
+		for (const name of ["sum_array", "avg_array", "count_array", "sum_for_each", "count_for_each", "avg_for_each", "sum_or_null_for_each"])
+			yield { name, args: [v(type)] };
+		yield { name: "sum_array_if", args: [v(type), condition] };
+		yield { name: "sum_if_array", args: [v(type), `array_map(x -> x > 3, ${v(type)})`] };
+		yield { name: "sum_distinct_array", args: [v(type)] };
+	}
+	yield { name: "sum_array_array", args: [`[${v("array")}, ${v("array", 5)}]`] };
+	yield { name: "sum_array", args: [v("int32")] };
+	yield { name: "sum_for_each", args: [v("int32")] };
+	yield { name: "avg_weighted_array", args: [v("array"), v("array", 3)] };
+	for (const type of everything) {
+		yield { name: "count_distinct", args: [v(type)], rows: 600 };
+		if (!nested.includes(type)) yield { name: "count_distinct", args: [nullable(v(type))] };
+	}
+	yield { name: "count_distinct", args: [v("int32"), v("string")] };
+	yield { name: "count_distinct", args: [nullable(v("small")), v("array")] };
+	for (const key of [...integers, ...others].filter((type) => !["datetime64", "ipv6"].includes(type))) {
+		yield { name: "sum_map", args: [`map_cast(${v(key)}, ${v("int32")}, ${v(key, 3)}, 1)`] };
+	}
+	for (const name of ["count_map", "avg_map", "sum_if_map", "min_map", "count_distinct_map"]) yield { name, args: [v("map")] };
+	yield { name: "sum_map", args: [v("map"), v("map")] };
+	yield { name: "sum_if_if", args: [v("int8"), "1", "1"] };
+	yield { name: "sum_if", args: [v("int8"), v("int32")] };
+	yield { name: "sum_if", args: [v("int8")] };
+	yield { name: "sum_null", args: [v("int8")] };
+	yield { name: "sum_time_weighted", args: [v("int8"), v("date")] };
+	yield { name: "avg_time_weighted", args: [v("int8"), v("date")] };
+	yield { name: "SUM_iF", args: [v("int8"), "1"] };
+}
+
+export function* cases(): Generator<Case> {
+	yield* sums();
+	yield* combinators();
+}
