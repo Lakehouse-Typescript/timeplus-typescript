@@ -9,6 +9,25 @@ export type Cells = Uint8Array | Uint16Array | Int32Array;
 /** 1 if a byte is not 0. It takes no branch, whose outcome a processor could guess wrong. */
 export const isSet = (byte: number): number => (byte + 255) >> 8;
 
+/** How many of the bytes `[start, end)` are not 0. */
+export function countSet(mask: Uint8Array, start = 0, end: number = mask.length): number {
+	let count = 0;
+	let i = start;
+	for (; i < end && (mask.byteOffset + i) % 4 !== 0; i++) count += isSet(mask[i]!);
+	if (end - i >= 32) {
+		const words = new Int32Array(mask.buffer, mask.byteOffset + i, (end - i) >> 2);
+		for (let k = 0; k < words.length; k++) {
+			const word = words[k]!;
+			// The highest bit of each byte is set if any bit of the byte is.
+			const set = (((word & 0x7f7f7f7f) + 0x7f7f7f7f) | word) & 0x80808080;
+			count += Math.imul(set >>> 7, 0x01010101) >>> 24;
+		}
+		i += 4 * words.length;
+	}
+	for (; i < end; i++) count += isSet(mask[i]!);
+	return count;
+}
+
 function gatherBytes(source: Uint8Array, rows: RowIndexes, target: Uint8Array): void {
 	for (let i = 0; i < rows.length; i++) {
 		const row = rows[i]!;

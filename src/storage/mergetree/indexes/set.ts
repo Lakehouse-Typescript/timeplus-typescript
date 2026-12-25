@@ -1,11 +1,11 @@
 import { type Column, ColumnLowCardinality, ColumnNullable, ColumnVector, concatColumns } from "../../../columns/index.ts";
+import { countSet } from "../../../columns/loops.ts";
 import type { Block, Header } from "../../../common/block.ts";
 import type { ByteReader, ByteWriter } from "../../../common/bytes.ts";
 import { DbError } from "../../../common/errors.ts";
 import { type ActionNode, ActionsDag, CompiledActions } from "../../../interpreter/actions.ts";
 import type { QueryContext } from "../../../interpreter/context.ts";
 import { createKeySet, type KeySet } from "../../../interpreter/key-set.ts";
-import { countMask } from "../../../processors/filter.ts";
 import { getSerialization } from "../../../serialization/index.ts";
 import type { IndexDescription } from "../../table.ts";
 import { Range } from "../fields.ts";
@@ -76,7 +76,7 @@ class SetAggregator implements IndexAggregator {
 		const added = new Uint8Array(rows);
 		this.#keys.insert(values, rows, undefined, added);
 		if (this.#size === before) return;
-		const count = countMask(added);
+		const count = countSet(added);
 		columns.forEach((column, i) => {
 			this.#parts[i]!.push(column.filter(added, count));
 		});

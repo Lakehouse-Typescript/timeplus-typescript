@@ -1,5 +1,5 @@
 import type { Column, ColumnConst, ColumnLowCardinality, ColumnNullable, ColumnVector } from "../columns/index.ts";
-import { isSet } from "../columns/loops.ts";
+import { countSet } from "../columns/loops.ts";
 import { DbError } from "../common/errors.ts";
 
 /** Which rows to keep. {@link mask} has a byte for each row, not 0 for those that stay. */
@@ -40,19 +40,13 @@ export function constantCondition(column: Column): boolean | undefined {
 	return Boolean(value);
 }
 
-export function countMask(mask: Uint8Array): number {
-	let count = 0;
-	for (let i = 0; i < mask.length; i++) count += isSet(mask[i]!);
-	return count;
-}
-
 /** Reads a condition. Null counts as false. */
 export function rowFilter(column: Column): RowFilter {
 	let plain = column.full();
 	if (plain.kind === "low_cardinality") plain = (plain as ColumnLowCardinality).decode();
 	if (plain.kind === "u8") {
 		const mask = (plain as ColumnVector).data as Uint8Array;
-		return { mask, count: countMask(mask) };
+		return { mask, count: countSet(mask) };
 	}
 	if (plain.kind === "nullable") {
 		const { nested, nulls } = plain as ColumnNullable;

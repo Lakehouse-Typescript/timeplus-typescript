@@ -7,6 +7,7 @@ import {
 	ColumnWide,
 	type VectorBuilder,
 } from "../columns/index.ts";
+import { countSet } from "../columns/loops.ts";
 import type { ByteReader, ByteWriter } from "../common/bytes.ts";
 import { DbError, fail } from "../common/errors.ts";
 import { floatToWide } from "../functions/core/extended.ts";
@@ -55,13 +56,6 @@ import {
 	wrongCount,
 } from "./support.ts";
 import { type ValueCodec, valueCodec } from "./value-codec.ts";
-
-/** Ones in rows `[start, end)`. */
-export function countOnes(mask: Uint8Array, start: number, end: number): number {
-	let count = 0;
-	for (let i = start; i < end; i++) count += (mask[i]! + 255) >> 8;
-	return count;
-}
 
 export interface CountState {
 	count: number;
@@ -179,7 +173,7 @@ class CountGroups implements MaskedStates<CountState> {
 		let count = nulls || delta ? 0 : end - start;
 		if (delta) {
 			for (let row = start; row < end; row++) if (!nulls || nulls[row] === 0) count += delta[row]!;
-		} else if (nulls) count = end - start - countOnes(nulls, start, end);
+		} else if (nulls) count = end - start - countSet(nulls, start, end);
 		this.#counts[group]! += count;
 	}
 
@@ -188,7 +182,7 @@ class CountGroups implements MaskedStates<CountState> {
 		let count = 0;
 		if (delta) {
 			for (let row = start; row < end; row++) if (mask[row - start] !== 0 && (!nulls || nulls[row] === 0)) count += delta[row]!;
-		} else if (!nulls) count = countOnes(mask, 0, end - start);
+		} else if (!nulls) count = countSet(mask, 0, end - start);
 		else for (let row = start; row < end; row++) count += mask[row - start]! & ((256 - nulls[row]!) >> 8);
 		this.#counts[group]! += count;
 	}
@@ -748,7 +742,7 @@ class AverageGroups implements MaskedStates<Average> {
 
 	addToOneWhere(group: number, args: readonly Column[], start: number, end: number, mask: Uint8Array, delta?: Int8Array): void {
 		this.#sums.addToOneWhere(group, args, start, end, mask, delta);
-		let count = countOnes(mask, 0, end - start);
+		let count = countSet(mask, 0, end - start);
 		if (delta) for (let row = start; row < end; row++) if (mask[row - start] !== 0) count += delta[row]! - 1;
 		this.#counts[group]! += count;
 	}

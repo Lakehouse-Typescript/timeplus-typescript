@@ -1,11 +1,11 @@
 import { type Column, type ColumnBuilder, ColumnNullable, type ColumnVector, type NullableBuilder, type Value } from "../columns/index.ts";
+import { countSet } from "../columns/loops.ts";
 import type { ByteReader, ByteWriter } from "../common/bytes.ts";
 import { DbError } from "../common/errors.ts";
 import { type DataType, NullableType } from "../types/index.ts";
 import { type AggregateFunction, type GroupedStates, mergeSaved, restoreState, saveStates } from "./aggregate-function.ts";
 import { alignedBytes, writePicked } from "./numbers.ts";
 import { stateKeyOf } from "./state-types.ts";
-import { countOnes } from "./sums.ts";
 import {
 	BoundAggregate,
 	bindAdd,
@@ -232,7 +232,7 @@ class FilteredGroups<S> implements MaskedStates<S | PresentState<S>> {
 		const mask = this.#function.mask(args, start, end);
 		let count = end - start;
 		if (mask) {
-			count = countOnes(mask, 0, mask.length);
+			count = countSet(mask);
 			if (count === 0) return;
 		}
 		const inner = this.#function.innerColumns(args);
@@ -272,7 +272,7 @@ class FilteredGroups<S> implements MaskedStates<S | PresentState<S>> {
 	}
 
 	#addMasked(group: number, inner: readonly Column[], start: number, end: number, mask: Uint8Array, delta: Int8Array | undefined): void {
-		const count = countOnes(mask, 0, mask.length);
+		const count = countSet(mask);
 		if (count === 0) return;
 		const { presence } = this.#function;
 		if (presence === "flag") this.#present[group] = 1;

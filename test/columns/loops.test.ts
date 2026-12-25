@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import { ColumnVector, VectorBuilder, type VectorKind } from "../../src/columns/index.ts";
-import { isSet, maskRows } from "../../src/columns/loops.ts";
+import { countSet, isSet, maskRows } from "../../src/columns/loops.ts";
 
 const kinds: VectorKind[] = ["u8", "u16", "u32", "u64", "i8", "i16", "i32", "i64", "f32", "f64"];
 const samples = [0, 1, 7, 100, 127, 3, 0, 55, 90, 12, 64];
@@ -54,6 +54,22 @@ test("a mask that has too few or too many rows does no harm", () => {
 	const column = make("u32");
 	assert.equal(column.filter(new Uint8Array(300), 100).size, 100);
 	assert.equal(column.filter(new Uint8Array(300).fill(1), 100).size, 100);
+});
+
+test("set bytes are counted wherever they are", () => {
+	const mask = Uint8Array.from({ length: 700 }, (_, i) => (i % 3 === 0 ? 0 : (i * 77) & 255));
+	for (const [start, end] of [
+		[0, 700],
+		[1, 700],
+		[2, 40],
+		[3, 698],
+		[5, 6],
+		[7, 7],
+	] as const) {
+		const expected = mask.subarray(start, end).filter((byte) => byte !== 0).length;
+		assert.equal(countSet(mask, start, end), expected);
+		assert.equal(countSet(mask.subarray(start, end)), expected);
+	}
 });
 
 test("every byte but 0 is set", () => {
