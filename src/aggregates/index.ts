@@ -1,12 +1,18 @@
 import { registerExtremes } from "./extremes.ts";
 import { registerExtremeRows } from "./extremes-k.ts";
 import { registerRetractableExtremes } from "./extremes-retract.ts";
+import { registerGroupArrays } from "./group-array.ts";
+import { registerOtherGroupArrays } from "./group-array-others.ts";
+import { registerUniqueArrays } from "./group-array-unique.ts";
 import { registerSums } from "./sums.ts";
 
 registerSums();
 registerExtremes();
 registerExtremeRows();
 registerRetractableExtremes();
+registerGroupArrays();
+registerOtherGroupArrays();
+registerUniqueArrays();
 
 export * from "./aggregate-function.ts";
 export {
@@ -21,4 +27,4 @@ export {
 } from "./factory.ts";
 export { aggregateFunctionHints, aggregateFunctionOrder } from "./hints.ts";
 export { makeStateType, stateTypeOf } from "./state-types.ts";
-export { aggregateFunctionTypeFromName, simpleAggregateFunctionTypeFromName } from "./type-names.ts";
+export { aggregateFunctionTypeFromName, literalParameter, simpleAggregateFunctionTypeFromName, valueParameter } from "./type-names.ts";

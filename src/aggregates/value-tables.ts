@@ -111,15 +111,17 @@ class BytesSets implements RowSets<BytesTable> {
 	/** Bytes of a number, or 0 for other values. */
 	readonly #width: number;
 	readonly #plain: boolean;
+	readonly #degree: number;
 
-	constructor(types: readonly DataType[], width: number) {
+	constructor(types: readonly DataType[], width: number, degree: number) {
 		this.#types = types;
 		this.#width = width;
+		this.#degree = degree;
 		this.#plain = types.length === 1 && isPlain(types[0]!);
 	}
 
 	create(): BytesTable {
-		if (this.#width === 0) return new BytesTable(4);
+		if (this.#width === 0) return new BytesTable(this.#degree);
 		return new BytesTable(4, wideHash(this.#width as 16 | 32, this.#types[0]!.id.startsWith("int")), this.#width);
 	}
 	sizeOf(set: BytesTable): number {
@@ -181,7 +183,7 @@ class BytesSets implements RowSets<BytesTable> {
 	}
 }
 
-export function rowSets(types: readonly DataType[]): RowSets {
-	const width = types.length === 1 ? numericWidth(types[0]!) : 0;
-	return (width > 0 && width <= 8 ? new NumberSets(types[0]!, width) : new BytesSets(types, width)) as RowSets;
+/** `bytesDegree` is the size at which tables of other values than numbers start in Proton, as a power of two. */
+export function rowSets(types: readonly DataType[], bytesDegree = 4, width = types.length === 1 ? numericWidth(types[0]!) : 0): RowSets {
+	return (width > 0 && width <= 8 ? new NumberSets(types[0]!, width) : new BytesSets(types, width, bytesDegree)) as RowSets;
 }

@@ -409,11 +409,11 @@ const orderedKinds = /^(string|fixed_string|[iu](128|256))$/;
 
 /** The fast store for a type, if there is one. */
 export function valueStore(type: DataType, choice: Choice): ValueStore | undefined {
-	if (type.id === "nullable" || type.id === "nothing" || type.id === "variant" || type.id === "dynamic" || type.id === "json") return undefined;
+	if (type.id === "nullable" || type.id === "nothing" || type.id === "variant" || type.id === "dynamic" || type.id === "json")
+		return undefined;
 	const { kind } = type.createColumn();
 	if (/^([iu](8|16|32)|f32|f64)$/.test(kind)) return new NumberStore(type, choice);
 	if (kind === "u64" || kind === "i64") return new WordStore(type, choice, kind === "i64");
 	if (orderedKinds.test(kind) || choice === "any" || choice === "any_last") return new RowStore(type, choice);
 	return undefined;
 }
-

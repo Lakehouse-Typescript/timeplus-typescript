@@ -1,6 +1,8 @@
 import type { AggregateStateValue, Value } from "../columns/index.ts";
 import type { ByteReader, ByteWriter } from "../common/bytes.ts";
-import { DbError } from "../common/errors.ts";
+import { Settings } from "../common/settings.ts";
+import { formatSettingsFrom } from "../serialization/format-settings.ts";
+import { getSerialization } from "../serialization/index.ts";
 import {
 	type ArrayType,
 	type DataType,
@@ -202,9 +204,23 @@ function make(type: DataType): ValueCodec {
 			);
 		}
 	}
-	const codec = byKind[(type as IntegerType | DecimalType).kind];
-	if (!codec) throw new DbError("NOT_IMPLEMENTED", `Values of type ${type.name} cannot be a part of the state of an aggregate function`);
-	return codec;
+	return byKind[(type as IntegerType | DecimalType).kind] ?? serialized(type);
+}
+
+/** Values of other types, such as `variant` and `json`, in the way of their serialization. */
+function serialized(type: DataType): ValueCodec {
+	const serialization = getSerialization(type);
+	const format = formatSettingsFrom(new Settings());
+	return {
+		write: (value, output) => serialization.writeBinary(type.columnOf([value]), 0, output, format),
+		read(input) {
+			const builder = type.builder(1);
+			serialization.readBinary(input, builder, format);
+			return builder.finish().get(0);
+		},
+		compare: (a, b) => type.columnOf([a]).compare(0, type.columnOf([b]), 0, 1),
+		equals: (a, b) => type.columnOf([a]).compare(0, type.columnOf([b]), 0, 1) === 0,
+	};
 }
 
 const codecs = new WeakMap<DataType, ValueCodec>();

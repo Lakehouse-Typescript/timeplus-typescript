@@ -1,7 +1,8 @@
 /** The types `aggregate_function(…)` and `simple_aggregate_function(…)` as they are written in SQL. */
 import { type Value, VariantValue } from "../columns/index.ts";
 import { DbError } from "../common/errors.ts";
-import { type DataType, makeType, registerType, type TypeArgument, type TypeNode } from "../types/index.ts";
+import type { LiteralValue } from "../parser/ast.ts";
+import { ArrayType, type DataType, makeType, registerType, type TypeArgument, type TypeNode } from "../types/index.ts";
 import { AggregateFunctionType } from "./aggregate-function.ts";
 import { getAggregateFunction, simpleAggregateFunctionType } from "./factory.ts";
 import { makeStateType } from "./state-types.ts";
@@ -25,6 +26,35 @@ function numberValue(text: string): Value {
 	return Number.isInteger(value) ? new VariantValue("float64", value) : value;
 }
 
+function safeInteger(value: bigint): Value {
+	return BigInt.asIntN(53, value) === value ? Number(value) : value;
+}
+
+/** A literal as a parameter of an aggregate function. Floats without digits after the point keep the mark that they are floats. */
+export function literalParameter(literal: LiteralValue): Value {
+	switch (literal.type) {
+		case "null":
+			return null;
+		case "array":
+		case "tuple":
+			return literal.value.map(literalParameter);
+		case "map":
+			return literal.value.map((pair) => pair.map(literalParameter));
+		case "float64":
+			return Number.isInteger(literal.value) ? new VariantValue("float64", literal.value) : literal.value;
+	}
+	return typeof literal.value === "bigint" ? safeInteger(literal.value) : literal.value;
+}
+
+/** A value of a constant expression as a parameter of an aggregate function. */
+export function valueParameter(value: Value, type: DataType): Value {
+	if (value === null) return null;
+	if (type instanceof ArrayType) return (value as Value[]).map((element) => valueParameter(element, type.nested));
+	if (/^float/.test(type.id)) return Number.isInteger(value) ? new VariantValue("float64", value) : value;
+	if (type.id === "bool") return Boolean(value);
+	return typeof value === "bigint" ? safeInteger(value) : value;
+}
+
 function parameterOf(arg: TypeArgument, name: string): Value {
 	switch (arg.kind) {
 		case "number":
@@ -37,6 +67,9 @@ function parameterOf(arg: TypeArgument, name: string): Value {
 			if (arg.type.args) break;
 			if (/^null$/i.test(arg.type.name)) return null;
 			if (/^(true|false)$/i.test(arg.type.name)) return arg.type.name.toLowerCase() === "true";
+			break;
+		case "expression":
+			if (arg.expression.kind === "literal") return literalParameter(arg.expression.value);
 	}
 	return badParameter(arg, name);
 }
@@ -54,6 +87,11 @@ function typesOf(args: readonly TypeArgument[]): DataType[] {
 
 function nameArgument(arg: TypeArgument | undefined, type: string): TypeNode {
 	if (arg?.kind === "type") return arg.type;
+	if (arg?.kind === "expression" && arg.expression.kind === "function") {
+		// a function whose arguments are not all like those of a type
+		const { name, args } = arg.expression;
+		return { name, args: args.map((expression) => ({ kind: "expression", expression })) };
+	}
 	throw new DbError(
 		"BAD_ARGUMENTS",
 		`Aggregate function name for data type ${type} must be passed as identifier (without quotes) or function`,

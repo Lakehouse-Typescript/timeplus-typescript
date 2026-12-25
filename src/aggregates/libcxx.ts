@@ -1,4 +1,5 @@
-/** Algorithms of libc++ on arrays, where the order of equal elements shows in results or states. `less` is the order of C++. */
+/** Algorithms of C++ on arrays, where the order of equal elements shows in results or states. `less` is the order of C++. */
+import { type Order, trySort, unstableSort } from "../processors/sort/unstable.ts";
 
 export type Less<T> = (a: T, b: T) => boolean;
 
@@ -68,4 +69,29 @@ export function popHeap<T>(list: T[], less: Less<T>, size = list.length): void {
 /** `std::sort_heap` */
 export function sortHeap<T>(list: T[], less: Less<T>): void {
 	for (let size = list.length; size > 1; size--) popHeap(list, less, size);
+}
+
+function reorder<T>(list: T[], sort: (order: Order, less: (a: number, b: number) => boolean) => boolean, less: Less<T>): boolean {
+	const order = Uint32Array.from(list.keys());
+	const source = list.slice();
+	const isDone = sort(order, (a, b) => less(source[a]!, source[b]!));
+	for (let i = 0; i < order.length; i++) list[i] = source[order[i]!]!;
+	return isDone;
+}
+
+/** `::sort` of Proton: equal elements change places in a certain way. */
+export function sortList<T>(list: T[], less: Less<T>): void {
+	reorder(
+		list,
+		(order, compare) => {
+			unstableSort(order, 0, order.length, compare);
+			return true;
+		},
+		less,
+	);
+}
+
+/** `::trySort` of Proton, which gives up with false if the list is neither short nor nearly in order. */
+export function trySortList<T>(list: T[], less: Less<T>): boolean {
+	return reorder(list, (order, compare) => trySort(order, 0, order.length, compare), less);
 }

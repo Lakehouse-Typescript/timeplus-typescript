@@ -11,6 +11,8 @@ export interface Case {
 	readonly settings?: Record<string, string>;
 	/** Do not compare the bytes of states, because they hold something random or bytes that are not set. */
 	readonly anyState?: boolean;
+	/** What Proton does not read of its own states. */
+	readonly bytesLeft?: number;
 }
 
 const hash = (salt: number): string => `city_hash64(number, ${salt})`;
@@ -245,7 +247,66 @@ function* extremeRows(): Generator<Case> {
 	}
 }
 
+function* groupArrays(): Generator<Case> {
+	for (const name of ["group_array", "group_uniq_array"]) {
+		yield* unary(name, everything);
+		for (const type of everything) yield { name, parameters: "5", args: [v(type)] };
+		yield { name, args: [v("small")], rows: 3000 };
+		yield { name, args: [v("uint64")], rows: 3000 };
+		yield { name, args: [v("string")], rows: 3000 };
+	}
+	for (const type of everything) {
+		const bytesLeft = 8;
+		yield { name: "group_array_last", parameters: "5", args: [v(type)] };
+		yield { name: "group_array_last", parameters: "50", args: [v(type)] };
+		yield {
+			name: "group_array_last",
+			parameters: "3",
+			args: [v(type)],
+			rows: 0,
+			bytesLeft: /int|float|^date$|datetime$|bool|enum/.test(type) ? 0 : bytesLeft,
+		};
+		for (const parameters of ["5, 123456", "50, 7", "100, 18446744073709551615"])
+			yield { name: "group_array_sample", parameters, args: [v(type)] };
+		for (const parameters of ["1", "5", "30", "1000"]) {
+			// arrays with nulls have no clear order
+			if (type !== "nullables" || parameters !== "1000") yield { name: "group_array_sorted", parameters, args: [v(type)] };
+			if (!nested.includes(type)) yield { name: "group_array_sorted", parameters, args: [nullable(v(type))] };
+		}
+		yield { name: "group_array_insert_at", args: [v(type), v("small", 3)] };
+		yield { name: "group_array_insert_at", parameters: "null, 20", args: [v(type), v("small", 3)] };
+		yield { name: "group_array_insert_at", parameters: "7, 5", args: [v(type), v("small", 3)] };
+		yield { name: "group_array_insert_at", parameters: "'5'", args: [v(type), v("uint64", 3)], rows: 1 };
+		if (!nested.includes(type)) yield { name: "group_array_insert_at", args: [nullable(v(type)), nullable(v("small", 3))] };
+		for (const name of ["group_array_moving_sum", "group_array_moving_avg", "moving_sum"]) {
+			for (const parameters of ["", "1", "3", "500"]) yield { name, parameters, args: [v(type)] };
+		}
+		for (const parameters of ["", "','", "', ', 5", "'', 300", "',', 1, 2"]) {
+			yield { name: "group_concat", parameters, args: [v(type)] };
+			if (!nested.includes(type)) yield { name: "group_concat", parameters, args: [nullable(v(type))] };
+		}
+	}
+	yield { name: "group_array_sorted", parameters: "2000", args: [v("real64")], rows: 3000 };
+	yield { name: "group_array_sorted", parameters: "1500000", args: [v("real64")], rows: 3000 };
+	yield { name: "group_array_sorted", parameters: "1500000", args: [v("string")], rows: 3000 };
+	const names = ["group_array", "group_uniq_array", "group_array_last", "group_array_sample", "group_array_sorted", "group_concat"];
+	for (const name of [...names, "group_array_moving_sum", "group_array_insert_at"]) {
+		for (const parameters of ["0", "-1", "'a'", "1.5", "1, 2, 3", "null", "[1]", "'a', 0", "'a', -1", "'a', 'b'"]) {
+			if (parameters.endsWith(", 0") && name === "group_array_sample") continue;
+			yield { name, parameters, args: [v("int8")] };
+		}
+	}
+	yield { name: "group_array_insert_at", args: [v("int8"), v("int8")] };
+	yield { name: "group_array_insert_at", args: [v("int8"), v("uint32")] };
+	yield { name: "group_array_insert_at", args: [v("int8"), v("float64")] };
+	for (const parameters of ["1.5", "300", "-1", "'a'", "'-7'", "[1]"]) {
+		for (const type of ["uint8", "int32", "string", "real64", "decimal64", "date", "array", "strings"])
+			yield { name: "group_array_insert_at", parameters, args: [v(type), v("small", 3)] };
+	}
+}
+
 export function* cases(): Generator<Case> {
+	yield* groupArrays();
 	yield* extremeRows();
 	yield* extremes();
 	yield* sums();

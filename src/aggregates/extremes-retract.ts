@@ -174,4 +174,3 @@ export function registerRetractableExtremes(): void {
 		);
 	}
 }
-

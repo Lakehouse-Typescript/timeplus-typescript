@@ -4,7 +4,7 @@
  *
  *     node --experimental-strip-types conformance/aggregates.ts [part of a name …]
  */
-import { type AggregateFunction, createGroups, getAggregateFunction } from "../src/aggregates/index.ts";
+import { type AggregateFunction, type AggregateFunctionType, createGroups, getAggregateFunction } from "../src/aggregates/index.ts";
 import { type Column, type Value, VariantValue } from "../src/columns/index.ts";
 import { ByteReader, ByteWriter } from "../src/common/bytes.ts";
 import { DbError } from "../src/common/errors.ts";
@@ -217,7 +217,7 @@ async function run(one: Case): Promise<void> {
 		refusal = `${error.code} ${error.message}`;
 	}
 	if (!refusal) {
-		check("bytes left of the state", String(input.remaining), "0");
+		check("bytes left of the state", String(input.remaining), String(one.bytesLeft ?? 0));
 		check("copied state", hex(stateBytes(aggregate, aggregate.clone(read))), hex(stateBytes(aggregate, read)));
 	}
 	if (!isSimple && expected.state.length < 100000) {
@@ -235,10 +235,11 @@ async function run(one: Case): Promise<void> {
 			return;
 		}
 		// Proton copies the state by a merge into an empty one before it gives the result
-		const copy = aggregate.create();
-		aggregate.merge(copy, read);
+		const { function: reader } = parseType(typeName) as AggregateFunctionType;
+		const copy = reader.create();
+		reader.merge(copy, reader.deserialize(new ByteReader(expected.state)));
 		const readBytes = stateBytes(aggregate, read);
-		compare("read state", resultBytes(aggregate, copy), readBytes, readExpected(theirs.bytes)[0]!);
+		compare("read state", resultBytes(reader, copy), readBytes, readExpected(theirs.bytes)[0]!);
 	}
 
 	const grouped = await reference(
