@@ -1,0 +1,158 @@
+import assert from "node:assert/strict";
+import { test } from "node:test";
+import { run } from "./support.ts";
+
+// All expected values come from Proton 3.0.33.
+
+test("directions, nulls and nan", async () => {
+	assert.equal(await run("SELECT if(number % 3 = 1, null, number) AS n FROM numbers(6) ORDER BY n"), "0\n2\n3\n5\n\\N\n\\N");
+	assert.equal(await run("SELECT if(number % 3 = 1, null, number) AS n FROM numbers(6) ORDER BY n DESC"), "5\n3\n2\n0\n\\N\n\\N");
+	assert.equal(await run("SELECT if(number % 3 = 1, null, number) AS n FROM numbers(6) ORDER BY n NULLS FIRST"), "\\N\n\\N\n0\n2\n3\n5");
+	assert.equal(await run("SELECT if(number = 1, nan, number / 2) AS n FROM numbers(4) ORDER BY n DESC NULLS FIRST"), "nan\n1.5\n1\n0");
+	assert.equal(await run("SELECT number % 2 AS a, number AS b FROM numbers(6) ORDER BY a DESC, b"), "1\t1\n1\t3\n1\t5\n0\t0\n0\t2\n0\t4");
+	assert.equal(await run("SELECT (number % 2, -number::int8) AS t FROM numbers(4) ORDER BY t"), "(0,-2)\n(0,0)\n(1,-3)\n(1,-1)");
+});
+
+test("rows with equal keys", async () => {
+	assert.equal(
+		await run("SELECT number % 2 AS a, number FROM numbers(12) ORDER BY a", { max_block_size: "3" }),
+		"0\t0\n0\t2\n0\t4\n0\t6\n0\t8\n0\t10\n1\t1\n1\t3\n1\t5\n1\t7\n1\t9\n1\t11",
+	);
+	assert.equal(
+		await run("SELECT number % 2 = 0 AS a, number FROM numbers(12) ORDER BY a", { max_block_size: "3" }),
+		[
+			"false\t1",
+			"false\t3",
+			"false\t5",
+			"false\t7",
+			"false\t9",
+			"false\t11",
+			"true\t0",
+			"true\t2",
+			"true\t4",
+			"true\t6",
+			"true\t8",
+			"true\t10",
+		].join("\n"),
+	);
+	assert.equal(
+		await run("SELECT (number % 2)::nullable(uint8) AS a, number FROM numbers(12) ORDER BY a", { max_block_size: "3" }),
+		"0\t10\n0\t4\n0\t0\n0\t6\n0\t2\n0\t8\n1\t9\n1\t3\n1\t7\n1\t11\n1\t5\n1\t1",
+	);
+	assert.equal(
+		await run("SELECT number % 2 AS a, 1 AS b, number FROM numbers(12) ORDER BY a, b", { max_block_size: "3" }),
+		[
+			"0\t1\t0",
+			"0\t1\t2",
+			"0\t1\t4",
+			"0\t1\t6",
+			"0\t1\t8",
+			"0\t1\t10",
+			"1\t1\t1",
+			"1\t1\t3",
+			"1\t1\t5",
+			"1\t1\t7",
+			"1\t1\t9",
+			"1\t1\t11",
+		].join("\n"),
+	);
+	assert.equal(
+		await run("SELECT number % 3 AS a, number FROM numbers(40) ORDER BY a"),
+		[
+			"0\t39",
+			"0\t15",
+			"0\t36",
+			"0\t3",
+			"0\t33",
+			"0\t30",
+			"0\t6",
+			"0\t27",
+			"0\t24",
+			"0\t9",
+			"0\t21",
+			"0\t0",
+			"0\t12",
+			"0\t18",
+			"1\t10",
+			"1\t7",
+			"1\t16",
+			"1\t37",
+			"1\t13",
+			"1\t19",
+			"1\t34",
+			"1\t1",
+			"1\t22",
+			"1\t4",
+			"1\t28",
+			"1\t25",
+			"1\t31",
+			"2\t26",
+			"2\t8",
+			"2\t29",
+			"2\t5",
+			"2\t20",
+			"2\t32",
+			"2\t23",
+			"2\t11",
+			"2\t35",
+			"2\t2",
+			"2\t17",
+			"2\t38",
+			"2\t14",
+		].join("\n"),
+	);
+	assert.equal(
+		await run(
+			"SELECT sum(number * i) FROM (SELECT number, row_number() OVER () AS i FROM (SELECT number, number % 3 AS a FROM numbers(300) ORDER BY a))",
+		),
+		"7519850",
+	);
+	assert.equal(
+		await run(
+			"SELECT sum(number * i) FROM (SELECT number, row_number() OVER () AS i FROM (SELECT number, (number % 3)::decimal(38, 2) AS a, number % 2 AS b FROM numbers(3000) ORDER BY b, a))",
+		),
+		"7127122750",
+	);
+});
+
+test("limits", async () => {
+	assert.equal(await run("SELECT number % 4 AS a, number FROM numbers(20) ORDER BY a LIMIT 3"), "0\t4\n0\t8\n0\t16");
+	assert.equal(await run("SELECT number % 4 AS a, number FROM numbers(20) ORDER BY a LIMIT 2, 3"), "0\t12\n0\t8\n0\t4");
+	assert.equal(await run("SELECT number % 4 AS a FROM numbers(20) ORDER BY a LIMIT 3 WITH TIES"), "0\n0\n0\n0\n0");
+	assert.equal(await run("SELECT number % 4 AS a, number FROM numbers(20) ORDER BY a, number LIMIT 1 BY a"), "0\t0\n1\t1\n2\t2\n3\t3");
+	assert.equal(
+		await run("SELECT number % 4 AS a, number FROM numbers(20) ORDER BY a, number LIMIT 1, 2 BY a LIMIT 5"),
+		"0\t4\n0\t8\n1\t5\n1\t9\n2\t6",
+	);
+	assert.equal(await run("SELECT number FROM numbers(10) LIMIT 5", { limit: "2", offset: "1" }), "1\n2");
+	assert.equal(
+		await run("SELECT number FROM numbers(10)", { max_result_rows: "5" }),
+		"Code: 396. DB::Exception: Limit for result exceeded, max rows: 5.00, current rows: 10.00. (TOO_MANY_ROWS_OR_BYTES)",
+	);
+	assert.equal(
+		await run("SELECT number FROM numbers(10)", { max_result_rows: "5", result_overflow_mode: "break", max_block_size: "3" }),
+		"0\n1\n2\n3\n4\n5",
+	);
+	assert.equal(
+		await run("SELECT number FROM numbers(10) ORDER BY number", { max_rows_to_sort: "5" }),
+		"Code: 396. DB::Exception: Limit for result exceeded, max rows: 5.00, current rows: 10.00. (TOO_MANY_ROWS_OR_BYTES)",
+	);
+	assert.equal(
+		await run("SELECT number FROM numbers(10)", { max_rows_to_read: "5" }),
+		"Code: 158. DB::Exception: Limit for rows (controlled by 'max_rows_to_read' setting) exceeded, max rows: 5.00, current rows: 10.00. (TOO_MANY_ROWS)",
+	);
+});
+
+// This build of Proton has no ICU, so the expected values are those of its tests for collations.
+test("collations", async () => {
+	const russian = "SELECT array_join(['а', 'я', 'ё', 'А', 'Я', 'Ё']) AS x ORDER BY x";
+	assert.equal(await run(russian), "Ё\nА\nЯ\nа\nя\nё");
+	assert.equal(await run(`${russian} COLLATE 'ru'`), "а\nА\nё\nЁ\nя\nЯ");
+	assert.equal(await run("SELECT array_join(['F', 'z', 'J', 'Ñ']) AS x ORDER BY x COLLATE 'es'"), "F\nJ\nÑ\nz");
+	assert.equal(
+		await run("SELECT array_join(['Ё', 'ё', 'а', null, 'А', 'я'])::low_cardinality(nullable(string)) AS s ORDER BY s DESC COLLATE 'ru'"),
+		"я\nЁ\nё\nА\nа\n\\N",
+	);
+	assert.equal(await run("SELECT array_join([['я', 'а'], ['Я'], ['ё', 'я']]) AS s ORDER BY s COLLATE 'ru'"), "['ё','я']\n['я','а']\n['Я']");
+	assert.match(await run("SELECT '' AS x ORDER BY x COLLATE 'qq'"), /^Code: 186/);
+});

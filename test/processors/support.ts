@@ -1,6 +1,6 @@
+import { runLocally } from "../../conformance/local.ts";
 import { bytesToString, decodeUtf8, encodeUtf8 } from "../../src/common/bstr.ts";
 import { toDbError } from "../../src/common/errors.ts";
-import { runLocally } from "../../conformance/local.ts";
 
 /** Runs a query with one thread and gives its rows as tab separated text, or its error. */
 export async function run(sql: string, settings: Readonly<Record<string, string>> = {}): Promise<string> {

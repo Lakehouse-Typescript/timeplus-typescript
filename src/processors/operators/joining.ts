@@ -13,7 +13,7 @@ import type { JoinAlgorithm } from "../steps/join.ts";
 
 /** Joins an input with a right side whose rows are all there. */
 abstract class JoiningOperator extends GeneratorOperator {
-	readonly name = "JoiningTransform";
+	readonly name: string = "JoiningTransform";
 	readonly join: JoinDescription;
 	#side: JoinSide | undefined;
 
@@ -74,6 +74,8 @@ abstract class JoiningOperator extends GeneratorOperator {
 
 /** Reads the right side first and then joins the left one with it. */
 export class JoinOperator extends JoiningOperator {
+	/** The part that is at work now. */
+	override name = "FillingRightJoinSide";
 	readonly #algorithm: JoinAlgorithm;
 	readonly #switchAfter: SizeLimits;
 
@@ -89,6 +91,7 @@ export class JoinOperator extends JoiningOperator {
 		const [, right] = this.inputs;
 		const side = await (this.#algorithm === "JoinSwitcher" ? this.#switching(right!) : this.#filled(right!));
 		side.totals = right!.totals();
+		this.name = "JoiningTransform";
 		yield* this.probe(side);
 	}
 

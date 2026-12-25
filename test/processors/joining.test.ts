@@ -1,0 +1,240 @@
+import assert from "node:assert/strict";
+import { test } from "node:test";
+import { run } from "./support.ts";
+
+// All expected values come from Proton 3.0.33.
+
+test("kinds and strictness", async () => {
+	assert.equal(
+		await run(
+			"SELECT a, b, c FROM (SELECT number % 4 AS a, number AS b FROM numbers(6)) AS l INNER JOIN (SELECT number % 3 AS a, number AS c FROM numbers(5)) AS r USING (a)",
+		),
+		"0\t0\t0\n0\t0\t3\n1\t1\t1\n1\t1\t4\n2\t2\t2\n0\t4\t0\n0\t4\t3\n1\t5\t1\n1\t5\t4",
+	);
+	assert.equal(
+		await run(
+			"SELECT a, b, c FROM (SELECT number % 4 AS a, number AS b FROM numbers(6)) AS l LEFT JOIN (SELECT number % 3 AS a, number AS c FROM numbers(5)) AS r USING (a)",
+		),
+		"0\t0\t0\n0\t0\t3\n1\t1\t1\n1\t1\t4\n2\t2\t2\n3\t3\t0\n0\t4\t0\n0\t4\t3\n1\t5\t1\n1\t5\t4",
+	);
+	assert.equal(
+		await run(
+			"SELECT a, b, c FROM (SELECT number % 4 AS a, number AS b FROM numbers(6)) AS l RIGHT JOIN (SELECT number + 2 AS a, number AS c FROM numbers(5)) AS r USING (a)",
+		),
+		"2\t2\t0\n3\t3\t1\n4\t0\t2\n5\t0\t3\n6\t0\t4",
+	);
+	assert.equal(
+		await run(
+			"SELECT a, b, c FROM (SELECT number % 4 AS a, number AS b FROM numbers(6)) AS l FULL JOIN (SELECT number + 2 AS a, number AS c FROM numbers(5)) AS r USING (a)",
+		),
+		"0\t0\t0\n1\t1\t0\n2\t2\t0\n3\t3\t1\n0\t4\t0\n1\t5\t0\n4\t0\t2\n5\t0\t3\n6\t0\t4",
+	);
+	assert.equal(
+		await run(
+			"SELECT a, b, c FROM (SELECT number % 4 AS a, number AS b FROM numbers(6)) AS l FULL JOIN (SELECT number + 2 AS a, number AS c FROM numbers(5)) AS r USING (a)",
+			{ join_use_nulls: "1" },
+		),
+		"0\t0\t\\N\n1\t1\t\\N\n2\t2\t0\n3\t3\t1\n0\t4\t\\N\n1\t5\t\\N\n4\t\\N\t2\n5\t\\N\t3\n6\t\\N\t4",
+	);
+	assert.equal(
+		await run(
+			"SELECT a, b, c FROM (SELECT number % 4 AS a, number AS b FROM numbers(6)) AS l ANY LEFT JOIN (SELECT number % 3 AS a, number AS c FROM numbers(5)) AS r USING (a)",
+		),
+		"0\t0\t0\n1\t1\t1\n2\t2\t2\n3\t3\t0\n0\t4\t0\n1\t5\t1",
+	);
+	assert.equal(
+		await run(
+			"SELECT a, b, c FROM (SELECT number % 4 AS a, number AS b FROM numbers(6)) AS l ANY INNER JOIN (SELECT number % 3 AS a, number AS c FROM numbers(5)) AS r USING (a)",
+		),
+		"0\t0\t0\n1\t1\t1\n2\t2\t2",
+	);
+	assert.equal(
+		await run(
+			"SELECT a, b FROM (SELECT number % 4 AS a, number AS b FROM numbers(6)) AS l LEFT SEMI JOIN (SELECT number % 3 AS a FROM numbers(5)) AS r USING (a)",
+		),
+		"0\t0\n1\t1\n2\t2\n0\t4\n1\t5",
+	);
+	assert.equal(
+		await run(
+			"SELECT a, b FROM (SELECT number % 4 AS a, number AS b FROM numbers(6)) AS l LEFT ANTI JOIN (SELECT number % 3 AS a FROM numbers(5)) AS r USING (a)",
+		),
+		"3\t3",
+	);
+	assert.equal(
+		await run("SELECT l.number, r.number FROM numbers(3) AS l CROSS JOIN numbers(2) AS r"),
+		"0\t0\n0\t1\n1\t0\n1\t1\n2\t0\n2\t1",
+	);
+});
+
+test("nearest rows", async () => {
+	assert.equal(
+		await run(
+			"SELECT k, t, v FROM (SELECT number % 2 AS k, number * 3 AS t FROM numbers(6)) AS l ASOF LEFT JOIN (SELECT number % 2 AS k, number * 4 AS s, number AS v FROM numbers(4)) AS r ON l.k = r.k AND l.t >= r.s",
+		),
+		"0\t0\t0\n1\t3\t0\n0\t6\t0\n1\t9\t1\n0\t12\t2\n1\t15\t3",
+	);
+	assert.equal(
+		await run(
+			"SELECT k, t, v FROM (SELECT number % 2 AS k, number * 3 AS t FROM numbers(6)) AS l ASOF INNER JOIN (SELECT number % 2 AS k, number * 4 AS s, number AS v FROM numbers(4)) AS r ON l.k = r.k AND l.t < r.s",
+		),
+		"0\t0\t2\n1\t3\t1\n0\t6\t2\n1\t9\t3",
+	);
+});
+
+test("conditions besides the keys", async () => {
+	assert.equal(
+		await run(
+			"SELECT l.a, b, c FROM (SELECT number % 4 AS a, number AS b FROM numbers(6)) AS l LEFT JOIN (SELECT number % 3 AS a, number AS c FROM numbers(5)) AS r ON l.a = r.a AND l.b > 2 AND r.c < 4",
+		),
+		"0\t0\t0\n1\t1\t0\n2\t2\t0\n3\t3\t0\n0\t4\t0\n0\t4\t3\n1\t5\t1",
+	);
+	assert.equal(
+		await run(
+			"SELECT l.a, b, c FROM (SELECT number % 4 AS a, number AS b FROM numbers(6)) AS l INNER JOIN (SELECT number AS a, number * 2 AS c FROM numbers(5)) AS r ON l.a = r.a OR l.b = r.c",
+		),
+		"0\t0\t0\n1\t1\t2\n2\t2\t4\n2\t2\t2\n3\t3\t6\n0\t4\t0\n0\t4\t4\n1\t5\t2",
+	);
+});
+
+test("null and nan never match", async () => {
+	assert.equal(
+		await run(
+			"SELECT a, b FROM (SELECT if(number = 1, null, number) AS a FROM numbers(3)) AS l LEFT JOIN (SELECT if(number = 1, null, number) AS a, number + 5 AS b FROM numbers(3)) AS r USING (a)",
+		),
+		"0\t5\n\\N\t0\n2\t7",
+	);
+	assert.equal(
+		await run(
+			"SELECT a, b FROM (SELECT if(number = 1, null, number) AS a FROM numbers(3)) AS l LEFT JOIN (SELECT if(number = 1, null, number) AS a, number + 5 AS b FROM numbers(3)) AS r USING (a)",
+			{ join_algorithm: "full_sorting_merge" },
+		),
+		"0\t5\n2\t7\n\\N\t0",
+	);
+});
+
+test("order of rows of other algorithms", async () => {
+	assert.equal(
+		await run(
+			"SELECT a, b, c FROM (SELECT number * 5 % 4 AS a, number AS b FROM numbers(8)) AS l INNER JOIN (SELECT number * 7 % 3 AS a, number AS c FROM numbers(7)) AS r USING (a)",
+			{ join_algorithm: "partial_merge" },
+		),
+		[
+			"0\t0\t0",
+			"0\t4\t0",
+			"0\t0\t3",
+			"0\t4\t3",
+			"0\t0\t6",
+			"0\t4\t6",
+			"1\t1\t1",
+			"1\t5\t1",
+			"1\t1\t4",
+			"1\t5\t4",
+			"2\t2\t2",
+			"2\t6\t2",
+			"2\t2\t5",
+			"2\t6\t5",
+		].join("\n"),
+	);
+	assert.equal(
+		await run(
+			"SELECT a, b, c FROM (SELECT number * 5 % 4 AS a, number AS b FROM numbers(8)) AS l INNER JOIN (SELECT number * 7 % 3 AS a, number AS c FROM numbers(7)) AS r USING (a)",
+			{ join_algorithm: "partial_merge", max_joined_block_size_rows: "3" },
+		),
+		[
+			"0\t0\t0",
+			"0\t4\t0",
+			"0\t0\t3",
+			"0\t4\t3",
+			"0\t0\t6",
+			"0\t4\t6",
+			"1\t1\t1",
+			"1\t5\t1",
+			"1\t1\t4",
+			"1\t5\t4",
+			"2\t2\t2",
+			"2\t6\t2",
+			"2\t2\t5",
+			"2\t6\t5",
+		].join("\n"),
+	);
+	assert.equal(
+		await run(
+			"SELECT a, b, c FROM (SELECT number * 5 % 4 AS a, number AS b FROM numbers(8)) AS l INNER JOIN (SELECT number * 7 % 3 AS a, number AS c FROM numbers(7)) AS r USING (a)",
+			{ join_algorithm: "full_sorting_merge" },
+		),
+		[
+			"0\t0\t0",
+			"0\t4\t0",
+			"0\t0\t3",
+			"0\t4\t3",
+			"0\t0\t6",
+			"0\t4\t6",
+			"1\t1\t1",
+			"1\t5\t1",
+			"1\t1\t4",
+			"1\t5\t4",
+			"2\t2\t2",
+			"2\t6\t2",
+			"2\t2\t5",
+			"2\t6\t5",
+		].join("\n"),
+	);
+	assert.equal(
+		await run(
+			"SELECT a, b, c FROM (SELECT number * 5 % 4 AS a, number AS b FROM numbers(8)) AS l FULL JOIN (SELECT number * 7 % 5 AS a, number AS c FROM numbers(7)) AS r USING (a)",
+			{ join_algorithm: "full_sorting_merge", max_block_size: "3" },
+		),
+		[
+			"0\t0\t0",
+			"0\t4\t0",
+			"0\t0\t5",
+			"0\t4\t5",
+			"1\t1\t3",
+			"1\t5\t3",
+			"2\t2\t1",
+			"2\t6\t1",
+			"2\t2\t6",
+			"2\t6\t6",
+			"3\t3\t4",
+			"3\t7\t4",
+			"4\t0\t2",
+		].join("\n"),
+	);
+	assert.equal(
+		await run(
+			"SELECT a, b, c FROM (SELECT number * 5 % 4 AS a, number AS b FROM numbers(8)) AS l INNER JOIN (SELECT number * 7 % 3 AS a, number AS c FROM numbers(7)) AS r USING (a)",
+			{ join_algorithm: "auto", max_bytes_in_join: "100" },
+		),
+		[
+			"0\t0\t0",
+			"0\t4\t0",
+			"0\t0\t3",
+			"0\t4\t3",
+			"0\t0\t6",
+			"0\t4\t6",
+			"1\t1\t1",
+			"1\t5\t1",
+			"1\t1\t4",
+			"1\t5\t4",
+			"2\t2\t2",
+			"2\t6\t2",
+			"2\t2\t5",
+			"2\t6\t5",
+		].join("\n"),
+	);
+});
+
+test("limits of the right side", async () => {
+	assert.equal(
+		await run("SELECT count() FROM numbers(10) AS l INNER JOIN numbers(10) AS r USING (number)", { max_rows_in_join: "3" }),
+		"Code: 191. DB::Exception: Limit for JOIN exceeded, max rows: 3.00, current rows: 10.00: While executing FillingRightJoinSide. (SET_SIZE_LIMIT_EXCEEDED)",
+	);
+	assert.equal(
+		await run("SELECT count() FROM numbers(10) AS l INNER JOIN numbers(10) AS r USING (number)", {
+			max_rows_in_join: "3",
+			join_overflow_mode: "break",
+			max_block_size: "2",
+		}),
+		"4",
+	);
+});
