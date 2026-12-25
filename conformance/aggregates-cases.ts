@@ -852,6 +852,81 @@ function* pointsInTime(): Generator<Case> {
 	for (const parameters of ["1", "'a'", "0., 0."]) yield { name: "agg_throw", parameters, args: [v("int8")] };
 }
 
+function* mappedArrays(): Generator<Case> {
+	const all = [...numbers, "real32", ...decimals, ...others, ...nested];
+	const size = (salt = 1) => `range(city_hash64(number, 1000) % ${salt === 1 ? 4 : 5})`;
+	/** Arrays whose lengths are the same for all types; each element is made as if it were a row. */
+	const list = (type: string, salt = 1, isNullable = false, many = 7) => {
+		const element = values[type]!(salt)
+			.replaceAll("number", `(number * 31 + x * 17) % ${many}`)
+			.replaceAll("array_map(x ->", "array_map(y ->");
+		const one = isNullable ? `if(city_hash64(number, x, ${salt}) % 4 = 0, null, ${element})` : element;
+		return named(`array_map(x -> ${one}, ${size()})`, `array of ${isNullable ? "nullable " : ""}${type}#${salt}`);
+	};
+	const simple = all.filter((type) => !nested.includes(type));
+	const functions = ["sum_mapped_arrays", "min_mapped_arrays", "max_mapped_arrays", "sum_map_with_overflow", "sum_map"];
+	for (const name of functions) {
+		for (const type of simple) {
+			const isWide = /256/.test(type);
+			yield { name, args: [list(type), list("int32", 2)] };
+			yield { name, args: [list("small"), list(type, 2, false, 40)], anyState: /^decimal/.test(type), noMerge: isWide };
+			yield { name, args: [list("small"), list(type, 2, true, 40)], anyState: /^decimal/.test(type), noMerge: isWide };
+		}
+		for (const rows of [0, 1, 1000]) {
+			yield { name, args: [list("int16"), list("float64", 2), list("int64", 3, false, 100)], rows };
+			yield { name, args: [named(`(${list("small")}, ${list("int64", 3, false, 100)})`, "tuple of arrays")], rows };
+		}
+		yield { name: `${name}_if`, args: [list("small"), list("uint64", 2), condition] };
+		yield { name, args: [list("small"), named(`array_map(x -> x, range(number % 3))`, "other lengths")] };
+		yield { name, parameters: "1", args: [list("small"), list("uint64", 2)] };
+		yield { name, args: [list("small")] };
+		yield { name, args: [v("int8")] };
+		yield { name, args: [list("small"), v("int8")] };
+		yield { name, args: [v("int8"), list("small")] };
+		yield { name, args: [v("int8"), v("int8")] };
+		yield { name, args: [named(`(${list("small")},)`, "tuple of one")] };
+	}
+	for (const type of ["array", "strings", "nullables", "tuple"]) {
+		yield { name: "min_mapped_arrays", args: [list("small"), list(type, 2)] };
+		yield { name: "max_mapped_arrays", args: [list("small"), list(type, 2)] };
+		yield { name: "max_mapped_arrays", args: [list(type), list("int8", 2)] };
+	}
+	const filters: [string, string][] = [
+		["small", "[1, 3, 5, 257]"],
+		["small", "[]"],
+		["small", "[-1]"],
+		["int8", "[-1, -3, -300]"],
+		["int8", "[1]"],
+		["string", "['', '1', '2', '3', '7']"],
+		["string", "[1]"],
+		["float64", "[1., 2., nan, 3.]"],
+		["float32", "[1., 2., 3.]"],
+		["float64", "[1]"],
+		["uint64", "[1, 18446744073709551615]"],
+		["uint128", "[1]"],
+		["int128", "[1]"],
+		["decimal32", "[1.]"],
+		["date", "[1]"],
+		["uuid", "[1]"],
+		["ipv4", "[1]"],
+		["ipv6", "['1']"],
+		["datetime64", "[1]"],
+		["small", "1"],
+		["small", "[1], [2]"],
+		["small", "['a']"],
+		["small", "[1.5]"],
+		["enum8", "[1]"],
+		["array", "[1]"],
+		["small", "null"],
+	];
+	for (const name of ["sum_map_filtered", "sum_map_filtered_with_overflow"]) {
+		for (const [type, parameters] of filters) yield { name, parameters, args: [list(type), list("int16", 2)], noMerge: true };
+		for (const type of [...simple, "array"])
+			yield { name, parameters: "[1, 3, 5]", args: [list("small"), list(type, 2)], noMerge: true, anyState: /^decimal/.test(type) };
+		yield { name, args: [list("small"), list("int16", 2)] };
+	}
+}
+
 /** The order of values in tables of uuids shows whether their two halves are hashed in the order of Proton. */
 function* uuids(): Generator<Case> {
 	const key = "reinterpret_as_uuid(sip_hash128(number % 300, 9))";
@@ -911,6 +986,7 @@ export function* cases(): Generator<Case> {
 	yield* eventSequences();
 	yield* topK();
 	yield* pointsInTime();
+	yield* mappedArrays();
 	yield* quantiles();
 	yield* uuids();
 	yield* unique();

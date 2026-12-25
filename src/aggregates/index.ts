@@ -7,6 +7,7 @@ import { registerUniqueArrays } from "./group-array-unique.ts";
 import { registerDeltaSums } from "./delta-sums.ts";
 import { registerIntervals } from "./intervals.ts";
 import { registerLines } from "./lines.ts";
+import { registerMappedArrays } from "./mapped-arrays.ts";
 import { registerRates } from "./rates.ts";
 import { registerCrossTab } from "./cross-tab.ts";
 import { registerBitmaps } from "./group-bitmap.ts";
@@ -39,6 +40,7 @@ registerDeltaSums();
 registerIntervals();
 registerLines();
 registerRates();
+registerMappedArrays();
 
 export * from "./aggregate-function.ts";
 export {

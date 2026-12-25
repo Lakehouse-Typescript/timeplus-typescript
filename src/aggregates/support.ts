@@ -316,7 +316,8 @@ function parameterKind(value: Value): string {
 	return (value as number | bigint) < 0 ? "int64" : "uint64";
 }
 
-function badGet(value: Value, wanted: string): never {
+/** Fails because a parameter has another kind than the one that is wanted. */
+export function badGet(value: Value, wanted: string): never {
 	throw new DbError("BAD_GET", `Bad get: has ${parameterKind(value)}, requested ${wanted}`);
 }
 
