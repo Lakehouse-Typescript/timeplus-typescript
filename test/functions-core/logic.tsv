@@ -1,0 +1,14 @@
+number and 1	bool	false	true	true	true
+number > 0 and number < 3	bool	false	true	true	false
+number = 1 or null	nullable(bool)	\N	true	\N	\N
+number = 1 and null	nullable(bool)	false	\N	false	false
+null and 0	nullable(bool)	false
+xor(number = 1, 1, null)	nullable(nothing)	\N
+xor(number, 1)	bool	true	false	false	false
+not number	bool	true	false	false	false
+not null_if(number, 0)	nullable(bool)	\N	false	false	false
+0.5 or 0	bool	true
+to_uint256(number) or 0	43	Illegal type (uint256) of 1 argument of function or
+'a' and 1	43	Illegal type (string) of 1 argument of function and
+number = 0 or int_div(1, number) = 1	bool	true	true	false	false
+and(1)	35	Number of arguments for function "and" should be at least 2: passed 1

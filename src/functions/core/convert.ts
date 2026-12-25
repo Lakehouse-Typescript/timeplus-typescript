@@ -102,11 +102,14 @@ export function setJsonConversion(conversion: JsonConversion): void {
 export class Converter {
 	readonly mode: CastMode;
 	readonly context: FunctionContext;
+	/** For errors. */
+	readonly functionName: string;
 	#format: FormatSettings | undefined;
 
-	constructor(mode: CastMode, context: FunctionContext) {
+	constructor(mode: CastMode, context: FunctionContext, functionName = "cast") {
 		this.mode = mode;
 		this.context = context;
+		this.functionName = functionName;
 	}
 
 	/** Settings for reading arrays and other types with parts. */
@@ -267,8 +270,9 @@ export class Converter {
 		}
 		if (isStringOrFixedString(from)) return this.#plainText(to, "throw");
 		const overflowIsNull = this.orNull && isDecimal(to);
+		const { functionName } = this;
 		const { settings } = this.context;
-		return (column, rows) => convertSimple(column, from, to as DecimalType, rows, { settings, functionName: "cast", overflowIsNull });
+		return (column, rows) => convertSimple(column, from, to as DecimalType, rows, { settings, functionName, overflowIsNull });
 	}
 
 	/** Reads numbers and times from strings. Errors do not tell about the types. */

@@ -1,0 +1,32 @@
+number = 1	bool	false	true	false	false
+1 < number	bool	false	false	true	true
+to_int8(-1) < to_uint64(number)	bool	true
+to_uint64(18446744073709551615) = to_int64(-1)	bool	false
+to_int64(9007199254740993) = 9007199254740992.0	bool	false
+to_int256(-1) < to_int32(number)	bool	true
+0.1 = to_float32(0.1)	bool	false
+nan = nan	bool	true
+nan != number	bool	true
+to_decimal32('1.50', 2) = 1.5	bool	true
+to_decimal64(number, 3) >= to_decimal32(2, 1)	bool	false	false	true	true
+to_string(number) > '1'	bool	false	false	true	true
+to_fixed_string('a', 3) = 'a'	bool	true
+to_date('2024-01-01') = '2024-01-01'	bool	true
+to_date('2024-01-01') < 'x'	38	Cannot parse date: value is too short
+to_date('2024-01-01') = to_datetime('2024-01-01 00:00:00')	bool	true
+to_date32('2283-11-11') = to_datetime64('2283-11-11', 2)	bool	true
+to_datetime64('2024-01-01 00:00:00.5', 1, 'UTC') > to_datetime('2024-01-01 00:00:00', 'UTC')	bool	true
+to_uuid('61f0c404-5cb3-11e7-907b-a6006ad3dba0') < to_uuid('71f0c404-5cb3-11e7-807b-a6006ad3dba0')	bool	false
+to_ipv4('1.2.3.4') = '1.2.3.4'	bool	true
+cast('a', 'enum8(\'a\' = 1, \'b\' = 2)') = 'a'	bool	true
+cast('a', 'enum8(\'a\' = 1, \'b\' = 2)') = 'c'	36	Unknown element 'c' for enum , maybe you meant: ['a']
+[1, number] < [1, 2]	bool	true	true	false	false
+[1, 2] = [null, 1.5]	bool	false
+(number, 'a') = (1, 'a')	bool	false	true	false	false
+(1, number) < (1, 2)	bool	true	true	false	false
+(1, null) = (1, 1)	nullable(nothing)	\N
+null_if(number, 2) = 1	nullable(bool)	false	true	\N	false
+null = number	nullable(nothing)	\N
+1::dynamic = number	386	There is no supertype for types string, uint64 are incompatible, and a function or an expression cannot return those incompatible data types. because some of them are String/FixedString and some of them are not
+'a' = 1	53	Cannot convert string a to type uint8
+[1] = 1	43	Illegal types of arguments (array(uint8), uint8) of function equals

@@ -1,0 +1,18 @@
+is_null(null_if(number, 1))	bool	false	true	false	false
+is_not_null(null_if(number, 1))	bool	true	false	true	true
+is_null(to_int8_or_null('e'))	bool	true
+is_null(null)	bool	true
+is_null(number)	bool	false
+coalesce(null_if(number, 1), 100)	uint64	0	100	2	3
+coalesce(null, null)	nullable(nothing)	\N
+coalesce(null, null_if(number, 0), null_if(number, 2), 7)	uint64	0	1	2	3
+if_null(null_if(number, 0), -1)	386	There is no supertype for types Int8, UInt64 are incompatible, and a function or an expression cannot return those incompatible data types. because some of them are signed integers and some are unsigned integers, but there is no signed integer type, that can exactly represent all required unsigned integer values
+if_null(number, 1)	uint64	0	1	2	3
+if_null(null, 'a')	string	a
+null_if(to_string(number), '1')	nullable(string)	0	\N	2	3
+null_if(1, 1)	nullable(uint8)	\N
+assume_not_null(null_if(number, 1))	uint64	0	1	2	3
+to_nullable(number)	nullable(uint64)	0	1	2	3
+is_nullable(to_nullable(1))	uint8	1
+is_zero_or_null(null_if(number, 1))	bool	true	true	false	false
+1 / cast(null, 'nullable(decimal(7, 2))')	nullable(decimal(7, 2))	\N

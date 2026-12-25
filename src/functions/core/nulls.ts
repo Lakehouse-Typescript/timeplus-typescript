@@ -54,7 +54,7 @@ const isNullableFunction: FunctionDefinition = {
 	ownLowCardinality: true,
 	ownConstants: true,
 	cheap: true,
-	returnType: () => types.bool,
+	returnType: () => types.uint8,
 	execute([arg], _resultType, rows) {
 		const { type } = arg!;
 		const nullable = isNullable(isLowCardinality(type) ? type.nested : type);

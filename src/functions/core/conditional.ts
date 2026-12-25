@@ -102,6 +102,21 @@ function castWholeTexts(column: Column, from: DataType, to: DataType, context: F
 	);
 }
 
+/** If one branch is null, the values of the other one stay as they are under the nulls, where `assume_not_null` finds them. */
+function chooseOrNull(args: readonly Argument[], resultType: DataType, context: FunctionContext): Column | undefined {
+	const [condition, then, otherwise] = args as [Argument, Argument, Argument];
+	const isNull = ({ column }: Argument) => column instanceof ColumnConst && column.value === null;
+	if (condition.column instanceof ColumnConst || isNull(then) === isNull(otherwise) || !isNullable(resultType)) return undefined;
+	const value = isNull(then) ? otherwise : then;
+	if (isLazy(value.column)) return undefined;
+	const { nested, nulls } = castColumn(value.column, value.type, resultType, context).full() as ColumnNullable;
+	const holds = conditionMask(condition);
+	const map = new Uint8Array(nulls.length);
+	if (isNull(then)) for (let row = 0; row < map.length; row++) map[row] = nulls[row] !== 0 || holds[row] !== 0 ? 1 : 0;
+	else for (let row = 0; row < map.length; row++) map[row] = nulls[row] !== 0 || holds[row] === 0 ? 1 : 0;
+	return new ColumnNullable(nested, map);
+}
+
 const ifFunction: FunctionDefinition = {
 	name: "if",
 	arity: 3,
@@ -122,7 +137,7 @@ const ifFunction: FunctionDefinition = {
 	},
 	execute(args, resultType, rows, context) {
 		const trims = args[0]!.column instanceof ColumnConst || args.some(({ type }, i) => i > 0 && isNullable(type));
-		return choose(args, resultType, rows, context, trims ? castColumn : castWholeTexts);
+		return chooseOrNull(args, resultType, context) ?? choose(args, resultType, rows, context, trims ? castColumn : castWholeTexts);
 	},
 	shortCircuit: { alwaysComputed: (position) => position === 0 },
 };

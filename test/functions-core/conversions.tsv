@@ -1,0 +1,72 @@
+cast(number, 'int8')	int8	0	1	2	3
+cast(number - 1, 'string')	string	-1	0	1	2
+cast(300, 'uint8')	uint8	44
+cast('300', 'uint8')	uint8	44
+cast('abc', 'uint8')	6	Cannot parse string 'abc' as uint8: parsing error at begin of string. Note: there are to_uint8_or_zero and to_uint8_or_null functions, which returns zero/null instead of throwing exception
+cast(-1.7, 'int32')	int32	-1
+cast(null, 'int32')	70	Cannot convert NULL to a non-nullable type
+cast(null, 'nullable(int32)')	nullable(int32)	\N
+cast('0.12345678901234567890123456789012345678', 'decimal(38, 38)')	decimal(38, 38)	0.12345678901234567890123456789012345678
+accurate_cast(300, 'uint8')	70	Value in column uint16 cannot be safely converted into type uint8
+accurate_cast_or_null(299 + number, 'uint8')	nullable(uint8)	\N
+accurate_cast_or_null(254 + number, 'uint8')	nullable(uint8)	254	255	\N	\N
+accurate_cast_or_default(254 + number, 'uint8', to_uint8(7))	uint8	254	255	7	7
+accurate_cast_or_default(1, 'low_cardinality(string)')	low_cardinality(string)	1
+to_int8(200 + number)	int8	-56	-55	-54	-53
+to_uint8('12a')	6	Cannot parse string '12a' as uint8: parsing error at position 2 (parsed just '12'). Note: there are to_uint8_or_zero and to_uint8_or_null functions, which returns zero/null instead of throwing exception
+to_uint8_or_zero('12a')	uint8	0
+to_uint8_or_null('300')	nullable(uint8)	\N
+to_int32_or_default('x', to_int32(5))	int32	5
+to_int64('-9223372036854775808')	int64	-9223372036854775808
+to_uint256('115792089237316195423570985008687907853269984665640564039457584007913129639935')	uint256	115792089237316195423570985008687907853269984665640564039457584007913129639935
+to_int256(-1)	int256	-1
+to_float64('1e400')	float64	inf
+to_float32('nan')	float32	nan
+to_float64_or_null('')	nullable(float64)	\N
+to_decimal32('1.239', 2)	decimal(9, 2)	1.23
+to_decimal32(1.239, 2)	decimal(9, 2)	1.23
+to_decimal32('12345678.9', 2)	69	Decimal value is too big: 9 digits were read: '123456789'e-1. Expected to read decimal with scale 2 and precision 9
+to_decimal128_or_null('e', 3)	nullable(decimal(38, 3))	\N
+to_decimal256_or_default('1', 77)	69	Scale 77 is out of bounds
+to_date('2024-02-30')	date	2024-03-01
+to_date('hello')	38	Cannot parse date: value is too short: Cannot parse date from string
+to_date(19000 + number)	date	2022-01-08	2022-01-09	2022-01-10	2022-01-11
+to_date32('1900-01-01')	date32	1900-01-01
+to_datetime('2024-01-01 12:34:56', 'Asia/Tokyo')	datetime(\'Asia/Tokyo\')	2024-01-01 12:34:56
+to_datetime64('2024-01-01 12:34:56.789', 2, 'UTC')	datetime64(2, \'UTC\')	2024-01-01 12:34:56.78
+to_datetime64('2024-01-01 12:34:56.789', -1)	69	Scale 255 is out of bounds
+to_unix_timestamp('2024-01-01 00:00:00', 'UTC')	uint32	1704067200
+parse_datetime_best_effort('Jan 2 2024 3:04pm', 'UTC')	datetime(\'UTC\')	2024-01-02 15:04:00
+parse_datetime64_best_effort('2024-01-02T03:04:05.678+02:00', 3, 'UTC')	datetime64(3, \'UTC\')	2024-01-02 01:04:05.678
+to_string(to_datetime(number, 'UTC'))	string	1970-01-01 00:00:00	1970-01-01 00:00:01	1970-01-01 00:00:02	1970-01-01 00:00:03
+to_string(to_datetime(0, 'UTC'), 'Asia/Tokyo')	string	1970-01-01 09:00:00
+to_string(to_decimal32('1.10', 2))	string	1.1
+to_string(1.0)	string	1
+to_string(1e21)	string	1e21
+to_fixed_string('ab', number)	44	Second argument for function to_fixed_string must be constant
+to_fixed_string('ab', 3)	fixed_string(3)	ab\0
+to_fixed_string('abcd', 3)	131	String too long for type fixed_string(3)
+to_bool('yes')	bool	true
+to_bool(number)	bool	false	true	true	true
+to_bool('maybe')	467	Cannot parse boolean value here: 'maybe', should be 'true' or 'false' controlled by setting bool_true_representation and bool_false_representation or one of True/False/T/F/Y/N/Yes/No/On/Off/Enable/Disable/Enabled/Disabled/1/0
+to_uuid('61f0c404-5cb3-11e7-907b-a6006ad3dba0')	uuid	61f0c404-5cb3-11e7-907b-a6006ad3dba0
+to_uuid('x')	376	Cannot parse uuid x: Cannot parse uuid from string
+to_ipv4('1.2.3.4')	ipv4	1.2.3.4
+to_ipv6('1.2.3.4')	ipv6	::ffff:1.2.3.4
+to_ipv6('2001:db8::1')	ipv6	2001:db8::1
+to_interval_day(number)	interval_day	0	1	2	3
+cast('[1, 2, 3]', 'array(uint8)')	array(uint8)	[1,2,3]
+cast([1, number], 'array(string)')	array(string)	['1','0']	['1','1']	['1','2']	['1','3']
+cast((1, 'a'), 'tuple(x string, y string)')	tuple(x string, y string)	('1','a')
+cast([('a', number)], 'map(string, uint8)')	map(string, uint8)	{'a':0}	{'a':1}	{'a':2}	{'a':3}
+cast('{\'a\': 1}', 'map(string, uint8)')	53	Unsupported types to CAST AS map. Left type: string, right type: map(string, uint8)
+cast('b', 'enum8(\'a\' = 1, \'b\' = 2)')	enum8(\'a\' = 1, \'b\' = 2)	b
+cast(1 + number % 2, 'enum8(\'a\' = 1, \'b\' = 2)')	enum8(\'a\' = 1, \'b\' = 2)	a	b	a	b
+cast(to_string(number), 'low_cardinality(string)')	low_cardinality(string)	0	1	2	3
+cast(number, 'variant(string, uint64)')	variant(string, uint64)	0	1	2	3
+cast(cast(number, 'dynamic'), 'string')	string	0	1	2	3
+cast(number, 'dynamic') + 1	dynamic	1	2	3	4
+to_int8(cast(1, 'dynamic'))	43	Illegal type dynamic of argument of function to_int8
+cast(1, 'no_such_type')	50	Unknown data type family: no_such_type
+[1, 2]::array(string)	26	Cannot parse quoted string: expected opening quote ''', got '1'
+'5'::int8	int8	5

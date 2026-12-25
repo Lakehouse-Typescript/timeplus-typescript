@@ -1,4 +1,4 @@
-import { type Column, ColumnConst, type ColumnVariant, NULL_DISCRIMINATOR } from "../../columns/index.ts";
+import { type Column, ColumnConst, type ColumnVariant } from "../../columns/index.ts";
 import { type DataType, parseType } from "../../types/index.ts";
 import {
 	type Argument,
@@ -25,15 +25,7 @@ setDynamicRunner((definition, args, position, resultType, rows, context) => {
 		const all = others.map((arg, i) => (i === position ? { name: arg.name, type: parseType(type), column: values } : arg));
 		return runOnce(definition, all, resultType, count, context);
 	};
-	const { column } = args[position]!;
-	if (column instanceof ColumnConst) {
-		const { types, variants, discriminators, offsets } = column.data as ColumnVariant;
-		const place = discriminators[0]!;
-		if (place === NULL_DISCRIMINATOR) return new ColumnConst(resultType.defaults(1), rows);
-		const value = variants[place]!.slice(offsets[0]!, offsets[0]! + 1);
-		return runOnType(types[place]!, new ColumnConst(value, rows), args, rows);
-	}
-	const { types, variants, discriminators, offsets } = column as ColumnVariant;
+	const { types, variants, discriminators, offsets } = args[position]!.column.full() as ColumnVariant;
 	const sources: Column[] = [new ColumnConst(resultType.defaults(1), rows)];
 	const choice = new Uint16Array(rows);
 	for (const [place, type] of types.entries()) {

@@ -377,7 +377,8 @@ function compareColumns(comparison: Comparison, args: readonly [Argument, Argume
 	const a = left.column;
 	const b = right.column;
 	const same = left.type.equals(right.type);
-	if (same && a === b && !isTuple(left.type)) {
+	const isOneColumn = a === b || (a instanceof ColumnConst && b instanceof ColumnConst && a.data === b.data);
+	if (same && isOneColumn && !isTuple(left.type)) {
 		const answer = constantAnswer(comparison.answers[1] === 1, rows);
 		return a.isConst ? answer : answer.full();
 	}

@@ -1,4 +1,4 @@
-import { ColumnConst, ColumnNullable } from "../../columns/index.ts";
+import { type Column, ColumnConst, ColumnLowCardinality, ColumnNullable } from "../../columns/index.ts";
 import { DbError } from "../../common/errors.ts";
 import {
 	type DataType,
@@ -6,7 +6,9 @@ import {
 	DateTimeType,
 	type DecimalId,
 	DecimalType,
+	isLowCardinality,
 	isNullable,
+	maxDecimalPrecision,
 	makeNullable,
 	NullableType,
 	parseType,
@@ -14,7 +16,14 @@ import {
 	types,
 } from "../../types/index.ts";
 import { type ArgumentDescription, checkArguments } from "../arguments.ts";
-import { type Argument, type ArgumentInfo, constantValue, type FunctionContext, type FunctionDefinition } from "../function.ts";
+import {
+	type Argument,
+	type ArgumentInfo,
+	constantValue,
+	type FunctionContext,
+	type FunctionDefinition,
+	plainColumn,
+} from "../function.ts";
 import { Converter } from "./convert.ts";
 import { register } from "./define.ts";
 import { selectRows } from "./select.ts";
@@ -30,9 +39,14 @@ function resultOf(to: DataType, args: readonly ArgumentInfo[], other: ArgumentIn
 	return type;
 }
 
-function convert({ type, column }: Argument, to: DataType, rows: number, context: FunctionContext, other?: Argument) {
+function convert({ type, column }: Argument, to: DataType, rows: number, context: FunctionContext, other?: Argument): Column {
+	if (isLowCardinality(to)) {
+		const plain = other && { ...other, type: to.nested, column: plainColumn(other.column, to) };
+		return ColumnLowCardinality.encode(convert({ name: "", type, column }, to.nested, rows, context, plain).full());
+	}
 	const nullable = new NullableType(removeNullable(to));
-	const converted = new Converter("accurate_or_null", context).plan(type, nullable)(column.full(), rows) as ColumnNullable;
+	const converter = new Converter("accurate_or_null", context, "__cast");
+	const converted = converter.plan(type, nullable)(column.full(), rows) as ColumnNullable;
 	const { nested, nulls } = converted;
 	if (!nulls.includes(1)) return isNullable(to) ? converted : nested;
 	const values = isNullable(to) ? new ColumnNullable(nested, new Uint8Array(rows)) : nested;
@@ -41,7 +55,12 @@ function convert({ type, column }: Argument, to: DataType, rows: number, context
 
 const integer = /^u?int(8|16|32|64)$/;
 
-/** `take` makes the type out of the scale and the time zone that stand in front of the default. */
+function decimalOf(id: DecimalId, scale: number): DecimalType {
+	if (scale > maxDecimalPrecision[id]) throw new DbError("ARGUMENT_OUT_OF_BOUND", `Scale ${scale} is out of bounds`);
+	return DecimalType.widest(id, scale);
+}
+
+/** `make` makes the type out of the scale and the time zone that stand in front of the default. */
 function toTypeOrDefault(id: string, needsScale: boolean, takesZone: boolean, make: (scale: number, zone: string) => DataType) {
 	const name = `to_${id}_or_default`;
 	const needed: ArgumentDescription[] = [{ name: "Value" }];
@@ -96,7 +115,7 @@ register(
 		execute: (args, to, rows, context) => convert(args[0]!, to, rows, context, args[2]),
 	},
 	...plainTargets.map((id) => toTypeOrDefault(id, false, false, () => types[id])),
-	...decimalTargets.map((id) => toTypeOrDefault(id, true, false, (scale) => DecimalType.widest(id, scale))),
+	...decimalTargets.map((id) => toTypeOrDefault(id, true, false, (scale) => decimalOf(id, scale))),
 	toTypeOrDefault("datetime", false, true, (_, zone) => new DateTimeType(zone)),
 	toTypeOrDefault("datetime64", true, true, (scale, zone) => new DateTime64Type(scale, zone)),
 );

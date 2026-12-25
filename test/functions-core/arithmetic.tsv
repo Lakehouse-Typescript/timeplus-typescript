@@ -1,0 +1,40 @@
+1 + 2	uint16	3
+200 + 100	uint16	300
+number + 1	uint64	1	2	3	4
+to_uint8(number) - to_uint8(2)	int16	-2	-1	0	1
+to_int8(127) + to_int8(1)	int16	128
+to_uint64(18446744073709551615) + number	uint64	18446744073709551615	0	1	2
+to_int64(-9223372036854775808) - number	int64	-9223372036854775808	9223372036854775807	9223372036854775806	9223372036854775805
+to_int32(number) * -3	int64	0	-3	-6	-9
+to_int64(number) * 9223372036854775807	int64	0	9223372036854775807	-2	9223372036854775805
+to_int128(number) * to_int128('170141183460469231731687303715884105727')	int128	0	170141183460469231731687303715884105727	-2	170141183460469231731687303715884105725
+to_uint256(number) - 1	int256	-1	0	1	2
+number * 1.5	float64	0	1.5	3	4.5
+to_float32(number) / 3	float64	0	0.3333333333333333	0.6666666666666666	1
+number / 0	float64	nan	inf	inf	inf
+int_div(number, 0)	153	Division by zero
+int_div(-7, number + 1)	int8	-7	-3	-2	-1
+int_div(to_int8(-128), to_int8(-1))	153	Division of minimal signed number by minus one
+int_div_or_zero(number, 0)	uint64	0
+int_div(number, null_if(number, 0))	nullable(uint64)	\N	1	1	1
+number % 3	uint8	0	1	2	0
+-7 % (number + 1)	int64	0	1	0	1
+7.5 % (number + 1)	float64	0.5	1.5	1.5	3.5
+modulo_or_zero(5, number)	uint64	0	0	1	2
+positive_modulo(-7, number + 1)	uint64	0	1	0	1
+divide_or_null(1, number)	nullable(float64)	\N	1	0.5	0.3333333333333333
+to_decimal32(number, 2) + to_decimal64('1.005', 3)	decimal(18, 3)	1.005	2.005	3.005	4.005
+to_decimal32('1.5', 1) * to_decimal32(number, 2)	decimal(9, 3)	0	1.5	3	4.5
+to_decimal64(1, 4) / to_decimal32(number + 1, 1)	decimal(18, 4)	1	0.5	0.3333	0.25
+to_decimal32(1, 2) / to_decimal32(number, 1)	153	Division by zero
+to_decimal32(9999999, 2) * 1000	407	the decimal math overflow
+to_decimal32(number, 1) * 0.5	float64	0	0.5	1	1.5
+to_date('2024-02-28') + number	date	2024-02-28	2024-02-29	2024-03-01	2024-03-02
+to_date('2024-03-01') - to_date('2024-02-01')	int32	29
+to_datetime('2024-01-01 00:00:00', 'UTC') + number * 3600	datetime(\'UTC\')	2024-01-01 00:00:00	2024-01-01 01:00:00	2024-01-01 02:00:00	2024-01-01 03:00:00
+to_datetime64('2024-01-01 00:00:00.5', 3, 'UTC') - to_datetime64('2024-01-01 00:00:00', 0, 'UTC')	43	Illegal types datetime64(3, 'UTC') and datetime64(0, 'UTC') of arguments of function minus
+to_date('2024-01-31') + interval 1 month	date	2024-02-29
+null + number	nullable(nothing)	\N
+to_nullable(number) + 1	nullable(uint64)	1	2	3	4
+'a' + 1	43	Illegal types string and uint8 of arguments of function plus
+1 + 1::dynamic	43	Illegal types uint8 and string of arguments of function plus
