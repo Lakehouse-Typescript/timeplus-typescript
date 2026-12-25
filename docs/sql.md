@@ -236,6 +236,41 @@ lamp  by bike
 | `stream ASOF JOIN stream ON … AND a.at >= b.at` | Finds the closest earlier row, such as the price at the time of a trade. |
 | `stream LATEST JOIN stream` | Finds the newest row. |
 
+## Millions of keys
+
+A query over a stream has its groups and the rows of its joins in memory. With
+hybrid tables only the keys that were used last are in memory, and a server
+moves the others to files.
+
+```sql live
+SELECT customer, count() AS times FROM payments
+GROUP BY customer
+EMIT ON UPDATE
+SETTINGS default_hash_table = 'hybrid', max_hot_keys = 10000, aggregate_state_ttl_sec = 86400;
+```
+
+```sql
+INSERT INTO payments (id, customer, amount) VALUES (10, 'Grace', 3);
+INSERT INTO payments (id, customer, amount) VALUES (11, 'Grace', 4);
+```
+
+```text
+customer  times
+Grace     1
+Grace     2
+```
+
+| Setting | |
+|---|---|
+| `default_hash_table = 'hybrid'` | For `GROUP BY` |
+| `default_hash_join = 'hybrid'` | For joins |
+| `max_hot_keys` | So many keys stay in memory. It is 100000 if you leave it out. |
+| `aggregate_state_ttl_sec`, `join_state_ttl_sec` | Keys in the files can be forgotten so many seconds after they were last written there. A key that comes again then starts from nothing. |
+
+Keys are forgotten when files are put together, as in Proton: later than the
+time says, and not at all while there is little in the files. In the browser
+all keys are in memory, and are forgotten in the same way.
+
 ## Look back
 
 `lag` gives an earlier value of the stream, and `lags` gives several. With

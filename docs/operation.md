@@ -18,6 +18,7 @@ leave it out.
 | `python` | Packages for functions in Python |
 | `user_files`, `user_scripts` | Files and programs that queries may use |
 | `tmp` | What running queries put on the disk |
+| `query_states_spilled` | What queries over streams with hybrid tables put on the disk |
 
 One server works on a folder at a time; a second one says so and ends. The
 configuration with its users, certificates, and disks in S3 are outside of the

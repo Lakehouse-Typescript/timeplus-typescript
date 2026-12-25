@@ -115,6 +115,7 @@ npx timeplus-ts server -- --path=./data --node.tcp.port=9000 --logger.level=warn
 | `settings.global` | Settings that every query starts with. |
 | `openSSL.server`, `openSSL.client` | Certificates and keys: for ports with `is_tls_port`, and for connections to other servers. |
 | `tmp_path` | The folder for what queries do not keep in memory, such as large sorts, groups and joins, and answers that wait for the end of their query. It is `tmp` in `path` if you leave it out. Files there have no name while they are used, so none stays when the server ends. |
+| `query_state_spill_path` | The folder for the keys of streaming queries with `default_hash_table = 'hybrid'` that are not in memory. It is `query_states_spilled` in `path` if you leave it out. Files there have no name either. |
 | `max_server_memory_usage` | Bytes that all queries together may take. |
 | `shutdown_wait_unfinished` | Seconds that running queries have to end when the server stops. It is 5 if you leave it out. |
 | `max_temporary_data_on_disk_size` | The most bytes that all queries together put there. 0 is no limit. |
