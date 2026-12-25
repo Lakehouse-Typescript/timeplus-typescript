@@ -32,6 +32,30 @@ export class Random {
 export interface RandomQuery {
 	readonly sql: string;
 	readonly settings: Readonly<Record<string, string>>;
+	/** How often it may give another answer before it counts, for queries where chance has a part in it. */
+	readonly tries?: number;
+}
+
+/** Runs a statement here and there. Both have to accept it. */
+export async function runEverywhere(sql: string): Promise<void> {
+	const { code, text } = await reference(sql);
+	if (code !== 0) throw new Error(`${sql}\n${text}`);
+	try {
+		await runLocally(encodeUtf8(sql), "TSV");
+	} catch (error) {
+		throw new Error(`${sql}\n${decodeUtf8(toDbError(error).display())}`);
+	}
+}
+
+/** Waits until all rows of a stream can be read, here and there. */
+export async function waitForRows(stream: string, rows: number): Promise<void> {
+	const sql = `SELECT count() FROM table(${stream})`;
+	for (let i = 0; i < 100; i++) {
+		const [here, there] = [bytesToString(await runLocally(sql, "TSV")), (await reference(sql, "TSV")).text];
+		if (Number(here) === rows && Number(there) === rows) return;
+		await new Promise((resolve) => setTimeout(resolve, 200));
+	}
+	throw new Error(`The rows of ${stream} do not come`);
 }
 
 /** The text of an error without the place where it happened, the numbers of subqueries and the contents of blocks. */
@@ -41,6 +65,7 @@ const message = (text: string): string =>
 		.replace(/(Not found column [\s\S]*?):? {1,2}in block[\s\S]*(?=\. \([A-Z_0-9]+\)\s*$)/, "$1")
 		.replace(/(Unknown column: [\s\S]*?), there are only columns[\s\S]*(?=\. \([A-Z_0-9]+\)\s*$)/, "$1")
 		.replace(/_subquery\d+/g, "_subquery")
+		.replace(/_cast\([^()]*, ('[^']*')\) AS _subquery/g, "_cast(…, $1) AS _subquery")
 		.trimEnd();
 
 /** Errors that only Proton has, which are mistakes of its own. */
@@ -52,8 +77,15 @@ const mistakes: readonly (readonly [RegExp, string])[] = [
 	[/Unknown column: .*there are only columns/, "GROUP BY a constant that is an argument too"],
 ];
 
-/** Runs a query here and there. */
-export async function compareQuery({ sql, settings }: RandomQuery) {
+/** Runs a query here and there, again if the answers differ and it has more tries. */
+export async function compareQuery(query: RandomQuery) {
+	for (let left = query.tries ?? 1; ; left--) {
+		const result = await compareOnce(query);
+		if (result.isSame || left <= 1) return result;
+	}
+}
+
+async function compareOnce({ sql, settings }: RandomQuery) {
 	const theirs = await reference(sql, "TSV", settings);
 	// Errors that come late stand behind the rows.
 	const late = theirs.code === 0 && /Code: (\d+)\. DB::Exception: [\s\S]*$/.exec(theirs.text);
@@ -88,14 +120,23 @@ async function serverIsBack(): Promise<void> {
 	}
 }
 
-/**
- * Compares queries, as many as the first argument of the program says; the second one is the seed. Prints the first ones that differ,
- * and with `ERRORS=1` the errors that are the same. `SHRINK=1` makes what differs as short as it can be, `MOST` says how many of them to print. If a
- * query ends the server, the others go on when it is there again; `prepare` runs before them.
- */
+/** Compares queries, as many as the first argument of the program says; the second one is the seed. See {@link compareAll}. */
 export async function compareRandom(make: (random: Random) => RandomQuery, prepare?: () => Promise<void>): Promise<void> {
 	const count = Number(process.argv[2] ?? 200);
 	const random = new Random(Number(process.argv[3] ?? 1));
+	await compareAll(
+		(function* () {
+			for (let i = 0; i < count; i++) yield make(random);
+		})(),
+		prepare,
+	);
+}
+
+/**
+ * Compares queries. Prints the first ones that differ, and with `ERRORS=1` the errors that are the same. `SHRINK=1` makes what differs as short as it can be, `MOST` says how many of them to print. If a
+ * query ends the server, the others go on when it is there again; `prepare` runs before them.
+ */
+export async function compareAll(queries: Iterable<RandomQuery>, prepare?: () => Promise<void>): Promise<void> {
 	let same = 0;
 	let different = 0;
 	let errors = 0;
@@ -105,11 +146,10 @@ export async function compareRandom(make: (random: Random) => RandomQuery, prepa
 	let turns = 0;
 	let failsHere = 0;
 	let failsThere = 0;
-	for (let i = 0; i < count; i++) {
-		let { sql, settings } = make(random);
+	for (let { sql, settings, tries } of queries) {
 		let result: Awaited<ReturnType<typeof compareQuery>>;
 		try {
-			result = await compareQuery({ sql, settings });
+			result = await compareQuery({ sql, settings, tries });
 		} catch {
 			crashes++;
 			console.log(`-- ${sql}\n   ${JSON.stringify(settings)}; the server is gone`);
@@ -141,8 +181,8 @@ export async function compareRandom(make: (random: Random) => RandomQuery, prepa
 		if (different > Number(process.env.MOST ?? 12)) continue;
 		if (process.env.SHRINK) {
 			try {
-				({ sql, settings } = await shrink({ sql, settings }));
-				({ ours, theirs } = await compareQuery({ sql, settings }));
+				({ sql, settings } = await shrink({ sql, settings, tries }));
+				({ ours, theirs } = await compareQuery({ sql, settings, tries }));
 			} catch {
 				console.log("   A shorter query ends the server");
 				await serverIsBack();

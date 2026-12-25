@@ -101,20 +101,20 @@ function shorterTexts(sql: string): string[] {
 	return [...texts].sort((a, b) => a.length - b.length);
 }
 
-export async function shrink({ sql, settings }: RandomQuery): Promise<RandomQuery> {
-	const wanted = await difference({ sql, settings });
+export async function shrink({ sql, settings, tries }: RandomQuery): Promise<RandomQuery> {
+	const wanted = await difference({ sql, settings, tries });
 	for (const name of Object.keys(settings)) {
 		// With more threads the order of rows is not the same each time.
 		if (name === "max_threads") continue;
 		const { [name]: _, ...others } = settings;
-		if ((await difference({ sql, settings: others })) === wanted) settings = others;
+		if ((await difference({ sql, settings: others, tries })) === wanted) settings = others;
 	}
 	const tried = new Set<string>();
 	const next = async (): Promise<string | undefined> => {
 		for (const text of shorterTexts(sql)) {
 			if (tried.has(text)) continue;
 			tried.add(text);
-			if ((await difference({ sql: text, settings })) === wanted) return text;
+			if ((await difference({ sql: text, settings, tries })) === wanted) return text;
 		}
 		return undefined;
 	};

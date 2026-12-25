@@ -3,12 +3,8 @@
  * `node conformance/random-selects.ts [count] [seed]`. Give a server of your own in PROTON_URL: the queries also read from a stream and
  * some tables that are made there.
  */
-import { decodeUtf8, encodeUtf8 } from "../src/common/bstr.ts";
-import { toDbError } from "../src/common/errors.ts";
-import { runLocally } from "./local.ts";
 import { type Column, ExpressionMaker, type Kind, kinds, makeColumn } from "./random-expressions.ts";
-import { compareRandom, Random, type RandomQuery } from "./random-queries.ts";
-import { reference } from "./reference.ts";
+import { compareRandom, Random, type RandomQuery, runEverywhere, waitForRows } from "./random-queries.ts";
 
 /** Something that a query can read from. The columns have the name of the table in front of them. */
 interface Source {
@@ -63,31 +59,14 @@ function* definitions(): Generator<string> {
 
 /** Makes the tables here and there, and waits until all rows can be read. */
 async function makeTables(): Promise<void> {
-	const everywhere = async (sql: string): Promise<void> => {
-		const { code, text } = await reference(sql);
-		if (code !== 0) throw new Error(`${sql}\n${text}`);
-		try {
-			await runLocally(encodeUtf8(sql), "TSV");
-		} catch (error) {
-			throw new Error(`${sql}\n${decodeUtf8(toDbError(error).display())}`);
-		}
-	};
 	await dropTables();
-	for (const sql of definitions()) await everywhere(sql);
-	const count = "SELECT count() FROM table(random_stream)";
-	const wanted = "85";
-	for (let i = 0; i < 100; i++) {
-		const [here, there] = [decodeUtf8(String.fromCharCode(...(await runLocally(count, "TSV")))), (await reference(count, "TSV")).text];
-		if (here.trim() === wanted && there.trim() === wanted) return;
-		await new Promise((resolve) => setTimeout(resolve, 200));
-	}
-	throw new Error("The rows of the stream do not come");
+	for (const sql of definitions()) await runEverywhere(sql);
+	await waitForRows("random_stream", 85);
 }
 
 async function dropTables(): Promise<void> {
 	for (const kind of ["stream", "tree", "sorted", "memory"]) {
-		await reference(`DROP STREAM IF EXISTS random_${kind}`);
-		await runLocally(`DROP STREAM IF EXISTS random_${kind}`, "TSV");
+		await runEverywhere(`DROP STREAM IF EXISTS random_${kind}`);
 	}
 }
 
