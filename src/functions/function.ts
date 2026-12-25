@@ -306,9 +306,12 @@ export function findFunction(name: string): FunctionDefinition | undefined {
 	return functions.get(name) ?? anyCaseFunctions.get(name.toLowerCase());
 }
 
+/** Functions that are no calculations on values, but something that a query does. */
+const namesOfOthers = ["array_join", "emit_version"];
+
 /** All names, aliases included. */
 export function functionNames(): Iterable<string> {
-	return functions.keys();
+	return [...namesOfOthers, ...functions.keys()];
 }
 
 function checkArity(definition: FunctionDefinition, count: number): void {

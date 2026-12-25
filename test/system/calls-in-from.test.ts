@@ -30,3 +30,8 @@ test("views with parameters and names that nothing has", async () => {
 	assert.equal(await client.run("INSERT INTO FUNCTION nofunc(3) SELECT 1"), `${unknown("nofunc")}. (UNKNOWN_FUNCTION)`);
 	assert.equal(await client.run("DESCRIBE pv(price = 20)"), `${unknown("pv")}. (UNKNOWN_FUNCTION)`);
 });
+
+test("names that were nearly right", async () => {
+	const client = new TestClient();
+	assert.match(await client.run("SELECT arrayJoin([1])"), /Unknown function arrayJoin\. Maybe you meant: \['array_join',/);
+});
