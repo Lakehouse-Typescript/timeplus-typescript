@@ -2,7 +2,7 @@ import { ColumnConst, ColumnNullable, ColumnTuple } from "../columns/index.ts";
 import { Block, type NameAndType } from "../common/block.ts";
 import { DbError } from "../common/errors.ts";
 import { registerFunctions } from "../functions/function.ts";
-import type { Expression, FunctionCall, Subquery } from "../parser/ast.ts";
+import type { Expression, FunctionCall, LiteralValue, Subquery } from "../parser/ast.ts";
 import { formatNode } from "../parser/index.ts";
 import type { Chunk } from "../processors/chunk.ts";
 import { type DataType, isLowCardinality, NullableType, TupleType } from "../types/index.ts";
@@ -81,7 +81,9 @@ async function evaluate(
 			? valueToLiteral(column.get(0), type)
 			: undefined;
 	if (literal) {
-		const result = castTo({ kind: "literal", value: literal }, type.name);
+		// Columns do not know that they are of type bool.
+		const value: LiteralValue = literal.type === "bool" ? { type: "uint64", value: literal.value ? 1n : 0n } : literal;
+		const result = castTo({ kind: "literal", value }, type.name);
 		// Nothing may be concluded from a value that is not the real one.
 		return copyNames(subquery, onlyAnalyze ? call("identity", result) : result);
 	}

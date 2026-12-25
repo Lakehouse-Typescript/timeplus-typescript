@@ -112,3 +112,12 @@ test("A null of a dictionary stands above the default value", async () => {
 	const query = "SELECT assume_not_null(x) FROM (SELECT if(number = 1, null, 'a')::low_cardinality(nullable(string)) AS x FROM numbers(3))";
 	assert.equal(await client.run(query), "a\n\na");
 });
+
+test("Errors about names show a query without the constant of ON, and with the value of a subquery as columns have it", async () => {
+	const client = new TestClient();
+	const error = await client.run("SELECT x FROM (SELECT 1 AS a) AS a LEFT JOIN (SELECT 2 AS b) AS b ON 1 WHERE (SELECT true)");
+	assert.match(
+		error,
+		/\) AS b\nWHERE\n {2}_cast\(1, 'nullable\(bool\)'\) AS _subquery\d+', required columns: 'x' 'x', joined columns: 'b'/,
+	);
+});

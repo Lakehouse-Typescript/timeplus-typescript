@@ -123,6 +123,14 @@ function cheapestColumn(columns: Header, { table, columns: own }: Source): strin
 
 const quoted = (names: Iterable<string>): string => Array.from(names, (name) => ` '${name}'`).join("");
 
+/** A query as errors show it. A constant after `ON` is not in it any more. */
+function textOf(query: Rewritable, join: TableJoin | undefined): string {
+	if (query.kind !== "select" || join?.on !== false || !joinOf(query)?.on) return formatNode(query, { multiline: true });
+	const shown = cloneNode(query);
+	delete joinOf(shown)!.on;
+	return formatNode(shown, { multiline: true });
+}
+
 /** Finds the columns that an expression needs, and says which of them have to be read. */
 class ColumnCollector {
 	readonly #available: readonly NameAndType[];
@@ -181,7 +189,7 @@ class ColumnCollector {
 		if (unknown.size > 0)
 			this.#fail(
 				orderForErrors(found.names, (name) => unknown.has(name), required),
-				text ? text() : formatNode(query, { multiline: true }),
+				text ? text() : textOf(query, join),
 				found.hasJoin ? join : undefined,
 				arrays,
 			);
