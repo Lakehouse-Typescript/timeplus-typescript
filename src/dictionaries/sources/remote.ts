@@ -29,6 +29,8 @@ export interface RemoteQueryOptions {
 	readonly stage?: Stage | undefined;
 	/** Which of several servers this is, counted from 1. */
 	readonly shard?: { readonly number: number; readonly count: number };
+	/** The query that this one is a part of. */
+	readonly initial?: { readonly user: string; readonly queryId: string };
 	/** Gets the row of `WITH TOTALS`. */
 	onTotals?(block: Block): void;
 	/** Gets the rows with the least and the greatest values. */
