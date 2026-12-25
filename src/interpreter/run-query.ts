@@ -2,6 +2,7 @@ import { DbError } from "../common/errors.ts";
 import { optimizePlan } from "../processors/optimizations/index.ts";
 import type { PlanStep } from "../processors/plan.ts";
 import { type PlanRun, runPlan } from "../processors/run.ts";
+import { checkArguments } from "../processors/steps/expression.ts";
 import { CreatingSetStep, CreatingSetsStep, DelayedCreatingSetsStep } from "../processors/steps/index.ts";
 import type { QueryContext } from "./context.ts";
 
@@ -42,5 +43,11 @@ export async function completePlan(step: PlanStep, context: QueryContext, onlySh
 
 /** Starts a query from its plan. With `limitResult` settings such as `max_result_rows` count. */
 export async function startPlan(step: PlanStep, context: QueryContext, limitResult = false): Promise<PlanRun> {
-	return runPlan(await completePlan(step, context), context, limitResult);
+	try {
+		return runPlan(await completePlan(step, context), context, limitResult);
+	} catch (error) {
+		// Wrong types of arguments come up before what else keeps the steps from starting.
+		checkArguments(step);
+		throw error;
+	}
 }

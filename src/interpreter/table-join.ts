@@ -368,8 +368,9 @@ export class TableJoin {
 		const change = (columns: Header, target: Header, casted?: Map<string, string>): ActionsDag =>
 			ActionsDag.converting(context, columns, target, "name", castFunction(), types.string, { ignoreConstants: true, casted });
 		const changed = source.map((column) => {
+			// The keys of both sides count as changed, also where one of them has the common type already.
 			const type = typeOf.get(column.name);
-			return type && !type.equals(column.type) ? { name: column.name, type } : column;
+			return type ? { name: column.name, type } : column;
 		});
 		const converting = changed.some((column, i) => column !== source[i])
 			? change(source, changed, this.using ? undefined : renames)

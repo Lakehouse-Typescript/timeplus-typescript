@@ -180,5 +180,7 @@ export function checkArguments(step: PlanStep): void {
 	step.inputs.forEach(checkArguments);
 	if (!(step instanceof ExpressionStep || step instanceof FilterStep)) return;
 	const { header } = step.input;
+	// Lambdas that a step before has made have no column without rows.
+	if (header.some(({ type }) => type.id === "function")) return;
 	new CompiledActions(step.actions, header).check(header);
 }
