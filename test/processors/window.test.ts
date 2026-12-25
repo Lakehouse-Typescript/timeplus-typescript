@@ -32,9 +32,46 @@ test("counting rows gives the same with and without frames", async () => {
 		// another function in the window, for which each row gets a frame
 		const query = (rest: string) => `SELECT p, o, number, a, b, c FROM (SELECT p, o, number, ${counts}${rest} ${keys}) ORDER BY number`;
 		const settings = { max_block_size: "64" };
-		const expected = await run(query(`, count() OVER (${window}) AS d`), settings);
+		const expected = await run(query(`, max(number) OVER (${window}) AS d`), settings);
 		assert.equal(expected.split("\n").length, 500);
 		assert.equal(await run(query(""), settings), expected, window);
+	}
+});
+
+test("sums from the start of the partition on give the same with and without frames", async () => {
+	const keys = `FROM (SELECT number, int_div(number, 37) % 5 AS p, int_div(number, 23) % 7 AS o, to_int64(int_hash64(number)) AS i, to_int8(number % 251) AS j,
+		int_hash64(number) AS u, sin(number) * exp2(number % 40) AS f, to_float32(number / 7) AS g FROM numbers(700))`;
+	for (const window of [
+		"PARTITION BY p ORDER BY o",
+		"PARTITION BY p",
+		"ORDER BY o",
+		"ORDER BY number ROWS UNBOUNDED PRECEDING",
+		"PARTITION BY p ORDER BY o, number ROWS BETWEEN UNBOUNDED PRECEDING AND UNBOUNDED FOLLOWING",
+		"PARTITION BY p ORDER BY o RANGE BETWEEN UNBOUNDED PRECEDING AND UNBOUNDED FOLLOWING",
+		"",
+	]) {
+		const calls = [
+			"sum(i)",
+			"sum(j)",
+			"sum(u)",
+			"sum(f)",
+			"sum(g)",
+			"sum(to_uint32(u))",
+			"count()",
+			"count(f)",
+			"rank()",
+			"sum_with_overflow(i)",
+		];
+		const sums = calls.map((call, i) => `${call} OVER (${window}) AS r${i}`).join(", ");
+		const names = calls.map((_, i) => `r${i}`).join(", ");
+		// another function in the window, for which each row gets a frame
+		const query = (rest: string) => `SELECT p, o, number, ${names} FROM (SELECT p, o, number, ${sums}${rest} ${keys}) ORDER BY number`;
+		for (const size of ["64", "1000"]) {
+			const settings = { max_block_size: size };
+			const expected = await run(query(`, max(i) OVER (${window}) AS d`), settings);
+			assert.equal(expected.split("\n").length, 700, expected.slice(0, 300));
+			assert.equal(await run(query(""), settings), expected, window);
+		}
 	}
 });
 

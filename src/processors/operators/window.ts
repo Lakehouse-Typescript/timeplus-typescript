@@ -3,7 +3,7 @@ import type { Chunk } from "../chunk.ts";
 import type { WindowDescription } from "../descriptions.ts";
 import { GeneratorOperator, type Operator } from "../operator.ts";
 import { WindowCalculation } from "../window/calculation.ts";
-import { RowCounting } from "../window/counting.ts";
+import { RunningCalculation } from "../window/running.ts";
 
 /** About as many rows are looked at before other work may go on. */
 const BUDGET = 1 << 16;
@@ -23,9 +23,11 @@ export class WindowTransform extends GeneratorOperator {
 	}
 
 	protected async *run(): AsyncGenerator<Chunk, void> {
-		const counting = RowCounting.for(this.#input.header, this.#window);
-		if (counting) {
-			for await (const chunk of this.chunks(this.#input)) if (chunk.rows > 0) yield counting.count(chunk);
+		const running = RunningCalculation.for(this.#input.header, this.#window);
+		if (running) {
+			this.heldBytes = () => running.byteSize;
+			for await (const chunk of this.chunks(this.#input)) if (chunk.rows > 0) yield* running.add(chunk);
+			yield* running.finish();
 			return;
 		}
 		const calculation = new WindowCalculation(this.#input.header, this.#window);
