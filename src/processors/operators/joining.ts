@@ -152,7 +152,7 @@ export class MergeJoinOperator extends GeneratorOperator {
 		super(header, [left, right]);
 		const { strictness } = join;
 		if (strictness !== "any" && strictness !== "all") {
-			const name = strictness[0]!.toUpperCase() + strictness.slice(1);
+			const name = strictness.replace(/(?:^|_)[a-z]/g, (start) => start.slice(-1).toUpperCase());
 			throw new DbError("NOT_IMPLEMENTED", `MergeJoinAlgorithm is not implemented for strictness ${name}`);
 		}
 		this.join = join;

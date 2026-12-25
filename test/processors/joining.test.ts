@@ -281,3 +281,12 @@ test("conditions on both sides that are no pair of keys", async () => {
 		"Code: 403. DB::Exception: Unsupported JOIN ON conditions. Unexpected '(n = (k + 1)) OR (n = k)'. (INVALID_JOIN_ON_EXPRESSION)",
 	);
 });
+
+test("kinds of joins that sorted streams do not have", async () => {
+	const joined = (kind: string, settings: Readonly<Record<string, string>>): Promise<string> =>
+		run(`SELECT 1 FROM numbers(1) AS l ${kind} JOIN numbers(1) AS r USING (number)`, { join_algorithm: "full_sorting_merge", ...settings });
+	const error = (name: string) =>
+		`Code: 48. DB::Exception: MergeJoinAlgorithm is not implemented for strictness ${name}. (NOT_IMPLEMENTED)`;
+	assert.equal(await joined("ANY LEFT", { any_join_distinct_right_table_keys: "1" }), error("RightAny"));
+	assert.equal(await joined("SEMI LEFT", {}), error("Semi"));
+});
