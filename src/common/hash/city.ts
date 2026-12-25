@@ -341,6 +341,76 @@ export const cityHash64Into: HashInto = (bytes, start, end, out, at) => {
 	out[at + 1] = high;
 };
 
+/** Long texts in version 1.0.3. */
+function hashLongNew(view: DataView, start: number, length: number): number {
+	const end = start + length;
+	let xl = view.getInt32(end - 40, true);
+	let xh = view.getInt32(end - 36, true);
+	let yl = add(view.getInt32(end - 16, true), view.getInt32(end - 12, true), view.getInt32(end - 56, true), view.getInt32(end - 52, true));
+	let yh = high;
+	let zl = add(view.getInt32(end - 48, true), view.getInt32(end - 44, true), length, 0);
+	zl = hash128to64(zl, high, view.getInt32(end - 24, true), view.getInt32(end - 20, true));
+	let zh = high;
+	weakHash32(view, end - 64, length, 0, zl, zh, V);
+	let tl = add(yl, yh, K1L, K1H);
+	weakHash32(view, end - 32, tl, high, xl, xh, W);
+	xl = mul(xl, xh, K1L, K1H);
+	xl = add(xl, high, view.getInt32(start, true), view.getInt32(start + 4, true));
+	xh = high;
+	for (let p = start, stop = start + ((length - 1) & ~63); p < stop; p += 64) {
+		xl = add(xl, xh, yl, yh);
+		xl = add(xl, high, state[V]!, state[V + 1]!);
+		xl = add(xl, high, view.getInt32(p + 8, true), view.getInt32(p + 12, true));
+		xl = rotr(xl, high, 37);
+		xl = mul(xl, high, K1L, K1H) ^ state[W + 2]!;
+		xh = high ^ state[W + 3]!;
+		yl = add(yl, yh, state[V + 2]!, state[V + 3]!);
+		yl = add(yl, high, view.getInt32(p + 48, true), view.getInt32(p + 52, true));
+		yl = rotr(yl, high, 42);
+		yl = mul(yl, high, K1L, K1H);
+		yl = add(yl, high, state[V]!, state[V + 1]!);
+		yl = add(yl, high, view.getInt32(p + 40, true), view.getInt32(p + 44, true));
+		yh = high;
+		zl = add(zl, zh, state[W]!, state[W + 1]!);
+		zl = rotr(zl, high, 33);
+		zl = mul(zl, high, K1L, K1H);
+		zh = high;
+		tl = mul(state[V + 2]!, state[V + 3]!, K1L, K1H);
+		let th = high;
+		let sl = add(xl, xh, state[W]!, state[W + 1]!);
+		weakHash32(view, p, tl, th, sl, high, V);
+		tl = add(zl, zh, state[W + 2]!, state[W + 3]!);
+		th = high;
+		sl = add(yl, yh, view.getInt32(p + 16, true), view.getInt32(p + 20, true));
+		weakHash32(view, p + 32, tl, th, sl, high, W);
+		tl = xl;
+		th = xh;
+		xl = zl;
+		xh = zh;
+		zl = tl;
+		zh = th;
+	}
+	yl = xorShift(yl, yh, 47);
+	yl = mul(yl, high, K1L, K1H);
+	zl = add(yl, high, zl, zh);
+	zh = high;
+	let ul = hash128to64(state[V]!, state[V + 1]!, state[W]!, state[W + 1]!);
+	ul = add(ul, high, zl, zh);
+	const uh = high;
+	const vl = hash128to64(state[V + 2]!, state[V + 3]!, state[W + 2]!, state[W + 3]!);
+	return hash128to64(ul, uh, add(vl, high, xl, xh), high);
+}
+
+/** `std::hash` of libc++ for strings: CityHash64 1.0.3, which differs from 1.0.2 for more than 64 bytes. */
+export const cityHash64New: (bytes: Uint8Array) => bigint = toBigInt64((bytes, start, end, out, at) => {
+	if (end - start <= 64) {
+		cityHash64Into(bytes, start, end, out, at);
+		return;
+	}
+	out[at] = hashLongNew(viewOf(bytes), start, end - start);
+	out[at + 1] = high;
+});
+
 /** `shiftMix(x * K1) * K1` */
 function mixWord(low: number, top: number): number {
 	let l = mul(low, top, K1L, K1H);
