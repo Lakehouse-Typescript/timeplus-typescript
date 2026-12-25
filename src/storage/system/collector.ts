@@ -5,6 +5,7 @@ import type { SourceFacts } from "../../processors/streaming-source.ts";
 import { viewQueryId } from "../../streaming/checkpoints/index.ts";
 import { noTraffic, type Traffic } from "../activity.ts";
 import { ExternalStream } from "../external/stream.ts";
+import { ExternalTable } from "../external/table.ts";
 import { MaterializedViewTable } from "../matview/table.ts";
 import { StreamTable } from "../stream/table.ts";
 import { nameOf, type Table, type TableId } from "../table.ts";
@@ -199,7 +200,7 @@ export class Collector {
 			if (table.id.database === "system") continue;
 			this.#try(table.id, () => {
 				const { time, all, direct } = this.#since(table, now);
-				add(table, time, all, table instanceof ExternalStream);
+				add(table, time, all, table instanceof ExternalStream || table instanceof ExternalTable);
 				if (table instanceof StreamTable) add(table, time, direct, true);
 				else if (table instanceof MaterializedViewTable && table.inner) {
 					const inner = this.#since(table.inner, now);

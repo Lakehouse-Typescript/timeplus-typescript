@@ -46,7 +46,7 @@ async function checkStreaming(select: SelectUnion, context: QueryContext): Promi
 }
 
 registerTableEngine("MaterializedView", {
-	features: { settings: true, ttl: true },
+	features: {},
 	async create(args) {
 		const { id, query, context, attach } = args;
 		const select = viewQuery(query.select!, id, "MaterializedView", context);
