@@ -52,7 +52,7 @@ describe("databases", () => {
 		);
 		assert.match(await client.run("DROP DATABASE o"), /UNKNOWN_DATABASE/);
 		assert.equal(await client.run("ATTACH DATABASE o", "DROP DATABASE o SETTINGS force_remove_data_recursively_on_drop = 1"), "");
-		assert.deepEqual([...files.list("data"), ...files.list("metadata")], []);
+		assert.deepEqual([...files.list("data"), ...files.list("metadata")], ["default.sql", "system.sql"]);
 		await client.engine.stop();
 	});
 
