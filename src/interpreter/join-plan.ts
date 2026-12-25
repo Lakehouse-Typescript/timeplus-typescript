@@ -18,9 +18,11 @@ import type { StreamFacts } from "../storage/table.ts";
 import { StreamingJoinStep } from "../streaming/join/step.ts";
 import { ActionsDag } from "./actions.ts";
 import type { QueryContext } from "./context.ts";
+import { checkDeterministic } from "./deterministic.ts";
 import type { SelectOptions } from "./query.ts";
 import { resolveExpressions } from "./resolve.ts";
 import type { RewriteContext } from "./rewrite/index.ts";
+import type { SeekPoint } from "./rewrite/seek.ts";
 import { semanticOf } from "./rewrite/semantic.ts";
 import { checkStreamJoin } from "./stream-join.ts";
 import { interpretSubquery } from "./subquery.ts";
@@ -102,7 +104,7 @@ export class JoinPlan {
 		this.#streaming = streaming;
 	}
 
-	/** Plans the right side. `streaming` tells whether the left side never ends. */
+	/** Plans the right side. `streaming` tells whether the left side never ends, and `seekTo` where a stream on the right is read from. */
 	static async create(
 		join: TableJoin,
 		right: TableExpression,
@@ -110,6 +112,7 @@ export class JoinPlan {
 		rewriteContext: RewriteContext,
 		options: SelectOptions,
 		streaming: boolean,
+		seekTo: SeekPoint | undefined,
 	): Promise<JoinPlan> {
 		const plan = new JoinPlan(join, context, streaming);
 		const computed = await resolveExpressions(join.rightExpressions, join.joinedColumns, context, rewriteContext, { aliases: true });
@@ -118,7 +121,11 @@ export class JoinPlan {
 		plan.#columns = names;
 		if (join.joinTable) return plan;
 
-		const interpreter = await interpretSubquery(right, context, names, { ...options, withAllColumns: true, ignoreAlias: false });
+		const interpreter = await interpretSubquery(right, context, names, { ...options, withAllColumns: true, ignoreAlias: false }, seekTo);
+		const { facts } = interpreter;
+		if (facts.streaming && facts.changelog) {
+			checkDeterministic(interpreter, names, "The joined right subquery with changelog data stream");
+		}
 		const source = await interpreter.plan();
 		const rename = new ActionsDag(context, plain(interpreter.header));
 		for (const [name, alias] of required) {
@@ -167,6 +174,7 @@ export class JoinPlan {
 		const algorithm = chooseAlgorithm(join);
 		if (algorithm === "PartialMergeJoin") checkMergeLimits(join, settings);
 		else if (algorithm === "HashJoin" || algorithm === "ConcurrentHashJoin") {
+			if (join.isRange) throw new DbError("NOT_IMPLEMENTED", "Range join is not supported in table or stream to table join");
 			const isHybrid = this.#streaming && settings.string("default_hash_join") === "hybrid" && join.clauses.length === 1;
 			if (isHybrid) checkStreamJoin(join, appendFacts, appendFacts);
 			else if (join.strictness === "asof") checkAsofKey(this.#right!.header, join.describe(this.#right!.header, false));

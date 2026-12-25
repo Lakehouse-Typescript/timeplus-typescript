@@ -9,6 +9,7 @@ import { sessionEnd, sessionStart, windowEnd, windowStart } from "../streaming/n
 import type { StreamingWindow } from "../streaming/windows.ts";
 import { type Analysis, type FilterAnalysis, QueryAnalyzer, type StreamingAnalysis } from "./analyzer.ts";
 import type { QueryContext } from "./context.ts";
+import { checkDeterministic } from "./deterministic.ts";
 import { JoinPlan } from "./join-plan.ts";
 import { JoinedTables } from "./joined-tables.ts";
 import { describeQuery, interpretQuery, type QueryInterpreter, type SelectOptions } from "./query.ts";
@@ -417,6 +418,11 @@ class SelectAnalysis {
 	): Promise<StreamingSelect> {
 		const settings = this.#settings;
 		if (analyzer.hasWindows) throw new DbError("NOT_IMPLEMENTED", "Window functions are not supported in streaming queries");
+		if (joinPlan?.joinsStreams && this.#subquery && this.#facts.changelog) {
+			const options = { isSubquery: true, depth: this.#options.depth + 1, onlyAnalyze: true };
+			const subquery = await interpretQuery(this.#subquery, subqueryContext(this.#context), options);
+			checkDeterministic(subquery, names, "The joined left subquery with changelog data stream");
+		}
 		const seekTo = this.#seekTo;
 		if (settings.bool("enable_backfill_from_historical_store")) {
 			const seeksBySequence = seekTo[0]?.by === "sequence" && !["", "earliest"].includes(seekTo[0].text);
@@ -565,7 +571,8 @@ class SelectAnalysis {
 		if (additionalFilter) neededAfterPrewhere.push(...additionalFilter.actions.requiredNames);
 
 		const right = this.#tables.right;
-		const joinPlan = this.#join && right && (await JoinPlan.create(this.#join, right, context, this.#rewrite, options, streaming));
+		const joinPlan =
+			this.#join && right && (await JoinPlan.create(this.#join, right, context, this.#rewrite, options, streaming, this.#rightSeekTo));
 		const analysis = analyzer.analyze({
 			neededAfterPrewhere,
 			...(joinPlan && { convertLeft: (header: Header) => joinPlan.convert(header) }),

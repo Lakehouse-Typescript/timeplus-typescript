@@ -4,6 +4,7 @@ import type { QueryContext } from "./context.ts";
 import { isRowSource, setKey } from "./expression.ts";
 import { findTable, getTable, resolveTableId, runTableFunction } from "./find-table.ts";
 import { defaultOptions, interpretQuery, type QueryInterpreter, type SelectOptions, subqueryOptions } from "./query.ts";
+import type { SeekPoint } from "./rewrite/seek.ts";
 import { rewrite } from "./rewrite/walk.ts";
 import { inFunctions, PreparedSet, type PreparedSets } from "./set.ts";
 import { identifier } from "./tree.ts";
@@ -19,14 +20,19 @@ export function subqueryContext(context: QueryContext): QueryContext {
 
 type RowSource = Pick<TableExpression, "table" | "func" | "subquery">;
 
-/** Analyzes what stands on the right of `IN` or `JOIN`. A table is read by `SELECT` with all of its columns. */
+/**
+ * Analyzes what stands on the right of `IN` or `JOIN`. A table is read by `SELECT` with all of its columns. `seekTo` says where a stream
+ * is read from.
+ */
 export async function interpretSubquery(
 	{ table, func, subquery }: RowSource,
 	context: QueryContext,
 	required: readonly string[],
 	options: SelectOptions,
+	seekTo?: SeekPoint,
 ): Promise<QueryInterpreter> {
 	const child = subqueryContext(context);
+	if (seekTo) child.settings.set("seek_to", seekTo.by === "time" ? new Date(Number(seekTo.point)).toISOString() : seekTo.text);
 	const inner = subqueryOptions(options);
 	if (subquery) return interpretQuery(subquery.query, child, { ...inner, removeDuplicates: true }, required);
 	const source = func ? await runTableFunction(func, context) : getTable(resolveTableId(table!, context), context);

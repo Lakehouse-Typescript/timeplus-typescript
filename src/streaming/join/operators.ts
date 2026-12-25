@@ -6,7 +6,7 @@ import { Chunk, emptyChunk, type Watermark } from "../../processors/chunk.ts";
 import { type Next, Operator } from "../../processors/operator.ts";
 import type { DataType } from "../../types/index.ts";
 import type { Clock } from "../clock.ts";
-import { type ConcurrentHashJoin, type JoinResult, scaleOf, type StreamingHashJoin } from "./hash-join.ts";
+import { type ConcurrentHashJoin, type JoinResult, type StreamingHashJoin, scaleOf } from "./hash-join.ts";
 import { orderValues } from "./order-values.ts";
 import { loadRows, saveRows } from "./row-store.ts";
 

@@ -9,8 +9,9 @@ const EXACT = 2 ** 52;
  */
 export function orderValues(column: Column): ArrayLike<number | bigint> {
 	if (column instanceof ColumnWide) return Array.from({ length: column.size }, (_, row) => column.get(row));
-	const { kind, data, words } = column as ColumnVector;
+	const { kind, data } = column as ColumnVector;
 	if (kind !== "i64" && kind !== "u64") return data as Float64Array;
+	const { words } = column as ColumnVector;
 	const values = new Float64Array(data.length);
 	for (let row = 0; row < values.length; row++) {
 		const high = words[2 * row + 1]!;

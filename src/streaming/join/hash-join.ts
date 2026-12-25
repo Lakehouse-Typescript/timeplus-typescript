@@ -8,8 +8,8 @@ import { joinMethod } from "../../processors/hash-table/choose.ts";
 import { checkJoin, findColumn, positionOf } from "../../processors/join/join.ts";
 import { adaptColumn, joinKeys } from "../../processors/join/keys.ts";
 import { type DataType, isNullable, removeLowCardinality, removeNullable, types } from "../../types/index.ts";
-import { type RangePart, RangeJoin, tickRange } from "./range-buckets.ts";
-import { loadRows, NO_ROW, type RowStore, saveRows, Selection } from "./row-store.ts";
+import { RangeJoin, type RangePart, tickRange } from "./range-buckets.ts";
+import { loadRows, NO_ROW, type RowStore, Selection, saveRows } from "./row-store.ts";
 import {
 	AllRows,
 	ChangingRows,
