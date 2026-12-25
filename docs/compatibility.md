@@ -35,6 +35,8 @@ The list of tables is in `metadata` as `.sql` files, which you can read.
 - An `enum` column that an insert leaves out gets the first value of the type,
   so the row can be read.
 - `DETACH DATABASE` works with views in the database.
+- Aggregate functions in Python get their rows for every key of `GROUP BY`. In
+  Proton they get none if the key has 8 bits, as `bool` or `number % 3` have.
 - The library runs in browsers, on data in memory.
 
 ## Numbers
