@@ -250,8 +250,10 @@ function parseCondition(parser: Parser, node: SelectQuery, word: ReturnType<type
 	return condition !== undefined;
 }
 
-function parseClauses(parser: Parser, node: SelectQuery): boolean {
+/** Reads everything behind the columns. In a pipe the table is the query in front, so there is no `FROM`. */
+function parseClauses(parser: Parser, node: SelectQuery, inPipe: boolean): boolean {
 	if (parser.keyword(FROM)) {
+		if (inPipe) return false;
 		const tables = tablesRule(parser);
 		if (!tables) return false;
 		node.from = tables;
@@ -289,19 +291,20 @@ function parseClauses(parser: Parser, node: SelectQuery): boolean {
 	return true;
 }
 
-export const selectRule: Rule<SelectQuery> = rule("SELECT query", (parser) => {
-	const node: SelectQuery = { kind: "select", select: [] };
-	if (parser.keyword(WITH)) {
-		const items = withItems(parser);
-		if (!items || items.length === 0) return undefined;
-		node.with = items;
-	}
+function parseSelectQuery(parser: Parser, inPipe: boolean): SelectQuery | undefined {
+	const items = !inPipe && parser.keyword(WITH) ? (withItems(parser) ?? []) : undefined;
+	if (items?.length === 0) return undefined;
+	const node: SelectQuery = { kind: "select", ...(items && { with: items }), select: [] };
 	if (!parser.keyword(SELECT) || !parseSelectWords(parser, node)) return undefined;
 	const columns = nonEmptyLooseExpressions(parser);
 	if (!columns) return undefined;
 	node.select = columns;
-	return parseClauses(parser, node) ? node : undefined;
-});
+	return parseClauses(parser, node, inPipe) ? node : undefined;
+}
+
+export const selectRule: Rule<SelectQuery> = rule("SELECT query", (parser) => parseSelectQuery(parser, false));
+/** `SELECT` behind a pipe. */
+export const pipedSelectRule: Rule<SelectQuery> = rule("SELECT query", (parser) => parseSelectQuery(parser, true));
 
 const unionElementRule: Rule<SelectQuery | SelectUnion> = rule<SelectQuery | SelectUnion>(
 	"SELECT query, subquery, possibly with UNION",

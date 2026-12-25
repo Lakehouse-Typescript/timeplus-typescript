@@ -22,7 +22,7 @@ import {
 	toTarget,
 } from "./identifiers.ts";
 import { Token } from "./lexer.ts";
-import { literalRule, numberRule } from "./literals.ts";
+import { numberRule, stringLiteral, stringRule } from "./literals.ts";
 import { keyword, list, type Parser, type Rule, rule } from "./parser.ts";
 import { settingsListRule } from "./settings.ts";
 import { callRule } from "./simple-expressions.ts";
@@ -209,8 +209,8 @@ const RECOVER = keyword("RECOVER");
 
 const subscription = (kind: SubscriptionQuery["kind"], title: string, word: typeof RECOVER, second: typeof RECOVER) =>
 	rule<SubscriptionQuery>(title, (parser) => {
-		const id = parser.keyword(word) && parser.keyword(second) ? literalRule(parser) : undefined;
-		return id && { kind, id };
+		const id = parser.keyword(word) && parser.keyword(second) ? stringRule(parser) : undefined;
+		return id === undefined ? undefined : { kind, id: stringLiteral(id) };
 	});
 
 export const unsubscribeRule = subscription(

@@ -38,7 +38,7 @@ const callWithParametersRule: Rule<FunctionCall> = rule("identifier with paramet
 /** `Engine`, `Engine()` or `Engine(a, b)`. */
 export const engineRule: Rule<FunctionCall> = rule("identifier with optional parameters", (parser) => {
 	const node = callWithParametersRule(parser);
-	if (node) return { ...node, noBrackets: true };
+	if (node) return { ...node, noBrackets: true, ...(node.args.length === 0 && { emptyBrackets: true }) };
 	const name = nameRule(parser);
 	return name === undefined ? undefined : functionOf(name);
 });

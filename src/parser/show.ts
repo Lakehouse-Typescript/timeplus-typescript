@@ -1,5 +1,5 @@
 import type { DescribeCacheQuery, DescribeQuery, QueryParameter, ShowCreateObjectQuery, ShowCreateQuery, ShowQuery } from "./ast.ts";
-import { looselyAliasedExpression, nameOrParameterRule, nameRule, parseTableTarget } from "./identifiers.ts";
+import { aliasedExpression, nameOrParameterRule, nameRule, parseTableTarget } from "./identifiers.ts";
 import { literalRule, stringRule } from "./literals.ts";
 import { firstOf, type Keyword, keyword, type Parser, type Rule, rule } from "./parser.ts";
 import { parseNameOrString } from "./objects.ts";
@@ -41,12 +41,12 @@ function parseFilters(parser: Parser, node: ShowQuery, { not = true, where = fal
 		node.like = like;
 	} else if (node.notLike || needed) return false;
 	else if (where && parser.keyword(WHERE)) {
-		const condition = looselyAliasedExpression(parser);
+		const condition = aliasedExpression(parser);
 		if (!condition) return false;
 		node.where = condition;
 	}
 	if (limit && parser.keyword(LIMIT)) {
-		const length = looselyAliasedExpression(parser);
+		const length = aliasedExpression(parser);
 		if (!length) return false;
 		node.limit = length;
 	}
@@ -126,7 +126,7 @@ export const showStoragePoliciesRule = showRule(
 );
 export const showFunctionsRule = showRule("SHOW FUNCTIONS query", "FUNCTIONS", "functions", (parser, node) => {
 	if (!parser.keyword(WHERE)) return true;
-	const where = looselyAliasedExpression(parser);
+	const where = aliasedExpression(parser);
 	if (where) node.where = where;
 	return where !== undefined;
 });

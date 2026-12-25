@@ -1,6 +1,15 @@
 import type { AlterCommand, AlterQuery, Identifier, MoveDestination, Partition, PartitionOrPart } from "./ast.ts";
 import { nameOf, writeAssignment, writeColumn, writeConstraint, writeIndex, writeTtl } from "./format-create.ts";
-import { type Frame, formatSettingName, formatSettings, type Printer, writeExpression, writeList, writeUnion } from "./format.ts";
+import {
+	type Frame,
+	formatSettingName,
+	formatSettings,
+	type Printer,
+	writeExpression,
+	writeLinesAlways,
+	writeList,
+	writeUnion,
+} from "./format.ts";
 import { quoteString } from "./quoting.ts";
 
 /** Printing of `ALTER`. */
@@ -114,10 +123,7 @@ const writers: Writers = {
 export function writeAlter(out: Printer, node: AlterQuery, outer: Frame): void {
 	const frame: Frame = { ...outer, needParens: false };
 	out.write(`${out.indent(frame)}ALTER ${node.object.toUpperCase()} ${nameOf(node)}`);
-	const inner: Frame = { ...frame, indent: frame.indent + 1 };
-	node.commands.forEach((command, i) => {
-		// Commands have lines of their own also where all the rest is on one line.
-		out.write(`${i > 0 ? "," : ""}\n${"  ".repeat(inner.indent)}`);
-		(writers[command.kind] as (out: Printer, node: AlterCommand, frame: Frame) => void)(out, command, inner);
+	writeLinesAlways(out, node.commands, { ...frame, listOnNewLine: true }, (out, command, frame) => {
+		(writers[command.kind] as (out: Printer, node: AlterCommand, frame: Frame) => void)(out, command, frame);
 	});
 }

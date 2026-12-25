@@ -134,12 +134,13 @@ export function writeList<T>(out: Printer, items: readonly T[], frame: Frame, wr
 
 /** Writes elements on a line of their own, or on one line each. */
 export function writeLines<T>(out: Printer, items: readonly T[], frame: Frame, write: Write<T>): void {
-	if (!out.multiline) {
-		writeList(out, items, frame, write);
-		return;
-	}
+	(out.multiline ? writeLinesAlways : writeList)(out, items, frame, write);
+}
+
+/** Writes elements on lines of their own even where all the rest is on one line. */
+export function writeLinesAlways<T>(out: Printer, items: readonly T[], frame: Frame, write: Write<T>): void {
 	const inner: Frame = { ...frame, indent: frame.indent + 1 };
-	const newLine = `\n${out.indent(inner)}`;
+	const newLine = `\n${"  ".repeat(inner.indent)}`;
 	if (frame.listOnNewLine) out.write(newLine);
 	else if (frame.spaceBeforeList) out.write(" ");
 	const separator = (items.length > 1 || frame.listOnNewLine) && !frame.elementsOnOneLine ? newLine : " ";
@@ -696,7 +697,7 @@ export function writeSelect(out: Printer, node: SelectQuery, outer: Frame): void
 	clause("HAVING", node.having);
 	if (node.windows) {
 		out.newLine(frame).write("WINDOW");
-		writeLines(out, node.windows, frame, (_, { name, definition }, frame) => {
+		writeLinesAlways(out, node.windows, frame, (_, { name, definition }, frame) => {
 			out.write(`${backQuoteIfNeeded(name)} AS (`);
 			writeWindowDefinition(out, definition, frame);
 			out.write(")");

@@ -1,9 +1,9 @@
 import { DbError } from "../common/errors.ts";
-import { stringToBytes } from "../common/bstr.ts";
-import { SipHash, sipHash128 } from "../common/hash/sip.ts";
+import { SipHash } from "../common/hash/sip.ts";
 import type { Expression, FunctionCall, Literal, LiteralValue, OrderByElement, WindowDefinition } from "./ast.ts";
 import { formatOneLine } from "./format.ts";
 import { formatLiteral } from "./quoting.ts";
+import { swapHalves, treeHash } from "./tree.ts";
 
 /** Names that columns get from the expressions that give them. */
 
@@ -58,7 +58,8 @@ export function hashValue(hash: SipHash, value: LiteralValue): void {
 	}
 }
 
-const hashText = (hash: bigint): string => `${BigInt.asUintN(64, hash)}_${hash >> 64n}`;
+/** A hash of 128 bits as text, with the first half in front. */
+const hashText = (hash: bigint): string => `${hash >> 64n}_${BigInt.asUintN(64, hash)}`;
 
 /** The same as {@link formatLiteral}, but tuples are written as `tuple(1, 2)`. */
 function legacyText(value: LiteralValue): string {
@@ -70,7 +71,7 @@ function literalName({ value, legacyTupleName }: Pick<Literal, "value" | "legacy
 	if (isLong) {
 		const hash = new SipHash();
 		hashValue(hash, value);
-		return `__${value.type}_${hashText(BigInt.asUintN(128, hash.get128()))}`;
+		return `__${value.type}_${hashText(swapHalves(hash.get128()))}`;
 	}
 	return legacyTupleName ? legacyText(value) : formatLiteral(value);
 }
@@ -81,8 +82,9 @@ function toLiteral({ name, args }: FunctionCall): LiteralValue | undefined {
 	if (!type) return undefined;
 	const value: LiteralValue[] = [];
 	for (const arg of args) {
-		if (arg.kind !== "literal") return undefined;
-		value.push(arg.value);
+		const element = arg.kind === "literal" ? arg.value : arg.kind === "function" ? toLiteral(arg) : undefined;
+		if (!element) return undefined;
+		value.push(element);
 	}
 	return { type, value };
 }
@@ -121,7 +123,7 @@ export function columnNameWithoutAlias(node: Expression | OrderByElement | Windo
 			return node.name;
 		case "subquery":
 			if (node.alias) return node.alias;
-			return node.cteName ?? `__subquery_${hashText(BigInt.asUintN(128, sipHash128(stringToBytes(formatOneLine(node.query)))))}`;
+			return node.cteName ?? `__subquery_${hashText(treeHash(node))}`;
 		case "asterisk":
 			return node.expression ? `${columnName(node.expression)}.*` : "*";
 		case "qualified_asterisk":

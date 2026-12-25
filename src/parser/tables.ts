@@ -1,6 +1,6 @@
 import type { JoinKind, JoinStrictness, TableExpression, TablesElement } from "./ast.ts";
 import { expressions, subqueryRule } from "./expressions.ts";
-import { aliasWithoutAsRule, quotedTableNameRule, tableNameRule } from "./identifiers.ts";
+import { aliasWithAsRule, aliasWithoutAsRule, isNamedFrom, quotedTableNameRule, tableNameRule } from "./identifiers.ts";
 import { Token } from "./lexer.ts";
 import { type Keyword, keyword, type Parser, type Rule, rule } from "./parser.ts";
 import { conditionRule, tableFunctionRule } from "./simple-expressions.ts";
@@ -9,10 +9,10 @@ import { syntaxError } from "./syntax-error.ts";
 /** The `FROM` clause. */
 
 /** Reads something with a name behind it. */
-function withAlias<T extends { alias?: string }>(element: (parser: Parser) => T | undefined): Rule<T> {
+function withAlias<T extends { kind: string; alias?: string }>(element: (parser: Parser) => T | undefined): Rule<T> {
 	return rule("element of expression with optional alias", (parser) => {
 		const node = element(parser);
-		const alias = node && aliasWithoutAsRule(parser, false);
+		const alias = node && (isNamedFrom(node) ? aliasWithAsRule : aliasWithoutAsRule)(parser, false);
 		if (alias !== undefined) node!.alias = alias;
 		return node;
 	});

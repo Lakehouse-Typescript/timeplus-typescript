@@ -62,7 +62,7 @@ const enumElements = binaryOperators([["=", "equals"]], literalRule);
 
 /** `'name' = 1` or any constant */
 function parseConstant(parser: Parser): TypeArgument | undefined {
-	const node = enumElements(parser) ?? anyCollectionRule(parser, false);
+	const node = enumElements(parser) ?? anyCollectionRule(parser);
 	if (node?.kind === "function") {
 		const [name, value] = node.args;
 		if (name?.kind === "literal" && name.value.type === "string" && value?.kind === "literal") {

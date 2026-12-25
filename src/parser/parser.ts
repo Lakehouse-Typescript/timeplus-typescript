@@ -1,3 +1,4 @@
+import { fromClickhouseName } from "./clickhouse-names.ts";
 import { DbError } from "../common/errors.ts";
 import { Lexer, Token, tokenNames } from "./lexer.ts";
 
@@ -243,7 +244,7 @@ export class Parser {
 
 	/** The name of a function as Proton knows it. */
 	functionName(name: string): string {
-		return name;
+		return this.options.clickhouseCompatible ? fromClickhouseName(name) : name;
 	}
 
 	// Small rules that are used everywhere

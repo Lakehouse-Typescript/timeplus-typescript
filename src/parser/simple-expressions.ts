@@ -340,8 +340,9 @@ function functionRule(isTableFunction: boolean, allowParameters = true): Rule<Fu
 		const id = compoundNameOrParameterRule(parser);
 		if (!id || parser.type !== Token.OpeningRoundBracket) return undefined;
 		parser.pos++;
-		const name = parser.functionName(id.parameters ? "" : id.parts.join("."));
-		const lower = name.toLowerCase();
+		const written = id.parameters ? "" : id.parts.join(".");
+		const name = parser.functionName(written);
+		const lower = written.toLowerCase();
 		if (Object.hasOwn(specialCalls, lower)) {
 			const special = specialCalls[lower]!(parser);
 			return special && parser.silently(() => parser.token(Token.ClosingRoundBracket)) ? special : undefined;

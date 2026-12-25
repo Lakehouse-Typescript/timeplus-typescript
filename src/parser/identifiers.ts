@@ -306,14 +306,16 @@ export function canHaveAlias(node: Expression): boolean {
 
 const noAliasHere = describe("alias cannot be here");
 
+/** `SELECT a, FROM t` has one comma too many; it is not a column `FROM` with the name `t`. */
+export const isNamedFrom = (node: { kind: string; parts?: string[] }): boolean =>
+	node.kind === "identifier" && node.parts!.join(".").toLowerCase() === "from";
+
 /** An expression with a name behind it, for which `AS` can be left out or not. */
 function withOptionalAlias(element: (parser: Parser) => Expression | undefined, needsAs: boolean): Rule<Expression> {
 	const inner: Rule<Expression> = rule("element of expression with optional alias", (parser, hint) => {
 		const node = element(parser);
 		if (!node) return undefined;
-		// `SELECT a, FROM t` has one comma too many; it is not a column `FROM` with the name `t`.
-		const isFrom = node.kind === "identifier" && node.parts.join(".").toLowerCase() === "from";
-		const alias = (needsAs || isFrom ? aliasWithAsRule : aliasWithoutAsRule)(parser, false);
+		const alias = (needsAs || isNamedFrom(node) ? aliasWithAsRule : aliasWithoutAsRule)(parser, false);
 		if (alias === undefined) return node;
 		if (!canHaveAlias(node)) {
 			if (hint) parser.expect(noAliasHere);

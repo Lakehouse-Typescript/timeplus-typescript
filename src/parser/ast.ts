@@ -66,8 +66,10 @@ export interface FunctionCall extends WithAlias {
 	nulls?: "respect" | "ignore";
 	/** `x -> …`; args are the tuple of parameters and the body. */
 	lambda?: boolean;
-	/** Written as an engine or other thing without brackets. */
+	/** It is an engine or codec, which is printed without brackets if there are no arguments. */
 	noBrackets?: boolean;
+	/** For those: brackets were written with nothing in them. Only `EXPLAIN AST` shows it. */
+	emptyBrackets?: boolean;
 	/** Text to name the column with instead of the whole call. */
 	codeName?: string;
 	/** Text to name the column with instead of the name of the function. */
