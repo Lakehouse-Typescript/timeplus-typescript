@@ -34,6 +34,10 @@ queries and writes down what is in memory. The database has
 `Symbol.asyncDispose`, so `await using db = await Timeplus.open()` closes it at
 the end of the block.
 
+Queries over millions of rows take less time in a program that starts with
+`node --heap-growing-percent=100 --no-allocation-site-pretenuring app.js`, because
+Node.js then looks for garbage less often. The server sets both by itself.
+
 ### A program in one file
 
 A bundler can put the program and the library into one file. The code of the
