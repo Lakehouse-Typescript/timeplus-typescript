@@ -1,7 +1,7 @@
 import type { Worker } from "node:worker_threads";
 import { DbError } from "../../common/errors.ts";
 import { nodeModule } from "../../common/node.ts";
-import type { AnyRequest, AnyResponse, CodeHostFactory } from "../code-host.ts";
+import type { AnyRequest, AnyResponse, CodeHostFactory, CodeHostOptions } from "../code-host.ts";
 import { type Channel, ThreadHost } from "../thread-host.ts";
 import { packFrame, unpackFrame } from "./frames.ts";
 import { pythonKernel } from "./kernel.ts";
@@ -15,6 +15,15 @@ type Threads = typeof import("node:worker_threads");
 const LONGEST_BLOCK = 60_000;
 /** Processes that wait for the next query. What they have imported stays there. */
 const MOST_IDLE = 4;
+
+/** Reads the kernel from where the requests come later, so that lists of processes do not show all of it. */
+const START = `import os, sys
+sys.path[:] = filter(None, sys.path)
+size = int.from_bytes(os.read(3, 4), "little")
+text = b""
+while len(text) < size:
+    text += os.read(3, size - len(text)) or os._exit(0)
+exec(text)`;
 
 /** A process with the thread that talks to it. */
 class PythonProcess implements Channel {
@@ -30,13 +39,16 @@ class PythonProcess implements Channel {
 		this.#worker = new Worker(`"use strict"; const __name = (value) => value; (${relay})();`, {
 			eval: true,
 			execArgv: [],
-			workerData: { port: port2, signal: this.signal, command, args: ["-u", "-c", pythonKernel] } satisfies RelayData,
+			workerData: { port: port2, signal: this.signal, command, args: ["-u", "-c", START] } satisfies RelayData,
 			transferList: [port2],
 		});
 		this.#worker.unref();
 		this.port.on("message", (message: RelayMessage) => {
 			if ("end" in message) this.ended = message.end;
 		});
+		const kernel = new TextEncoder().encode(pythonKernel);
+		this.port.postMessage(new Uint8Array(Uint32Array.of(kernel.length).buffer));
+		this.port.postMessage(kernel, [kernel.buffer]);
 	}
 
 	send(message: object): void {
@@ -65,8 +77,8 @@ class PythonHost extends ThreadHost<RelayMessage> {
 	readonly #process: PythonProcess;
 	readonly #idle: PythonProcess[];
 
-	constructor(process: PythonProcess, idle: PythonProcess[]) {
-		super(process, "Python", LONGEST_BLOCK);
+	constructor(process: PythonProcess, idle: PythonProcess[], options: CodeHostOptions) {
+		super(process, "Python", LONGEST_BLOCK, options);
 		this.#process = process;
 		this.#idle = idle;
 	}
@@ -103,9 +115,9 @@ export function pythonHosts(command: string): CodeHostFactory | undefined {
 	const threads = nodeModule("node:worker_threads");
 	if (!threads) return undefined;
 	const idle: PythonProcess[] = [];
-	return () => {
+	return (options) => {
 		let process = idle.pop();
 		while (process && process.ended !== undefined) process = idle.pop();
-		return new PythonHost(process ?? new PythonProcess(threads, command), idle);
+		return new PythonHost(process ?? new PythonProcess(threads, command), idle, options);
 	};
 }

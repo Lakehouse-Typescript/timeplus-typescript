@@ -7,7 +7,7 @@ import { streamingTable } from "../processors/hash-table/choose.ts";
 import { KeyColumns } from "../processors/hash-table/key-table.ts";
 import { type AggregationLayout, AggregationState } from "./aggregation-states.ts";
 import type { Clock } from "./clock.ts";
-import type { GroupRows } from "./groups.ts";
+import { type GroupRows, restoreState } from "./groups.ts";
 import type { SavedLayout } from "./saved-layout.ts";
 import { loadColumn, saveColumn } from "./state-columns.ts";
 
@@ -301,7 +301,7 @@ export class SessionKeyState extends AggregationState {
 				order.push({ place, entry: session.waiting });
 			}
 			this.#sessions[group] = session;
-			for (let i = 0; i < saved.functions; i++) this.#states[i]!.merge(group, this.layout.functions[i]!.deserialize(input));
+			for (let i = 0; i < saved.functions; i++) restoreState(this.#states[i]!, group, this.layout.functions[i]!, input);
 		}
 		this.#open = count;
 		this.#waiting = order.sort((a, b) => a.place - b.place).map(({ entry }) => entry);

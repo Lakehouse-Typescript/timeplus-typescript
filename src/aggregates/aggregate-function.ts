@@ -60,6 +60,8 @@ export interface GroupedStates<S = unknown> {
 	get(group: number): S;
 	/** Adds a state to that of a group. */
 	merge(group: number, state: S): void;
+	/** Takes a state from a checkpoint for a group that has got nothing yet. Without this it is merged. */
+	restore?(group: number, state: S): void;
 	/** Puts a group back to the start. */
 	reset(group: number): void;
 }

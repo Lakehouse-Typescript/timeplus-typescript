@@ -452,6 +452,10 @@ class CodeGroups implements GroupedStates<CodeState> {
 		this.#function.merge(this.#own(group), state);
 	}
 
+	restore(group: number, state: CodeState): void {
+		this.#put(group, state);
+	}
+
 	reset(group: number): void {
 		this.#put(group, this.#function.create());
 	}

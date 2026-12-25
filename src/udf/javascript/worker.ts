@@ -109,7 +109,7 @@ class WorkerHost extends ThreadHost<CodeResponse> {
 	constructor(threads: Threads, options: CodeHostOptions) {
 		const limit = Math.max(options.maxMemory * 1.5, LEAST_LIMIT);
 		const thread = takeThread(threads, Math.ceil(limit / 2 ** 20));
-		super(thread, "JavaScript", LONGEST_BLOCK);
+		super(thread, "JavaScript", LONGEST_BLOCK, options);
 		this.#options = options;
 		this.#limit = limit;
 		this.#thread = thread;

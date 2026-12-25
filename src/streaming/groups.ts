@@ -392,11 +392,17 @@ function saveStates(
 	for (const [i, call] of functions.entries()) for (const group of groups) call.serialize(states[i]!.get(group), output);
 }
 
+export function restoreState(states: GroupedStates, group: number, call: AggregateFunction, input: ByteReader): void {
+	const state = call.deserialize(input);
+	if (states.restore) states.restore(group, state);
+	else states.merge(group, state);
+}
+
 function loadStates(
 	input: ByteReader,
 	functions: readonly AggregateFunction[],
 	states: readonly GroupedStates[],
 	groups: Uint32Array,
 ): void {
-	for (const [i, call] of functions.entries()) for (const group of groups) states[i]!.merge(group, call.deserialize(input));
+	for (const [i, call] of functions.entries()) for (const group of groups) restoreState(states[i]!, group, call, input);
 }

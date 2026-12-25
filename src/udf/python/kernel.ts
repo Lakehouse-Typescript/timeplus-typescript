@@ -516,8 +516,6 @@ def serve():
     os.dup2(os.open(os.devnull, os.O_RDONLY), 0)
     signal.signal(signal.SIGINT, signal.SIG_IGN)
     sys.argv = [""]
-    if sys.path and sys.path[0] == "":
-        del sys.path[0]
 
     def end_with_the_engine():
         while os.read(life, 1):

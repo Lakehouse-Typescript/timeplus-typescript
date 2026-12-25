@@ -46,6 +46,8 @@ export type CodeToCheck = Pick<CodeFunction, "name" | "language" | "source" | "i
 const languageNames: Readonly<Record<Language, string>> = { javascript: "JavaScript", python: "Python" };
 
 const DEFAULT_MEMORY = 204_857_600;
+/** Seconds that code may take to load when a function is made. */
+const LONGEST_CHECK = 60;
 
 /** Closes hosts of queries that nobody has ended in due form. */
 const forgotten = new FinalizationRegistry<CodeHost>((host) => host.close());
@@ -92,7 +94,7 @@ export class UserCode {
 
 	/** Throws if the code is no function of the kind. Tells whether an aggregate function says itself when it has results. */
 	async check(code: CodeToCheck): Promise<boolean> {
-		const host = this.#factory(code.language)({ maxMemory: DEFAULT_MEMORY });
+		const host = this.#factory(code.language)({ maxMemory: DEFAULT_MEMORY, longestCall: LONGEST_CHECK });
 		try {
 			const answer = host.open().send({ do: "check", ...this.#codeOf(code) });
 			await answer.arrival;
@@ -125,6 +127,7 @@ export class UserCode {
 		if (!host) {
 			const made = this.#factory(language)({
 				maxMemory: settings.number("javascript_max_memory_bytes"),
+				longestCall: settings.string("timeout_overflow_mode") === "break" ? 0 : settings.number("max_execution_time"),
 				answer: this.#options.answers?.(settings.bool("javascript_udf_getvalue_null_on_missing_key")),
 			});
 			host = made;

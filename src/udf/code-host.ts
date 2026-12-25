@@ -34,6 +34,8 @@ export interface CodeHost {
 export interface CodeHostOptions {
 	/** Bytes that the code may use. */
 	readonly maxMemory: number;
+	/** Seconds that one request may take; 0 stands for any time. */
+	readonly longestCall: number;
 	/** Answers what the code asks while it runs. Never fails. */
 	readonly answer?: ((question: CodeQuestion) => Promise<QuestionAnswer>) | undefined;
 }
