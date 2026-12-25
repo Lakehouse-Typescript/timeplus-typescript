@@ -4,8 +4,6 @@
 		"noEmit": false,
 		"declaration": true,
 		"stripInternal": true,
-		"sourceMap": true,
-		"inlineSources": true,
 		"rootDir": "src",
 		"outDir": "dist"
 	},
