@@ -1,3 +1,4 @@
+import { DbError } from "../common/errors.ts";
 import { optimizePlan } from "../processors/optimizations/index.ts";
 import type { PlanStep } from "../processors/plan.ts";
 import { type PlanRun, runPlan } from "../processors/run.ts";
@@ -18,7 +19,9 @@ async function addSets(step: PlanStep, context: QueryContext): Promise<PlanStep>
 	const steps: PlanStep[] = [];
 	for (const set of step.sets) {
 		const plan = set.plan();
-		if (plan) steps.push(new CreatingSetStep(await completePlan(plan, context), set.target));
+		if (!plan) continue;
+		if (plan.streaming) throw new DbError("NOT_IMPLEMENTED", "Building set for subquery in streaming mode is not supported");
+		steps.push(new CreatingSetStep(await completePlan(plan, context), set.target));
 	}
 	return steps.length > 0 ? new CreatingSetsStep([inputs[0]!, ...steps]) : inputs[0]!;
 }
