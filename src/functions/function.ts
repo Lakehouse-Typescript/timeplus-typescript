@@ -1,24 +1,31 @@
 import {
 	Column,
+	ColumnArray,
 	type ColumnBuilder,
 	ColumnConst,
 	ColumnLowCardinality,
+	ColumnMap,
 	ColumnNullable,
+	ColumnTuple,
 	type RowIndexes,
 	type Value,
 } from "../columns/index.ts";
 import { DbError } from "../common/errors.ts";
 import type { Settings } from "../common/settings.ts";
 import {
+	ArrayType,
 	type DataType,
+	DynamicType,
 	type FunctionType,
 	isLowCardinality,
 	isNullable,
 	LowCardinalityType,
+	MapType,
 	makeNullable,
 	makeNullableSafe,
 	NullableType,
 	removeLowCardinality,
+	TupleType,
 	types,
 } from "../types/index.ts";
 
@@ -84,6 +91,12 @@ export interface FunctionDefinition {
 
 	/** By default a null argument makes the result null, and the function sees only the values. */
 	readonly ownNulls?: boolean;
+	/** What stands in place of null in the last argument, for functions that fail on the default value, such as division. */
+	readonly nullFill?: number;
+	/** By default, with {@link ownNulls} the other way round, a dynamic argument is taken apart and the function runs for each type in it. */
+	readonly ownDynamic?: boolean;
+	/** The type of the result for a dynamic argument, if it is always the same. Without it the result is dynamic too. */
+	readonly dynamicResult?: DataType;
 	/** By default the function runs on the dictionary if there is just one low_cardinality argument, and else on plain columns. */
 	readonly ownLowCardinality?: boolean;
 	/** By default the function runs on one row if all arguments are constant. */
@@ -228,31 +241,90 @@ function checkArity(definition: FunctionDefinition, count: number): void {
 	);
 }
 
+/** The position of the first dynamic argument, if the function has to be run for each type in it. */
+function dynamicPosition(definition: FunctionDefinition, args: readonly { readonly type: DataType }[]): number {
+	if (definition.ownDynamic ?? definition.ownNulls) return -1;
+	return args.findIndex((arg) => arg.type.id === "dynamic");
+}
+
 /** The type of the result of a call, with nulls and dictionaries handled. */
 export function resolveReturnType(definition: FunctionDefinition, args: readonly ArgumentInfo[], context: FunctionContext): DataType {
 	checkArity(definition, args.length);
+	if (dynamicPosition(definition, args) >= 0) {
+		if (definition.dynamicResult) return makeNullableSafe(definition.dynamicResult);
+		return new DynamicType(Math.max(...args.map(({ type }) => (type instanceof DynamicType ? type.maxTypes : 0))));
+	}
 	for (const position of definition.constantArguments ?? []) {
 		if (position < args.length && !args[position]!.constant) {
 			throw new DbError("ILLEGAL_COLUMN", `Argument at index ${position} for function ${definition.name} must be constant`);
 		}
 	}
-	if (!definition.ownLowCardinality && args.some((arg) => isLowCardinality(arg.type))) {
-		const constants = args.filter((arg) => arg.constant || isLowCardinality(arg.type)).length === args.length;
-		const dictionaries = args.filter((arg) => isLowCardinality(arg.type) && !arg.constant).length;
-		const plain = args.map((arg) => plainInfo(arg));
-		const type = resolveWithNulls(definition, plain, context);
-		if (constants && dictionaries <= 1 && definition.deterministic !== false && type.canBeLowCardinality)
+	if (!definition.ownLowCardinality && args.some((arg) => plainType(arg.type) !== arg.type)) {
+		const constants = args.every((arg) => arg.constant || isLowCardinality(arg.type));
+		const dictionaries = args.filter((arg) => isLowCardinality(arg.type)).length;
+		const encoded = args.filter((arg) => isLowCardinality(arg.type) && !arg.constant).length;
+		const type = resolveWithNulls(
+			definition,
+			args.map((arg) => plainInfo(arg)),
+			context,
+		);
+		if (constants && dictionaries > 0 && encoded <= 1 && definition.deterministic !== false && type.canBeLowCardinality)
 			return new LowCardinalityType(type);
 		return type;
 	}
 	return resolveWithNulls(definition, args, context);
 }
 
+const plainTypes = new WeakMap<DataType, DataType>();
+
+/** The type without `low_cardinality`, also inside of arrays, tuples and maps. */
+export function plainType(type: DataType): DataType {
+	if (isLowCardinality(type)) return type.nested;
+	if (!(type instanceof ArrayType || type instanceof TupleType || type instanceof MapType)) return type;
+	let plain = plainTypes.get(type);
+	if (!plain) {
+		plain = makePlain(type);
+		plainTypes.set(type, plain);
+	}
+	return plain;
+}
+
+function makePlain(type: ArrayType | TupleType | MapType): DataType {
+	if (type instanceof ArrayType) {
+		const nested = plainType(type.nested);
+		return nested === type.nested ? type : new ArrayType(nested);
+	}
+	if (type instanceof MapType) {
+		const key = plainType(type.key);
+		const value = plainType(type.value);
+		return key === type.key && value === type.value ? type : new MapType(key, value);
+	}
+	const elements = type.elements.map(plainType);
+	if (elements.every((element, i) => element === type.elements[i])) return type;
+	return new TupleType(elements, type.hasNames ? type.names : undefined);
+}
+
+/** A column of `type` as a column of {@link plainType}. */
+export function plainColumn(column: Column, type: DataType): Column {
+	if (column instanceof ColumnConst) return new ColumnConst(plainColumn(column.data, type), column.size);
+	if (column instanceof ColumnLowCardinality) return column.decode();
+	if (plainType(type) === type) return column;
+	if (column instanceof ColumnArray) return new ColumnArray(column.offsets, plainColumn(column.data, (type as ArrayType).nested));
+	if (column instanceof ColumnMap) {
+		const { key, value } = type as MapType;
+		return ColumnMap.from(column.offsets, plainColumn(column.keys, key), plainColumn(column.values, value));
+	}
+	const { elements } = type as TupleType;
+	return new ColumnTuple(
+		(column as ColumnTuple).elements.map((element, i) => plainColumn(element, elements[i]!)),
+		column.size,
+	);
+}
+
 function plainInfo(arg: ArgumentInfo): ArgumentInfo {
-	if (!isLowCardinality(arg.type)) return arg;
-	const { constant } = arg;
-	const plain = constant && (constant.full() as Column);
-	return { name: arg.name, type: arg.type.nested, constant: plain instanceof ColumnLowCardinality ? plain.decode() : plain };
+	const type = plainType(arg.type);
+	if (type === arg.type) return arg;
+	return { name: arg.name, type, constant: arg.constant && plainColumn(arg.constant.full(), arg.type) };
 }
 
 function resolveWithNulls(definition: FunctionDefinition, args: readonly ArgumentInfo[], context: FunctionContext): DataType {
@@ -272,6 +344,22 @@ function resolveWithNulls(definition: FunctionDefinition, args: readonly Argumen
 	return makeNullableSafe(definition.returnType(values, context));
 }
 
+type DynamicRunner = (
+	definition: FunctionDefinition,
+	args: readonly Argument[],
+	position: number,
+	resultType: DataType,
+	rows: number,
+	context: FunctionContext,
+) => Column;
+
+let runOnDynamic: DynamicRunner | undefined;
+
+/** Set by the core functions, which know how to change types. */
+export function setDynamicRunner(runner: DynamicRunner): void {
+	runOnDynamic = runner;
+}
+
 /** Runs a function on columns, with constants, dictionaries and nulls handled as its definition says. */
 export function executeFunction(
 	definition: FunctionDefinition,
@@ -280,7 +368,9 @@ export function executeFunction(
 	rows: number,
 	context: FunctionContext,
 ): Column {
-	if (definition.ownLowCardinality || !args.some((arg) => isLowCardinality(arg.type))) {
+	const dynamic = dynamicPosition(definition, args);
+	if (dynamic >= 0) return runOnDynamic!(definition, args, dynamic, resultType, rows, context);
+	if (definition.ownLowCardinality || !args.some((arg) => plainType(arg.type) !== arg.type)) {
 		return executeOnConstants(definition, args, resultType, rows, context);
 	}
 	if (isLowCardinality(resultType)) {
@@ -289,8 +379,8 @@ export function executeFunction(
 		if (position < 0) {
 			const plain = args.map((arg) => plainArgument(arg));
 			const column = executeOnConstants(definition, plain, resultType.nested, rows, context);
-			return column.isConst
-				? new ColumnConst(ColumnLowCardinality.encode((column as ColumnConst).data), rows)
+			return column instanceof ColumnConst
+				? new ColumnConst(ColumnLowCardinality.encode(column.data), rows)
 				: ColumnLowCardinality.encode(column.full());
 		}
 		const source = args[position]!.column as ColumnLowCardinality;
@@ -301,8 +391,13 @@ export function executeFunction(
 				const argument = plainArgument(arg);
 				return { ...argument, column: new ColumnConst((argument.column as ColumnConst).data, size) };
 			});
-			const dictionary = executeOnConstants(definition, plain, resultType.nested, size, context).full();
-			return new ColumnLowCardinality(dictionary, source.indexes);
+			try {
+				const dictionary = executeOnConstants(definition, plain, resultType.nested, size, context).full();
+				return new ColumnLowCardinality(dictionary, source.indexes);
+			} catch (error) {
+				// An entry that no row uses may be to blame. If not, the same error comes again below.
+				if (!(error instanceof DbError)) throw error;
+			}
 		}
 	}
 	const plain = args.map((arg) => plainArgument(arg));
@@ -311,12 +406,8 @@ export function executeFunction(
 }
 
 function plainArgument(arg: Argument): Argument {
-	if (!isLowCardinality(arg.type)) return arg;
-	let { column } = arg;
-	if (column instanceof ColumnLowCardinality) column = column.decode();
-	else if (column instanceof ColumnConst && column.data instanceof ColumnLowCardinality)
-		column = new ColumnConst(column.data.decode(), column.size);
-	return { name: arg.name, type: arg.type.nested, column };
+	const type = plainType(arg.type);
+	return type === arg.type ? arg : { name: arg.name, type, column: plainColumn(arg.column, arg.type) };
 }
 
 function executeOnConstants(
@@ -347,7 +438,7 @@ function executeOnNulls(
 	let nulls: Uint8Array | undefined;
 	let owned = false;
 	const values: Argument[] = [];
-	for (const arg of args) {
+	for (const [position, arg] of args.entries()) {
 		if (!isNullable(arg.type)) {
 			values.push(arg);
 			continue;
@@ -360,7 +451,8 @@ function executeOnNulls(
 			continue;
 		}
 		const column = arg.column as ColumnNullable;
-		values.push({ name: arg.name, type: nested, column: column.nested });
+		const fills = definition.nullFill !== undefined && position === args.length - 1 && column.hasNulls();
+		values.push({ name: arg.name, type: nested, column: fills ? fillNulls(column, nested, definition.nullFill!) : column.nested });
 		if (!nulls) nulls = column.nulls;
 		else {
 			if (!owned) nulls = nulls.slice();
@@ -371,6 +463,18 @@ function executeOnNulls(
 	const innerType = isNullable(resultType) ? resultType.nested : resultType;
 	const result = definition.execute(values, innerType, rows, context).full();
 	return wrapNulls(result, nulls ?? new Uint8Array(rows), resultType);
+}
+
+/** The values with a number in place of nulls. */
+function fillNulls(column: ColumnNullable, nested: DataType, value: number): Column {
+	const { size } = column;
+	const fill = nested.columnOf([typeof nested.defaultValue() === "bigint" ? BigInt(value) : value]);
+	const builder = column.nested.builder(size);
+	for (let row = 0; row < size; row++) {
+		if (column.isNullAt(row)) builder.appendFrom(fill, 0);
+		else builder.appendFrom(column.nested, row);
+	}
+	return builder.finish();
 }
 
 /** Puts a null map around a column if the type is nullable. */
