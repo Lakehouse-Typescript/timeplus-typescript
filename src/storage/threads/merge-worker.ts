@@ -7,6 +7,9 @@ import "../../functions/json/index.ts";
 import "../../functions/misc/index.ts";
 import "../../functions/numbers/index.ts";
 import "../../functions/text/index.ts";
+import { readlinkSync } from "node:fs";
+import { constants, setPriority } from "node:os";
+import { basename } from "node:path";
 import { parentPort, threadId, workerData } from "node:worker_threads";
 import { isAggregateFunctionName } from "../../aggregates/index.ts";
 import { EventCounters } from "../../common/counters.ts";
@@ -110,6 +113,16 @@ function memoryInUse(): number {
 	return heapUsed + external;
 }
 
+/** Lets the thread of the engine go first if the machine is busy. Only Linux has a priority for each thread. */
+function giveWay(): void {
+	if (process.platform !== "linux") return;
+	try {
+		setPriority(Number(basename(readlinkSync("/proc/thread-self"))), constants.priority.PRIORITY_BELOW_NORMAL);
+	} catch {
+		// Not all systems allow it, and it works without.
+	}
+}
+
 async function merge(task: MergeTask): Promise<void> {
 	const { id, parts, target, rules, time, removesExpired, deduplicateBy, uuid, committedSequence } = task;
 	const state = { isStopped: false };
@@ -175,4 +188,5 @@ port.on("message", (message: ToThread) => {
 		if (state) state.isStopped = true;
 	}
 });
+giveWay();
 send({ kind: "ready" });

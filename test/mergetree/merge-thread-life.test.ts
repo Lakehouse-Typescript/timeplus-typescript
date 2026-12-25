@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { execFile } from "node:child_process";
-import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { after, describe, test } from "node:test";
@@ -85,6 +85,17 @@ describe("threads for merges", () => {
 		assert.deepEqual([threads.threads, messages], [1, []]);
 		await engine.stop();
 		assert.equal(threads.threads, 0);
+	});
+
+	test("give way to the engine", { skip: process.platform !== "linux" }, async (t) => {
+		const { engine } = await openWith(t);
+		await fill(engine);
+		await run(engine, "OPTIMIZE STREAM t FINAL");
+		const niceness = (thread: string): number =>
+			Number(readFileSync(`/proc/self/task/${thread}/stat`, "utf8").split(") ")[1]!.split(" ")[16]);
+		const others = readdirSync("/proc/self/task").filter((thread) => thread !== String(process.pid));
+		const own = niceness(String(process.pid));
+		assert.equal(others.filter((thread) => niceness(thread) === 10).length, own === 10 ? others.length : 1);
 	});
 
 	test("leave alone what needs the engine", async (t) => {
