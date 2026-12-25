@@ -160,7 +160,7 @@ export function commonType(list: readonly DataType[], { settings }: FunctionCont
 	return allowsVariant ? getLeastSupertypeOrVariant(list) : getLeastSupertype(list);
 }
 
-/** Reads numbers of up to 64 bits as signed integers, the way C++ converts them. Very large ones lose digits. */
+/** Reads numbers as signed integers of 64 bits, the way C++ converts them. Very large ones lose digits. */
 export function integerReader(column: Column): (row: number) => number {
 	if (column instanceof ColumnNullable) return integerReader(column.nested);
 	if (column instanceof ColumnConst) {
@@ -168,9 +168,9 @@ export function integerReader(column: Column): (row: number) => number {
 		return () => value;
 	}
 	const { data, kind } = column as ColumnVector;
-	if (kind === "u64" || kind === "i64") {
-		const { words } = column as ColumnVector;
-		return (row) => words[2 * row + 1]! * 4294967296 + (words[2 * row]! >>> 0);
+	if (kind === "u64" || kind === "i64" || column instanceof ColumnWide) {
+		const { data: words, width } = fixedRows(column)!;
+		return (row) => words[width * row + 1]! * 4294967296 + (words[width * row]! >>> 0);
 	}
 	if (kind === "f32" || kind === "f64") {
 		return (row) => {

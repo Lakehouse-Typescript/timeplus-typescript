@@ -1,4 +1,8 @@
 import "./create.ts";
+import "./element.ts";
+import "./tuple-element.ts";
+import "./search.ts";
+import "./change.ts";
 import "./range.ts";
 import "./predicates.ts";
 import "./aggregation.ts";
