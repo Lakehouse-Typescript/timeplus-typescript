@@ -182,18 +182,20 @@ async function run(statement: Statement, context: QueryContext, life: QueryLife 
 /** Runs a statement that was parsed already. The tree is changed. */
 export async function executeStatement(statement: Statement, context: QueryContext): Promise<QueryResult> {
 	const life = context.internal || context.depth > 0 ? undefined : new QueryLife(context);
-	if (!life) return run(statement, context, undefined);
+	// It is a part of another query, which ends later.
+	if (!life && context.hasBegun) return run(statement, context, undefined);
+	context.begin();
+	const end = (error?: unknown): void => (life ? life.end(error) : context.finish(error));
 	try {
 		const result = await run(statement, context, life);
 		const { rows, insert } = result;
-		if (rows instanceof StaticRows) rows.countFor(context.quota);
-		const end = (error?: unknown): void => life.end(error);
+		if (life && rows instanceof StaticRows) rows.countFor(context.quota);
 		if (rows instanceof PlanRun) rows.onEnd = end;
 		else if (insert) insert.onEnd = end;
-		else life.end();
+		else end();
 		return result;
 	} catch (error) {
-		life.end(error);
+		end(error);
 		throw error;
 	}
 }

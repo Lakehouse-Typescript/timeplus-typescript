@@ -338,6 +338,7 @@ export class ViewPipeline {
 		attempt.isConsistentWithoutCheckpoint = interpreter.isConsistentWithoutCheckpoint;
 		await life.start(query);
 		const target = this.#owner.target();
+		context.use(target);
 		const { header, positions } = this.#match(interpreter.header, target);
 		context.insertTable = { id: target.id, columns: header.map(({ name }) => name) };
 		const run = await startPlan(await interpreter.plan(), context);
@@ -375,12 +376,17 @@ export class ViewPipeline {
 	/** Builds a query without running it. Throws if that is not possible. */
 	async describe(select: SelectUnion): Promise<QueryShape> {
 		const context = this.#newContext();
-		const { interpreter } = await this.#interpret(context, select);
-		this.#match(interpreter.header, this.#owner.target());
-		const run = await startPlan(await interpreter.plan(), context);
-		const { statefulNames } = run;
-		run.close();
-		return { header: interpreter.header, statefulNames, isConsistentWithoutCheckpoint: interpreter.isConsistentWithoutCheckpoint };
+		context.begin();
+		try {
+			const { interpreter } = await this.#interpret(context, select);
+			this.#match(interpreter.header, this.#owner.target());
+			const run = await startPlan(await interpreter.plan(), context);
+			const { statefulNames } = run;
+			run.close();
+			return { header: interpreter.header, statefulNames, isConsistentWithoutCheckpoint: interpreter.isConsistentWithoutCheckpoint };
+		} finally {
+			context.finish();
+		}
 	}
 
 	/**

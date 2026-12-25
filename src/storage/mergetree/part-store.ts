@@ -420,8 +420,8 @@ export class PartStore {
 		} else {
 			const { files, path: old } = part;
 			part.relocate(copy.files, path);
-			// Files that are open can still be read here, but not on other machines.
-			if (files.settle && part.readers > 0) void removeWhenUnread({ files, path: old }, () => part.readers > 0);
+			// Threads and other machines cannot go on with files that are gone.
+			if (part.isRead) void removeWhenUnread({ files, path: old }, () => part.isRead);
 			else this.removeFolder(files, old);
 		}
 		return true;
@@ -483,8 +483,8 @@ export class PartStore {
 		const now = Date.now();
 		const lifetime = this.schema.settings.number("old_parts_lifetime") * 1000;
 		const waiting = this.parts.outdated;
-		const unused = waiting.filter((part) => {
-			if (part.readers > 0) return false;
+		if (waiting.length === 0) return 0;
+		const unused = this.parts.unread.filter((part) => {
 			// An empty part hides the old ones under it, which would come back if it went first.
 			if (part.rows === 0 && waiting.some((other) => other !== part && part.name.contains(other.name))) return false;
 			return force || part.inMemory || (part.removed <= now && now - part.removed >= lifetime);

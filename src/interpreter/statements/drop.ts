@@ -4,7 +4,18 @@ import { backQuoteIfNeeded } from "../../parser/index.ts";
 import type { Table } from "../../storage/table.ts";
 import type { QueryContext } from "../context.ts";
 import { registerStatement } from "../execute.ts";
-import { checkRemoval, checkWritable, databaseOf, dropTable, isStreaming, nameOf, nothing, targetId } from "./common.ts";
+import {
+	checkRemoval,
+	checkWritable,
+	databaseOf,
+	dropTable,
+	endTable,
+	isStreaming,
+	lockTable,
+	nameOf,
+	nothing,
+	targetId,
+} from "./common.ts";
 
 const isAnyView = ({ engine }: Table): boolean =>
 	engine === "View" || engine === "MaterializedView" || engine === "ScheduledMaterializedView";
@@ -51,10 +62,12 @@ async function detach(table: Table, permanently: boolean, context: QueryContext)
 	if (isDictionary(table)) throw new DbError("NOT_IMPLEMENTED", "DETACH DICTIONARY");
 	checkRight(table, context);
 	const { database, name } = table.id;
-	const changes = databaseOf(context.catalog.getDatabase(database), permanently ? "DETACH TABLE PERMANENTLY" : "DETACH TABLE");
-	await table.shutdown();
-	if (permanently || isAnyView(table)) context.catalog.dependencies.remove(table.id);
+	const { catalog } = context;
+	const changes = databaseOf(catalog.getDatabase(database), permanently ? "DETACH TABLE PERMANENTLY" : "DETACH TABLE");
+	await endTable(table, changes, context);
+	if (permanently || isAnyView(table)) catalog.dependencies.remove(table.id);
 	await changes.detach(name, permanently);
+	catalog.former.detach(table, context);
 }
 
 async function truncate(table: Table, context: QueryContext): Promise<void> {
@@ -67,17 +80,22 @@ async function truncate(table: Table, context: QueryContext): Promise<void> {
 	checkRight(table, context, "TRUNCATE");
 	checkWritable(table);
 	checkRemoval(table, context);
+	// Parts stay as long as somebody reads them. Others have nothing of the kind.
+	if (!table.features.partitions) await lockTable(table, context);
 	await table.truncate(context);
 }
 
 async function dropTemporary(table: Table, action: DropQuery["action"], context: QueryContext): Promise<void> {
 	if (action === "detach") throw new DbError("SYNTAX_ERROR", "Unable to detach temporary table.");
 	if (action === "truncate") {
+		await lockTable(table, context);
 		await table.truncate(context);
 		return;
 	}
 	context.session.temporaryTables.delete(table.id.name);
 	await table.shutdown(true);
+	await lockTable(table, context);
+	await table.whenUnread();
 	await table.drop();
 }
 
@@ -103,9 +121,11 @@ async function changeTable(query: DropQuery, context: QueryContext): Promise<voi
 		checkDrop(table, object, context);
 		await dropTable(table, context);
 	}
+	if (query.noDelay && action !== "truncate") await context.catalog.former.waitFor(table, context);
 }
 
-async function changeDatabase({ action, database: name, ifExists, cascade, permanently }: DropQuery, context: QueryContext): Promise<void> {
+async function changeDatabase(query: DropQuery, context: QueryContext): Promise<void> {
+	const { action, database: name, ifExists, cascade, permanently, noDelay } = query;
 	const { catalog } = context;
 	const database = ifExists ? catalog.database(name!) : catalog.getDatabase(name!);
 	if (!database) return;
@@ -120,21 +140,33 @@ async function changeDatabase({ action, database: name, ifExists, cascade, perma
 	if (action === "detach" && permanently) {
 		throw new DbError("NOT_IMPLEMENTED", "DETACH PERMANENTLY is not implemented for databases");
 	}
-	for (const tableName of database.changes ? names : []) {
-		const table = database.table(tableName);
-		// A materialized view takes its inner stream along.
-		if (!table) continue;
-		if (action === "detach") await detach(table, false, context);
-		else {
-			checkRight(table, context);
-			await dropTable(table, context, true);
+	const gone: Table[] = [];
+	const wait = async (): Promise<void> => {
+		for (const table of noDelay ? gone.splice(0) : []) await catalog.former.waitFor(table, context);
+	};
+	try {
+		for (const tableName of database.changes ? names : []) {
+			const table = database.table(tableName);
+			// A materialized view takes its inner stream along.
+			if (!table) continue;
+			if (action === "detach") await detach(table, false, context);
+			else {
+				checkRight(table, context);
+				await dropTable(table, context, true);
+			}
+			gone.push(table);
 		}
+		if (action === "detach") await wait();
+		catalog.removeDatabase(name!, action === "detach");
+		await database.shutdown?.();
+	} finally {
+		await wait();
 	}
-	catalog.removeDatabase(name!, action === "detach");
-	await database.shutdown?.();
 }
 
-registerStatement("drop", async (query, context) => {
+registerStatement("drop", async (statement, context) => {
+	const isSync = context.settings.bool("database_atomic_wait_for_drop_and_detach_synchronously");
+	const query = isSync ? { ...statement, noDelay: true } : statement;
 	if (query.table === undefined) await changeDatabase(query, context);
 	else await changeTable(query, context);
 	return nothing;

@@ -32,6 +32,7 @@ import type { DataType } from "../types/index.ts";
 import type { Activity } from "./activity.ts";
 import type { ColumnsDescription } from "./columns.ts";
 import type { StoragePolicy } from "./disks/policy.ts";
+import { TableUsers } from "./table-users.ts";
 
 export interface TableId {
 	readonly database: string;
@@ -403,6 +404,8 @@ export abstract class Table {
 	metadata: TableMetadata;
 	/** Absent if nobody counts it. */
 	readonly activity?: Activity;
+	/** The queries that use it, see {@link QueryContext.use}. */
+	readonly users = new TableUsers();
 	/** `CREATE …` as it is kept, and as `SHOW CREATE` prints it. */
 	definition: CreateQuery | undefined;
 
@@ -641,6 +644,16 @@ export abstract class Table {
 
 	/** Ends background work and writes down what is only in memory, unless the table is about to be dropped. */
 	shutdown(_dropping?: boolean): void | Promise<void> {}
+
+	/** Somebody needs the files of the table, which can also be a thread whose query is already over. */
+	get isRead(): boolean {
+		return false;
+	}
+
+	/** Waits until nobody needs the files any more. */
+	async whenUnread(): Promise<void> {
+		while (this.isRead) await new Promise((wake) => setTimeout(wake, 20));
+	}
 
 	/** Removes the data. Comes after {@link shutdown}. */
 	drop(): void | Promise<void> {}

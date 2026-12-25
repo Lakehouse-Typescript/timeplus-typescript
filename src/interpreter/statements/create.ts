@@ -309,6 +309,11 @@ async function addTable(query: CreateQuery, columns: ColumnsDescription, context
 	const { files } = context.engine;
 	if (!query.attach && path !== "" && files.exists(path))
 		throw new DbError(exists, `Directory for ${what.toLowerCase()} data ${path}/ already exists`);
+	if (query.uuid) {
+		const mustNotWait = context.settings.bool("database_atomic_wait_for_drop_and_detach_synchronously");
+		if (query.attach && !mustNotWait) await catalog.former.waitForUuid(query.uuid, context);
+		catalog.former.checkUuid(query.uuid);
+	}
 	const { attachFrom } = query;
 	const bringsData = attachFrom !== undefined && files.exists(attachFrom);
 	if (bringsData) files.rename(attachFrom, path);

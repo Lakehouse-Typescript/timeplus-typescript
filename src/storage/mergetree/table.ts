@@ -136,8 +136,10 @@ export class MergeTreeTable extends Table {
 	override read(request: ReadRequest): PlanStep {
 		const { name, schema, rules, parts } = this.store;
 		const { columns } = this.metadata;
+		// The files stay from now on, not just from the time when the first of them is opened.
+		const release = parts.active.length > 0 ? request.context.hold(() => parts.hold()) : undefined;
 		const renames = this.mutations.list.length > 0 ? (part: DataPart) => this.mutations.renamesFor(part) : undefined;
-		const source = { name, schema, columns, rules, parts: parts.active, renames, shard: this.#shard, keyed: this.#keyed };
+		const source = { name, schema, columns, rules, parts: parts.active, renames, shard: this.#shard, keyed: this.#keyed, release };
 		return source.parts.length === 0 ? new ReadNoPartsStep(source, request) : new ReadFromMergeTree(source, request);
 	}
 
@@ -207,6 +209,7 @@ export class MergeTreeTable extends Table {
 		const { schema, rules, folder } = store;
 		const waiting = mutations.waitingFor(source).filter(({ version }) => version <= name.mutation);
 		const context = store.backgroundContext();
+		context.begin();
 		return mutatePart({
 			id,
 			source,
@@ -222,7 +225,7 @@ export class MergeTreeTable extends Table {
 			uuid: schema.settings.bool("assign_part_uuids") ? randomUuid() : undefined,
 			progress,
 			pause,
-		});
+		}).finally(() => context.finish());
 	}
 
 	/** Throws if rows cannot be changed in this way. */
@@ -305,6 +308,7 @@ export class MergeTreeTable extends Table {
 	override alterPartitions(commands: readonly PartitionCommand[], context: QueryContext): Promise<readonly PartitionResult[]> {
 		return new PartitionWork(this, context, (id) => {
 			const other = context.catalog.get(id);
+			context.use(other);
 			return other instanceof MergeTreeTable ? other : { engine: other.engine, id: other.id };
 		}).run(commands);
 	}
@@ -313,7 +317,13 @@ export class MergeTreeTable extends Table {
 		const { parts } = this.store;
 		const id = partition && partitionIdOf(partition, this.store, context);
 		const results: CheckResult[] = [];
-		for (const part of parts.active) if (id === undefined || part.name.partition === id) results.push(await checkOne(part));
+		const { active } = parts;
+		const release = parts.hold();
+		try {
+			for (const part of active) if (id === undefined || part.name.partition === id) results.push(await checkOne(part));
+		} finally {
+			release();
+		}
 		return results;
 	}
 
@@ -335,7 +345,13 @@ export class MergeTreeTable extends Table {
 
 	override async shutdown(): Promise<void> {
 		await Promise.all([this.maintenance.stop(), this.moves.stop()]);
+		// What was replaced while somebody was reading must not come back with the next start.
+		this.store.clearOldParts();
 		this.store.close();
+	}
+
+	override get isRead(): boolean {
+		return this.store.parts.isRead;
 	}
 
 	override drop(): void {

@@ -24,10 +24,18 @@ function constantText(argument: ArgumentInfo | Argument, position: string): stri
 
 function findJoin(text: string, context: FunctionContext): JoinTable {
 	if (!(context instanceof QueryContext)) throw new DbError("NOT_IMPLEMENTED", "There are no tables here");
+	// The whole query takes the same table, even if somebody drops it.
+	const key = `join_get ${text}`;
+	const known = context.storage.get(key);
+	if (known) return known as JoinTable;
 	const dot = text.indexOf(".");
 	const id = dot < 0 ? { database: context.currentDatabase, name: text } : { database: text.slice(0, dot), name: text.slice(dot + 1) };
 	const table = context.catalog.get(id);
-	if (table instanceof JoinTable) return table;
+	context.use(table);
+	if (table instanceof JoinTable) {
+		context.storage.set(key, table);
+		return table;
+	}
 	throw new DbError("ILLEGAL_TYPE_OF_ARGUMENT", `Stream ${text} should have engine StorageJoin`);
 }
 

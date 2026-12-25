@@ -55,7 +55,7 @@ import type { RemoteDatabases } from "./dictionaries/sources/remote.ts";
 import type { FunctionServices } from "./functions/function.ts";
 import type { ServerFacts } from "./functions/misc/server.ts";
 import { type Background, type Engine, QueryContext, Session, type SystemLogName } from "./interpreter/context.ts";
-import { loadTables } from "./interpreter/statements/load.ts";
+import { loadTables, removeLeftovers } from "./interpreter/statements/load.ts";
 import type { SettingChange } from "./parser/ast.ts";
 import { databaseDefinition } from "./storage/catalog.ts";
 import { type DiskAccess, Disks } from "./storage/disks/disks.ts";
@@ -271,7 +271,7 @@ export class LocalEngine implements Engine {
 		this.checkpoints = new CheckpointCoordinator(this, { files: options.checkpointFiles, limits: options.checkpointLimits });
 		this.tasks = new Tasks(this);
 		this.alerts = new Alerts(this);
-		this.catalog = new LocalCatalog(this.files, {
+		this.catalog = new LocalCatalog(this, {
 			Dictionary: (definition) => new DictionaryDatabase(definition, this.dictionaries),
 			...databaseMakers(this),
 		});
@@ -292,7 +292,9 @@ export class LocalEngine implements Engine {
 		for (const database of this.catalog.remote.values()) {
 			await database.open?.(context, false).catch((error) => this.log("error", database.name, String(error)));
 		}
-		this.logs.start(await loadTables(this.catalog, context));
+		const known = await loadTables(this.catalog, context);
+		this.logs.start(known);
+		if (known) await removeLeftovers(this.catalog, context, known);
 		this.dictionaries.start();
 		this.checkpoints.start();
 		this.alerts.start();

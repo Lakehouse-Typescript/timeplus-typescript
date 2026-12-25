@@ -125,6 +125,7 @@ export class Tasks {
 		const context = new QueryContext(session, { queryId, settings: settings.clone(), internal, progress });
 		context.origin = outer.origin;
 		context.quota = outer.root.quota;
+		context.begin();
 		const stop = (): void => context.abort.abort(outer.abort.signal.reason);
 		outer.abort.signal.addEventListener("abort", stop, { once: true });
 		const start = Date.now();
@@ -153,7 +154,7 @@ export class Tasks {
 			clearTimeout(timer);
 			outer.abort.signal.removeEventListener("abort", stop);
 			this.#running.delete(context);
-			context.end(error);
+			context.finish(error);
 		}
 		const end = Date.now();
 		let result = "OK";

@@ -2,6 +2,7 @@ import { randomUuid } from "../common/uuid.ts";
 import type { QueryContext } from "../interpreter/context.ts";
 import type { CreateQuery } from "../parser/ast.ts";
 import type { DefinitionHistories } from "./definition-history.ts";
+import type { FormerTables } from "./former-tables.ts";
 import type { Table, TableId } from "./table.ts";
 
 /** A named set of tables. */
@@ -48,8 +49,8 @@ export interface DatabaseChanges {
 	bringBack?(name: string): void | Promise<void>;
 	/** Takes a table out; the definition stays, so that it can come back. */
 	detach(name: string, permanently: boolean): void | Promise<void>;
-	/** Takes a table and its definition out. The data are up to the table. */
-	remove(name: string): void | Promise<void>;
+	/** Takes a table and its definition out. The data are up to the table. The definition can go to another file as long as they are there. */
+	remove(name: string, keepAs?: string): void | Promise<void>;
 	rename(table: Table, name: string, user?: string): void | Promise<void>;
 	/** Keeps the changed definition of a table. */
 	save(table: Table, user?: string): void | Promise<void>;
@@ -78,6 +79,8 @@ export interface Catalog {
 	renameDatabase(name: string, newName: string): void;
 	readonly dependencies: Dependencies;
 	readonly histories: DefinitionHistories;
+	/** Tables that are gone but still in use. */
+	readonly former: FormerTables;
 }
 
 /** `CREATE DATABASE name ENGINE = …` without anything else. */

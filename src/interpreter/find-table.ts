@@ -14,12 +14,18 @@ export function resolveTableId({ parts }: Identifier, context: QueryContext): Ta
 	return { database: database ?? (context.session.temporaryTables.has(name) ? "" : context.currentDatabase), name };
 }
 
+/** Finds a table, whose data stay from now on until the query is over. */
 export function findTable(id: TableId, context: QueryContext): Table | undefined {
-	return id.database === "" ? context.session.temporaryTables.get(id.name) : context.catalog.find(id);
+	const table = id.database === "" ? context.session.temporaryTables.get(id.name) : context.catalog.find(id);
+	if (table) context.use(table);
+	return table;
 }
 
+/** The same, but throws if there is none. */
 export function getTable(id: TableId, context: QueryContext): Table {
-	return (id.database === "" ? context.session.temporaryTables.get(id.name) : undefined) ?? context.catalog.get(id);
+	const table = (id.database === "" ? context.session.temporaryTables.get(id.name) : undefined) ?? context.catalog.get(id);
+	context.use(table);
+	return table;
 }
 
 /** Values of `{name:type}` that a view is called with, such as `v(limit = 5)`. */

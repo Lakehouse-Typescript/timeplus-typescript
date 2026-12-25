@@ -7,12 +7,24 @@ import { type Catalog, type Database, type DatabaseChanges, Dependencies } from 
 import { DefinitionHistories, sharedEngines } from "./definition-history.ts";
 import { escapeFileName, unescapeFileName } from "./file-name.ts";
 import type { Files } from "./files.ts";
+import { DROPPED, FormerTables, type FormerTablesOptions } from "./former-tables.ts";
 import type { Table, TableId } from "./table.ts";
 
 const DETACHED = ".detached";
+/** Database, name and uuid of a dropped table. */
+const leftoverName = /^([^.]+)\.([^.]+)\.([0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12})\.sql$/;
 
 /** Makes databases by the name of their engine. */
 type DatabaseMakers = Readonly<Record<string, (definition: CreateQuery) => Database>>;
+
+/** What is left of a dropped table. */
+interface Leftover {
+	/** File with the definition. */
+	readonly path: string;
+	readonly id: TableId & { readonly uuid: string };
+	/** Missing if nobody can read it. */
+	readonly definition: CreateQuery | undefined;
+}
 
 /** Gets the path of a definition that cannot be read. */
 type OnBroken = (path: string, error: unknown) => void;
@@ -187,13 +199,15 @@ class LocalDatabase implements Database, DatabaseChanges {
 		if (permanently && path) this.#files.write(path + DETACHED, new Uint8Array());
 	}
 
-	remove(name: string): void {
+	remove(name: string, keepAs?: string): void {
 		const uuid = this.#tables.get(name)?.id.uuid;
 		if (uuid) this.#histories.remove(uuid);
 		this.#tables.delete(name);
 		this.#builtIn.delete(name);
 		const path = this.definitionPath(name);
-		if (path) this.#files.remove(path);
+		if (!path) return;
+		if (keepAs !== undefined && this.#files.exists(path)) this.#files.rename(path, keepAs);
+		else this.#files.remove(path);
 	}
 
 	rename(table: Table, name: string, user?: string): void {
@@ -226,16 +240,19 @@ class LocalDatabase implements Database, DatabaseChanges {
 export class LocalCatalog implements Catalog {
 	readonly dependencies = new Dependencies();
 	readonly histories: DefinitionHistories;
+	readonly former: FormerTables;
 	readonly #files: Files;
 	readonly #databases = new Map<string, Database>();
 	readonly #remote = new Map<string, Database>();
 	readonly #makers: DatabaseMakers;
 
 	/** `makers` are for engines of databases whose tables are made somewhere else. */
-	constructor(files: Files, makers: DatabaseMakers = {}) {
+	constructor(options: FormerTablesOptions, makers: DatabaseMakers = {}) {
+		const { files } = options;
 		this.#files = files;
 		this.#makers = makers;
 		this.histories = new DefinitionHistories(files);
+		this.former = new FormerTables(options);
 	}
 
 	/** Adds a database that is not kept in files. */
@@ -264,6 +281,7 @@ export class LocalCatalog implements Catalog {
 
 	/** Ends the work of all tables. */
 	async shutdown(): Promise<void> {
+		this.former.stop();
 		for (const table of this.loaded()) await table.shutdown();
 		for (const database of this.#remote.values()) await database.shutdown?.();
 	}
@@ -314,6 +332,23 @@ export class LocalCatalog implements Catalog {
 		}
 	}
 
+	/** Tables that were dropped before the last start, but whose data may still be there. */
+	*leftovers(): Generator<Leftover, void> {
+		for (const file of this.#files.list(DROPPED)) {
+			const [database, name, uuid] = leftoverName.exec(file)?.slice(1) ?? [];
+			if (!uuid) continue;
+			const path = `${DROPPED}/${file}`;
+			const id = { database: unescapeFileName(database!), name: unescapeFileName(name!), uuid };
+			let definition: CreateQuery | undefined;
+			try {
+				definition = { ...parseDefinition(this.#files, path), database: id.database, table: id.name, uuid };
+			} catch {
+				// The uuid is enough to find most of the data.
+			}
+			yield { path, id, definition };
+		}
+	}
+
 	/** Adds a table that was in the files. */
 	attach(table: Table): void {
 		const database = this.getDatabase(table.id.database);
@@ -358,6 +393,7 @@ export class LocalCatalog implements Catalog {
 	removeDatabase(name: string, isDetached = false): void {
 		const database = this.#databases.get(name);
 		if (!database) return;
+		this.former.checkDatabase(name);
 		this.#databases.delete(name);
 		this.#remote.delete(name);
 		if (isDetached) return;

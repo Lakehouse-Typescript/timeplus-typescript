@@ -312,8 +312,16 @@ export class StreamSource extends StreamingSource {
 		);
 		const own = new QueryContext(new Session(context.engine), { internal: true });
 		own.settings.set("shards", String(shard.shard));
-		const interpreter = await interpretQuery(query as SelectUnion, own);
-		return startPlan(await interpreter.plan(), own);
+		own.begin();
+		try {
+			const interpreter = await interpretQuery(query as SelectUnion, own);
+			const run = await startPlan(await interpreter.plan(), own);
+			run.onEnd = () => own.finish();
+			return run;
+		} catch (error) {
+			own.finish(error);
+			throw error;
+		}
 	}
 
 	override close(): void {

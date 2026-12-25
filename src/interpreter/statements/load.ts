@@ -1,7 +1,8 @@
 import type { CreateQuery } from "../../parser/ast.ts";
 import type { LocalCatalog } from "../../storage/local-catalog.ts";
 import { makeColumns } from "../../storage/make-columns.ts";
-import type { Table } from "../../storage/table.ts";
+import { withFolder } from "../../storage/remote-files.ts";
+import { nameWithUuid, type Table, type TableId } from "../../storage/table.ts";
 import type { QueryContext } from "../context.ts";
 import { fetchTables } from "../fetch-tables.ts";
 import { databaseOf } from "./common.ts";
@@ -10,7 +11,7 @@ import { dependenciesOf } from "./dependencies.ts";
 
 /** Brings back the tables that were there when the engine was last stopped. */
 
-async function loadTable(definition: CreateQuery, catalog: LocalCatalog, context: QueryContext): Promise<Table> {
+async function makeAgain(definition: CreateQuery, pathOf: (id: TableId) => string, context: QueryContext): Promise<Table> {
 	const { uuid } = definition;
 	await fetchTables(definition, context);
 	const id = { database: definition.database!, name: definition.table!, ...(uuid && { uuid }) };
@@ -18,13 +19,12 @@ async function loadTable(definition: CreateQuery, catalog: LocalCatalog, context
 	const columns = list
 		? await makeColumns(list, context, { attach: true, codec: (codec) => codec })
 		: await inheritedColumns(definition, context);
-	const table = await buildTable(
-		{ ...definition, attach: true },
-		id,
-		databaseOf(catalog.getDatabase(id.database)).dataPath(id),
-		columns,
-		context,
-	);
+	return buildTable({ ...definition, attach: true }, id, pathOf(id), columns, context);
+}
+
+/** Makes a table from its definition again. It still has to start. */
+export async function loadTable(definition: CreateQuery, catalog: LocalCatalog, context: QueryContext): Promise<Table> {
+	const table = await makeAgain(definition, (id) => databaseOf(catalog.getDatabase(definition.database!)).dataPath(id), context);
 	catalog.attach(table);
 	return table;
 }
@@ -78,4 +78,28 @@ export async function loadTables(
 		}
 	}
 	return isComplete ? new Set(definitions.map(({ uuid }) => uuid ?? "")) : undefined;
+}
+
+/**
+ * Removes the data of tables that were dropped before the program has ended, while queries still used them. `known` are the uuids of the
+ * tables that are there.
+ */
+export async function removeLeftovers(catalog: LocalCatalog, context: QueryContext, known: ReadonlySet<string>): Promise<void> {
+	const { files, disks, log } = context.engine;
+	for (const { path, id, definition } of catalog.leftovers()) {
+		const { uuid } = id;
+		const folder = `store/${uuid}`;
+		try {
+			if (!known.has(uuid)) {
+				// The table knows best where its data are, but it may not be possible to make it again.
+				const table = definition && (await makeAgain(definition, () => folder, context).catch(() => undefined));
+				await table?.drop();
+				for (const disk of disks.all) if (!disk.isFixed) await withFolder([disk], folder, () => disk.files.remove(folder), true);
+			}
+			files.remove(path);
+			log("information", "DatabaseCatalog", `Removed what was left of the dropped table ${nameWithUuid(id)}`);
+		} catch (error) {
+			log("error", "DatabaseCatalog", `Cannot remove the data of the dropped table ${nameWithUuid(id)}: ${error}`);
+		}
+	}
 }

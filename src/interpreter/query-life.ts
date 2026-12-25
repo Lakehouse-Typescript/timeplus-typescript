@@ -101,6 +101,7 @@ export class QueryLife {
 
 	constructor(context: QueryContext) {
 		this.#context = context;
+		context.begin();
 	}
 
 	/** Puts the query into the list. */
@@ -116,7 +117,7 @@ export class QueryLife {
 	end(error?: unknown): void {
 		if (this.#hasEnded) return;
 		this.#hasEnded = true;
-		this.#context.end(error);
+		this.#context.finish(error);
 		const { engine, queryId, counters, progress, queryStart } = this.#context;
 		if (engine.queries.get(queryId) === this.#context) engine.queries.delete(queryId);
 		counters.add("SelectedRows", progress.readRows);

@@ -231,10 +231,17 @@ export class QueryContext implements FunctionContext {
 	readonly settle = (work: Promise<unknown>): void => {
 		this.root.unsettled.push(work);
 	};
+	/** Keeps the data of a table until the query is over, even if somebody drops it. */
+	readonly use = (table: Table): void => {
+		const { root } = this;
+		if (!table.users.has(root)) root.hold(() => table.users.add(root));
+	};
 	/** 0 for the query itself. */
 	readonly depth: number;
 	readonly #parent: QueryContext | undefined;
 	readonly #closers: ((reason?: unknown) => void)[] = [];
+	/** Lets go of what the query holds. Only there while somebody is going to call {@link finish}. */
+	#held: Set<() => void> | undefined;
 	/** Has something closed when the query ends or is cancelled. */
 	readonly onEnd = (close: (reason?: unknown) => void): void => {
 		const { root } = this;
@@ -309,6 +316,36 @@ export class QueryContext implements FunctionContext {
 	/** Closes what {@link onEnd} was told of. */
 	end(reason?: unknown): void {
 		for (const close of this.root.#closers.splice(0)) close(reason);
+	}
+
+	/** Says that {@link finish} is going to be called, so that the query can hold on to things until then. */
+	begin(): void {
+		this.root.#held ??= new Set();
+	}
+
+	get hasBegun(): boolean {
+		return this.root.#held !== undefined;
+	}
+
+	/** Takes something that the query needs, and gives it back when the query is over. The returned function does so earlier. */
+	hold(take: () => () => void): (() => void) | undefined {
+		const held = this.root.#held;
+		if (!held) return undefined;
+		const give = take();
+		const release = (): void => {
+			if (held.delete(release)) give();
+		};
+		held.add(release);
+		return release;
+	}
+
+	/** Called when the query is over and nothing of it runs any more. */
+	finish(reason?: unknown): void {
+		const { root } = this;
+		root.end(reason);
+		const held = root.#held;
+		root.#held = undefined;
+		for (const release of held ?? []) release();
 	}
 
 	get cancelled(): boolean {

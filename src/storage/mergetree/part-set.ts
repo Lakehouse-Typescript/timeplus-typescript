@@ -33,6 +33,8 @@ export class PartSet {
 	#outdatedByName: DataPart[] | undefined;
 	#rows = 0;
 	#bytes = 0;
+	/** Lists of parts that queries are going to read, and how many queries. */
+	readonly #held = new Map<readonly DataPart[], number>();
 
 	/** Parts that make up the table now, by partition and number of the block. */
 	get active(): readonly DataPart[] {
@@ -42,6 +44,29 @@ export class PartSet {
 	/** Parts that were replaced and are not removed yet. */
 	get outdated(): readonly DataPart[] {
 		return this.#outdated;
+	}
+
+	/** Keeps all parts of now, even if they are replaced, until the returned function is called once. */
+	hold(): () => void {
+		const parts = this.#active;
+		this.#held.set(parts, (this.#held.get(parts) ?? 0) + 1);
+		return () => {
+			const others = this.#held.get(parts)! - 1;
+			if (others > 0) this.#held.set(parts, others);
+			else this.#held.delete(parts);
+		};
+	}
+
+	/** Outdated parts that nobody reads or is going to read. */
+	get unread(): readonly DataPart[] {
+		const held = new Set<DataPart>();
+		for (const parts of this.#held.keys()) if (parts !== this.#active) for (const part of parts) held.add(part);
+		return this.#outdated.filter((part) => !part.isRead && !held.has(part));
+	}
+
+	/** Somebody needs the files of a part. */
+	get isRead(): boolean {
+		return [this.#active, this.#outdated].some((parts) => parts.some((part) => part.isRead));
 	}
 
 	/** The highest level of the outdated parts whose names come between those of two others, or 0. */

@@ -380,6 +380,10 @@ export class StreamTable extends Table {
 		for (const shard of this.shards) await shard.shutdown(isDropped);
 	}
 
+	override get isRead(): boolean {
+		return this.#storages.some((storage) => storage.isRead);
+	}
+
 	override drop(): void {
 		for (const shard of this.shards) shard.drop();
 		this.#context.engine.files.remove(this.#path);

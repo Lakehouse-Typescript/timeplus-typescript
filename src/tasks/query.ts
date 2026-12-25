@@ -129,6 +129,7 @@ export async function runTask(
 		let positions: readonly number[] = header.map((_, i) => i);
 		if (into) {
 			const target = context.catalog.get(into);
+			context.use(target);
 			({ to: header, positions } = matchTarget(run.header, target));
 			const columns = header.map(({ name }) => name);
 			context.insertTable = { id: target.id, columns };

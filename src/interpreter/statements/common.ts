@@ -4,6 +4,7 @@ import type { Statement } from "../../parser/ast.ts";
 import { backQuote, parseStatement } from "../../parser/index.ts";
 import type { Database, DatabaseChanges } from "../../storage/catalog.ts";
 import { checkDropSize } from "../../storage/drop-limit.ts";
+import { droppedPath } from "../../storage/former-tables.ts";
 import { mergeTreesOf } from "../../storage/system/catalog-items.ts";
 import { nameOf, nameWithUuid, type Table, type TableId } from "../../storage/table.ts";
 import type { QueryContext } from "../context.ts";
@@ -60,19 +61,21 @@ export function targetId({ database, table }: { database?: string; table?: strin
 	return { database: database ?? (session.temporaryTables.has(name) ? "" : currentDatabase), name };
 }
 
-/** Throws if other tables could not do without this one. Those of a database that goes as a whole do not count for each other. */
 const isView = (table: Table | undefined): boolean =>
 	table?.inlineQuery !== undefined || table?.engine === "MaterializedView" || table?.engine === "StorageAlert";
 
+/** Throws if other tables could not do without this one. Those of a database that goes as a whole do not count for each other. */
 export function checkDependents(
 	{ id }: Table,
 	{ catalog, settings }: QueryContext,
 	{ wholeDatabase = false, verb = "drop" }: { wholeDatabase?: boolean; verb?: "drop" | "rename" } = {},
 ): void {
-	if (!settings.bool("enable_dependency_check") && !settings.bool("check_table_dependencies")) return;
-	const dependents = catalog.dependencies.dependents(id).filter(({ database }) => !wholeDatabase || database !== id.database);
+	const counts = (dependent: TableId): boolean =>
+		settings.bool(isView(catalog.find(dependent)) ? "enable_dependency_check" : "check_table_dependencies");
+	const others = catalog.dependencies.dependents(id).filter(({ database }) => !wholeDatabase || database !== id.database);
+	const dependents = others.filter(counts);
 	if (dependents.length === 0) return;
-	const views = settings.bool("enable_dependency_check") ? dependents.filter((dependent) => isView(catalog.find(dependent))) : [];
+	const views = dependents.filter((dependent) => isView(catalog.find(dependent)));
 	if (views.length > 0) {
 		const names = views.map((view) => nameWithUuid(catalog.find(view)!.id)).join(", ");
 		throw new DbError("HAVE_DEPENDENT_OBJECTS", `Cannot ${verb} '${nameWithUuid(id)}', because some views depend on it: ${names}`);
@@ -88,16 +91,43 @@ export function checkRemoval(table: Table, context: QueryContext): void {
 	for (const parts of mergeTreesOf(table)) checkDropSize(table.id, parts.totalBytes(), "stream", context);
 }
 
-/** Takes a table out of its database and removes its data. */
+/** Waits until no other query uses a table, but no longer than the setting says, where 0 means for ever. */
+export async function lockTable(table: Table, { root, settings, abort }: QueryContext): Promise<void> {
+	const milliseconds = settings.number("lock_acquire_timeout") * 1000;
+	const isFree = await table.users.whenFree({ except: root, milliseconds: milliseconds || undefined, signal: abort.signal });
+	if (isFree) return;
+	root.checkCancelled();
+	const what = `WRITE locking attempt on "${nameWithUuid(table.id)}" has timed out! (${milliseconds}ms)`;
+	throw new DbError("DEADLOCK_AVOIDED", `${what} Possible deadlock avoided. Client should retry.`);
+}
+
+/**
+ * Ends the work of a table that is about to go. If its files are found by its name, nobody may read them then, since they move or make
+ * room for those of the next table.
+ */
+export async function endTable(table: Table, { hasUuids }: DatabaseChanges, context: QueryContext, isDropped = false): Promise<void> {
+	// Queries that wait for new rows of a stream only end with it.
+	if (!hasUuids && table.engine !== "Stream") await lockTable(table, context);
+	await table.shutdown(isDropped);
+	if (hasUuids) return;
+	await lockTable(table, context);
+	await table.whenUnread();
+}
+
+/**
+ * Takes a table out of its database and removes its data. Queries that use it go on: the data stay until the last of them is over if a new
+ * table with the same name does not need their place, and otherwise the table is only dropped then.
+ */
 export async function dropTable(table: Table, context: QueryContext, wholeDatabase = false): Promise<void> {
 	if (!table.definition && table.id.database === "system")
 		throw new DbError("DATABASE_ACCESS_DENIED", `Cannot drop '${nameOf(table.id)}', which belongs to the server`);
 	if (wholeDatabase) checkDependents(table, context, { wholeDatabase });
 	else checkRemoval(table, context);
 	const { catalog } = context;
-	const changes = databaseOf(catalog.getDatabase(table.id.database), "DROP TABLE");
-	await table.shutdown(true);
-	catalog.dependencies.remove(table.id);
-	await changes.remove(table.id.name);
-	await table.drop();
+	const { id } = table;
+	const changes = databaseOf(catalog.getDatabase(id.database), "DROP TABLE");
+	await endTable(table, changes, context, true);
+	catalog.dependencies.remove(id);
+	await changes.remove(id.name, changes.hasUuids ? droppedPath(id) : undefined);
+	await (changes.hasUuids ? catalog.former.drop(table, context) : table.drop());
 }

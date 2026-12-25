@@ -167,7 +167,9 @@ export class MaterializedViewTable extends Table implements PipelineOwner {
 	}
 
 	override read(request: ReadRequest): PlanStep | Promise<PlanStep> {
-		return this.target().read(request);
+		const target = this.target();
+		request.context.use(target);
+		return target.read(request);
 	}
 
 	override totalRows(settings: QueryContext["settings"]): number | undefined {
@@ -320,6 +322,10 @@ export class MaterializedViewTable extends Table implements PipelineOwner {
 	override async shutdown(isDropped = false): Promise<void> {
 		await this.pipeline.stop();
 		await this.inner?.shutdown(isDropped);
+	}
+
+	override get isRead(): boolean {
+		return this.inner?.isRead ?? false;
 	}
 
 	override drop(): void {

@@ -46,6 +46,8 @@ export interface PartSource {
 	readonly renames?: ReadPlan["renames"];
 	/** What errors call the step, if it is not part of a query. */
 	readonly nameInErrors?: string;
+	/** Called once the operators, which look after the parts themselves, are there. */
+	readonly release?: (() => void) | undefined;
 }
 
 /** What `EXPLAIN ESTIMATE` tells about a table. */
@@ -201,6 +203,12 @@ export class ReadFromMergeTree extends FilterableSource {
 	}
 
 	build(_inputs: readonly Operator[], context: QueryContext): Operator {
+		const operator = this.#build(context);
+		this.source.release?.();
+		return operator;
+	}
+
+	#build(context: QueryContext): Operator {
 		const { parts, sample, sampleFactor } = this.selection;
 		const { schema, columns, rules, shard = 0, renames } = this.source;
 		context.counters.add("SelectedParts", parts.length);

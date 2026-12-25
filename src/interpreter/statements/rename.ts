@@ -1,11 +1,51 @@
 import { DbError } from "../../common/errors.ts";
 import type { RenameQuery } from "../../parser/ast.ts";
 import { backQuote } from "../../parser/index.ts";
+import type { LocalCatalog } from "../../storage/local-catalog.ts";
+import { withFolder } from "../../storage/remote-files.ts";
+import type { Table } from "../../storage/table.ts";
 import type { QueryContext } from "../context.ts";
 import { registerStatement } from "../execute.ts";
-import { checkDependents, databaseOf, nameOf, nothing } from "./common.ts";
+import { checkDependents, databaseOf, endTable, lockTable, nameOf, nothing } from "./common.ts";
+import { loadTable } from "./load.ts";
 
 type Element = RenameQuery["elements"][number];
+
+/** Moves the folder with the data of a table that is found by its name. Returns whether there is one on any disk. */
+async function moveFolder(from: string, to: string, { engine }: QueryContext, isTrial = false): Promise<boolean> {
+	let isThere = false;
+	for (const disk of engine.disks.all) {
+		if (disk.isFixed) continue;
+		const move = (): void => {
+			if (!disk.files.exists(from)) return;
+			isThere = true;
+			if (!isTrial) disk.files.rename(from, to);
+		};
+		await withFolder([disk], from, move, !isTrial);
+	}
+	return isThere;
+}
+
+/** Gives a table another name. If its files are found by the name, they move, and the table is made from them again. */
+async function changeName(table: Table, name: string, context: QueryContext): Promise<void> {
+	const { catalog, session } = context;
+	const { id } = table;
+	const changes = databaseOf(catalog.getDatabase(id.database), "RENAME");
+	const [from, to] = changes.hasUuids ? ["", ""] : [changes.dataPath(id), changes.dataPath({ ...id, name })];
+	if (!changes.hasUuids) await lockTable(table, context);
+	if (from === "" || !table.definition || !(await moveFolder(from, to, context, true))) {
+		await changes.rename(table, name, session.user);
+		return;
+	}
+	await endTable(table, changes, context);
+	try {
+		await moveFolder(from, to, context);
+		await changes.rename(table, name, session.user);
+	} finally {
+		const again = await loadTable(table.definition, context.engine.catalog as LocalCatalog, context);
+		await again.startup();
+	}
+}
 
 async function renameTable({ from, to, ifExists }: Element, isDictionary: boolean, context: QueryContext): Promise<void> {
 	const { catalog, currentDatabase } = context;
@@ -32,7 +72,7 @@ async function renameTable({ from, to, ifExists }: Element, isDictionary: boolea
 	}
 	const needs = catalog.dependencies.needs(found.id);
 	catalog.dependencies.remove(found.id);
-	await databaseOf(catalog.getDatabase(id.database), "RENAME").rename(found, to.table, context.session.user);
+	await changeName(found, to.table, context);
 	catalog.dependencies.set(found.id, needs);
 }
 

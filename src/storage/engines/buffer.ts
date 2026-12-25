@@ -195,6 +195,7 @@ export class BufferTable extends Table {
 
 	override async read(request: ReadRequest): Promise<PlanStep> {
 		const destination = this.#destinationToRead();
+		if (destination) request.context.use(destination);
 		await Promise.all(this.#layers.map(({ busy }) => busy));
 		const stored = destination && (await this.#readDestination(destination, request));
 		const buffered = this.#readLayers(request);
@@ -353,23 +354,13 @@ export class BufferTable extends Table {
 				`Not all columns from block in buffer exist in destination stream ${nameWithUuid(table.id)}. Some are discarded.`,
 			);
 		}
-		const writer = await TableWriter.open(
-			table,
-			columns.map(({ name, type }) => ({ name, type })),
-			context,
-		);
+		// Its data stay at least until the block is there.
+		const release = table.users.add({});
 		try {
-			await writer.write(
-				new Chunk(
-					columns.map(({ column }) => column),
-					block.rows,
-				),
-			);
-		} catch (error) {
-			writer.abort(error);
-			throw error;
+			await writeBlock(table, new Block(columns, block.rows), context);
+		} finally {
+			release();
 		}
-		await writer.finish();
 	}
 
 	async #flushAll(onlyIfFull: boolean): Promise<void> {
@@ -435,6 +426,20 @@ export class BufferTable extends Table {
 			this.#log("error", String(error));
 		}
 	}
+}
+
+/** Writes a block into another table. */
+async function writeBlock(table: Table, { columns, rows }: Block, context: QueryContext): Promise<void> {
+	const header = columns.map(({ name, type }) => ({ name, type }));
+	const writer = await TableWriter.open(table, header, context);
+	try {
+		const values = columns.map(({ column }) => column);
+		await writer.write(new Chunk(values, rows));
+	} catch (error) {
+		writer.abort(error);
+		throw error;
+	}
+	await writer.finish();
 }
 
 const fieldNames: Record<string, string> = { string: "String", null: "Null", array: "Array", tuple: "Tuple", map: "Map" };

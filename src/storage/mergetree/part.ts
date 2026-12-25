@@ -132,6 +132,13 @@ export class DataPart {
 		return this.#files;
 	}
 
+	/** Somebody needs the files, or those of a projection. */
+	get isRead(): boolean {
+		if (this.readers > 0) return true;
+		for (const projection of this.content.projections.values()) if (projection.readers > 0) return true;
+		return false;
+	}
+
 	/** The folder of the part. */
 	get path(): string {
 		return this.#path;
