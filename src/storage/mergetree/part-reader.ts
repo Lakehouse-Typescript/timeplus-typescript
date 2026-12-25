@@ -81,7 +81,7 @@ export class BlockFile {
 }
 
 /** Where the block of a place ends at the latest. */
-function limitOf(marks: Marks, mark: number, place: Place, size: number): number {
+export function limitOf(marks: Marks, mark: number, place: Place, size: number): number {
 	if (place.inside === 0) return place.block;
 	for (let next = mark + 1; next < marks.count; next++) if (marks.block(next) > place.block) return marks.block(next);
 	return size;

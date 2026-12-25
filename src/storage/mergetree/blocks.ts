@@ -24,6 +24,14 @@ export function gatherRows(block: Block, rows: Int32Array): Block {
 	);
 }
 
+export function reversedRows(block: Block): Block {
+	const last = block.rows - 1;
+	return gatherRows(
+		block,
+		Int32Array.from({ length: block.rows }, (_, row) => last - row),
+	);
+}
+
 export const filterRows = (block: Block, mask: Uint8Array, count: number): Block =>
 	new Block(
 		block.columns.map((column) => ({ ...column, column: column.column.filter(mask, count) })),

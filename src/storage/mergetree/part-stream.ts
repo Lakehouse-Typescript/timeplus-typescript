@@ -1,0 +1,280 @@
+import { type Column, ColumnVector } from "../../columns/index.ts";
+import { Block, type Header, type NameAndType } from "../../common/block.ts";
+import type { ActionsDag } from "../../interpreter/actions.ts";
+import type { QueryContext } from "../../interpreter/context.ts";
+import { rowFilter } from "../../processors/filter.ts";
+import type { DataType } from "../../types/index.ts";
+import type { ColumnsDescription } from "../columns.ts";
+import { concatBlocks, filterRows, gatherRows, reversedRows, runActions } from "./blocks.ts";
+import type { MarkRange } from "./marks.ts";
+import type { SortedInput } from "./merge-rows.ts";
+import type { DataPart } from "./part.ts";
+import { PartReader } from "./part-reader.ts";
+import type { SelectedPart } from "./select.ts";
+import { partColumns, ROW_EXISTS, valueOfPart } from "./virtuals.ts";
+
+/** Computes something from columns and leaves the rows for which one of the results is true. */
+export interface ReadFilter {
+	readonly actions: ActionsDag;
+	readonly column: string;
+}
+
+/** What to read of each part, and how. */
+export interface ReadPlan {
+	readonly context: QueryContext;
+	/** Columns of the table as they are now. */
+	readonly columns: ColumnsDescription;
+	/** Columns, subcolumns and virtual columns. Those that {@link filters} need are read first, the others only where rows are left. */
+	readonly names: readonly string[];
+	readonly virtuals: ReadonlyMap<string, DataType>;
+	/** Applied one after the other. */
+	readonly filters: readonly ReadFilter[];
+	/** Columns that must be there in the end even if a filter takes them. */
+	readonly keep: ReadonlySet<string>;
+	/** Also gives rows that were deleted but are still in their part. */
+	readonly withDeleted: boolean;
+	readonly sampleFactor: number;
+	/** The shard of the stream that the parts belong to. */
+	readonly shard: number;
+	readonly maxRows: number;
+	/** 0 for no limit. */
+	readonly maxBytes: number;
+	/** Starts with small blocks, since the query may have enough rows soon. */
+	readonly startsSmall: boolean;
+	/** From the last row to the first. */
+	readonly reversed: boolean;
+	/** New names of columns that a part has under older names. */
+	readonly renames?: ((part: DataPart) => ReadonlyMap<string, string> | undefined) | undefined;
+	/** Told about all rows that are read, before any are left out. */
+	readonly onRead: (rows: number, bytes: number) => void;
+}
+
+/** Reads columns of a table and virtual ones from granules of one part. */
+class ColumnsReader {
+	readonly #part: DataPart;
+	readonly #index: number;
+	readonly #plan: ReadPlan;
+	readonly #reader: PartReader | undefined;
+	readonly #names: readonly string[];
+
+	constructor({ part, index }: SelectedPart, names: readonly string[], plan: ReadPlan) {
+		const { virtuals, columns, context } = plan;
+		const stored = names.filter((name) => !virtuals.has(name) || (name === ROW_EXISTS && part.column(name)));
+		const others = virtuals.has(ROW_EXISTS) ? [{ name: ROW_EXISTS, type: virtuals.get(ROW_EXISTS)! }] : [];
+		this.#part = part;
+		this.#index = index;
+		this.#plan = plan;
+		this.#names = names;
+		this.#reader =
+			stored.length > 0 ? new PartReader(part, stored, { columns, context, others, renames: plan.renames?.(part) }) : undefined;
+	}
+
+	#virtual(name: string, type: DataType, begin: number, rows: number): Column {
+		if (name === "_part_offset") {
+			const first = this.#part.granularity.start(begin);
+			return new ColumnVector(
+				"u64",
+				BigUint64Array.from({ length: rows }, (_, row) => BigInt(first + row)),
+			);
+		}
+		const same = (value: number | bigint): Column => type.constant(value, rows).full();
+		if (partColumns.has(name)) return type.constant(valueOfPart(name, this.#part), rows).full();
+		if (name === "_part_index") return same(BigInt(this.#index));
+		if (name === "_tp_shard") return same(this.#plan.shard);
+		return same(name === "_sample_factor" ? this.#plan.sampleFactor : 1);
+	}
+
+	read(begin: number, end: number): Block {
+		const rows = this.#part.granularity.rowsIn(begin, end);
+		const stored = this.#reader?.read(begin, end);
+		const columns = this.#names.map((name) => {
+			const found = stored?.find(name);
+			if (found) return found;
+			const type = this.#plan.virtuals.get(name)!;
+			return { name, type, column: this.#virtual(name, type, begin, rows) };
+		});
+		return new Block(columns, rows);
+	}
+
+	close(): void {
+		this.#reader?.close();
+	}
+}
+
+const bytesOf = (block: Block): number => block.columns.reduce((total, { column }) => total + column.byteSize(), 0);
+
+/** Runs a filter over a block. Gives nothing if no row is left, or else the block and which rows are left if not all are. */
+function applyFilter(
+	block: Block,
+	{ actions, column }: ReadFilter,
+	keep: ReadonlySet<string>,
+): { block: Block; mask?: Uint8Array } | undefined {
+	const result = runActions(actions, block);
+	const kept = block.columns.filter(({ name }) => keep.has(name) && !result.find(name));
+	const all = kept.length > 0 ? new Block([...result.columns, ...kept], block.rows) : result;
+	const { mask, count } = rowFilter(all.find(column)!.column);
+	if (count === 0) return undefined;
+	return count === block.rows ? { block: all } : { block: filterRows(all, mask, count), mask };
+}
+
+/** Leaves the rows of `rows` that a mask has a value for; without `rows` those are all. */
+function maskedRows(mask: Uint8Array, count: number, rows: Int32Array | undefined): Int32Array {
+	const result = new Int32Array(count);
+	let place = 0;
+	for (let i = 0; i < mask.length; i++) if (mask[i] !== 0) result[place++] = rows ? rows[i]! : i;
+	return result;
+}
+
+/** Gives the rows of some granules of a part, block by block. */
+export class PartStream implements SortedInput {
+	readonly part: DataPart;
+	readonly #plan: ReadPlan;
+	readonly #ranges: MarkRange[];
+	/** What the filters need, if there are any. */
+	readonly #first: ColumnsReader | undefined;
+	readonly #rest: ColumnsReader | undefined;
+	readonly #skipsDeleted: boolean;
+	readonly #bytesPerRow: number;
+	#granules: number;
+
+	constructor(selected: SelectedPart, plan: ReadPlan) {
+		const { part, ranges } = selected;
+		const { filters, names, withDeleted, reversed, startsSmall } = plan;
+		this.part = part;
+		this.#plan = plan;
+		this.#ranges = reversed ? [...ranges] : ranges.toReversed();
+		this.#skipsDeleted = !withDeleted && part.column(ROW_EXISTS) !== undefined;
+		const needed = new Set(filters.flatMap(({ actions }) => actions.requiredNames));
+		if (this.#skipsDeleted) needed.add(ROW_EXISTS);
+		const first = names.filter((name) => needed.has(name));
+		if (this.#skipsDeleted && !names.includes(ROW_EXISTS)) first.push(ROW_EXISTS);
+		const isFiltered = this.#skipsDeleted || filters.length > 0;
+		if (isFiltered) this.#first = new ColumnsReader(selected, first, plan);
+		const rest = isFiltered ? names.filter((name) => !needed.has(name)) : names;
+		if (rest.length > 0 || !isFiltered) this.#rest = new ColumnsReader(selected, rest, plan);
+		const sizes = part.columnSizes;
+		const bytes = names.reduce((total, name) => total + (sizes.get(name)?.uncompressed ?? 0), 0);
+		this.#bytesPerRow = part.rows > 0 ? bytes / part.rows : 0;
+		this.#granules = startsSmall ? 1 : Number.POSITIVE_INFINITY;
+	}
+
+	/** The granules of the next block. */
+	#nextRange(): MarkRange | undefined {
+		const ranges = this.#ranges;
+		const range = ranges.at(-1);
+		if (!range) return undefined;
+		const { maxRows, maxBytes, reversed } = this.#plan;
+		const { granularity } = this.part;
+		const byBytes = maxBytes > 0 && this.#bytesPerRow > 0 ? Math.floor(maxBytes / this.#bytesPerRow) : maxRows;
+		const wanted = Math.min(maxRows, byBytes);
+		const { begin, end } = range;
+		let count = 1;
+		// A block ends with the granule whose end is the nearest to what is wanted.
+		for (let rows = granularity.rowsOf(reversed ? end - 1 : begin); count < end - begin && count < this.#granules; count++) {
+			const next = granularity.rowsOf(reversed ? end - 1 - count : begin + count);
+			if (rows + next / 2 > wanted) break;
+			rows += next;
+		}
+		if (this.#granules < Number.POSITIVE_INFINITY) this.#granules *= 2;
+		if (count === end - begin) {
+			ranges.pop();
+			return range;
+		}
+		const middle = reversed ? end - count : begin + count;
+		ranges[ranges.length - 1] = reversed ? { begin, end: middle } : { begin: middle, end };
+		return reversed ? { begin: middle, end } : { begin, end: middle };
+	}
+
+	/** Reads the other columns only from granules that have rows left. */
+	#readRest(begin: number, end: number, rows: Int32Array): Block {
+		const { granularity } = this.part;
+		const rest = this.#rest!;
+		const base = granularity.start(begin);
+		const blocks: Block[] = [];
+		let mark = begin;
+		for (let i = 0; i < rows.length; ) {
+			mark = granularity.markOf(base + rows[i]!);
+			const from = mark;
+			const start = granularity.start(from) - base;
+			const firstRow = i;
+			// Goes on for as long as the next granule has rows too.
+			for (; mark < end; mark++) {
+				const limit = granularity.start(mark) - base + granularity.rowsOf(mark);
+				const before = i;
+				while (i < rows.length && rows[i]! < limit) i++;
+				if (i === before) break;
+			}
+			const block = rest.read(from, mark);
+			this.#plan.onRead(0, bytesOf(block));
+			const count = i - firstRow;
+			blocks.push(
+				count === block.rows
+					? block
+					: gatherRows(
+							block,
+							rows.subarray(firstRow, i).map((row) => row - start),
+						),
+			);
+		}
+		return concatBlocks(blocks);
+	}
+
+	/** Gives nothing if no row is left. */
+	#read({ begin, end }: MarkRange): Block | undefined {
+		const { filters, keep, onRead } = this.#plan;
+		if (!this.#first) {
+			const block = this.#rest!.read(begin, end);
+			onRead(block.rows, bytesOf(block));
+			return block;
+		}
+		let block = this.#first.read(begin, end);
+		onRead(block.rows, bytesOf(block));
+		let rows: Int32Array | undefined;
+		if (this.#skipsDeleted) {
+			const { mask, count } = rowFilter(block.find(ROW_EXISTS)!.column);
+			if (count === 0) return undefined;
+			if (count < block.rows) {
+				rows = maskedRows(mask, count, undefined);
+				block = filterRows(block, mask, count);
+			}
+		}
+		for (const filter of filters) {
+			const left = applyFilter(block, filter, keep);
+			if (!left) return undefined;
+			block = left.block;
+			if (left.mask) rows = maskedRows(left.mask, block.rows, rows);
+		}
+		if (!this.#rest) return block;
+		if (rows) return new Block([...block.columns, ...this.#readRest(begin, end, rows).columns], block.rows);
+		const rest = this.#rest.read(begin, end);
+		onRead(0, bytesOf(rest));
+		return new Block([...block.columns, ...rest.columns], block.rows);
+	}
+
+	/** The next block, or one without rows and columns if none of its rows are left. */
+	next(): Block | undefined {
+		const range = this.#nextRange();
+		if (!range) return undefined;
+		const block = this.#read(range) ?? new Block([], 0);
+		return this.#plan.reversed && block.rows > 1 ? reversedRows(block) : block;
+	}
+
+	close(): void {
+		this.#first?.close();
+		this.#rest?.close();
+	}
+}
+
+/** Names and types that blocks have after some filters. */
+export function headerAfter(header: Header, filters: readonly ReadFilter[], keep: ReadonlySet<string>): Header {
+	let result = header;
+	for (const { actions } of filters) {
+		const block = new Block(
+			result.map(({ name, type }) => ({ name, type, column: type.createColumn() })),
+			0,
+		);
+		const next: NameAndType[] = [...runActions(actions, block).header];
+		result = [...next, ...result.filter(({ name }) => keep.has(name) && !next.some((column) => column.name === name))];
+	}
+	return result.map(({ name, type }) => ({ name, type }));
+}

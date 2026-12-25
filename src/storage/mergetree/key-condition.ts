@@ -205,12 +205,11 @@ export class KeyCondition {
 	readonly #types: readonly DataType[];
 	readonly #singlePoint: boolean;
 
-	private constructor(builder: KeyConditionBuilder, filter: FilterNode | undefined) {
-		this.keys = builder.keys;
-		this.#types = builder.types;
-		this.#singlePoint = builder.singlePoint;
-		this.condition = filter ? joinArguments(buildCondition(filter, (node) => builder.atom(node))) : unknown;
-		this.relaxed = builder.relaxed || !filter || hasLoosePart(this.condition);
+	private constructor(keys: readonly string[], types: readonly DataType[], singlePoint: boolean, condition: Condition<KeyAtom>) {
+		this.keys = keys;
+		this.#types = types;
+		this.#singlePoint = singlePoint;
+		this.condition = condition;
 	}
 
 	/** `actions` computes the columns `keys` of the key. */
@@ -224,8 +223,23 @@ export class KeyCondition {
 	): Promise<KeyCondition> {
 		return sets.build(() => {
 			const builder = new KeyConditionBuilder(keys, actions, sets, context, options.singlePoint ?? false);
-			return new KeyCondition(builder, filter && pushInversion(filterNode(filter.outputs[0]!)));
+			const tree = filter && pushInversion(filterNode(filter.outputs[0]!));
+			const condition = tree ? joinArguments(buildCondition(tree, (node) => builder.atom(node))) : unknown;
+			const result = new KeyCondition(builder.keys, builder.types, builder.singlePoint, condition);
+			result.relaxed = builder.relaxed || !tree || hasLoosePart(condition);
+			return result;
 		});
+	}
+
+	/** The same condition, and also that a column of the key is in a range. Undefined if the key does not have the column. */
+	restrict(name: string, range: Range): KeyCondition | undefined {
+		const key = this.keys.indexOf(name);
+		if (key < 0) return undefined;
+		const atom: KeyAtom = { kind: "range", key, negated: false, steps: [], range, type: this.#types[key]! };
+		const condition: Condition<KeyAtom> = { kind: "and", left: this.condition, right: { kind: "atom", atom } };
+		const result = new KeyCondition(this.keys, this.#types, this.#singlePoint, condition);
+		result.relaxed = this.relaxed;
+		return result;
 	}
 
 	/** The key cannot leave out anything. */
