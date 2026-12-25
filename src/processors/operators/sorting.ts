@@ -7,6 +7,7 @@ import { SortMemory } from "../memory.ts";
 import { GeneratorOperator, type Operator } from "../operator.ts";
 import { compareAcross } from "../sort/compare.ts";
 import { concatRows, mergeRuns, mergeRunsUnordered, SortKeys } from "../sort/merge-runs.ts";
+import { mergedBlocks, unionBelow } from "../sort/merged-blocks.ts";
 import { sortPermutation } from "../sort/permutation.ts";
 import type { SortingSettings } from "../steps/sorting.ts";
 
@@ -94,21 +95,45 @@ export class SortingTransform extends GeneratorOperator {
 		return { mask, count };
 	}
 
-	async *#merge(chunks: readonly Rows[]): AsyncGenerator<Chunk, void> {
+	/** With `streams`, the numbers of the streams that the chunks came from, the blocks are those of a merge of sorted streams. */
+	async *#merge(chunks: readonly Rows[], streams?: readonly number[]): AsyncGenerator<Chunk, void> {
 		if (chunks.length === 0) return;
 		if (chunks.length === 1) {
 			yield this.#give(chunks[0]!.columns, chunks[0]!.rows);
 			return;
 		}
 		const { columns, order } = await this.#mergeOrder(chunks);
-		const step = this.#settings.maxBlockSize;
-		for (let at = 0; at < order.length; at += step) {
-			const rows = order.subarray(at, at + step);
+		let start = 0;
+		for (const end of this.#blocks(chunks, order, streams)) {
+			const rows = order.subarray(start, end);
+			start = end;
 			yield this.#give(
 				columns.map((column) => column.gather(rows)),
 				rows.length,
 			);
 		}
+	}
+
+	/** Where the blocks of merged rows end. */
+	#blocks(chunks: readonly Rows[], order: Uint32Array, streams: readonly number[] | undefined): number[] {
+		const { maxBlockSize } = this.#settings;
+		if (!streams?.some((stream) => stream !== streams[0])) {
+			return Array.from({ length: Math.ceil(order.length / maxBlockSize) }, (_, i) => Math.min((i + 1) * maxBlockSize, order.length));
+		}
+		const sizes = new Map<number, number>();
+		const origins = new Uint32Array(chunks.reduce((total, { rows }) => total + rows, 0));
+		let row = 0;
+		for (const [i, { rows }] of chunks.entries()) {
+			const stream = streams[i]!;
+			const size = (sizes.get(stream) ?? 0) + rows;
+			sizes.set(stream, this.#limit > 0 ? Math.min(size, this.#limit) : size);
+			origins.fill(stream, row, (row += rows));
+		}
+		return mergedBlocks(
+			order.map((from) => origins[from]!),
+			sizes,
+			maxBlockSize,
+		);
 	}
 
 	async #mergeOrder(chunks: readonly Rows[]): Promise<{ columns: readonly Column[]; order: Uint32Array }> {
@@ -139,6 +164,8 @@ export class SortingTransform extends GeneratorOperator {
 		let filter: Rows | undefined;
 		let count = 0;
 		let bytes = 0;
+		const union = unionBelow(this.#input);
+		let streams: number[] | undefined = union && [];
 		for await (const chunk of this.chunks(this.#input)) {
 			if (chunk.rows === 0) continue;
 			let rows = this.#take(chunk);
@@ -154,6 +181,7 @@ export class SortingTransform extends GeneratorOperator {
 			rows = this.#sort(rows);
 			if (limit >= FILTER_FROM && rows.rows >= limit && (!filter || this.#before(filter, last(rows, limit)).count > 0)) filter = rows;
 			sorted.push(rows);
+			streams?.push(union!.inputs.indexOf(union!.last!));
 			pending += rows.rows;
 			count += rows.rows;
 			const size = byteSize(rows);
@@ -164,11 +192,12 @@ export class SortingTransform extends GeneratorOperator {
 				const { columns, order } = await this.#mergeOrder(sorted);
 				const merged = { columns: columns.map((column) => column.gather(order)), rows: order.length };
 				sorted = [merged];
+				streams = undefined;
 				pending = merged.rows;
 				if (merged.rows === limit) best = merged;
 			}
 		}
-		yield* this.#merge(sorted);
+		yield* this.#merge(sorted, streams);
 	}
 
 	/** Rows come in groups with equal known keys. Each time a group is complete, all rows so far are sorted and given. */

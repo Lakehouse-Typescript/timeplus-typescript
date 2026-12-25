@@ -15,6 +15,8 @@ export class UnionOperator extends Operator {
 	/** Inputs that have more to give, the next one first. */
 	readonly #waiting: Operator[];
 	#isFirst = true;
+	/** The input that the last chunk came from. */
+	last: Operator | undefined;
 
 	constructor(header: Header, inputs: readonly Operator[]) {
 		super(header, inputs);
@@ -37,6 +39,7 @@ export class UnionOperator extends Operator {
 
 	/** Inputs take turns, as with a single thread of Proton. Only at the start the first one comes twice in a row. */
 	#take(chunk: Chunk | undefined): Chunk | undefined {
+		if (chunk) this.last = this.#waiting[0];
 		if (this.#isFirst && chunk) this.#isFirst = false;
 		else {
 			const input = this.#waiting.shift()!;

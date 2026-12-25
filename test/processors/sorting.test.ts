@@ -156,3 +156,14 @@ test("collations", async () => {
 	assert.equal(await run("SELECT array_join([['я', 'а'], ['Я'], ['ё', 'я']]) AS s ORDER BY s COLLATE 'ru'"), "['ё','я']\n['я','а']\n['Я']");
 	assert.match(await run("SELECT '' AS x ORDER BY x COLLATE 'qq'"), /^Code: 186/);
 });
+
+test("blocks of merged streams", async () => {
+	const all = "SELECT x, block_size(), row_number_in_block() FROM (SELECT x FROM";
+	assert.equal(
+		await run(
+			`${all} (SELECT number AS x FROM numbers(5) UNION ALL SELECT number * 2 FROM numbers(5, 3) UNION ALL SELECT number FROM numbers(3)) ORDER BY x)`,
+		),
+		"0\t8\t0\n0\t8\t1\n1\t8\t2\n1\t8\t3\n2\t8\t4\n2\t8\t5\n3\t8\t6\n4\t8\t7\n10\t3\t0\n12\t3\t1\n14\t3\t2",
+	);
+	assert.equal(await run(`${all} (SELECT 1 AS x UNION ALL SELECT 3 UNION ALL SELECT 2) ORDER BY x)`), "1\t1\t0\n2\t1\t0\n3\t1\t0");
+});
