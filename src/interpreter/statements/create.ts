@@ -6,6 +6,7 @@ import { backQuoteIfNeeded, cloneNode, formatNode } from "../../parser/index.ts"
 import type { Database, DatabaseChanges } from "../../storage/catalog.ts";
 import { checkColumnType } from "../../storage/check-types.ts";
 import { ColumnsDescription } from "../../storage/columns.ts";
+import { sharedEngines } from "../../storage/definition-history.ts";
 import { findTableEngine, createTable as makeTable } from "../../storage/engines/registry.ts";
 import { checkFlatDefaults, makeColumns } from "../../storage/make-columns.ts";
 import type { Table, TableId } from "../../storage/table.ts";
@@ -326,7 +327,7 @@ async function addTable(query: CreateQuery, columns: ColumnsDescription, context
 			throw new DbError("NOT_IMPLEMENTED", `ATTACH ... FROM ... query is not supported for ${table.engine} engine, ${reason}`);
 		}
 		checkTable(table);
-		if (!query.attach && table.engine === "Stream") await checkStream(id, columns, context);
+		if (!query.attach && sharedEngines.has(table.engine)) await checkStream(id, columns, context);
 		await changes.add(table, context.session.user);
 		isAdded = true;
 		await table.startup();

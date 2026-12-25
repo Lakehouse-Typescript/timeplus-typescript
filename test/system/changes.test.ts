@@ -335,6 +335,10 @@ test("defaults that need a nested column as a whole", async () => {
 			"CREATE STREAM s (a int, c array(tuple(x int8, y string)), d int DEFAULT length(c))",
 			"Code: 47. DB::Exception: Failed to create stream 'default.s', error=Failed to create stream: {ns=default name=s id=<uuid>}. (UNKNOWN_IDENTIFIER)",
 		],
+		[
+			"CREATE STREAM n (a int, c array(tuple(x int8, y string)) ALIAS [(1, 'q')]) ENGINE = Null",
+			"Code: 43. DB::Exception: Failed to create stream 'default.n', error=Failed to create stream: {ns=default name=n id=<uuid>}. (ILLEGAL_TYPE_OF_ARGUMENT)",
+		],
 		["CREATE STREAM s (a int)"],
 		[
 			"ALTER STREAM s ADD COLUMN c array(tuple(x int8, y string)) DEFAULT [(1, 'q')]",
