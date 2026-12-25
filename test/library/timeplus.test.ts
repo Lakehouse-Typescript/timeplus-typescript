@@ -19,6 +19,8 @@ async function withDatabase(run: (db: Timeplus) => Promise<void>, options = {}):
 
 const failure = (code: string, message: RegExp) => (error: unknown) => {
 	assert.ok(error instanceof TimeplusError, String(error));
+	// A cause would print the same text and stack twice.
+	assert.equal(error.cause, undefined);
 	assert.equal(error.codeName, code);
 	assert.match(error.message, message);
 	return true;

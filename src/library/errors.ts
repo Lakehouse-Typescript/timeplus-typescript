@@ -11,7 +11,7 @@ export class TimeplusError extends Error {
 	readonly codeName: ErrorCodeName;
 
 	constructor(error: DbError) {
-		super(decodeUtf8(error.message + (error.place ?? "")), { cause: error });
+		super(decodeUtf8(error.message + (error.place ?? "")));
 		this.code = error.code;
 		this.codeName = error.codeName;
 	}
