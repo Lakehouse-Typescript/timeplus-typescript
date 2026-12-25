@@ -136,7 +136,7 @@ export class DistinctTransform extends StatefulTransform {
 			this.stop();
 			return undefined;
 		}
-		if (rows === 0) return chunk.context && chunk;
+		if (rows === 0) return chunk;
 		if (finder.empty) {
 			this.#only = true;
 			return chunk.slice(0, 1);

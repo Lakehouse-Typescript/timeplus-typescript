@@ -259,16 +259,23 @@ export class ViewPipeline {
 			this.#points = undefined;
 		}
 		for (const [i, source] of run.sources.entries()) if (this.#leftOut[i]?.length) source.leaveOut(this.#leftOut[i]!);
-		run.follow({ idle: () => writer.idle() });
+		const { traffic } = this;
+		const { readRows, readBytes } = traffic;
+		const countRead = (): void => {
+			traffic.readRows = readRows + context.progress.readRows;
+			traffic.readBytes = readBytes + context.progress.readBytes;
+		};
+		run.follow({
+			idle() {
+				countRead();
+				return writer.idle();
+			},
+		});
 		this.#validate();
 		this.#status = "Executing";
 		attempt.startTime = Date.now();
-		const { traffic } = this;
-		const { readRows, readBytes } = traffic;
-		// Silent sources give chunks without rows, so that this goes on even if the query has nothing to give.
 		for await (const chunk of run) {
-			traffic.readRows = readRows + context.progress.readRows;
-			traffic.readBytes = readBytes + context.progress.readBytes;
+			countRead();
 			if (chunk.rows === 0) continue;
 			const columns = positions.map((from, i) => {
 				return castColumn(chunk.columns[from]!.full(), run.header[from]!.type, header[i]!.type, context);

@@ -137,6 +137,28 @@ describe("HTTP interface", () => {
 		await until(() => queries.size === 0);
 	});
 
+	it("tells of a query that does not end before it has rows", async () => {
+		assert.equal(await text("create stream silent (i int32, s string)"), "");
+		const starts = {
+			"select i, s from silent format TabSeparatedWithNamesAndTypes": "i\ts\nint32\tstring\n",
+			"select distinct i from silent format CSVWithNames": '"i"\n',
+			"select i from silent limit 1 by i format RowBinaryWithNames": "\x01\x01i",
+			"select i from silent format Native": "\x01\x00\x01i\x05int32",
+		};
+		for (const [query, start] of Object.entries(starts)) {
+			const stop = new AbortController();
+			const { status, body } = await fetch(`http://127.0.0.1:${server.http}/`, {
+				method: "POST",
+				body: query,
+				headers: { Authorization: auth },
+				signal: stop.signal,
+			});
+			const first = await body!.getReader().read();
+			assert.deepEqual([status, Buffer.from(first.value!).toString("latin1")], [200, start]);
+			stop.abort();
+		}
+	});
+
 	it("lets users use their databases only", async () => {
 		assert.equal(await text("create database d"), "");
 		const refused = await fetch(`http://127.0.0.1:${server.http}/`, { method: "POST", body: "create stream d.x (a int)" });

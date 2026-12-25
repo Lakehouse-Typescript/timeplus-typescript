@@ -42,7 +42,7 @@ export class LimitByTransform extends StatefulTransform {
 
 	protected compute(chunk: Chunk): Chunk | undefined {
 		const { columns, rows } = chunk;
-		if (rows === 0) return chunk.context && chunk;
+		if (rows === 0) return chunk;
 		const finder = this.#finder;
 		const groups = finder.empty ? undefined : finder.groups(columns, rows);
 		if (finder.size > this.#counts.length) {

@@ -1,5 +1,5 @@
 import { type Column, ColumnArray, ColumnNullable, ColumnVector, ColumnWide } from "../columns/index.ts";
-import type { Block, Header } from "../common/block.ts";
+import { Block, type Header } from "../common/block.ts";
 import { stringToBytes } from "../common/bstr.ts";
 import { ByteWriter } from "../common/bytes.ts";
 import { DbError } from "../common/errors.ts";
@@ -669,6 +669,11 @@ export class NativeOutput extends OutputFormat {
 	constructor(header: Header, settings: FormatSettings) {
 		super(header, settings);
 		this.#writer = new NativeWriter(this.output, settings.clientRevision, settings);
+	}
+
+	/** Names and types come with every block, so that one without rows tells them. */
+	override start(): void {
+		this.#writer.write(Block.empty(this.header));
 	}
 
 	protected writeBlock(block: Block): void {

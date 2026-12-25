@@ -72,6 +72,11 @@ export abstract class OutputFormat {
 		if (this.checksUtf8) fixUtf8(this.output, start);
 	}
 
+	/** Writes what stands before the first row, for a query whose rows are still to come. */
+	start(): void {
+		this.run(() => {});
+	}
+
 	write(block: Block): void {
 		this.run(() => this.writeBlock(block));
 	}
