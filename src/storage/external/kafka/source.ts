@@ -1,5 +1,4 @@
 import type { Column } from "../../../columns/index.ts";
-import type { Header, NameAndType } from "../../../common/block.ts";
 import { bytesToString } from "../../../common/bstr.ts";
 import type { ByteReader, ByteWriter } from "../../../common/bytes.ts";
 import { DbError } from "../../../common/errors.ts";
@@ -9,43 +8,16 @@ import type { QueryContext } from "../../../interpreter/context.ts";
 import { Chunk } from "../../../processors/chunk.ts";
 import type { Next } from "../../../processors/operator.ts";
 import { type SequenceRange, type SourceFacts, StreamingSource } from "../../../processors/streaming-source.ts";
-import type { ColumnsDescription } from "../../columns.ts";
+import { type MessageColumns, messageKey } from "../facts.ts";
 import { MessageParser, type MessageRows } from "../messages.ts";
 import type { Traffic } from "../stream.ts";
 import type { AvroKeys } from "./avro-keys.ts";
-import { factColumn, keyCheck, MessageList, messageFacts, messageHeaders, messageKey, messageTime } from "./facts.ts";
-
-/** What a query reads from a topic: which columns come from the content of messages, and which say something about them. */
-export interface TopicColumns {
-	readonly header: Header;
-	/** Columns of {@link header} that are in the content; or another one, if there is none, to know the number of rows. */
-	readonly content: Header;
-	/** Names of all columns that are in the content. */
-	readonly names: readonly string[];
-	/** Columns that are not in the content. */
-	readonly facts: readonly NameAndType[];
-}
-
-const fromMessage: ReadonlySet<string> = new Set([messageKey, messageHeaders, messageTime]);
-const factNames: ReadonlySet<string> = new Set(messageFacts.map(({ name }) => name));
-
-export function topicColumns(header: Header, columns: ColumnsDescription): TopicColumns {
-	const isFact = ({ name }: NameAndType): boolean => fromMessage.has(name) || (factNames.has(name) && !columns.has(name));
-	const facts = header.filter(isFact);
-	const content = header.filter((column) => !isFact(column));
-	if (content.length === 0) {
-		const first = Array.from(columns).find(({ defaultKind }) => !defaultKind);
-		if (!first) throw new DbError("LOGICAL_ERROR", "There is no column to read");
-		content.push({ name: first.name, type: first.type });
-	}
-	const names = columns.physical.map(({ name }) => name).filter((name) => !fromMessage.has(name));
-	return { header, content, names, facts };
-}
+import { factColumn, keyCheck, MessageList } from "./facts.ts";
 
 export interface KafkaSourceOptions {
 	readonly topic: string;
 	readonly partition: number;
-	readonly columns: TopicColumns;
+	readonly columns: MessageColumns;
 	readonly format: string;
 	readonly settings: ConstructorParameters<typeof MessageParser>[0]["settings"];
 	readonly context: QueryContext;

@@ -1,26 +1,11 @@
 import { allocateVector, type Column, ColumnMap, ColumnNullable, ColumnVector, StringBuilder } from "../../../columns/index.ts";
-import type { NameAndType } from "../../../common/block.ts";
 import { bytesToString } from "../../../common/bstr.ts";
 import { DbError } from "../../../common/errors.ts";
 import { type MessageRange, type Messages, readHeaders } from "../../../connectors/kafka/records.ts";
-import { type DataType, type FixedStringType, isMap, isNullable, parseType, types } from "../../../types/index.ts";
+import { type DataType, type FixedStringType, isMap, isNullable } from "../../../types/index.ts";
+import { checkHeadersType, messageHeaders, messageKey, messageTime, textColumn, wholeNumbers } from "../facts.ts";
 
-/** Columns that say something about a message besides its content. */
-
-export const messageKey = "_tp_message_key";
-export const messageHeaders = "_tp_message_headers";
-export const messageTime = "_tp_time";
-const time = parseType("datetime64(3, 'UTC')");
-
-export const messageFacts: readonly NameAndType[] = [
-	{ name: "_tp_append_time", type: time },
-	{ name: messageTime, type: time },
-	{ name: "_tp_process_time", type: time },
-	{ name: "_tp_shard", type: types.int32 },
-	{ name: "_tp_sn", type: types.int64 },
-	{ name: messageKey, type: types.string },
-	{ name: messageHeaders, type: parseType("map(string, string)") },
-];
+/** What messages of Kafka say about themselves, as columns. */
 
 /** Some messages in a row, which may come from several batches. */
 export class MessageList {
@@ -62,28 +47,17 @@ export class MessageList {
 /** Makes a column with a value for each message. */
 export type FactColumn = (list: MessageList) => Column;
 
-function wholeNumbers(list: MessageList, valueOf: (messages: Messages, row: number) => number): Column {
-	const data = new BigInt64Array(list.count);
-	const words = new Int32Array(data.buffer);
+function numbersOf(list: MessageList, valueOf: (messages: Messages, row: number) => number): Column {
+	const numbers = new Float64Array(list.count);
 	list.each((messages, row, i) => {
-		const value = valueOf(messages, row);
-		words[2 * i] = value;
-		words[2 * i + 1] = Math.floor(value / 2 ** 32);
+		numbers[i] = valueOf(messages, row);
 	});
-	return new ColumnVector("i64", data);
-}
-
-/** Puts texts in a column of any type for texts. */
-function textColumn(type: DataType, texts: StringBuilder): Column {
-	const column = texts.finish();
-	if (type.id === "string") return column;
-	const builder = type.defaults(0).builder(column.size);
-	for (let i = 0; i < column.size; i++) builder.append(column.get(i));
-	return builder.finish();
+	return wholeNumbers(numbers);
 }
 
 function headersColumn(type: DataType): FactColumn {
-	if (!isMap(type)) throw new DbError("ILLEGAL_COLUMN", "`_tp_message_headers` column must have type of map(string, string)");
+	checkHeadersType(type);
+	if (!isMap(type)) throw new TypeError("Headers need a map");
 	const { key, value } = type;
 	/** The client takes headers as texts that end with a zero. */
 	const append = (texts: StringBuilder, bytes: Uint8Array): void => {
@@ -179,15 +153,15 @@ export function factColumn(name: string, type: DataType, decodeKey?: KeyDecoder)
 		case messageHeaders:
 			return headersColumn(type);
 		case messageTime:
-			return (list) => wholeNumbers(list, ({ times, timeKind }, row) => (timeKind === "none" ? 0 : times[row]!));
+			return (list) => numbersOf(list, ({ times, timeKind }, row) => (timeKind === "none" ? 0 : times[row]!));
 		case "_tp_append_time":
-			return (list) => wholeNumbers(list, ({ times, timeKind }, row) => (timeKind === "append" ? times[row]! : 0));
+			return (list) => numbersOf(list, ({ times, timeKind }, row) => (timeKind === "append" ? times[row]! : 0));
 		case "_tp_process_time":
-			return (list) => wholeNumbers(list, () => Date.now());
+			return (list) => numbersOf(list, () => Date.now());
 		case "_tp_shard":
 			return ({ count, partition }) => new ColumnVector("i32", new Int32Array(count).fill(partition));
 		case "_tp_sn":
-			return (list) => wholeNumbers(list, ({ offsets }, row) => offsets[row]!);
+			return (list) => numbersOf(list, ({ offsets }, row) => offsets[row]!);
 		default:
 			return undefined;
 	}

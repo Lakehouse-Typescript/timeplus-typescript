@@ -13,22 +13,30 @@ import { parseSeekTo } from "../../../interpreter/rewrite/seek.ts";
 import { columnsOf } from "../../../interpreter/table-reading.ts";
 import type { Expression } from "../../../parser/ast.ts";
 import type { PlanStep } from "../../../processors/plan.ts";
-import { type DataType, isMap, isNullable } from "../../../types/index.ts";
+import { type DataType, isNullable } from "../../../types/index.ts";
 import { TableDescriber } from "../../describe.ts";
 import { parseShards } from "../../stream/prune.ts";
 import { pointsOfShards } from "../../stream/read.ts";
 import { Sharding } from "../../stream/sharding.ts";
 import type { ReadRequest, Sink } from "../../table.ts";
+import {
+	checkHeadersType,
+	checkOneMessagePerRow,
+	hasMessageFacts,
+	messageColumns,
+	messageFacts,
+	messageHeaders,
+	messageKey,
+	messageTime,
+} from "../facts.ts";
 import { inferMessageColumns } from "../infer.ts";
 import type { ExternalSettings } from "../settings.ts";
 import { ExternalStream, type ExternalStreamArguments, registerExternalStreamType } from "../stream.ts";
 import { AvroKeys } from "./avro-keys.ts";
 import { awsRegion, kafkaConfig } from "./config.ts";
 import { codeOf, translated } from "./errors.ts";
-import { messageFacts, messageHeaders, messageKey, messageTime } from "./facts.ts";
 import { type PartitionToRead, ReadFromKafkaStep } from "./read.ts";
 import { KafkaSink } from "./sink.ts";
-import { topicColumns } from "./source.ts";
 
 const EARLIEST = -2;
 const LATEST = -1;
@@ -45,11 +53,6 @@ function checkKeyType(type: DataType, isAvro: boolean): void {
 	const plain = isNullable(type) ? type.nested : type;
 	if (isAvro ? texts.has(plain.id) : keyTypes.test(plain.id)) return;
 	throw new DbError("ILLEGAL_COLUMN", `\`${messageKey}\` column does not support type ${plain.name}`);
-}
-
-function checkHeadersType(type: DataType): void {
-	if (isMap(type) && texts.has(type.key.id) && texts.has(type.value.id)) return;
-	throw new DbError("ILLEGAL_COLUMN", `\`${messageHeaders}\` column must have type of map(string, string)`);
 }
 
 /** A topic of Kafka or Redpanda. */
@@ -91,8 +94,7 @@ class KafkaStream extends ExternalStream {
 	}
 
 	override get hasOneMessagePerRow(): boolean {
-		const { columns } = this.metadata;
-		return [messageTime, messageKey, messageHeaders].some((name) => columns.has(name)) || super.hasOneMessagePerRow;
+		return hasMessageFacts(this.metadata.columns) || super.hasOneMessagePerRow;
 	}
 
 	#checkClient(purpose: "consumer" | "producer"): Host {
@@ -144,12 +146,8 @@ class KafkaStream extends ExternalStream {
 
 	override checkSettings(settings: ExternalSettings): void {
 		this.#checkSettings(settings);
-		const { columns } = this.metadata;
-		if (!columns.has(messageKey) && !columns.has(messageHeaders)) return;
-		if (settings.isChanged("one_message_per_row") && !settings.bool("one_message_per_row")) {
-			const names = [messageTime, messageKey, messageHeaders].map((name) => `\`${name}\``).join(" / ");
-			invalid(`\`one_message_per_row\` cannot be set to \`false\` when the ${names} column is defined`);
-		}
+		const name = "one_message_per_row";
+		checkOneMessagePerRow(this.metadata.columns, settings.isChanged(name) ? settings.bool(name) : undefined);
 	}
 
 	#checkSettings(settings: ExternalSettings): void {
@@ -225,7 +223,7 @@ class KafkaStream extends ExternalStream {
 			format: this.dataFormat,
 			settings: this.formatSettings(context),
 			avroKeys: this.#avroKeys,
-			columns: topicColumns(header, this.metadata.columns),
+			columns: messageColumns(header, this.metadata.columns),
 			partitions,
 			streaming: streaming !== undefined,
 			traffic: this.traffic,

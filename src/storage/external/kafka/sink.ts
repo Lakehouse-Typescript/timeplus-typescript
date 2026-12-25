@@ -12,10 +12,10 @@ import type { Chunk } from "../../../processors/chunk.ts";
 import type { DataType } from "../../../types/index.ts";
 import type { Sharding } from "../../stream/sharding.ts";
 import type { Sink } from "../../table.ts";
+import { messageHeaders, messageKey, messageTime } from "../facts.ts";
 import { MessageOutput } from "../message-output.ts";
 import type { Traffic } from "../stream.ts";
 import { codeOf } from "./errors.ts";
-import { messageHeaders, messageKey, messageTime } from "./facts.ts";
 
 export interface KafkaSinkOptions {
 	readonly header: Header;
