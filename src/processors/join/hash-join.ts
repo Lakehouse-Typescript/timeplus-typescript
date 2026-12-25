@@ -1,4 +1,4 @@
-import type { Column } from "../../columns/index.ts";
+import { type Column, ColumnNullable } from "../../columns/index.ts";
 import type { Header } from "../../common/block.ts";
 import { DbError } from "../../common/errors.ts";
 import { type DataType, removeLowCardinality, removeNullable } from "../../types/index.ts";
@@ -8,6 +8,7 @@ import { isJoinNumber, type JoinMethod, joinMethod } from "../hash-table/choose.
 import { NO_GROUP } from "../hash-table/key-table.ts";
 import { checkSize } from "../limits.ts";
 import { AsofIndex } from "./asof.ts";
+import { CountedSize, type Making, usualMaking } from "./counted-size.ts";
 import { givesUnmatched, type JoinProbe, type JoinSide, positionOf } from "./join.ts";
 import { Joiner, type Pairs } from "./joiner.ts";
 import { anyOf, failedRows, joinKeys } from "./keys.ts";
@@ -37,6 +38,22 @@ function featuresOf({ kind, strictness }: JoinDescription) {
 const clausesOf = ({ clauses }: JoinDescription): JoinDescription["clauses"] =>
 	clauses.length > 0 ? clauses : [{ leftKeys: [], rightKeys: [] }];
 
+/** Tells whether Proton keeps all rows of a key of the right side. It does so also for some joins that give just one. */
+function keepsLists({ kind, strictness }: JoinDescription): boolean {
+	if (strictness === "all") return true;
+	if (strictness === "any") return kind === "right" || kind === "full";
+	return kind === "right" && (strictness === "semi" || strictness === "anti");
+}
+
+export interface HashJoinOptions {
+	/** {@link HashJoin.countedBytes} is needed, also if the join has no limit for bytes. */
+	readonly counts?: boolean;
+	/** Keys are kept next to the other columns also where the join does not need them, as for joins that may have to move the rows. */
+	readonly keepsKeys?: boolean;
+	/** Makes room for so many keys. */
+	readonly expected?: number;
+}
+
 /** The right side of a join in hash tables, one for each alternative of `ON`. */
 export class HashJoin implements JoinSide {
 	readonly join: JoinDescription;
@@ -45,12 +62,18 @@ export class HashJoin implements JoinSide {
 	readonly indexes: readonly KeyIndex[];
 	/** Rows that have a null in their key or fail the condition of the right side, for `RIGHT` and `FULL`. */
 	readonly unkeyed = new NumberList();
+	/** How many of them there were after each block that had some. */
+	readonly unkeyedEnds: number[] = [];
+	/** How many rows there were after each block; only for several alternatives. */
+	readonly ends: number[] = [];
 	readonly #keys: readonly (readonly number[])[];
 	readonly #conditions: readonly number[];
 	#asof: AsofIndex | undefined;
+	/** The size as Proton has it, and the columns that count. */
+	readonly #counted: { readonly size: CountedSize; readonly columns: readonly number[] } | undefined;
 	totals: Chunk | undefined;
 
-	constructor(join: JoinDescription, right: Header) {
+	constructor(join: JoinDescription, right: Header, { counts, keepsKeys, expected = 0 }: HashJoinOptions = {}) {
 		this.join = join;
 		this.header = right;
 		this.rows = new RightRows(right);
@@ -71,7 +94,18 @@ export class HashJoin implements JoinSide {
 			return joinMethod(samples, types);
 		});
 		const method = methods.every((name) => name === methods[0]) ? methods[0] : "hashed";
-		this.indexes = keyTypes.map((types) => new KeyIndex(method!, types, join.anyTakesLast));
+		this.indexes = keyTypes.map((types) => new KeyIndex(method!, types, join.anyTakesLast, expected));
+		if (!counts && join.limits.maxBytes === 0) return;
+		const size = new CountedSize({ methods: this.indexes.map((index) => index.method), lists: keepsLists(join), expected });
+		const keys = new Set(this.#keys.flat());
+		const others = right.map((_, position) => position).filter((position) => !keys.has(position));
+		const keptKeys =
+			keepsKeys || clauses.length > 1 || join.kind === "right" || join.kind === "full"
+				? [...keys]
+				: join.strictness === "asof"
+					? [this.#keys[0]!.at(-1)!]
+					: [];
+		this.#counted = { size, columns: [...keptKeys, ...others] };
 	}
 
 	get totalsHeader(): Header {
@@ -91,15 +125,23 @@ export class HashJoin implements JoinSide {
 		return this.indexes.reduce((sum, index) => sum + index.byteSize, this.rows.byteSize);
 	}
 
-	/** Takes rows in. Returns false if a limit is reached and no more should come. */
-	add(columns: readonly Column[], rows: number): boolean {
+	/** The bytes that Proton takes for this, as far as they are counted, and else {@link byteSize}. */
+	get countedBytes(): number {
+		return this.#counted?.size.bytes ?? this.byteSize;
+	}
+
+	/** Takes rows in. Returns false if a limit is reached and no more should come. `making` tells how the columns were made. */
+	add(columns: readonly Column[], rows: number, making: Making = usualMaking): boolean {
 		if (rows === 0) return true;
 		const base = this.rows.rows;
 		const single = this.indexes.length === 1;
 		const { anyTakesLast } = this.join;
-		const { all } = featuresOf(this.join);
-		let used = this.indexes.length !== 1 || all || this.join.strictness === "asof";
+		let used = this.indexes.length !== 1 || keepsLists(this.join) || this.join.strictness === "asof";
 		const unkeyed: number[] = [];
+		const unkeyedEnds: number[] = [];
+		const keepsUnkeyed = single && (this.join.kind === "right" || this.join.kind === "full");
+		const size = this.#counted?.size;
+		const marks: Making[] = [];
 		for (const [i, index] of this.indexes.entries()) {
 			const keys = this.#keys[i]!.map((position) => columns[position]!);
 			if (keys.length === 0) {
@@ -113,16 +155,35 @@ export class HashJoin implements JoinSide {
 			const equal = this.join.strictness === "asof" ? plain.slice(0, -1) : plain;
 			const added = index.insert(equal, rows, anyOf(nulls, condition));
 			used ||= added > 0 || nulls !== undefined || anyTakesLast === true;
-			if (!single) continue;
-			if (nulls) for (let row = 0; row < rows; row++) if (nulls[row] !== 0) unkeyed.push(base + row);
-			if (condition) for (let row = 0; row < rows; row++) if (condition[row] !== 0 && !nulls?.[row]) unkeyed.push(base + row);
+			size?.addKeys(i, index.groups.subarray(base, base + rows), NO_GROUP, index.method === "string" ? plain[0] : undefined);
+			if (!keepsUnkeyed) continue;
+			if (nulls) {
+				for (let row = 0; row < rows; row++) if (nulls[row] !== 0) unkeyed.push(base + row);
+				unkeyedEnds.push(unkeyed.length);
+				marks.push(keys.filter((key) => key instanceof ColumnNullable).length > 1 ? { by: "size" } : making);
+			}
+			if (condition) {
+				for (let row = 0; row < rows; row++) if (condition[row] !== 0 && !nulls?.[row]) unkeyed.push(base + row);
+				unkeyedEnds.push(unkeyed.length);
+			}
+			// Proton has these marks also if there is no condition.
+			marks.push({ by: "size" });
 		}
 		if (used) {
 			this.#asof = undefined;
 			this.rows.add(columns, rows);
+			if (this.#counted) this.#count(columns, rows, making, marks);
+			for (const end of unkeyedEnds) this.unkeyedEnds.push(this.unkeyed.length + end);
 			if (unkeyed.length > 0) this.unkeyed.extend(unkeyed.length).set(unkeyed);
+			if (!single) this.ends.push(this.rows.rows);
 		} else this.indexes[0]!.forget(rows); // No row can ever be asked for.
-		return checkSize(this.join.limits, this.size, this.byteSize, "JOIN", "SET_SIZE_LIMIT_EXCEEDED");
+		return checkSize(this.join.limits, this.size, this.countedBytes, "JOIN", "SET_SIZE_LIMIT_EXCEEDED");
+	}
+
+	#count(columns: readonly Column[], rows: number, making: Making, marks: readonly Making[]): void {
+		const { size, columns: positions } = this.#counted!;
+		for (const mark of marks) size.addMarks(rows, mark);
+		size.addBlock(positions.map((position) => ({ column: columns[position]!.full(), type: this.header[position]!.type, making })));
 	}
 
 	/** The nearest rows, for `ASOF`. */
@@ -383,31 +444,49 @@ class HashProbe implements JoinProbe {
 		}
 	}
 
+	/** A chunk ends with the key, or the block of rows without a key, that makes it as large as the limit. */
 	*unmatched(): Iterable<Chunk> {
 		if (!givesUnmatched(this.#join)) return;
 		const size = this.#join.unmatchedBlockSize;
-		const rows = this.#several ? this.#unusedRows() : this.#unusedOfGroups();
-		for (let at = 0; at < rows.length; at += size) yield this.#joiner.alone(rows.subarray(at, at + size));
+		let rows = new NumberList();
+		for (const part of this.#several ? this.#unusedRows() : this.#unusedOfGroups()) {
+			rows.extend(part.length).set(part);
+			if (rows.length < size) continue;
+			yield this.#joiner.alone(rows.items);
+			rows = new NumberList();
+		}
+		if (rows.length > 0) yield this.#joiner.alone(rows.items);
 	}
 
-	#unusedRows(): Uint32Array {
-		const rows = new NumberList();
-		for (let row = 0; row < this.#used.length; row++) if (this.#used[row] === 0) rows.push(row);
-		return rows.items;
+	/** Rows of each block. */
+	*#unusedRows(): Iterable<Uint32Array> {
+		let row = 0;
+		for (const end of this.#side.ends) {
+			const rows = new NumberList();
+			for (; row < end && row < this.#used.length; row++) if (this.#used[row] === 0) rows.push(row);
+			yield rows.items;
+		}
 	}
 
-	/** Rows of groups in the order of the hash table, and then those without a key. */
-	#unusedOfGroups(): Uint32Array {
+	/** Rows of each key in the order of the hash table, and then those without a key. */
+	*#unusedOfGroups(): Iterable<Uint32Array> {
 		const { index, size, single, lists } = this.#tables[0]!;
-		const rows = new NumberList();
 		for (const group of index.order()) {
 			if (group >= size || this.#used[group] !== 0) continue;
-			if (!lists) rows.push(single[group]!);
-			else
-				rows.extend(lists.starts[group + 1]! - lists.starts[group]!).set(lists.rows.subarray(lists.starts[group], lists.starts[group + 1]));
+			yield lists ? lists.rows.subarray(lists.starts[group], lists.starts[group + 1]) : single.subarray(group, group + 1);
 		}
-		rows.extend(this.#unkeyed.length).set(this.#unkeyed);
-		return rows.items;
+		const unkeyed = this.#unkeyed;
+		if (this.#keys[0]!.length === 0) {
+			const step = this.#join.unmatchedBlockSize;
+			for (let at = 0; at < unkeyed.length; at += step) yield unkeyed.subarray(at, at + step);
+			return;
+		}
+		let start = 0;
+		for (const end of this.#side.unkeyedEnds) {
+			if (end > unkeyed.length) return;
+			yield unkeyed.subarray(start, end);
+			start = end;
+		}
 	}
 }
 

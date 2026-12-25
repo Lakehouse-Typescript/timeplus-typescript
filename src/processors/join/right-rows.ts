@@ -128,12 +128,15 @@ export class KeyIndex {
 	/** The row of each group that counts if there can be only one. */
 	readonly #single = new NumberList();
 	readonly #takesLast: boolean;
+	readonly #expected: number;
 	#lists: { starts: Uint32Array; rows: Uint32Array } | undefined;
 
-	constructor(method: JoinMethod, types: readonly DataType[], takesLast = false) {
+	/** Room is made for so many keys as are `expected`. */
+	constructor(method: JoinMethod, types: readonly DataType[], takesLast = false, expected = 0) {
 		this.method = method;
 		this.#types = types;
 		this.#takesLast = takesLast;
+		this.#expected = expected;
 	}
 
 	/** Number of different keys. */
@@ -148,7 +151,10 @@ export class KeyIndex {
 	/** Rows with 1 in `skip` can not be found. Returns the number of new keys. */
 	insert(keys: readonly Column[], rows: number, skip: Uint8Array | undefined): number {
 		const plain = keys.map(plainColumn);
-		this.#table ??= joinTable(this.method, plain, this.#types);
+		if (!this.#table) {
+			this.#table = joinTable(this.method, plain, this.#types);
+			this.#table.reserve(this.#expected);
+		}
 		this.#lists = undefined;
 		const base = this.#groups.length;
 		const groups = this.#groups.extend(rows);

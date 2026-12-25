@@ -4,6 +4,12 @@ import { formatReadableQuantity, formatReadableSize } from "../common/readable.t
 import type { Settings } from "../common/settings.ts";
 import type { SizeLimits } from "./descriptions.ts";
 
+export const noLimits: SizeLimits = { maxRows: 0, maxBytes: 0, overflow: "throw" };
+
+/** Tells whether a size is below the limits. From them on some steps go over to files. */
+export const fits = ({ maxRows, maxBytes }: SizeLimits, rows: number, bytes: number): boolean =>
+	(maxRows === 0 || rows < maxRows) && (maxBytes === 0 || bytes < maxBytes);
+
 /** Checks a size. Returns false if no more rows should be taken in. */
 export function checkSize(
 	limits: SizeLimits,
@@ -14,7 +20,7 @@ export function checkSize(
 	bytesCode: ErrorCodeName = rowsCode,
 ): boolean {
 	const { maxRows, maxBytes } = limits;
-	if (limits.overflow === "break") return !((maxRows > 0 && rows >= maxRows) || (maxBytes > 0 && bytes >= maxBytes));
+	if (limits.overflow === "break") return fits(limits, rows, bytes);
 	if (maxRows > 0 && rows > maxRows) {
 		const [most, current] = [maxRows, rows].map(formatReadableQuantity);
 		throw new DbError(rowsCode, `Limit for ${what} exceeded, max rows: ${most}, current rows: ${current}`);

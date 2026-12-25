@@ -399,3 +399,13 @@ test("rows without a partner come in blocks of their own size", async () => {
 	assert.equal(expected, "0 5 27 3 6 9 12 15 24 21 1 25 28 4 7 10 13 16 19 22 2 26 29 23 8 11 14 17 20 18");
 	assert.equal((await run(query, { max_joined_block_size_rows: "3" })).replaceAll("\n", " "), expected);
 });
+
+test("rows of blocks that bring no new key are not lost", async () => {
+	assert.equal(
+		await run(
+			"SELECT y, a FROM (SELECT number AS a FROM numbers(3)) AS l ANTI RIGHT JOIN (SELECT number % 5 AS a, number AS y FROM numbers(20)) AS r USING (a)",
+			{ max_block_size: "6" },
+		),
+		"4\t4\n9\t4\n14\t4\n19\t4\n3\t3\n8\t3\n13\t3\n18\t3",
+	);
+});
