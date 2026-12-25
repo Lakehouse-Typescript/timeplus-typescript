@@ -94,7 +94,7 @@ export function isPart(sql: string, tables: readonly Table[], before: View, now:
 	}
 	const [, inserted] = /^INSERT INTO (\w+)/.exec(sql) ?? [];
 	const [, cleared] = /^(?:TRUNCATE|OPTIMIZE) STREAM (?:IF EXISTS )?(\w+)/.exec(sql) ?? [];
-	const [, changed, target] = /^ALTER STREAM (\w+) (?=.*(?:DROP|DETACH|REPLACE|MOVE) PARTITION)(?:.* TO TABLE (\w+))?/.exec(sql) ?? [];
+	const [, changed, target] = /^ALTER STREAM (\w+) (?=.*(?:DROP|DETACH|DETACHED|REPLACE|MOVE) PARTITION)(?:.* TO TABLE (\w+))?/.exec(sql) ?? [];
 	// Each shard is told on its own.
 	const [, updated] = /^(?:ALTER STREAM|DELETE FROM) (\w+) .*\b(?:UPDATE|DELETE|WHERE|MATERIALIZE)\b/.exec(sql) ?? [];
 	const hasShards = (name: string): boolean => /shards = [2-9]/.test(after.get(`SHOW CREATE ${name}`) ?? "");
@@ -123,8 +123,8 @@ export function isPart(sql: string, tables: readonly Table[], before: View, now:
 		if (!isBetween(inBoth)) return false;
 	}
 	const free = new Set([...names, ...tables.filter(({ engine }) => engine.endsWith("View")).map(({ name }) => name)]);
-	// Parts are copied before they are taken away.
-	const isDetaching = / DETACH PARTITION /.test(sql);
+	// Parts are copied before they are taken away, and detached ones go one after the other.
+	const isDetaching = / DETACH(ED)? PARTITION /.test(sql);
 	// An ALTER with several commands may have come to only some of the others.
 	return [...now].every(([key, text]) => {
 		if (/^(tables|parts|columns of parts|mutations)$/.test(key) || key === HIDDEN || free.has(/ of (\w+)$/.exec(key)?.[1] ?? ""))
