@@ -8,8 +8,9 @@ import type { JoinDescription, SizeLimits } from "../descriptions.ts";
 import { HashJoin } from "../join/hash-join.ts";
 import type { JoinProbe, JoinSide } from "../join/join.ts";
 import { adaptColumn } from "../join/keys.ts";
-import { joinedLeftHeader, mergeSorted, PartialMergeSide } from "../join/merge-join.ts";
+import { PartialMergeSide } from "../join/merge-join.ts";
 import { RightRows } from "../join/right-rows.ts";
+import { joinedLeftHeader, mergeSorted } from "../join/sorted-merge.ts";
 import { GeneratorOperator, hasTotals, type Operator } from "../operator.ts";
 import type { JoinAlgorithm } from "../steps/join.ts";
 
@@ -162,8 +163,10 @@ export class JoinOperator extends JoiningOperator {
 export class MergeJoinOperator extends GeneratorOperator {
 	readonly name = "MergeJoinTransform";
 	readonly join: JoinDescription;
+	readonly #limit: number;
 
-	constructor(left: Operator, right: Operator, header: Header, join: JoinDescription) {
+	/** `limit` is `max_block_size`. */
+	constructor(left: Operator, right: Operator, header: Header, join: JoinDescription, limit: number) {
 		super(header, [left, right]);
 		const { strictness } = join;
 		if (strictness !== "any" && strictness !== "all") {
@@ -171,21 +174,29 @@ export class MergeJoinOperator extends GeneratorOperator {
 			throw new DbError("NOT_IMPLEMENTED", `MergeJoinAlgorithm is not implemented for strictness ${name}`);
 		}
 		this.join = join;
+		this.#limit = limit;
 	}
 
 	protected async *run(): AsyncGenerator<Chunk, void> {
 		const [left, right] = this.inputs as [Operator, Operator];
 		const leftHeader = joinedLeftHeader(left.header, this.join);
 		const [leftRows, rightRows] = [new RightRows(leftHeader), new RightRows(right.header)];
-		const leftEnds: number[] = [];
+		const [leftEnds, rightEnds]: [number[], number[]] = [[], []];
 		// first the right side, since its keys can leave out rows of the left one
-		for await (const { columns, rows } of this.chunks(right)) rightRows.add(columns, rows);
+		for await (const { columns, rows } of this.chunks(right)) {
+			rightRows.add(columns, rows);
+			rightEnds.push(rightRows.rows);
+		}
 		for await (const { columns, rows } of this.chunks(left)) {
 			const adapted = columns.map((column, i) => adaptColumn(column, left.header[i]!.type, leftHeader[i]!.type));
 			leftRows.add(adapted, rows);
 			leftEnds.push(leftRows.rows);
 		}
-		for (const chunk of mergeSorted(this.join, leftRows, rightRows, leftEnds)) {
+		const sides = [
+			{ rows: leftRows, ends: leftEnds },
+			{ rows: rightRows, ends: rightEnds },
+		] as const;
+		for (const chunk of mergeSorted(this.join, ...sides, this.#limit)) {
 			yield chunk;
 			await this.breathe();
 		}

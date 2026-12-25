@@ -94,7 +94,7 @@ export class JoinStep extends PlanStep {
 		if (algorithm === "FullSortingMergeJoin") {
 			// Refuses totals.
 			modelOf(this, context);
-			return new MergeJoinOperator(left!, right!, this.header, this.#join);
+			return new MergeJoinOperator(left!, right!, this.header, this.#join, context.settings.number("max_block_size"));
 		}
 		const mostBytes = context.settings.number("default_max_bytes_in_join");
 		return new JoinOperator(left!, right!, this.header, this.#join, algorithm, mostBytes);

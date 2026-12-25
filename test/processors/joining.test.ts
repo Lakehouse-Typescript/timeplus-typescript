@@ -340,3 +340,27 @@ test("a query that needs no rows reads only the sides of joins that have totals"
 	);
 	assert.match(await run(`SELECT l.b, r.a FROM ${right} AS l JOIN ${bad} AS r ON l.b = r.a LIMIT 1`), /^Code: 395/);
 });
+
+test("chunks of a merge of sorted sides end where a key goes on behind the end of a chunk", async () => {
+	const chunks = (kind: string, settings: Readonly<Record<string, string>> = {}): Promise<string> =>
+		run(
+			`SELECT size, group_array((a, b)) FROM (SELECT block_number() AS block, block_size() AS size, l.v AS a, r.v AS b
+				FROM (SELECT int_div(number, 3) AS n, number AS v FROM numbers(7)) AS l
+				${kind} JOIN (SELECT int_div(number, 2) * 2 AS n, number AS v FROM numbers(5)) AS r ON l.n = r.n) GROUP BY block, size ORDER BY block`,
+			{ join_algorithm: "full_sorting_merge", max_threads: "1", ...settings },
+		);
+	assert.equal(await chunks("INNER"), "6\t[(0,0),(1,0),(2,0),(0,1),(1,1),(2,1)]\n2\t[(6,2),(6,3)]");
+	assert.equal(await chunks("FULL"), "9\t[(0,0),(1,0),(2,0),(0,1),(1,1),(2,1),(3,0),(4,0),(5,0)]\n2\t[(6,2),(6,3)]\n1\t[(0,4)]");
+	assert.equal(await chunks("INNER", { max_block_size: "2" }), "2\t[(0,0),(1,0)]\n2\t[(0,1),(1,1)]\n2\t[(2,0),(2,1)]\n2\t[(6,2),(6,3)]");
+	assert.equal(await chunks("ANY LEFT"), "7\t[(0,0),(1,0),(2,0),(3,0),(4,0),(5,0),(6,2)]");
+});
+
+test("a merge of sorted sides leaves the keys of rows without a left side empty in chunks that overlap", async () => {
+	const right = "(SELECT int_div(number, 2) * 5 AS n, number AS b FROM numbers(6))";
+	assert.equal(
+		await run(`SELECT n, a, b FROM (SELECT number * 3 AS n, 1 AS a FROM numbers(3)) AS l ANY RIGHT JOIN ${right} AS r USING (n)`, {
+			join_algorithm: "full_sorting_merge",
+		}),
+		"0\t1\t0\n0\t1\t1\n5\t0\t2\n5\t0\t3\n10\t0\t4\n10\t0\t5",
+	);
+});

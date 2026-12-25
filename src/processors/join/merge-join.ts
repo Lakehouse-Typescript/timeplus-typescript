@@ -1,12 +1,12 @@
 import { type Column, ColumnLowCardinality, ColumnNullable, ColumnVector } from "../../columns/index.ts";
 import type { Header } from "../../common/block.ts";
 import { removeLowCardinality, types } from "../../types/index.ts";
-import { Chunk } from "../chunk.ts";
+import type { Chunk } from "../chunk.ts";
 import type { JoinDescription, SizeLimits, SortDescription } from "../descriptions.ts";
 import { mergeRuns, mergeRunsUnordered, SortKeys } from "../sort/merge-runs.ts";
 import { sortPermutation } from "../sort/permutation.ts";
 import { type Compare, comparison } from "./compare.ts";
-import { type JoinProbe, type JoinSide, joinedHeader, positionOf } from "./join.ts";
+import { type JoinProbe, type JoinSide, positionOf } from "./join.ts";
 import { Joiner, type Pairs } from "./joiner.ts";
 import { failedRows } from "./keys.ts";
 import { NumberList, RightRows } from "./right-rows.ts";
@@ -22,28 +22,18 @@ interface SortedSide {
 interface MergeOptions {
 	/** Each row comes with all rows that match, otherwise only with the first one. */
 	readonly all: boolean;
-	/** Only the first row of each side comes from rows with the same key. */
-	readonly once?: boolean;
-	/** All rows of the right side come, each with the first of the left side. */
-	readonly eachRight?: boolean;
 	/** Rows of the left side without a match come with this number of a right row. */
 	readonly rightNone?: number | undefined;
-	/** The same for rows of the right side. */
-	readonly leftNone?: number | undefined;
 	/** Rows after which a part of the result ends. */
 	readonly limit: number;
-	/** Called when a part of the result ends within the rows of one key, for {@link PartialMergeSide}. */
-	readonly onCut?: () => void;
-	/** For rows of the left side that come sorted: where their chunks end. Each chunk goes through the rows of a key on its own. */
-	readonly leftEnds?: readonly number[];
-	/** The keys in which a null is the same as another null. */
-	readonly nullsMatch?: readonly boolean[];
+	/** Called when a part of the result ends within the rows of one key. */
+	readonly onCut: () => void;
 	/** Marks rows of the right side that have a match. */
 	readonly used?: Uint8Array | undefined;
 }
 
 /** Compares keys of two sides. A null is greater than everything else and the same as another null only where `nullsMatch` says so. */
-function compareSides(left: readonly Column[], right: readonly Column[], nullsMatch: readonly boolean[]): Compare {
+export function compareSides(left: readonly Column[], right: readonly Column[], nullsMatch: readonly boolean[]): Compare {
 	const parts = left.map((leftKey, i) => {
 		const rightKey = right[i]!;
 		const [leftNulls, leftValues] = leftKey instanceof ColumnNullable ? [leftKey.nulls, leftKey.nested] : [undefined, leftKey];
@@ -66,7 +56,7 @@ function compareSides(left: readonly Column[], right: readonly Column[], nullsMa
 }
 
 /** Tells whether two rows of one side have the same keys. */
-function sameKeys(keys: readonly Column[]): (a: number, b: number) => boolean {
+export function sameKeys(keys: readonly Column[]): (a: number, b: number) => boolean {
 	const parts = keys.map((key) => {
 		const [nulls, values] = key instanceof ColumnNullable ? [key.nulls, key.nested] : [undefined, key];
 		const compare = comparison(values, values);
@@ -81,8 +71,8 @@ const RIGHT_BLOCK = 65536;
 
 /** Walks through both sides at the same time and gives the pairs of rows with equal keys. */
 function* mergePairs(left: SortedSide, right: SortedSide, options: MergeOptions): Generator<Pairs, void> {
-	const { all, once, eachRight, rightNone, leftNone, limit, used, onCut, leftEnds, nullsMatch = [] } = options;
-	const compare = compareSides(left.keys, right.keys, nullsMatch);
+	const { all, rightNone, limit, used, onCut } = options;
+	const compare = compareSides(left.keys, right.keys, []);
 	const [sameLeft, sameRight] = [sameKeys(left.keys), sameKeys(right.keys)];
 	const [leftOrder, rightOrder] = [left.order, right.order];
 	let [leftRows, rightRows] = [new NumberList(), new NumberList()];
@@ -107,11 +97,9 @@ function* mergePairs(left: SortedSide, right: SortedSide, options: MergeOptions)
 	};
 	let i = 0;
 	let j = 0;
-	let chunk = 0;
 	/** The rows of the right side from `j` to here have the same keys. */
 	let sameUntil = 0;
 	while (i < leftOrder.length && j < rightOrder.length) {
-		if (!onCut && leftRows.length > limit) yield take();
 		const [leftRow, rightRow] = [leftOrder[i]!, rightOrder[j]!];
 		const order = compare(leftRow, rightRow);
 		if (order < 0) {
@@ -120,17 +108,16 @@ function* mergePairs(left: SortedSide, right: SortedSide, options: MergeOptions)
 			continue;
 		}
 		if (order > 0) {
-			if (leftNone !== undefined) add(leftNone, rightRow);
 			j++;
 			continue;
 		}
 		let leftEnd = i + 1;
 		while (leftEnd < leftOrder.length && sameLeft(leftRow, leftOrder[leftEnd]!)) leftEnd++;
-		const most = onCut && all ? Math.min((Math.floor(j / RIGHT_BLOCK) + 1) * RIGHT_BLOCK, rightOrder.length) : rightOrder.length;
+		const most = all ? Math.min((Math.floor(j / RIGHT_BLOCK) + 1) * RIGHT_BLOCK, rightOrder.length) : rightOrder.length;
 		let rightEnd = Math.max(j + 1, sameUntil);
 		while (rightEnd < most && sameRight(rightRow, rightOrder[rightEnd]!)) rightEnd++;
 		sameUntil = rightEnd;
-		if (onCut && all) {
+		if (all) {
 			const [size, left] = [leftEnd - i, Math.max(limit - leftRows.length, 0)];
 			const isCut = size * (rightEnd - j) > left;
 			if (isCut) rightEnd = j + Math.max(Math.floor(left / size), 1);
@@ -144,31 +131,17 @@ function* mergePairs(left: SortedSide, right: SortedSide, options: MergeOptions)
 			}
 			continue;
 		}
-		if (once) add(leftRow, rightRow);
-		else if (eachRight) for (let at = j; at < rightEnd; at++) add(leftRow, rightOrder[at]!);
-		else if (!all) addAll(i, leftEnd, j, j + 1);
-		else {
-			for (let from = i; from < leftEnd; ) {
-				while (leftEnds && leftEnds[chunk]! <= from) chunk++;
-				const to = Math.min(leftEnds?.[chunk] ?? leftEnd, leftEnd);
-				for (let at = j; at < rightEnd; at++) {
-					addAll(from, to, at, at + 1);
-					if (leftRows.length > limit) yield take();
-				}
-				from = to;
-			}
-		}
+		addAll(i, leftEnd, j, j + 1);
 		if (used) for (let at = j; at < rightEnd; at++) used[rightOrder[at]!] = 1;
 		i = leftEnd;
 		j = rightEnd;
 	}
 	if (rightNone !== undefined) for (; i < leftOrder.length; i++) add(leftOrder[i]!, rightNone);
-	if (leftNone !== undefined) for (; j < rightOrder.length; j++) add(leftNone, rightOrder[j]!);
 	if (leftRows.length > 0) yield take();
 }
 
 /** Finds the keys of a side in its columns. A condition of `ON` counts as a first key that is null where it does not hold. */
-class SideKeys {
+export class SideKeys {
 	readonly #positions: readonly number[];
 	readonly #condition: number;
 	readonly sorting: SortKeys;
@@ -319,41 +292,4 @@ class PartialMergeProbe implements JoinProbe {
 		const size = this.#join.maxBlockSize || rows.length;
 		for (let at = 0; at < rows.length; at += size) yield this.#joiner.alone(rows.subarray(at, at + size));
 	}
-}
-
-/** `join_algorithm = 'full_sorting_merge'`: both sides come sorted by the keys, and the result is sorted by them too. */
-export function* mergeSorted(
-	join: JoinDescription,
-	left: RightRows,
-	right: RightRows,
-	leftEnds: readonly number[],
-): Generator<Chunk, void> {
-	const { kind, strictness, clauses, maxBlockSize } = join;
-	const [clause] = clauses;
-	const side = ({ header, columns, rows }: RightRows, names: readonly string[]): SortedSide => {
-		const cut = columns.map((column) => column.slice(0, rows));
-		return {
-			keys: new SideKeys(header, names, undefined, false).of(cut, rows),
-			order: Uint32Array.from({ length: rows }, (_, row) => row),
-		};
-	};
-	const pairs = mergePairs(side(left, clause!.leftKeys), side(right, clause!.rightKeys), {
-		all: strictness === "all",
-		once: strictness === "any" && kind === "inner",
-		eachRight: strictness === "any" && kind === "right",
-		rightNone: kind === "left" || kind === "full" ? right.rows : undefined,
-		leftNone: kind === "right" || kind === "full" ? left.rows : undefined,
-		leftEnds,
-		// Proton compares columns with dictionaries as they are
-		nullsMatch: clause!.leftKeys.map((name) => left.header[positionOf(left.header, name)]!.type.id === "low_cardinality"),
-		limit: maxBlockSize || Number.POSITIVE_INFINITY,
-	});
-	const joiner = new Joiner(right, join, left.header, true);
-	const chunk = new Chunk(left.columns, left.rows + 1);
-	for (const part of pairs) yield joiner.combine(chunk, part, left.rows);
-}
-
-/** The columns of the left side with the types that they have in the result. */
-export function joinedLeftHeader(left: Header, join: JoinDescription): Header {
-	return joinedHeader(left, join).slice(0, left.length);
 }
