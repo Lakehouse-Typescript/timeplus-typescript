@@ -3,7 +3,7 @@ import { after, test } from "node:test";
 import { assembleKernels } from "../../scripts/generate-kernels.ts";
 import { type Column, ColumnString, ColumnVector } from "../../src/columns/index.ts";
 import { ByteReader, ByteWriter } from "../../src/common/bytes.ts";
-import { lz4Bound, lz4CompressInto, lz4Decode, lz4DecompressInto } from "../../src/common/compression/lz4.ts";
+import { lz4Bound, lz4CompressHighInto, lz4CompressInto, lz4Decode, lz4DecompressInto } from "../../src/common/compression/lz4.ts";
 import { cityHash64, cityHash128Into } from "../../src/common/hash/city.ts";
 import { intHash32Column, intHash64Column } from "../../src/common/hash/int.ts";
 import { kernels, useKernels } from "../../src/common/kernels/index.ts";
@@ -69,9 +69,11 @@ test("LZ4 blocks have the same bytes as without kernels", () => {
 	for (const [round, size] of sizes.entries()) {
 		const data = round % 25 === 0 ? new Uint8Array(size).fill(round) : randomBytes(size + 3).subarray(round % 4);
 		const start = round % 3;
-		const pack = (): Uint8Array => {
+		const pack = (): Uint8Array[] => {
 			const out = new Uint8Array(lz4Bound(data.length) + 9);
-			return out.slice(0, lz4CompressInto(data, start, data.length, out, 9));
+			const quick = out.slice(0, lz4CompressInto(data, start, data.length, out, 9));
+			// More attempts would take long without the kernel.
+			return [quick, out.slice(0, lz4CompressHighInto(data, start, data.length, out, 9, 1 + (round % 6)))];
 		};
 		useKernels(true);
 		const quick = pack();

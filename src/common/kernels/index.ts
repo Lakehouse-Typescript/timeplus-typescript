@@ -12,6 +12,7 @@ interface Exports {
 	integers_write(start: number, count: number, isSigned: number, ends: number, at: number): number;
 	lz4_decode(start: number, end: number, at: number, limit: number): number;
 	lz4_encode(start: number, end: number, table: number, at: number): number;
+	lz4_encode_high(start: number, end: number, table: number, at: number, attempts: number): number;
 	texts_gather(rows: number, count: number, offsets: number, chars: number, at: number): void;
 	texts_join(parts: number, count: number, rows: number, ends: number, at: number): void;
 	texts_write(offsets: number, rows: number, chars: number, at: number): number;

@@ -17,6 +17,8 @@ const MOST_FOR_KERNEL = 1 << 24;
 const SPARE = 32;
 /** Bytes that the kernel needs to remember where it has seen what. */
 const TABLE = 1 << 15;
+/** The same for the one that searches longer. */
+const HIGH_TABLES = (1 << 18) + 16;
 
 /** The most bytes that {@link lz4Compress} can write for so many bytes. */
 export function lz4Bound(size: number): number {
@@ -250,13 +252,24 @@ export function lz4CompressInto(source: Uint8Array, start: number, end: number, 
 	return quick ? compressInKernel(quick, source, start, end, out, at) : compressSlowly(source, start, end, out, at);
 }
 
-function compressInKernel({ run, bytes }: Kernels, source: Uint8Array, start: number, end: number, out: Uint8Array, at: number): number {
-	const from = TABLE + lz4Bound(end - start) + SPARE;
+/** With `attempts` it searches longer. */
+function compressInKernel(
+	{ run, bytes }: Kernels,
+	source: Uint8Array,
+	start: number,
+	end: number,
+	out: Uint8Array,
+	at: number,
+	attempts = 0,
+): number {
+	const begin = attempts > 0 ? HIGH_TABLES : TABLE;
+	const from = begin + lz4Bound(end - start) + SPARE;
 	const memory = bytes(from + end - start + SPARE);
 	memory.set(source.subarray(start, end), from);
-	const stop = run.lz4_encode(from, from + end - start, 0, TABLE);
-	out.set(memory.subarray(TABLE, stop), at);
-	return at + stop - TABLE;
+	const stop =
+		attempts > 0 ? run.lz4_encode_high(from, from + end - start, 0, begin, attempts) : run.lz4_encode(from, from + end - start, 0, begin);
+	out.set(memory.subarray(begin, stop), at);
+	return at + stop - begin;
 }
 
 function compressSlowly(source: Uint8Array, start: number, end: number, out: Uint8Array, at: number): number {
@@ -325,9 +338,14 @@ let chain: Int32Array | undefined;
 
 /** As {@link lz4CompressInto}, but searches longer for better matches: `level` is 1 to 12, and 0 means 9. */
 export function lz4CompressHighInto(source: Uint8Array, start: number, end: number, out: Uint8Array, at: number, level = 0): number {
+	const attempts = 1 << (level < 1 ? 8 : Math.min(level, 12) - 1);
+	const quick = end - start >= LEAST_TO_COMPRESS && end - start <= MOST_FOR_KERNEL ? kernels() : undefined;
+	return quick ? compressInKernel(quick, source, start, end, out, at, attempts) : compressHighSlowly(source, start, end, out, at, attempts);
+}
+
+function compressHighSlowly(source: Uint8Array, start: number, end: number, out: Uint8Array, at: number, attempts: number): number {
 	const from = viewOf(source);
 	const to = new DataView(out.buffer, out.byteOffset, out.byteLength);
-	const attempts = 1 << (level < 1 ? 8 : Math.min(level, 12) - 1);
 	heads ??= new Int32Array(1 << HIGH_BITS);
 	chain ??= new Int32Array(1 << 16);
 	const first = heads.fill(-1);
