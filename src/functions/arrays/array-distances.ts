@@ -4,7 +4,7 @@ import { pow } from "../../common/pow.ts";
 import { type ArrayType, type DataType, getLeastSupertype, isArray, isFloat, isInteger, types } from "../../types/index.ts";
 import { dataOf } from "../core/define.ts";
 import { convertNumbers } from "../core/convert-numbers.ts";
-import type { Argument, FunctionDefinition } from "../function.ts";
+import type { Argument, ArgumentInfo, FunctionDefinition } from "../function.ts";
 import { arraysOf, numberReader } from "./support.ts";
 
 /** Norms and distances of arrays. float32 arrays are computed in single precision, all others in double precision. */
@@ -130,17 +130,20 @@ function resultTypeOf(name: string, type: DataType): DataType {
 	);
 }
 
-function exponentOf(name: string, { column, type }: Argument): number {
+/** Fails if the exponent of a norm is not a constant of a fitting size. */
+function checkExponent(name: string, { type, constant }: ArgumentInfo): void {
 	if (!isFloat(type) && !isInteger(type) && type.id !== "bool") {
 		throw new DbError("ILLEGAL_TYPE_OF_ARGUMENT", `Argument p of function ${name} must be numeric constant`);
 	}
-	if (!column.isConst && column.size !== 1) {
+	if (!constant) {
 		throw new DbError("ILLEGAL_COLUMN", `Second argument for function ${name} must be either constant Float64 or constant UInt`);
 	}
-	const p = numberReader(dataOf(column))(0);
-	if (!(p < 1 || p === Number.POSITIVE_INFINITY)) return p;
+	const p = valueOf(constant);
+	if (!(p < 1 || p === Number.POSITIVE_INFINITY)) return;
 	throw new DbError("ARGUMENT_OUT_OF_BOUND", `Second argument for function ${name} must be not less than one and not be an infinity`);
 }
+
+const valueOf = (constant: Column): number => numberReader(dataOf(constant))(0);
 
 function floatsOf(name: string, column: Column, type: DataType, resultType: DataType): Floats {
 	resultTypeOf(name, type);
@@ -156,15 +159,17 @@ export function arrayNorm(label: Label): FunctionDefinition {
 	const name = `array_${label}_norm`;
 	return {
 		name,
-		returnType([array]) {
+		returnType([array, p]) {
 			const { type } = array!;
 			if (!isArray(type)) throw new DbError("ILLEGAL_TYPE_OF_ARGUMENT", `Argument of function ${name} must be array.`);
-			return resultTypeOf(name, type.nested);
+			const result = resultTypeOf(name, type.nested);
+			if (p) checkExponent(name, p);
+			return result;
 		},
 		execute([array, p], resultType) {
 			const { offsets, data } = arraysOf(array!.column.full());
 			const values = floatsOf(name, data, (array!.type as ArrayType).nested, resultType);
-			return resultColumn(normsOf(label, values, offsets, p ? exponentOf(name, p) : 0));
+			return resultColumn(normsOf(label, values, offsets, p ? valueOf(p.column) : 0));
 		},
 	};
 }
@@ -191,7 +196,9 @@ export function arrayDistance(label: Label | "cosine"): FunctionDefinition {
 				if (!isArray(type)) throw new DbError("ILLEGAL_TYPE_OF_ARGUMENT", `Argument ${i} of function ${name} must be array.`);
 				return type.nested;
 			});
-			return resultTypeOf(name, getLeastSupertype(nested));
+			const result = resultTypeOf(name, getLeastSupertype(nested));
+			if (args[2]) checkExponent(name, args[2]);
+			return result;
 		},
 		execute(args, resultType) {
 			const [left, right] = args as [Argument, Argument];
@@ -203,7 +210,7 @@ export function arrayDistance(label: Label | "cosine"): FunctionDefinition {
 				Floats,
 			];
 			checkSizes(x, y, a.column.isConst);
-			const p = args[2] ? exponentOf(name, args[2]) : 0;
+			const p = args[2] ? valueOf(args[2].column) : 0;
 			if (label === "cosine") return resultColumn(cosineDistances(first, second, x.offsets));
 			return resultColumn(normsOf(label, differences(first, second), x.offsets, p));
 		},

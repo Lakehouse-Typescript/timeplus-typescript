@@ -3,6 +3,7 @@ import { toDbError } from "../../common/errors.ts";
 import { type DataType, TupleType, types } from "../../types/index.ts";
 import { callFunction, dataOf, getFunction } from "../core/define.ts";
 import { type Argument, type ArgumentInfo, type FunctionContext, type FunctionDefinition, resolveReturnType } from "../function.ts";
+import { numberReader } from "./support.ts";
 
 /**
  * Many functions of tuples are only put together from other functions. A recipe says how, and is followed twice: with the types of the
@@ -19,8 +20,8 @@ export interface Tools<T> {
 	number(type: DataType, value: number): T;
 	/** Does something for each element of a tuple of a function. Errors about types tell which element it was. */
 	each(name: string, elements: readonly T[], act: (element: T, position: number) => void): void;
-	/** The rows, if there are columns already. */
-	readonly rows?: number;
+	/** The value of an argument that is a number and constant. */
+	constantNumber(argument: T): number | undefined;
 }
 
 function typeTools(context: FunctionContext): Tools<ArgumentInfo> {
@@ -32,6 +33,7 @@ function typeTools(context: FunctionContext): Tools<ArgumentInfo> {
 		},
 		tuple: (elements) => ({ name: "", type: new TupleType(elements.map(({ type }) => type)) }),
 		number: (type) => ({ name: "", type }),
+		constantNumber: ({ constant }) => constant && numberReader(dataOf(constant))(0),
 		each(name, elements, act) {
 			for (const [i, element] of elements.entries()) {
 				try {
@@ -47,7 +49,6 @@ function typeTools(context: FunctionContext): Tools<ArgumentInfo> {
 function columnTools(rows: number, context: FunctionContext): Tools<Argument> {
 	const constant = (column: Column): Column => new ColumnConst(column, rows);
 	return {
-		rows,
 		call: (name, ...args) => callFunction(name, args, rows, context),
 		elements({ type, column }) {
 			const { elements } = dataOf(column) as ColumnTuple;
@@ -63,6 +64,7 @@ function columnTools(rows: number, context: FunctionContext): Tools<Argument> {
 			const data = type === types.uint8 ? Uint8Array.of(value) : Float64Array.of(value);
 			return { name: "", type, column: constant(new ColumnVector(type === types.uint8 ? "u8" : "f64", data)) };
 		},
+		constantNumber: ({ column }) => numberReader(dataOf(column))(0),
 		each: (_name, elements, act) => elements.forEach(act),
 	};
 }

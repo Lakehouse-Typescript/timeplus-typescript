@@ -1,11 +1,10 @@
 import { ColumnConst, ColumnNullable } from "../../columns/index.ts";
 import { DbError } from "../../common/errors.ts";
-import { isFloat, isInteger, isNullable, isTuple, type TupleType, types } from "../../types/index.ts";
-import { dataOf, register } from "../core/define.ts";
-import type { Argument, ArgumentInfo, FunctionDefinition } from "../function.ts";
+import { type DataType, isFloat, isInteger, isNullable, isTuple, type TupleType, types } from "../../types/index.ts";
+import { register } from "../core/define.ts";
+import type { ArgumentInfo, FunctionDefinition } from "../function.ts";
 import { arrayDistance, arrayNorm } from "./array-distances.ts";
 import { followRecipe, type Recipe, type Tools } from "./recipes.ts";
-import { numberReader } from "./support.ts";
 
 /** Arithmetic, norms and distances of tuples, and the functions that take tuples or arrays as vectors. */
 
@@ -97,16 +96,14 @@ const hammingDistance: Recipe = (tools, args) => {
 	return sum ?? tools.number(types.uint8, 0);
 };
 
-/** The exponent of `lp_norm`. It is not checked before there are columns. */
-function exponentOf(name: string, { type, column }: Argument): number {
-	const mustBeConstant = (kind: string): never => {
-		throw new DbError("ILLEGAL_COLUMN", `Second argument for function ${name} must be either constant float64 or constant ${kind}`);
+function checkExponent(type: DataType, p: number | undefined): number {
+	const fail = (reason: string): never => {
+		throw new DbError("ILLEGAL_COLUMN", `Second argument for function lp_norm must be either constant float64 or constant ${reason}`);
 	};
-	if (!column.isConst && column.size !== 1) mustBeConstant("uInt");
-	if (!isFloat(type) && !(isInteger(type) && !type.signed) && type.id !== "bool") mustBeConstant("uint");
-	const p = numberReader(dataOf(column))(0);
+	if (p === undefined) return fail("uInt");
+	if (!isFloat(type) && !(isInteger(type) && !type.signed) && type.id !== "bool") fail("uint");
 	if (!(p < 1 || p === Number.POSITIVE_INFINITY)) return p;
-	throw new DbError("ARGUMENT_OUT_OF_BOUND", `Second argument for function ${name} must be not less than one and not be an infinity`);
+	throw new DbError("ARGUMENT_OUT_OF_BOUND", "Second argument for function lp_norm must be not less than one and not be an infinity");
 }
 
 type Label = "l1" | "l2" | "l2_squared" | "linf" | "lp";
@@ -127,9 +124,8 @@ const tupleNorms: Readonly<Record<Label, Recipe>> = {
 	lp: (tools, [tuple, p]) => {
 		const [elements] = vectorsOf("lp_norm", tools, [tuple!]) as [NonNullable<typeof tuple>[]];
 		if (elements.length === 0) return tools.number(types.uint8, 0);
-		const exponent = tools.rows === undefined ? 1 : exponentOf("lp_norm", p as unknown as Argument);
 		const sum = reduce("lp_norm", tools, elements, "plus", (element) => tools.call("pow", tools.call("abs", element), p!));
-		return tools.call("pow", sum!, tools.number(types.float64, 1 / exponent));
+		return tools.call("pow", sum!, tools.number(types.float64, 1 / checkExponent(p!.type, tools.constantNumber(p!))));
 	},
 };
 
@@ -190,7 +186,7 @@ register(
 				name: `${label}_distance`,
 				aliases: [`distance_${label}`],
 				arity: label === "lp" ? 3 : 2,
-				...followRecipe((tools, [left, right, ...p]) => tools.call(`${label}_norm`, tools.call("tuple_minus", left!, right!), ...p)),
+				...followRecipe((tools, [left, right, ...p]) => tupleNorms[label](tools, [tools.call("tuple_minus", left!, right!), ...p])),
 			},
 			arrayDistance(label),
 		),
