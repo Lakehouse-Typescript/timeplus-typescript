@@ -6,6 +6,9 @@ import { type Compare, dictionaryRanks, rowsCompare, type SortKey, usedDictionar
 import { MergeQueue } from "./merge-queue.ts";
 import { type RadixKeys, radixKeys, radixSortInSteps } from "./radix.ts";
 
+/** Types whose values are the same if they are equal, unlike 0 and -0. */
+const EXACT = /^((nullable|low_cardinality|array)\()*(u?int\d|bool|string|fixed_string|date|decimal|enum|uuid|ipv)/;
+
 /** Columns of an order, taken out of the columns of a chunk. */
 export class SortKeys {
 	readonly #order: SortDescription;
@@ -16,11 +19,15 @@ export class SortKeys {
 	 * is so for one key whose type is not one of the most common ones.
 	 */
 	readonly unordered: boolean;
+	/** Rows that are equal in the keys are the same in all columns. */
+	readonly haveAll: boolean;
 
 	constructor(order: SortDescription, header: Header) {
 		this.#order = order;
 		this.#positions = order.map(({ name }) => header.findIndex((column) => column.name === name));
 		this.#types = this.#positions.map((position) => header[position]?.type);
+		this.haveAll =
+			!order.some(({ collator }) => collator) && header.every(({ type }, i) => this.#positions.includes(i) && EXACT.test(type.name));
 		const type = this.#types[0]?.id ?? "";
 		this.unordered =
 			order.length === 1 && !order[0]!.collator && !/^u?int\d|^(bool|float|decimal|date|enum|ip|uuid|string|fixed_)/.test(type);

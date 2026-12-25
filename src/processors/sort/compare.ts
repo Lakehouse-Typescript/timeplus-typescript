@@ -122,7 +122,7 @@ function compareVector({ kind, data }: ColumnVector, direction: number, nullsDir
 }
 
 /** How many bytes all texts have in common at their start. */
-function commonPrefix({ offsets, chars }: ColumnString): number {
+export function commonPrefix({ offsets, chars }: Pick<ColumnString, "offsets" | "chars">): number {
 	const rows = offsets.length - 1;
 	if (rows === 0) return 0;
 	const first = offsets[0]!;

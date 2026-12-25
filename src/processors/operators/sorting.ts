@@ -39,7 +39,7 @@ export class SortingTransform extends GeneratorOperator {
 	readonly #known: SortKeys;
 	readonly #limit: number;
 	readonly #settings: SortingSettings;
-	readonly #ties: Ties = {};
+	readonly #ties: Ties;
 	#rowsRead = 0;
 	readonly #memory: SortMemory;
 	/** Files for rows; asked for when they are needed first. */
@@ -56,6 +56,7 @@ export class SortingTransform extends GeneratorOperator {
 		const rest: Header = this.#varying.map((i) => header[i]!);
 		this.#keys = new SortKeys(order.filter(varies), rest);
 		this.#keyCount = order.length;
+		this.#ties = { areSame: this.#keys.haveAll };
 		this.#known = new SortKeys(known.filter(varies), rest);
 		this.#limit = limit;
 		this.#settings = settings;

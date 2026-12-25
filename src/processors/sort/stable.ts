@@ -8,7 +8,7 @@ import {
 	ColumnVector,
 	ColumnWide,
 } from "../../columns/index.ts";
-import { type Compare, dictionaryRanks, rowsCompare, type SortKey, usedDictionary } from "./compare.ts";
+import { type Compare, commonPrefix, dictionaryRanks, rowsCompare, type SortKey, usedDictionary } from "./compare.ts";
 import { type RadixKeys, radixKeys, radixSort } from "./radix.ts";
 
 /** Ranges of up to this many rows are sorted by comparing. */
@@ -18,7 +18,7 @@ const LONGEST_PREFIX = 128;
 
 /** Strings whose bytes are sorted eight at a time. */
 interface Texts {
-	readonly offsets: ArrayLike<number>;
+	readonly offsets: Uint32Array;
 	readonly chars: Uint8Array;
 	readonly direction: 1 | -1;
 }
@@ -372,8 +372,10 @@ function orderOf(keys: readonly SortKey[], rows: number, isStrict: boolean): Ord
 	for (let row = 0; row < rows; row++) order[row] = row;
 	const left = steps.slice(sorted);
 	const sort = new StableSort(list, !equal || equal.count > rows >> 2 ? packed(left) : left, order, isStrict);
-	if (!equal) sort.sort(0, rows, 0);
-	else {
+	if (!equal) {
+		const { by, nulls } = left[0]!;
+		sort.sort(0, rows, 0, "texts" in by && !nulls ? commonPrefix(by.texts) : 0);
+	} else {
 		// Only rows that are equal so far can have to change places.
 		for (let row = equal.marks.indexOf(1); row > 0; ) {
 			const end = equal.marks.indexOf(0, row);

@@ -2,7 +2,7 @@ import { type Column, type ColumnLowCardinality, ColumnNullable, type ColumnTupl
 import type { NullableType, TupleType } from "../../types/index.ts";
 import { type Compare, dictionaryRanks, keyCompare, type SortKey, usedDictionary } from "./compare.ts";
 import { radixKeys, radixSort } from "./radix.ts";
-import { strictOrder } from "./stable.ts";
+import { stableOrder, strictOrder } from "./stable.ts";
 import { firstRows } from "./top.ts";
 import { partialSort, trySort, unstableSort } from "./unstable.ts";
 
@@ -12,9 +12,12 @@ const RADIX_FROM = 256;
 /** From this number of rows on, it is worth to find out first if all rows are different. */
 const STRICT_FROM = 1024;
 
-/** Notes that rows with equal keys came, for the blocks that follow. */
+/** Rows with equal keys. */
 export interface Ties {
+	/** Some came, which is noted for the blocks that follow. */
 	seen?: boolean;
+	/** They are the same in all columns, so their order does not matter. */
+	readonly areSame?: boolean;
 }
 
 /** Places `[from, to)` whose rows are equal so far. */
@@ -181,7 +184,7 @@ function sortOne(key: SortKey, rows: number, limit: number): Uint32Array {
  * The numbers of rows in sorted order. With a `limit` only that many are given, except 0, which means all. The order of rows with equal
  * keys is that of Proton for a block. Nothing if all columns are constant, so that rows stay as they are. `count` is the number of keys if
  * constant ones are not among `keys`: with a single key equal rows get another order. If all rows are different there is only one order, which
- * a quicker way of sorting finds. That is not tried again after `ties` were seen.
+ * a quicker way of sorting finds. That is not tried again after `ties` were seen, unless their order does not matter.
  */
 export function sortPermutation(
 	keys: readonly SortKey[],
@@ -196,7 +199,8 @@ export function sortPermutation(
 	if (first) return first;
 	list = list.map((key) => (key.column.kind === "late" ? { ...key, column: key.column.full() } : key));
 	const isWhole = limit === 0 || limit >= rows;
-	if (isWhole && !ties.seen && rows >= STRICT_FROM && (list.length > 1 || list[0]!.column.kind === "string")) {
+	if (isWhole && (ties.areSame || !ties.seen) && rows >= STRICT_FROM && (list.length > 1 || list[0]!.column.kind === "string")) {
+		if (ties.areSame) return stableOrder(list, rows);
 		const strict = strictOrder(list, rows);
 		if (strict) return strict;
 		ties.seen = true;
