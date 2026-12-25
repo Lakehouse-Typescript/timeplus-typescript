@@ -480,7 +480,9 @@ function executeOnConstants(
 	context: FunctionContext,
 ): Column {
 	if (!definition.ownConstants && args.length > 0 && rows !== 1 && args.every((arg) => arg.column.isConst)) {
-		if (rows === 0) return resultType.createColumn();
+		// Without rows only the types matter, but some functions fail for values of theirs.
+		const waits = !isFoldable(definition, args) || args.some(({ type }) => type.id === "set");
+		if (rows === 0 && waits) return resultType.createColumn();
 		const single = args.map((arg) => ({ ...arg, column: new ColumnConst((arg.column as ColumnConst).data, 1) }));
 		return new ColumnConst(executeOnNulls(definition, single, resultType, 1, context).full(), rows);
 	}

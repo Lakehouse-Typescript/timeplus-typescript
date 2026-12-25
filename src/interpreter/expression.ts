@@ -1,4 +1,5 @@
 import { aggregateFunctionNames } from "../aggregates/aggregate-function.ts";
+import { LibcxxMap } from "../aggregates/hash-map-order.ts";
 import { type AggregateFunction, isAggregateFunctionName } from "../aggregates/index.ts";
 import { type Column, ColumnConst, type Value } from "../columns/index.ts";
 import type { Header, NameAndType } from "../common/block.ts";
@@ -357,7 +358,9 @@ export class ExpressionBuilder {
 		const name = columnName(node);
 		if (this.#has(name) || this.#options.onlyConstants) return;
 		if (this.#options.sourceColumns?.some((column) => column.name === name)) {
-			const known = formatNames(this.#last.dag.outputs.map((output) => output.name));
+			const names = new LibcxxMap<true>();
+			for (const output of this.#last.dag.outputs) if (!names.get(output.name)) names.add(output.name, true);
+			const known = formatNames([...names.entries()].map(([key]) => key as string));
 			throw new DbError(
 				"NOT_AN_AGGREGATE",
 				`Column ${backQuote(name)} is not under aggregate function and not in GROUP BY. Have columns: ${known}`,

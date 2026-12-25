@@ -18,6 +18,7 @@ abstract class ComputingTransform extends StatefulTransform {
 	constructor(header: Header, input: Operator, actions: CompiledActions) {
 		super(header, input);
 		this.actions = actions;
+		actions.check(input.header);
 		this.#remembers = actions.memories.length > 0;
 	}
 

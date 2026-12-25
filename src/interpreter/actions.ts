@@ -644,6 +644,18 @@ export class CompiledActions {
 		for (const [i, context] of this.#stateful.entries()) context.memory = memories[i]!;
 	}
 
+	/** Computes no rows at all: what is wrong with the types of arguments comes up even if no rows follow. */
+	check(input: Header): void {
+		if (this.#stateful.length > 0) return;
+		const columns = input.map(({ type, constant }) => (constant ? new ColumnConst(constant, 0) : type.createColumn()));
+		try {
+			this.run(columns, 0);
+		} catch (error) {
+			if (!(error instanceof NotReady)) throw error;
+		}
+		this.#paused = undefined;
+	}
+
 	/** Computes the outputs. Only `array_join` changes the number of rows. */
 	run(columns: readonly Column[], rows: number): { columns: Column[]; rows: number } {
 		const paused = this.#paused?.columns === columns ? this.#paused : undefined;
