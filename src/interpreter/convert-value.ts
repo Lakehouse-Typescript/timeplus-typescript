@@ -133,7 +133,7 @@ function toDecimal(value: Value, from: DataType, to: DecimalType): Value {
 		const number = value as number;
 		if (!Number.isFinite(number) || Math.abs(number) >= 10 ** (to.precision - to.scale)) throw tooBig(to);
 		scaled = BigInt(Math.trunc(number * 10 ** to.scale));
-	} else if (isDecimal(from)) {
+	} else if (isDecimal(from) && from.id !== "decimal256") {
 		const shift = to.scale - from.scale;
 		const whole = BigInt(value as number | bigint);
 		scaled = shift >= 0 ? whole * 10n ** BigInt(shift) : whole / 10n ** BigInt(-shift);
