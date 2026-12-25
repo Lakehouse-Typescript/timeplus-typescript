@@ -144,7 +144,7 @@ async function errors(): Promise<void> {
 		await compareTypes(name, []);
 		await compareTypes(name, [constant("1"), constant("2")]);
 		await compareTypes(name, [constant("1"), constant("2"), constant("3")]);
-		for (const type of strange) await compareTypes(name, [randomColumn(type, 3)]);
+		for (const type of strange) await compareTypes(name, [constant(`CAST(3, '${type}')`)]);
 		for (const value of [...bad, "2000000000", "5.7", "17000000", "5::uint128", "5::nullable(uint8)"])
 			await compareTypes(name, [constant(value)]);
 	}
