@@ -1,0 +1,212 @@
+import assert from "node:assert/strict";
+import { mock, test } from "node:test";
+import { type LiveTest, TestStreams } from "./queries.ts";
+
+const streams = new TestStreams();
+await streams.create("s", { i: "int32", k: "string", t: "datetime('UTC')" });
+await streams.create("c", { i: "int32", k: "string", _tp_delta: "int8" }, "settings mode = 'changelog'");
+
+const start = Date.UTC(2020, 0, 1) / 1000;
+type Row = readonly [number, string, number];
+/** Rows with the seconds since midnight of 2020-01-01. */
+const at = (...rows: readonly Row[]) => rows.map(([i, k, second]) => [i, k, start + second] as const);
+
+/** Lets the time stand still but for what the test adds to it. */
+function stopTime(context: { after(end: () => void): void }): { add(milliseconds: number): void } {
+	let now = 1000;
+	const clocks = [mock.method(performance, "now", () => now), mock.method(Date, "now", () => 1_600_000_000_000 + now)];
+	context.after(() => {
+		for (const clock of clocks) clock.mock.restore();
+	});
+	return { add: (milliseconds) => (now += milliseconds) };
+}
+
+const rowsOf = (texts: readonly string[]): string[] => texts.flatMap((text) => text.replace(/ ?\{.*\}$/s, "").split(", ")).filter(Boolean);
+
+/** All rows that a query gives for some chunks. */
+async function answer(sql: string, ...chunks: readonly (readonly Row[])[]): Promise<string[]> {
+	const query = await streams.start(sql);
+	const texts: string[] = [];
+	for (const rows of chunks) texts.push(...(await query.send(at(...rows))));
+	return rowsOf(texts).map((row) => row.replaceAll("2020-01-01 ", ""));
+}
+
+const two = [
+	[
+		[1, "a", 0],
+		[2, "b", 1],
+		[3, "a", 4],
+	],
+	[
+		[1, "a", 7],
+		[2, "b", 3],
+	],
+	[[1, "a", 27]],
+] as const;
+
+test("windows give their results when they close", async () => {
+	assert.deepEqual(await answer("select window_start, k, count(), sum(i) from tumble(s, t, 5s) group by window_start, k", ...two), [
+		"00:00:00 a 2 4",
+		"00:00:00 b 2 4",
+		"00:00:05 a 1 1",
+	]);
+	assert.deepEqual(
+		await answer("select window_end, k, count(), sum(i) from hop(s, t, 2s, 4s) group by window_end, k", ...two.slice(0, 2)),
+		["00:00:02 a 1 1", "00:00:02 b 1 2", "00:00:04 a 1 1", "00:00:04 b 1 2", "00:00:06 a 1 3"],
+	);
+	assert.deepEqual(
+		await answer("select window_start, window_end, k, sum(i) from session(s, t, 5s) group by window_start, window_end, k", ...two),
+		["00:00:00 00:00:12 a 5", "00:00:00 00:00:12 b 4"],
+	);
+});
+
+test("rows of windows that are closed are left out", async () => {
+	const sql = "select window_start, count() from tumble(s, t, 5s) group by window_start";
+	assert.deepEqual(await answer(sql, [[1, "a", 12]], [[1, "a", 4]], [[1, "a", 11]], [[1, "a", 15]]), ["00:00:10 2"]);
+});
+
+test("the watermark waits for DELAY", async () => {
+	const sql = "select window_start, count() from tumble(s, t, 5s) group by window_start emit after window close with delay 2s";
+	assert.deepEqual(await answer(sql, [[1, "a", 1]], [[1, "a", 6]], [[1, "a", 3]], [[1, "a", 7]]), ["00:00:00 2"]);
+});
+
+test("PERIODIC looks at the time, not at the rows", async (context) => {
+	const time = stopTime(context);
+	const query = await streams.start("select k, count(), emit_version() from s group by k emit periodic 2s");
+	assert.deepEqual(await query.send(at([1, "a", 0], [2, "b", 0])), []);
+	time.add(1999);
+	assert.deepEqual(await query.tick(), []);
+	time.add(1);
+	assert.deepEqual(rowsOf(await query.tick()).sort(), ["a 1 0", "b 1 0"]);
+	time.add(2000);
+	assert.deepEqual(rowsOf(await query.tick()), []);
+	time.add(1000);
+	await query.send(at([1, "a", 0]));
+	time.add(1000);
+	assert.deepEqual(rowsOf(await query.tick()).sort(), ["a 2 1", "b 1 1"]);
+});
+
+test("ON UPDATE gives only the groups that changed", async () => {
+	const chunks = [
+		[
+			[1, "a", 0],
+			[2, "b", 1],
+			[3, "a", 4],
+		],
+		[
+			[1, "c", 5],
+			[2, "b", 6],
+		],
+		[[0, "a", 6]],
+	] as const;
+	assert.deepEqual(await answer("select k, sum(i) from s group by k emit on update", ...chunks), ["b 2", "a 4", "c 1", "b 4", "a 4"]);
+	assert.deepEqual(await answer("select count() from s emit on update", ...chunks), ["3", "5", "6"]);
+	assert.deepEqual(
+		await answer("select window_start, k, sum(i) from tumble(s, t, 5s) group by window_start, k emit on update", ...chunks),
+		["00:00:00 a 4", "00:00:00 b 2", "00:00:05 b 2", "00:00:05 c 1", "00:00:05 a 0"],
+	);
+});
+
+test("EMIT CHANGELOG takes results back that have changed", async () => {
+	assert.deepEqual(
+		await answer("select k, count(), _tp_delta from s group by k emit changelog on update", [[1, "a", 0]], [[1, "a", 0]], [[1, "b", 0]]),
+		["a 1 1", "a 1 -1", "a 2 1", "b 1 1"],
+	);
+	assert.deepEqual(await answer("select count(), _tp_delta from s emit changelog on update", [[1, "a", 0]], [[1, "a", 0]]), [
+		"1 1",
+		"1 -1",
+		"2 1",
+	]);
+});
+
+test("PER EVENT gives a result for each row", async () => {
+	const rows: Row[] = [
+		[1, "a", 0],
+		[2, "b", 1],
+		[3, "a", 4],
+	];
+	assert.deepEqual(await answer("select k, sum(i), emit_version() from s group by k emit per event", rows), ["a 1 0", "b 2 1", "a 4 2"]);
+	assert.deepEqual(await answer("select sum(i) from s emit per event", rows), ["1", "3", "6"]);
+});
+
+test("each group of PARTITION BY has its own watermark", async () => {
+	const sql = "select window_start, k, count() from tumble(s, t, 5s) partition by k group by window_start";
+	assert.deepEqual(await answer(sql, [[1, "a", 1]], [[1, "b", 20]], [[1, "a", 2]], [[1, "a", 6]], [[1, "b", 25]]), [
+		"00:00:00 a 2",
+		"00:00:20 b 1",
+	]);
+});
+
+test("deleted rows are taken out of the groups", async () => {
+	const query = await streams.start("select k, count(), sum(i) from c group by k emit on update");
+	assert.deepEqual(
+		rowsOf(
+			await query.send([
+				[1, "a", 1],
+				[5, "a", 1],
+				[2, "b", 1],
+			]),
+		).sort(),
+		["a 2 6", "b 1 2"],
+	);
+	assert.deepEqual(
+		rowsOf(
+			await query.send([
+				[5, "a", -1],
+				[2, "b", -1],
+			]),
+		),
+		["a 1 1", "b 0 0"],
+	);
+});
+
+test("a window closes when the watermarks of all shards have passed it", async () => {
+	const query = await streams.start("select window_start, count() from tumble(s, t, 5s) group by window_start", { shards: 2 });
+	assert.deepEqual(rowsOf(await query.send(at([1, "a", 1], [1, "a", 6]), { input: 0 })), []);
+	assert.deepEqual(rowsOf(await query.send(at([1, "b", 2]), { input: 1 })), []);
+	assert.deepEqual(rowsOf(await query.send(at([1, "b", 5]), { input: 1 })), ["2020-01-01 00:00:00 2"]);
+});
+
+const kept = [
+	"select window_start, k, count(), sum(i) from tumble(s, t, 5s) group by window_start, k",
+	"select window_start, k, avg(i) from hop(s, t, 2s, 6s) group by window_start, k",
+	"select window_start, window_end, k, group_array(i) from session(s, t, 3s) group by window_start, window_end, k",
+	"select window_start, k, max(i) from session(s, t, 3s, 10s, [i = 1, i = 3)) partition by k group by window_start",
+	"select window_start, window_end, min(i) from tumble(s, t, 5s) group by window_start, window_end emit after window close with delay 2s",
+	"select window_start, k, count(), emit_version() from tumble(s, t, 5s) group by window_start, k emit on update",
+	"select k, count(), max(i), emit_version() from s group by k emit on update",
+	"select k, count(), max(i), _tp_delta from s group by k emit changelog on update",
+	"select count(), uniq_exact(k), _tp_delta from s emit changelog on update",
+	"select k, count(), sum(i) from s partition by k emit on update",
+	"select k, sum(i), emit_version() from s group by k emit per event",
+	"select window_start, count() from tumble(s, t, 5s) partition by k group by window_start emit on update",
+	"select k, count() from s group by k emit after session close identified by t with maxspan 4s and timeout 100s " +
+		"settings default_hash_table = 'hybrid'",
+];
+
+test("a query that goes on after a checkpoint gives the same as one that was never stopped", async (context) => {
+	stopTime(context);
+	const chunks: Row[][] = [];
+	for (let n = 0; n < 12; n++) {
+		chunks.push(
+			Array.from({ length: 1 + ((n * 7) % 4) }, (_, i) => [(n * 5 + i * 3) % 7, "abc"[(n + i * i) % 3]!, n * 2 + ((i * 5) % 4)] as const),
+		);
+	}
+	const send = async (query: LiveTest, some: readonly Row[][]): Promise<string[]> => {
+		const texts: string[] = [];
+		for (const rows of some) texts.push(...(await query.send(at(...rows))));
+		return texts;
+	};
+	for (const sql of kept) {
+		const whole = await streams.start(sql);
+		const expected = await send(whole, chunks);
+		assert.ok(rowsOf(expected).length > 0, sql);
+		for (let cut = 0; cut <= chunks.length; cut += 3) {
+			const first = await streams.start(sql);
+			const texts = await send(first, chunks.slice(0, cut));
+			const second = await streams.start(sql, { states: await first.save() });
+			texts.push(...(await send(second, chunks.slice(cut))));
+			assert.deepEqual(texts, expected, `${sql}, stopped after ${cut}`);
+		}
+	}
+});
