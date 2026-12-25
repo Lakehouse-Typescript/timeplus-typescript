@@ -7,6 +7,7 @@
 import { createGroups, getAggregateFunction } from "../src/aggregates/index.ts";
 import type { Column, ColumnVector } from "../src/columns/index.ts";
 import { ByteReader, ByteWriter } from "../src/common/bytes.ts";
+import { DbError } from "../src/common/errors.ts";
 import { Settings } from "../src/common/settings.ts";
 import { formatSettingsFrom, getSerialization } from "../src/serialization/index.ts";
 import { type DataType, parseType, types } from "../src/types/index.ts";
@@ -22,6 +23,7 @@ const patterns: Readonly<Record<string, { rows: number; isRetraction: string; ro
 	many: { rows: 300, isRetraction: "n % 10 >= 6", row: "n - 6" },
 	all: { rows: 40, isRetraction: "n % 2 = 1", row: "n - 1" },
 	one: { rows: 1, isRetraction: "false", row: "n" },
+	long: { rows: 400, isRetraction: "n % 200 >= 100", row: "n - 100" },
 };
 
 const columns: Record<string, string> = {};
@@ -126,6 +128,17 @@ function forChangelog({ name, args }: Call): { name: string; args: readonly stri
 	return { name: changed, args: list };
 }
 
+/** Arrays come out in the order of a hash table with a random seed: only what they hold can be compared, or how much of it. */
+function asArray(call: Call, value: unknown): string | undefined {
+	if (!/^group_(uniq_)?array(_distinct|_if)*$/.test(call.name) || !Array.isArray(value)) return undefined;
+	if (call.parameters.length > 0) return `${value.length} elements`;
+	return JSON.stringify(
+		value
+			.map((one) => JSON.stringify(one, (_, part) => (typeof part === "bigint" ? String(part) : Object.is(part, -0) ? "-0" : part)))
+			.sort(),
+	);
+}
+
 function readRows(bytes: Uint8Array): { names: string[]; types: DataType[]; columns: Column[] } {
 	const input = new ByteReader(bytes);
 	const count = input.varUInt();
@@ -141,6 +154,10 @@ function textAt(type: DataType, column: Column, row: number): string {
 	getSerialization(type).writeText("quoted", column, row, output, format);
 	return output.toString();
 }
+
+/** Type and value of the first row. */
+const answerAt = (call: Call, type: DataType, column: Column): string =>
+	`${type.name} ${asArray(call, column.get(0)) ?? textAt(type, column, 0)}`;
 
 /** Proton cuts blocks where rows to add and rows to take out meet. */
 function runsOf(delta: Int8Array): [start: number, end: number][] {
@@ -165,7 +182,26 @@ async function must(sql: string): Promise<Uint8Array> {
 
 function report(title: string, ours: string, theirs: string): void {
 	stats.failed++;
-	if (stats.failed <= 60) console.log(`${title}\n    ours   ${ours.slice(0, 300)}\n    proton ${theirs.slice(0, 300)}`);
+	if (stats.failed <= Number(process.env.MOST ?? 60))
+		console.log(`${title}\n    ours   ${ours.slice(0, 300)}\n    proton ${theirs.slice(0, 300)}`);
+}
+
+/** What Proton answers to each call: type and value, or the error. Looks for the calls that fail by halves. */
+async function answersOf(stream: string, end: string, list: readonly Call[]): Promise<string[]> {
+	const sql =
+		`SELECT ${list.map((call, i) => `${textOf(call)} AS r${i}`).join(", ")} FROM ${stream}${end} ` +
+		"LIMIT 1 EMIT PERIODIC 300ms SETTINGS seek_to = 'earliest', max_threads = 1";
+	const { code, text, bytes } = await reference(sql, "RowBinaryWithNamesAndTypes");
+	if (code === 0) {
+		const { types: resultTypes, columns: results } = readRows(bytes);
+		return resultTypes.map((type, i) => (results[i]!.size > 0 ? answerAt(list[i]!, type, results[i]!) : "no row"));
+	}
+	if (list.length > 1) {
+		const half = list.length >> 1;
+		return (await Promise.all([answersOf(stream, end, list.slice(0, half)), answersOf(stream, end, list.slice(half))])).flat();
+	}
+	const [, message = text] = /DB::\w*Exception: ([\s\S]*?)\.? \(\w+\) \(version/.exec(text) ?? [];
+	return [`${code} ${message.replace(/\.?: While executing \w+$/, "")}`];
 }
 
 async function compare(pattern: string, stream: string, list: readonly Call[]): Promise<void> {
@@ -173,28 +209,15 @@ async function compare(pattern: string, stream: string, list: readonly Call[]): 
 	const rows = data.columns[0]!.size;
 	const at = (column: string) => data.names.indexOf(column);
 	const delta = (data.columns[at("_tp_delta")] as ColumnVector).data as Int8Array;
-	for (let start = 0; start < list.length; start += 40) {
-		const part = list.slice(start, start + 40);
-		const answers: string[][] = [];
-		// the second time with the function for many groups, which can differ
-		for (const end of ["", " GROUP BY n * 0"]) {
-			const sql = `SELECT ${part.map((call, i) => `${textOf(call)} AS r${i}`).join(", ")} FROM ${stream}${end} LIMIT 1 EMIT PERIODIC 300ms SETTINGS seek_to = 'earliest', max_threads = 1`;
-			const answer = await reference(sql, "RowBinaryWithNamesAndTypes");
-			if (answer.code !== 0) {
-				if (part.length === 1) report(`${pattern} ${textOf(part[0]!)}`, "", answer.text);
-				break;
-			}
-			const { types: resultTypes, columns: results } = readRows(answer.bytes);
-			answers.push(resultTypes.map((type, i) => (results[i]!.size > 0 ? `${type.name} ${textAt(type, results[i]!, 0)}` : "no row")));
-		}
-		if (answers.length < 2) {
-			if (part.length > 1) for (const call of part) await compare(pattern, stream, [call]);
-			continue;
-		}
-		for (const [i, call] of part.entries()) {
+	const compareAll = async (end: string) => {
+		const parts: Call[][] = [];
+		for (let start = 0; start < list.length; start += 40) parts.push(list.slice(start, start + 40));
+		const answers = (await Promise.all(parts.map((part) => answersOf(stream, end, part)))).flat();
+		for (const [i, call] of list.entries()) {
 			stats.checked++;
 			const { name, args } = forChangelog(call);
-			const title = `${pattern} ${textOf(call)}`;
+			const title = `${pattern} ${textOf(call)}${end}`;
+			let ours: string;
 			try {
 				const aggregate = getAggregateFunction(
 					name,
@@ -204,21 +227,20 @@ async function compare(pattern: string, stream: string, list: readonly Call[]): 
 				const inputs = args.map((arg) => data.columns[at(arg)]!);
 				const states = createGroups(aggregate);
 				states.ensure(2);
-				const groups = new Uint32Array(rows);
+				const groups = new Uint32Array(rows).fill(1);
 				for (const [from, to] of runsOf(delta)) {
-					states.addToOne(1, inputs, from, to, delta);
-					states.add(groups, inputs, from, to, delta);
+					// Proton has a function for many groups, which can differ
+					if (end) states.add(groups, inputs, from, to, delta);
+					else states.addToOne(1, inputs, from, to, delta);
 				}
-				const results = states.results(Uint32Array.of(1, 0));
-				for (const [row, what] of ["", " GROUP BY"].entries()) {
-					const ours = `${aggregate.resultType.name} ${textAt(aggregate.resultType, results, row)}`;
-					if (ours !== answers[row]![i]) report(title + what, ours, answers[row]![i]!);
-				}
+				ours = answerAt(call, aggregate.resultType, states.results(Uint32Array.of(1)));
 			} catch (error) {
-				report(title, (error as Error).stack ?? String(error), answers[0]![i]!);
+				ours = error instanceof DbError ? `${error.code} ${error.message.replace(/\.$/, "")}` : ((error as Error).stack ?? String(error));
 			}
+			if (ours !== answers[i]) report(title, ours, answers[i]!);
 		}
-	}
+	};
+	await Promise.all([compareAll(""), compareAll(" GROUP BY n * 0")]);
 }
 
 const names = Object.keys(columns);

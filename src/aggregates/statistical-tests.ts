@@ -201,7 +201,9 @@ class AnalysisOfVarianceFunction extends BoundAggregate<VarianceState> {
 		const value = scaledReader(this.argumentTypes[0]!, args[0]!);
 		const groups = unsignedWords(this.argumentTypes[1]!, args[1]!);
 		return (state, row) => {
-			const group = (groups[2 * row + 1]! >>> 0) * 4294967296 + (groups[2 * row]! >>> 0);
+			const group = groups[2 * row]! >>> 0;
+			const top = groups[2 * row + 1]! >>> 0;
+			if (top !== 0 || group >= MOST_GROUPS) tooManyGroups((BigInt(top) << 32n) + BigInt(group) + 1n);
 			reserveGroups(state, group + 1);
 			const number = value(row);
 			state.sums[group]! += number;
@@ -265,11 +267,15 @@ class AnalysisOfVarianceFunction extends BoundAggregate<VarianceState> {
 	}
 }
 
+const MOST_GROUPS = 1048576;
+
+function tooManyGroups(count: bigint | number): never {
+	return fail("BAD_ARGUMENTS", `Too many groups for analysis of variance (should be no more than ${MOST_GROUPS}, got ${count})`);
+}
+
 function reserveGroups(state: VarianceState, size: number): void {
 	if (state.size >= size) return;
-	if (size > 1048576) {
-		fail("BAD_ARGUMENTS", `Too many groups for analysis of variance (should be no more than 1048576, got ${BigInt(size)})`);
-	}
+	if (size > MOST_GROUPS) tooManyGroups(size);
 	state.sums = grown(state.sums, size);
 	state.squares = grown(state.squares, size);
 	state.counts = grown(state.counts, size);

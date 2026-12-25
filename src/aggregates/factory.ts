@@ -240,7 +240,7 @@ export function withoutLowCardinality(type: DataType): DataType {
 	return type;
 }
 
-/** What Proton does if `changelog` is set is done with the names of functions, see {@link changelogFunctionName}. */
+/** For changelogs the query has other names of functions already, such as `__sum_retract`, so that nothing is left to do here. */
 export interface AggregateOptions {
 	/** The rows come with a change of 1 or -1 as their last argument. */
 	readonly changelog?: boolean;

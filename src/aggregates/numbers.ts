@@ -311,6 +311,8 @@ export class IntegerTotals {
 	}
 
 	addToOne(group: number, column: ColumnVector, start: number, end: number, mask?: Uint8Array, delta?: Int8Array): void {
+		if (delta && !mask && (column.kind === "u32" || column.kind === "i32"))
+			this.#addWrapped(group, column.data as Uint32Array, start, end, delta);
 		const isWords = column.kind === "u64" || column.kind === "i64";
 		for (let from = start; from < end; from += CHUNK) {
 			const count = Math.min(CHUNK, end - from);
@@ -338,6 +340,18 @@ export class IntegerTotals {
 			}
 			this.#addParts(group, low, high);
 		}
+	}
+
+	/** Proton multiplies integers of 32 bits with the change in 32 bits, except for the last up to 15: adds what is wrong by that. */
+	#addWrapped(group: number, data: Uint32Array | Int32Array, start: number, end: number, delta: Int8Array): void {
+		const isSigned = data instanceof Int32Array;
+		const stop = start + ((end - start) & ~15);
+		let wrapped = 0;
+		for (let row = start; row < stop; row++) {
+			const value = data[row]! * delta[row]!;
+			if ((isSigned ? value | 0 : value >>> 0) !== value) wrapped += value < 0 ? 1 : -1;
+		}
+		this.#addParts(group, 0, wrapped);
 	}
 
 	/** Adds `low + high * 2^32` to a group. */

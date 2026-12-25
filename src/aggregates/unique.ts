@@ -1,9 +1,9 @@
 /** The functions that count unique values: `unique`, `unique_exact`, `unique_combined`, `unique_hll12` and `unique_up_to`. */
-import { type Column, type ColumnBuilder, ColumnVector, type Value } from "../columns/index.ts";
+import { type Column, type ColumnBuilder, ColumnTuple, ColumnVector, type Value } from "../columns/index.ts";
 import type { ByteReader, ByteWriter } from "../common/bytes.ts";
 import { DbError, fail } from "../common/errors.ts";
 import { high, intHash32Words, intHash64Words, joinWords } from "../common/hash/index.ts";
-import { type DataType, types } from "../types/index.ts";
+import { type DataType, TupleType, types } from "../types/index.ts";
 import type { GroupedStates } from "./aggregate-function.ts";
 import { BytesTable, WordTable, writeWords } from "./hash-tables.ts";
 import {
@@ -631,6 +631,14 @@ interface KeyCount {
 	count: number;
 }
 
+/** For a block in one group Proton looks only at the first row to see whether all rows come or go. */
+class RetractableUniqueStates extends BoundStates<Counts> {
+	override addToOne(group: number, args: readonly Column[], start: number, end: number, delta?: Int8Array): void {
+		if (delta && start < end) super.addToOne(group, args, start, end, new Int8Array(end).fill(delta[start] === 1 ? 1 : -1));
+		else super.addToOne(group, args, start, end);
+	}
+}
+
 /** `__unique_retract` and `__unique_exact_retract`. The last argument tells whether a row comes or goes. */
 class RetractableUniqueFunction extends HashedFunction<Counts> {
 	readonly #isExact: boolean;
@@ -648,12 +656,17 @@ class RetractableUniqueFunction extends HashedFunction<Counts> {
 	}
 
 	protected override shapeTypes(): readonly DataType[] {
-		return this.argumentTypes.slice(0, -1);
+		const valueTypes = this.argumentTypes.slice(0, -1);
+		const [type] = valueTypes;
+		return valueTypes.length === 1 && type instanceof TupleType ? [new TupleType(type.elements.slice(0, -1))] : valueTypes;
 	}
 
+	/** Proton leaves out the last value of a tuple, in place of the change. */
 	protected makeKeys(args: readonly Column[]): Int32Array {
-		const { shape } = this;
+		const isTuple = this.shape.kind === "row" && this.shape.tuple;
+		const shape: Shape = isTuple ? { kind: "row", tuple: true, sip: true } : this.shape;
 		const values = args.slice(0, -1);
+		if (isTuple) values[0] = new ColumnTuple((values[0] as ColumnTuple).elements.slice(0, -1), values[0]!.size);
 		const valueTypes = this.shapeTypes();
 		if (!this.#isExact) return valueWords(values, valueTypes, shape);
 		if (shape.kind === "number") return shape.width > 8 ? wideWords(values[0]!) : numberWords(values[0]!, false);
@@ -685,6 +698,10 @@ class RetractableUniqueFunction extends HashedFunction<Counts> {
 		const keys = this.keys(args);
 		const step = this.#step;
 		return (state, row) => this.#insert(state, keys.slice(row * step, (row + 1) * step));
+	}
+
+	override createGroups(): GroupedStates<Counts> {
+		return new RetractableUniqueStates(this);
 	}
 
 	#insert(state: Counts, words: Int32Array): void {

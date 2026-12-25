@@ -1,6 +1,6 @@
 import { type Column, type ColumnBuilder, ColumnNullable, type ColumnVector, type NullableBuilder, type Value } from "../columns/index.ts";
 import type { ByteReader, ByteWriter } from "../common/bytes.ts";
-import { DbError } from "../common/errors.ts";
+import { DbError, fail } from "../common/errors.ts";
 import { type DataType, NullableType } from "../types/index.ts";
 import type { AggregateFunction, GroupedStates } from "./aggregate-function.ts";
 import { stateKeyOf } from "./state-types.ts";
@@ -21,6 +21,8 @@ export interface FilterOptions {
 	readonly writesPresence: boolean;
 	/** Counts rows in place of a flag, for changelogs. */
 	readonly counts?: boolean;
+	/** Cannot take single rows out again, only a block in one group. */
+	readonly onlyAdds?: boolean;
 }
 
 /** State of a function whose result can be null. Other functions have the state of the function inside. */
@@ -30,6 +32,10 @@ interface PresentState<S> {
 	nested: S;
 }
 
+function cannotNegate(name: string): never {
+	return fail("NOT_IMPLEMENTED", `Method negate is not supported for ${name}`);
+}
+
 /** Hands on only the rows without nulls whose condition is true: the combinators `_if` and `_null`. */
 export class FilteredFunction<S> extends BoundAggregate<S | PresentState<S>> {
 	readonly resultType: DataType;
@@ -37,6 +43,7 @@ export class FilteredFunction<S> extends BoundAggregate<S | PresentState<S>> {
 	readonly condition: boolean;
 	readonly presence: Presence;
 	readonly #writesPresence: boolean;
+	readonly onlyAdds: boolean;
 
 	constructor(nested: AggregateFunction<S>, options: FilterOptions) {
 		super(options.name, options.argumentTypes, options.parameters);
@@ -46,6 +53,7 @@ export class FilteredFunction<S> extends BoundAggregate<S | PresentState<S>> {
 		this.presence = options.nullableResult ? (options.counts ? "counter" : "flag") : "none";
 		this.#writesPresence = options.writesPresence;
 		this.countsRows = options.counts === true;
+		this.onlyAdds = options.onlyAdds === true;
 		if (!nested.negate) delete this.negate;
 	}
 
@@ -68,6 +76,7 @@ export class FilteredFunction<S> extends BoundAggregate<S | PresentState<S>> {
 			condition: true,
 			nullableResult,
 			writesPresence: nullableResult || defaultWhenEmpty,
+			onlyAdds: true,
 		}) as AggregateFunction;
 	}
 
@@ -134,6 +143,7 @@ export class FilteredFunction<S> extends BoundAggregate<S | PresentState<S>> {
 	}
 
 	override bindNegate(args: readonly Column[]): RowStep<S | PresentState<S>> {
+		if (this.onlyAdds) return () => cannotNegate(this.name);
 		return this.#bindWith(args, bindNegate(this.nested, this.innerColumns(args)), -1);
 	}
 
@@ -204,6 +214,7 @@ class FilteredGroups<S> implements MaskedStates<S | PresentState<S>> {
 
 	add(groups: Uint32Array, args: readonly Column[], start: number, end: number, delta?: Int8Array): void {
 		if (start >= end) return;
+		if (delta && this.#function.onlyAdds) for (let row = start; row < end; row++) if (delta[row]! < 0) cannotNegate(this.#function.name);
 		const mask = this.#function.mask(args, start, end);
 		let count = end - start;
 		if (mask) {
@@ -259,7 +270,7 @@ class FilteredGroups<S> implements MaskedStates<S | PresentState<S>> {
 		if (presence === "flag") this.#present[group] = 1;
 		// Proton counts rows that are taken out up as well when all rows are in one group
 		else if (presence === "counter") this.#present[group]! += count;
-		if (count === mask.length) this.#nested.addToOne(group, inner, start, end, delta);
+		if (count === mask.length && !delta) this.#nested.addToOne(group, inner, start, end);
 		else if (this.#nested.addToOneWhere) this.#nested.addToOneWhere(group, inner, start, end, mask, delta);
 		else {
 			let chosen: Int8Array | undefined;

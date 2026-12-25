@@ -7,7 +7,7 @@ import {
 	ColumnWide,
 	type VectorBuilder,
 } from "../columns/index.ts";
-import { DbError } from "../common/errors.ts";
+import { DbError, fail } from "../common/errors.ts";
 import type { ByteReader, ByteWriter } from "../common/bytes.ts";
 import {
 	type DataType,
@@ -607,19 +607,6 @@ class KahanStates extends BoundStates<KahanSum> {
 	}
 }
 
-/** The same with rows taken out again. Sums have the type of the argument. */
-class RetractableKahanFunction extends KahanSumFunction {
-	override bindNegate(args: readonly Column[]): RowStep<KahanSum> {
-		const read = floatReader(this.argumentTypes[0]!, args[0]!);
-		return (state, row) => {
-			const compensated = read(row) - state.compensation;
-			const sum = state.sum - compensated;
-			state.compensation = state.sum - sum - compensated;
-			state.sum = sum;
-		};
-	}
-}
-
 export interface Average {
 	sum: number | bigint;
 	count: number;
@@ -972,9 +959,11 @@ export function registerSums(): void {
 		defineAggregate(`__${name}_retract`, (call) => {
 			withDelta(call);
 			if (name !== "sum_kahan") return make(call);
-			const [type] = call.types;
-			if (!isFloat(type!)) return checkedSum(isDecimal(type!) ? { ...call, name: "__sum_retract" } : call, nearestType);
-			return new RetractableKahanFunction(call.name, call.types);
+			const type = call.types[0]!;
+			if (isDecimal(type)) return checkedSum({ ...call, name: "__sum_retract" }, nearestType);
+			// Proton takes floats and then stops at the scale of the result
+			if (isFloat(type)) fail("LOGICAL_ERROR", `Cannot get decimal scale from type ${type.name}`);
+			return illegalType(`Illegal type ${type.name} of argument for aggregate function. Only float32 / double make sense for sum_kahan`);
 		});
 	}
 

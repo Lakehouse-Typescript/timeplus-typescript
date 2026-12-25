@@ -122,7 +122,7 @@ function nullable(nested: ValueCodec): ValueCodec {
 		compare(a, b) {
 			return a === null || b === null ? 0 : nested.compare(a, b);
 		},
-		equals: (a, b) => a === b || (a !== null && b !== null && nested.equals(a, b)),
+		equals: sameParts,
 	};
 }
 
