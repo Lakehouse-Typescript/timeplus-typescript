@@ -97,7 +97,7 @@ function compare(test: string, query: SelectUnion, { settings, parameters, optio
 			ours = messageOf(error.answer);
 			code = error.answer.code;
 		} else if (error instanceof DbError) {
-			ours = error.message;
+			ours = error.message.replace(/\.$/, "");
 			code = error.code;
 		} else {
 			note("crash", test, text, (error as Error).stack ?? String(error), answer.text);
