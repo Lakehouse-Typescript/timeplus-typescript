@@ -237,6 +237,12 @@ const dedupHelp =
 
 const isSeconds = (node: Expression): node is FunctionCall => node.kind === "function" && node.name === "to_interval_second";
 
+/** The seconds of a timeout, below 1 if there is none. */
+function timeoutOf({ args: [seconds] }: FunctionCall): number {
+	const value = seconds?.kind === "literal" ? seconds.value : undefined;
+	return value?.type === "uint64" || value?.type === "int64" ? Number(value.value) : 0;
+}
+
 function dedupArguments(args: readonly Expression[]) {
 	if (args.length < 2) throw new DbError("TOO_FEW_ARGUMENTS_FOR_FUNCTION", dedupHelp);
 	const keys = args.slice(1);
@@ -247,7 +253,7 @@ function dedupArguments(args: readonly Expression[]) {
 		limit = Number(BigInt.asUintN(32, BigInt(last.value.value)));
 		keys.pop();
 	}
-	if (args.length > 2 && isSeconds(keys.at(-1)!)) timeout = Number(intervalOf(keys.pop()!).count);
+	if (args.length > 2 && isSeconds(keys.at(-1)!)) timeout = timeoutOf(keys.pop() as FunctionCall);
 	if (!keys.every(({ kind }) => kind === "function" || kind === "identifier")) throw new DbError("BAD_ARGUMENTS", dedupHelp);
 	return { keys, timeout, limit };
 }

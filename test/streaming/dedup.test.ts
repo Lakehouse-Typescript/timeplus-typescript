@@ -68,6 +68,7 @@ test("dedup over old rows as in Proton", async () => {
 		});
 	assert.equal(await from("x"), "5000\t12497500");
 	assert.equal(await from("x, 10s, 1000"), "30000\t74985000");
+	assert.equal(await from("x, 0s, 5000"), "5000\t12497500");
 	assert.equal(await from("to_string(x), x % 2, 0"), "5000\t12497500");
 	assert.match(
 		await run("with t as (select null as x) select * from dedup(t, x)"),

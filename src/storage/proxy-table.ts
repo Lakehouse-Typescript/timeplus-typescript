@@ -206,17 +206,19 @@ export class ProxyTable extends Table {
 	}
 
 	override async read(request: ReadRequest): Promise<PlanStep> {
-		const { source, dropLateRows = false } = this.options;
+		const { source, func, dropLateRows = false } = this.options;
 		const { columns, context, viewQuery } = request;
 		const streaming = this.#isStreaming(context);
 		const { windowKind } = this;
 		if (!streaming && (windowKind === "hop" || windowKind === "session")) {
 			throw new DbError("UNSUPPORTED", `${windowKind === "hop" ? "Hop" : "Session"} window can only work with streaming query.`);
 		}
+		// The function makes a changelog itself if the source does not have one.
+		const changes = func === "changelog" ? undefined : request.changes;
 		const inner: ReadRequest = {
 			...request,
 			columns: this.#sourceColumns(columns),
-			changes: this.#sourceTracksChanges ? { dropLateRows } : request.changes,
+			changes: this.#sourceTracksChanges ? { dropLateRows } : changes,
 			streaming: streaming ? request.streaming : undefined,
 		};
 		if (source instanceof Table) {
@@ -248,7 +250,7 @@ export class ProxyTable extends Table {
 			if (this.#sourceTracksChanges) return step;
 			const keys = args!.columns.map(({ name }) => name);
 			const version = dropLateRows ? keys.pop() : undefined;
-			const options = { keys, version, lateInsertOverrides: true, historyIsUnique: false };
+			const options = { keys, version, lateInsertOverrides: true, hybrid };
 			return new ChangelogConvertStep(step, this.#outputHeader(step.header, wanted), options);
 		}
 		if (func === "dedup") {

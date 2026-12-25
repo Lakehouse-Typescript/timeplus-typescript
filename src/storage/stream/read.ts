@@ -202,7 +202,7 @@ class StreamReading {
 	/** The same as {@link live}, but as a changelog. */
 	changes(): PlanStep {
 		const { metadata, semantic, version } = this.#stream;
-		const { columns, changes } = this.#request;
+		const { columns, changes, context } = this.#request;
 		const keys = metadata.primaryKey?.actions.requiredNames ?? [];
 		const versions = changes!.dropLateRows && version && semantic !== "changelog" ? [version] : [];
 		const headerOf = (step: PlanStep, names: readonly string[]): NameAndType[] =>
@@ -217,7 +217,8 @@ class StreamReading {
 				const wanted = columns.filter((name) => name !== deltaColumn);
 				const step = this.live([...new Set([...wanted, ...keys, ...versions])]);
 				const header = [...headerOf(step, wanted), { name: deltaColumn, type: types.int8 }];
-				return new ChangelogConvertStep(step, header, { keys, version: versions[0], lateInsertOverrides: true, historyIsUnique: true });
+				const hybrid = context.settings.string("default_hash_table") === "hybrid";
+				return new ChangelogConvertStep(step, header, { keys, version: versions[0], lateInsertOverrides: true, hybrid });
 			}
 			default:
 				throw new DbError("NOT_IMPLEMENTED", `Storage semantic '${semantic}' is not supported`);

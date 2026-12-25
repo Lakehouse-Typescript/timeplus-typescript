@@ -261,7 +261,7 @@ class SelectPlanner {
 						backfill: settings.bool("enable_backfill_from_historical_store"),
 						inOrder: streaming.inOrder,
 					},
-					changes: streaming.tracksChanges ? { dropLateRows: false } : undefined,
+					changes: streaming.tracksChanges ? { dropLateRows: true } : undefined,
 				}),
 			});
 		} else throw new DbError("LOGICAL_ERROR", "Logical error in InterpreterSelectQuery: nowhere to read");
