@@ -73,8 +73,11 @@ function textBytes({ offsets, size }: ColumnString, making: Making): number {
 	);
 }
 
-/** Bytes in a dictionary of Proton for null and for the default value, which have places there also if no row has them. */
-function extraBytes(dictionary: Column): number {
+/**
+ * What is not in a dictionary here but has a place in one of Proton: null and the default value. `places` tells how many of them there are,
+ * and `bytes` how much their values take.
+ */
+function missingEntries(dictionary: Column): { readonly places: number; readonly bytes: number } {
 	const [nulls, values] = dictionary instanceof ColumnNullable ? [dictionary.nulls, dictionary.nested] : [undefined, dictionary];
 	const isText = values instanceof ColumnString;
 	const width = isText ? 9 : fixedWidth(values);
@@ -85,16 +88,18 @@ function extraBytes(dictionary: Column): number {
 		for (let at = row * width; at < (row + 1) * width; at++) if (raw![at] !== 0) return false;
 		return true;
 	};
-	let missing = width;
-	for (let row = 0; row < values.size && missing > 0; row++) if (isDefault(row)) missing = 0;
-	return missing + (nulls && !nulls.includes(1) ? width : 0);
+	let places = nulls && !nulls.includes(1) ? 1 : 0;
+	let row = 0;
+	while (row < values.size && !isDefault(row)) row++;
+	if (row === values.size) places++;
+	return { places, bytes: places * width };
 }
 
 function dictionaryBytes(dictionary: Column, type: DataType): number {
-	const nulls = dictionary instanceof ColumnNullable ? dictionary.nulls : undefined;
 	const isText = (dictionary instanceof ColumnNullable ? dictionary.nested : dictionary) instanceof ColumnString;
-	const forNull = nulls ? ARRAY * (isText ? 3 : 2) + 1 + (nulls.includes(1) ? 0 : 1) : 0;
-	return columnBytes(dictionary, type, { by: "size" }) + DICTIONARY + extraBytes(dictionary) + forNull;
+	const { places, bytes } = missingEntries(dictionary);
+	const forNull = dictionary instanceof ColumnNullable ? ARRAY * (isText ? 3 : 2) + places : 0;
+	return columnBytes(dictionary, type, { by: "size" }) + DICTIONARY + bytes + forNull;
 }
 
 /** Bytes for the numbers of so many entries of a dictionary. */
@@ -105,7 +110,7 @@ export function plainBytes(column: Column): number {
 	if (column instanceof ColumnLowCardinality) {
 		const { dictionary, size } = column;
 		const values = dictionary instanceof ColumnNullable ? dictionary.nested : dictionary;
-		return size * numberWidth(dictionary.size) + values.byteSize() + extraBytes(dictionary);
+		return size * numberWidth(dictionary.size) + values.byteSize() + missingEntries(dictionary).bytes;
 	}
 	if (column instanceof ColumnArray) return column.size * 8 + plainBytes(column.compact().data);
 	if (column instanceof ColumnTuple) return column.elements.reduce((sum, element) => sum + plainBytes(element), 0);

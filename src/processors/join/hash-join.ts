@@ -87,8 +87,9 @@ export class HashJoin implements JoinSide {
 			if (types.length === 0) return "hashed";
 			// Columns with dictionaries have no fixed size, but a single one can count as a number or a string.
 			if (keys.some((position) => right[position]!.type.id === "low_cardinality")) {
-				const [id] = keys.map((position) => removeLowCardinality(right[position]!.type).id);
-				if (keys.length > 1 || (id !== "string" && !isJoinNumber(id!))) return "hashed";
+				// A string cannot if it can be null.
+				const isText = removeLowCardinality(right[keys[0]!]!.type).id === "string";
+				if (keys.length > 1 || (!isText && !isJoinNumber(types[0]!.id))) return "hashed";
 			}
 			const samples = types.map((type) => type.createColumn());
 			return joinMethod(samples, types);

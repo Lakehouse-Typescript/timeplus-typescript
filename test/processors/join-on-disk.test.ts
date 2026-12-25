@@ -182,3 +182,18 @@ test("nothing stays of a join that ends early", async () => {
 		assert.equal(engine.temporary!.bytes, 0);
 	}
 });
+
+test("sizes of the right side are those that Proton counts", async () => {
+	const sizes = [
+		["if(number < 1, null, to_string(number))", 15456],
+		["if(number = 5, null, to_string(number))", 11616],
+		["number::low_cardinality(nullable(uint16))", 11562],
+		["(number + 1)::low_cardinality(nullable(uint16))", 11565],
+	] as const;
+	for (const [value, bytes] of sizes) {
+		const sql = `SELECT count() FROM (SELECT number AS k FROM numbers(3)) AS l ANY LEFT JOIN (SELECT number AS k, ${value} AS y FROM numbers(10)) AS r ON l.k = r.k WHERE NOT ignore(y)`;
+		const settings = { join_algorithm: "grace_hash", grace_hash_join_max_buckets: "1" };
+		assert.match(await run(sql, { ...settings, max_bytes_in_join: String(bytes) }), /Too many grace hash join buckets/);
+		assert.equal(await run(sql, { ...settings, max_bytes_in_join: String(bytes + 1) }), "3");
+	}
+});

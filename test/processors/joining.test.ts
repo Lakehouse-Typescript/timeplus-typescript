@@ -409,3 +409,12 @@ test("rows of blocks that bring no new key are not lost", async () => {
 		"4\t4\n9\t4\n14\t4\n19\t4\n3\t3\n8\t3\n13\t3\n18\t3",
 	);
 });
+
+test("numbers in a dictionary that can be null are found as numbers, and rows without a match come in their order", async () => {
+	assert.equal(
+		await run(
+			"SELECT l.k, r.k, y FROM (SELECT 1::low_cardinality(nullable(uint16)) AS k) AS l RIGHT JOIN (SELECT (number * 1000 % 7001)::low_cardinality(nullable(uint16)) AS k, number AS y FROM numbers(9)) AS r ON l.k = r.k",
+		),
+		"0 0;999 8;1000 1;2000 2;3000 3;4000 4;5000 5;6000 6;7000 7".replaceAll(" ", "\t").replace(/^|;/g, (at) => `${at && "\n"}\\N\t`),
+	);
+});
