@@ -71,7 +71,7 @@ function chooseAlgorithm(join: TableJoin): JoinImplementation {
 const unsupported = (join: TableJoin): DbError =>
 	new DbError(
 		"NOT_IMPLEMENTED",
-		`Can't execute any of specified join algorithms (${join.algorithms.join(", ")}) for this strictness/kind and right storage type. ` +
+		`Can't execute any of specified join algorithms (${join.algorithms.join(", ").toUpperCase()}) for this strictness/kind and right storage type. ` +
 			"If it is direct join, make sure there is an existing primary index or secondary index which can service the direct lookup for the join column",
 	);
 

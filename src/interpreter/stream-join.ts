@@ -47,7 +47,7 @@ export function checkStreamJoin(join: TableJoin, from: StreamFacts, to: StreamFa
 		refuse(`'${before}' ${kind.toUpperCase()} ${strictness.toUpperCase()} JOIN '${after}' is not supported`);
 	}
 	if (!join.isRange) return;
-	if (strictness !== "all") refuse(`Stream ${strictness.toUpperCase()} join doesn't support range join`);
+	if (strictness !== "all") refuse(`Stream ${strictness[0]!.toUpperCase()}${strictness.slice(1)} join doesn't support range join`);
 	if (from.storage !== "append" || to.storage !== "append") {
 		refuse("Only inner/left range join is supported and the left and right stream must be append-only streams in range join");
 	}
