@@ -8,6 +8,7 @@ import type { PlanStep } from "../processors/plan.ts";
 import type { StreamFacts, Table } from "../storage/table.ts";
 import { sessionEnd, sessionStart, windowEnd, windowStart } from "../streaming/names.ts";
 import type { StreamingWindow } from "../streaming/windows.ts";
+import type { TypeId } from "../types/index.ts";
 import { type Analysis, type FilterAnalysis, QueryAnalyzer, type StreamingAnalysis } from "./analyzer.ts";
 import type { QueryContext } from "./context.ts";
 import { checkDeterministic } from "./deterministic.ts";
@@ -59,6 +60,9 @@ export interface SelectInput {
 	/** The table to read, whatever `FROM` says. */
 	readonly table?: Table | undefined;
 }
+
+/** Types without values, which a result can have only if the column is constant. */
+const valuelessTypes: ReadonlySet<TypeId> = new Set(["nothing", "function", "set"]);
 
 /** Tables with facts about quotas can be read when a quota is used up. */
 const withoutLimits = new Set(["quotas", "quota_limits", "quota_usage", "quotas_usage", "one"]);
@@ -595,6 +599,9 @@ class SelectAnalysis {
 			streaming: streaming ? this.#streamingAnalysis(analyzer) : noOwnEmit(analyzer),
 		});
 		const header = analysis.projection.outputs.map(({ name, type, constant }): NameAndType => {
+			if (!constant && valuelessTypes.has(type.id)) {
+				throw new DbError("ILLEGAL_TYPE_OF_ARGUMENT", `Cannot create column of type ${type.name}`);
+			}
 			return constant && constant.kind !== "set" ? { name, type, constant } : { name, type };
 		});
 		return { resolved, viewQuery, analyzer, analysis, joinPlan, source, rowFilter, additionalFilter, header };
