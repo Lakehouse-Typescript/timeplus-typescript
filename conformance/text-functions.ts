@@ -48,6 +48,8 @@ function choices(...lists: readonly (readonly string[])[]): string[][] {
 }
 
 const hexed = (queries: readonly string[]) => queries.map((sql) => sql.replace(/ AS x\b/, " AS y, hex(y) AS x"));
+const hexedMap = (queries: readonly string[]) =>
+	queries.map((sql) => sql.replace(/ AS x\b/, " AS y, array_map(z -> hex(z), map_keys(y)), array_map(z -> hex(z), map_values(y)) AS x"));
 const kinds = [
 	"to_fixed_string('abc', 4)",
 	"to_low_cardinality('abc')",
@@ -431,9 +433,233 @@ Object.assign(groups, {
 			...[...haystacks, ...kinds, "'\\0a|b(c)[d]{e}^$.?*+:-\\\\'"].flatMap((text) => calls("regexp_quote_meta", [text])),
 		];
 	},
+	multi() {
+		const haystacks = [...texts.slice(0, 9), "'abcabcabc'", "'ÄäÄ straSSe ß'"];
+		const needles = [
+			"['a', 'b']",
+			"['c', 'bc', 'abc']",
+			"['', 'x']",
+			"['x', 'ABC']",
+			"['привет', 'МИР', 'и']",
+			"['ä', 'ß']",
+			"[]::array(string)",
+			"['aaaaaa', 'b', 'the quick']",
+		];
+		const patterns = ["['a', 'b.']", "['^a', 'c$', 'x']", "['x', '(']", "['', 'x']", "['a)', 'b']", "['[а-я]+', '.']"];
+		const suffixes = ["", "_utf8", "_case_insensitive", "_case_insensitive_utf8"];
+		const search = ["any", "first_index", "first_position", "all_positions"].flatMap((what) =>
+			suffixes.map((suffix) => `multi_search_${what}${suffix}`),
+		);
+		const match = ["multi_match_any", "multi_match_any_index", "multi_match_all_indices"];
+		const fuzzy = ["multi_fuzzy_match_any", "multi_fuzzy_match_any_index", "multi_fuzzy_match_all_indices"];
+		return [
+			...search.flatMap((name) => [
+				...choices(haystacks, needles).flatMap((args) => calls(name, args)),
+				...kinds.flatMap((kind) => [...calls(name, [kind, "['a']"]), ...calls(name, ["'a'", kind])]),
+				`SELECT ${name}(to_string(number), ['1', '3']) FROM numbers(23)`,
+				`SELECT ${name}(to_string(number), [to_string(number % 3), '3']) FROM numbers(23)`,
+				`SELECT ${name}(materialize('1'), array_map(x -> to_string(x), range(256)))`,
+				`SELECT ${name}('1', array_map(x -> to_string(x), range(256)))`,
+			]),
+			...match.flatMap((name) => [
+				...choices(haystacks, [...needles, ...patterns]).flatMap((args) => calls(name, args)),
+				...kinds.flatMap((kind) => [...calls(name, [kind, "['a']"]), ...calls(name, ["'a'", kind])]),
+				`SELECT ${name}(to_string(number), ['1', '3$']) FROM numbers(23)`,
+				...["max_hyperscan_regexp_length = 3", "max_hyperscan_regexp_total_length = 5", "allow_hyperscan = 0"].flatMap((setting) =>
+					["'a'", "materialize('a')"].map((text) => `SELECT ${name}(${text}, ['abcd', 'a', 'b']) SETTINGS ${setting}`),
+				),
+			]),
+			...fuzzy.flatMap((name) => [
+				...choices(haystacks.slice(0, 3), ["1", "0", "300", "-1", "to_uint64(5)"], ["['a']", "[]::array(string)"]).flatMap((args) =>
+					calls(name, args),
+				),
+				...kinds.flatMap((kind) => [
+					...calls(name, [kind, "1", "['a']"]),
+					...calls(name, ["'a'", kind, "['a']"]),
+					...calls(name, ["'a'", "1", kind]),
+				]),
+			]),
+		];
+	},
+	similarity() {
+		const samples = [
+			...texts,
+			"'hello world'",
+			"'Hello Wurld, how are you today?'",
+			"'привет, как дела'",
+			"'ПРИВЕТ, как'",
+			"repeat('abcd', 100)",
+		];
+		const suffixes = ["", "_case_insensitive", "_utf8", "_case_insensitive_utf8"];
+		return [
+			...["ngram_distance", "ngram_search"].flatMap((base) =>
+				suffixes.flatMap((suffix) => [
+					...choices(samples, samples).flatMap((args) => calls(base + suffix, args)),
+					...kinds.flatMap((kind) => [...calls(base + suffix, [kind, "'a'"]), ...calls(base + suffix, ["'a'", kind])]),
+					...choices(["repeat('a', 32769)", "'a'"], ["repeat('a', 32769)", "'a'"]).flatMap((args) => calls(base + suffix, args)),
+				]),
+			),
+			...["tokens", "ngrams"].flatMap((name) => [
+				...samples.flatMap((text) =>
+					name === "tokens" ? calls(name, [text]) : ["1", "2", "3", "4", "0"].flatMap((size) => calls(name, [text, size])),
+				),
+				...kinds.flatMap((kind) =>
+					name === "tokens" ? calls(name, [kind]) : [...calls(name, [kind, "2"]), ...calls(name, ["'abc'", kind])],
+				),
+			]),
+		];
+	},
+	base() {
+		const encoded = [
+			"''",
+			"'YQ=='",
+			"'YQ='",
+			"'YQ'",
+			"'Y'",
+			"'YWJj'",
+			"'YWJjZA=='",
+			"'YW Jj'",
+			"'A==='",
+			"'===='",
+			"'YQ==YQ=='",
+			"'-_-_'",
+			"'+/+/'",
+			"'!!=='",
+			"'2NEpo7TZRRrLZSi2U'",
+			"'111'",
+			"'0'",
+			"'1l'",
+			"'zzzz'",
+			"unhex('ff')",
+		];
+		const encode = ["base58_encode", "base64_encode", "to_base64"];
+		const decode = ["base58_decode", "try_base58_decode", "base64_decode", "from_base64", "try_base64_decode"];
+		return [
+			...encode.flatMap((name) =>
+				[...texts, "'aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa'", "unhex('0000ff00')"].flatMap((text) => calls(name, [text])),
+			),
+			...hexed(decode.flatMap((name) => encoded.flatMap((text) => calls(name, [text])))),
+			...[...encode, ...decode].flatMap((name) => [...kinds.flatMap((kind) => calls(name, [kind])), `SELECT ${name}()`]),
+			"SELECT base64_decode(base64_encode(repeat(to_string(number), number))) FROM numbers(60)",
+			"SELECT base64_encode(repeat(char(number * 7), number)) FROM numbers(60)",
+			"SELECT base58_encode(repeat(char(number * 7), number)) FROM numbers(60)",
+			...Array.from(
+				{ length: 60 },
+				(_, i) => `SELECT hex(try_base64_decode(concat(repeat('QUJD', ${i}), 'QU!D', repeat('QUJD', ${i % 7}), 'QQ')))`,
+			),
+			...Array.from(
+				{ length: 256 },
+				(_, i) =>
+					`SELECT hex(try_base64_decode(concat('QUJ', char(${i})))), hex(try_base64_decode(concat(repeat('QUJD', 20), char(${i}), repeat('QUJD', 20), 'QQQ')))`,
+			),
+		];
+	},
+	pairs() {
+		const samples = [
+			...texts,
+			"'name:neymar, age:31 team:psg,nationality:brazil'",
+			"'a:b:c,d;e: f:'",
+			`'a"b:c"d x:"q, r" y:'`,
+			`'"a b":"c d","":e,"f"g:h,"i":"j'`,
+			`'a:x"y"z b:"'`,
+			"'age:a\\\\x0A\\\\n\\\\0\\\\N\\\\q b\\\\t:\\\\n c:d\\\\'",
+			"'a:\\\\x4 b:\\\\xzz c:\\\\x4z \\\\n:d'",
+			`'k:"a\\\\"b" k:c\\\\nd"e'`,
+			"to_fixed_string('a:b', 5)",
+		];
+		const extra = [
+			["':'", "','"],
+			["'='", "' ,'", "'\\''"],
+			["''", "''", "''"],
+			["'b'", "'a '", "'c'"],
+			["'::'"],
+			["':'", "':'"],
+			["':'", "','", "':'"],
+			["':'", "','", "','"],
+			["':'", "'123456789'"],
+			["'\\\\'"],
+			["':'", "' '", "'\"'", "1"],
+		];
+		return [
+			...["extract_key_value_pairs", "str_to_map", "map_from_string", "extract_key_value_pairs_with_escaping"].flatMap((name) => [
+				...hexedMap(samples.flatMap((text) => calls(name, [text]))),
+				...hexedMap(choices(samples).flatMap(([text]) => extra.flatMap((more) => calls(name, [text!, ...more])))).filter(
+					(_, i) => i % 3 === 0,
+				),
+				...kinds.flatMap((kind) => [...calls(name, [kind]), ...calls(name, ["'a:b'", kind]), ...calls(name, ["'a:b'", "':'", kind])]),
+				`SELECT ${name}()`,
+				`SELECT ${name}('a:b, c:d, e:f') SETTINGS extract_key_value_pairs_max_pairs_per_row = 2`,
+				`SELECT ${name}('a:b, c:d, e:f') SETTINGS extract_key_value_pairs_max_pairs_per_row = 0`,
+				`SELECT ${name}(concat('a:', to_string(number))) FROM numbers(5)`,
+			]),
+			...[
+				"'%{DATA:x} %{WORD:y}'",
+				"'%{IP}'",
+				"'%{foo}'",
+				"'%{INT:a}%{INT:a}'",
+				"'(?P<n>\\\\d+).*'",
+				"'('",
+				"''",
+				"'%{TIMESTAMP_ISO8601:t}'",
+				"'%{IPV4:ip}|%{INT:n}'",
+				"'(a)(?P<b>x)?.*'",
+			].flatMap((pattern) =>
+				[...samples, "'127.0.0.1'", "'12'", "'2020-01-01 00:00:00'", "'line\\nend'"].flatMap((text) => calls("grok", [text, pattern])),
+			),
+			...kinds.flatMap((kind) => [...calls("grok", [kind, "'a'"]), ...calls("grok", ["'a'", kind])]),
+		];
+	},
+	markup() {
+		const samples = [
+			...texts,
+			"'<p>a <b> b</b><script type=x>if (a<b) </script > c <style>x</style>d</p>'",
+			"'a<!-- b --> c<!-- d > e -->f<!-- g > h'",
+			"'<![CDATA[ a  b ]]> c <![CDATA[d]]e'",
+			"'<script>a<![CDATA[</script>]]>b</script>c'",
+			"'<script foo'",
+			"'<script'",
+			"'<script>a</scrip></script'",
+			"'<scripts>a</scripts> <a'",
+			"'a < b > c'",
+			"'<!-->a-->b'",
+			"'  <br/>  x  \\t\\n y  '",
+			"'&lt;&gt;&amp;&quot;&apos;&foo;&'",
+			"'&#65;&#x42;&#X43;&#1114111;&#1114112;&#x;&#;&#12a;&#x10FFFF;&#x110000;&#00000065;&#0;'",
+			"'&lt'",
+			"'a&b;&&lt;; &amp;lt;'",
+			`'<a href="b">\\'c\\'</a>'`,
+		];
+		const names = ["extract_text_from_html", "encode_xml_component", "decode_xml_component"];
+		return names.flatMap((name) => [
+			...hexed(samples.flatMap((text) => calls(name, [text]))),
+			...kinds.flatMap((kind) => calls(name, [kind])),
+			`SELECT ${name}()`,
+		]);
+	},
+	queries() {
+		const samples = [
+			...texts,
+			"'select 1'",
+			"'SELECT 1, 2 , -3, abc(5) FROM t1234 -- comment\\n WHERE a IN (1, 2, 3)'",
+			"' /* x */ select [1, 2], \\'a\\', `a b`, \"q12345\", name12, name123(1), a.b'",
+			"'select $$heredoc$$, 0x1F, 1e5; select'",
+			"'insert into t values (1, 2), (3, 4)'",
+			"'select 1 from system.numbers limit 1, 2'",
+			"'select \\'unclosed'",
+			"'61f0c404_5cb3_11e7_907b_a6006ad3dba0'",
+			"'abcdefabcdefabcdefabcdefabcdefabcdef'",
+		];
+		const names = ["normalize_query", "normalize_query_keep_names", "normalized_query_hash", "normalized_query_hash_keep_names"];
+		return names.flatMap((name) => [
+			...samples.flatMap((text) => calls(name, [text])),
+			...kinds.flatMap((kind) => calls(name, [kind])),
+			`SELECT ${name}()`,
+		]);
+	},
 } satisfies typeof groups);
 
 const chosen = process.argv.slice(2);
+const show = Number(process.env.SHOW ?? 20);
 for (const [name, make] of Object.entries(groups)) {
-	if (chosen.length === 0 || chosen.includes(name)) await compareQueries(name, make());
+	if (chosen.length === 0 || chosen.includes(name)) await compareQueries(name, make(), { show });
 }

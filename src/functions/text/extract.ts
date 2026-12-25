@@ -46,6 +46,7 @@ register({
 		]);
 		return new ArrayType(types.string);
 	},
+	/** The search for more ends with the first empty match. */
 	execute([haystack, pattern], _resultType, rows) {
 		const regex = regexOf(pattern!);
 		const { chars, offsets } = textsOf(haystack!.column);
@@ -55,8 +56,8 @@ register({
 		const ends = new Uint32Array(rows + 1);
 		for (let row = 0; row < rows; row++) {
 			const end = offsets[row + 1]!;
-			for (let from = offsets[row]!; from <= end && regex.find(chars, from, end, slots) && slots[0]! >= 0; from = slots[1]!) {
-				pieces.appendBytes(chars, slots[group]!, slots[group + 1]!);
+			for (let from = offsets[row]!; from <= end && regex.find(chars, from, end, slots) && slots[1]! > slots[0]!; from = slots[1]!) {
+				pieces.appendBytes(chars, Math.max(slots[group]!, 0), Math.max(slots[group + 1]!, 0));
 			}
 			ends[row + 1] = pieces.size;
 		}
@@ -230,8 +231,8 @@ function countFunction(name: string, caseless: boolean): FunctionDefinition {
 			for (let row = 0; row < rows; row++) {
 				const end = offsets[row * step + 1]!;
 				let count = 0;
-				// Each search takes the rest for a new text.
-				for (let from = offsets[row * step]!; from < end && regex.find(chars, from, end, slots) && slots[0]! >= 0; from = slots[1]!)
+				// Each search takes the rest for a new text, and an empty match ends them.
+				for (let from = offsets[row * step]!; from < end && regex.find(chars, from, end, slots) && slots[1]! > slots[0]!; from = slots[1]!)
 					count++;
 				result[row] = count;
 			}

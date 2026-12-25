@@ -7,8 +7,8 @@ import { type DataType, isArray, isFloat, isInteger, isMap, isStringOrFixedStrin
 import { valuesToText } from "../core/convert-text.ts";
 import { dataOf, getFunction, register } from "../core/define.ts";
 import { type Argument, type FunctionDefinition, illegalType } from "../function.ts";
-import { constantBytes, copyBytes, isFixed, isUnsigned, type Texts, textsOf, wholeNumbers, wrongCount } from "./texts.ts";
 import { formatPieces } from "./format-pattern.ts";
+import { constantBytes, copyBytes, isFixed, isUnsigned, type Texts, textsOf, wholeNumbers, wrongCount } from "./texts.ts";
 
 /** Any argument as text. */
 function asTexts({ column, type }: Argument): Texts {

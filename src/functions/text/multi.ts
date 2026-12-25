@@ -214,26 +214,25 @@ function missingFunction(name: string, resultType: DataType, isFuzzy: boolean, m
 		returnType(args) {
 			const [haystack, needles, distance] = isFuzzy ? [args[0]!, args[2]!, args[1]!] : [args[0]!, args[1]!];
 			if (haystack.type.id !== "string") illegalType({ name }, haystack.type);
-			if (distance && !(distance.type instanceof IntegerType && !distance.type.signed)) illegalType({ name }, distance.type);
+			if (distance && !(distance.type.id === "bool" || (distance.type instanceof IntegerType && !distance.type.signed)))
+				illegalType({ name }, distance.type);
 			checkTypes({ name }, haystack.type, needles.type);
 			return resultType;
 		},
 		execute(args, _resultType, rows, { settings }) {
 			const [haystack, needles, distance] = isFuzzy ? [args[0]!, args[2]!, args[1]!] : [args[0]!, args[1]!];
 			if (distance && (distance.type as IntegerType).bits > 32) {
-				fail(
-					"ILLEGAL_COLUMN",
-					`Illegal column ${distance.column.isConst ? "Const" : ""}. The number is not const or does not fit in uint32`,
-				);
+				fail("ILLEGAL_COLUMN", `Illegal column const(${distance.type.name}). The number is not const or does not fit in uint32`);
 			}
 			refuseConstantHaystack(name, haystack, needles);
 			refuseHyperscan(settings);
-			const { texts, offsets, step } = needlesOf(needles);
-			// Without patterns there is nothing that would need it.
-			if (resultType instanceof ArrayType) return fail("NOT_IMPLEMENTED", message);
-			if (isFixed(args as Argument[], isFuzzy ? 2 : 1)) checkLengths(texts, offsets[0]!, offsets[1]!, settings);
-			if (step === 1 || offsets[1]! > offsets[0]!) return fail("NOT_IMPLEMENTED", message);
-			return resultType === types.bool ? new ColumnVector("u8", new Uint8Array(rows)) : toUint64(new Uint32Array(rows));
+			const { texts, offsets } = needlesOf(needles);
+			if (!(resultType instanceof ArrayType) && isFixed(args as Argument[], isFuzzy ? 2 : 1)) {
+				checkLengths(texts, offsets[0]!, offsets[1]!, settings);
+				// Without patterns there is nothing that would need it.
+				if (offsets[0] === offsets[1]) return resultType.defaults(rows);
+			}
+			return fail("NOT_IMPLEMENTED", message);
 		},
 	};
 }

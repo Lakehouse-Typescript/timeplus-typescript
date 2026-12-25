@@ -71,7 +71,6 @@ function checkTypes(args: readonly { readonly type: { readonly id: string } }[])
 register({
 	name: "grok",
 	arity: 2,
-	ownLowCardinality: true,
 	returnType(args, { services }) {
 		const type = checkTypes(args);
 		const pattern = args[1]!.constant;

@@ -2,9 +2,9 @@
 import { ColumnMap, StringBuilder } from "../../columns/index.ts";
 import { DbError } from "../../common/errors.ts";
 import { isStringOrFixedString, MapType, types } from "../../types/index.ts";
-import { hexValues } from "./binary.ts";
 import { register } from "../core/define.ts";
 import type { Argument, FunctionDefinition } from "../function.ts";
+import { hexValues } from "./binary.ts";
 import { constantBytes, TextWriter, textsOf } from "./texts.ts";
 
 const BACKSLASH = 0x5c;

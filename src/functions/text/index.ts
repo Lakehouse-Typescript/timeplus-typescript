@@ -4,6 +4,7 @@ import "./binary.ts";
 import "./case.ts";
 import "./concat.ts";
 import "./cut.ts";
+import "./demangle.ts";
 import "./ends.ts";
 import "./extract.ts";
 import "./grok.ts";
