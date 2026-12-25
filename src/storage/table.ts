@@ -434,6 +434,11 @@ export abstract class Table {
 		return undefined;
 	}
 
+	/** What the rows come from in the end: a query, or a table that has them. */
+	get origin(): Table | SelectUnion {
+		return this.inlineQuery ?? this;
+	}
+
 	/** The table that `name(parameter = value)` stands for, if this is a view with parameters. */
 	withParameters?(values: ReadonlyMap<string, string>, context: QueryContext): Promise<Table>;
 

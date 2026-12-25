@@ -24,6 +24,8 @@ import {
 	emitsChangelog,
 	joinKindAndStrictness,
 	moveToPrewhere,
+	isFixedPoint,
+	isKeyedStorage,
 	parseSeekTo,
 	type QuerySemantics,
 	type RewriteContext,
@@ -99,6 +101,8 @@ export interface StreamingSelect {
 	readonly readsAggregation: boolean;
 	/** An aggregate function says itself when it has results. */
 	readonly ownEmit: boolean;
+	/** The query comes to the same result when it starts again without a saved state. */
+	readonly isConsistent: boolean;
 }
 
 const plainFacts: StreamFacts = { ...semanticOf("append", false), aggregates: false };
@@ -141,6 +145,10 @@ export class SelectInterpreter implements QueryInterpreter {
 		return this.prepared.analyzer.hasAggregation;
 	}
 
+	get isConsistentWithoutCheckpoint(): boolean {
+		return this.prepared.streaming?.isConsistent ?? true;
+	}
+
 	ignoreTotals(): void {
 		delete this.prepared.select.withTotals;
 	}
@@ -161,6 +169,7 @@ class SelectAnalysis {
 	#table: Table | undefined;
 	#subquery: SelectUnion | undefined;
 	#subqueryHeader: Header = [];
+	#subqueryIsConsistent = true;
 	/** What the first table or the subquery in its place gives. */
 	#facts: StreamFacts = plainFacts;
 	#semantics: QuerySemantics;
@@ -250,7 +259,7 @@ class SelectAnalysis {
 			this.ignoresLimits = table.id.database === "system" && withoutLimits.has(table.id.name) && this.#tables.tables.length <= 1;
 		}
 		const names = analysis.source.map(({ name }) => name);
-		const streaming = this.#streaming ? this.#finishStreaming(analysis.analyzer, analysis.analysis, names) : undefined;
+		const streaming = this.#streaming ? await this.#finishStreaming(analysis, names) : undefined;
 		if (!streaming && emitsChangelog(this.#select) && !this.#settings.bool("remote_fetch_concat")) {
 			throw new DbError("NOT_IMPLEMENTED", "Emit changelog is only supported in streaming processing query");
 		}
@@ -318,10 +327,11 @@ class SelectAnalysis {
 		const { parameterizedView } = this.#options;
 		const options = { isSubquery: true, depth: this.#options.depth + 1, parameterizedView };
 		// `EXPLAIN SYNTAX` shows what becomes of the subquery too.
-		const { header, facts } = this.#options.modifyInPlace
+		const { header, facts, isConsistentWithoutCheckpoint } = this.#options.modifyInPlace
 			? await interpretQuery(subquery, context, { ...options, onlyAnalyze: true, modifyInPlace: true })
 			: await describeQuery(subquery, formatNode(subquery), context, options);
 		this.#subqueryHeader = header;
+		this.#subqueryIsConsistent = isConsistentWithoutCheckpoint;
 		this.#facts = facts;
 	}
 
@@ -400,7 +410,10 @@ class SelectAnalysis {
 	}
 
 	/** The last checks of a query over a stream, and settings that follow from it. */
-	#finishStreaming(analyzer: QueryAnalyzer, analysis: Analysis, names: readonly string[]): StreamingSelect {
+	async #finishStreaming(
+		{ analyzer, analysis, joinPlan }: Pick<PreparedSelect, "analyzer" | "analysis" | "joinPlan">,
+		names: readonly string[],
+	): Promise<StreamingSelect> {
 		const settings = this.#settings;
 		if (analyzer.hasWindows) throw new DbError("NOT_IMPLEMENTED", "Window functions are not supported in streaming queries");
 		const seekTo = this.#seekTo;
@@ -423,7 +436,23 @@ class SelectAnalysis {
 			emitVersion: this.#emitVersion,
 			readsAggregation: this.#readsAggregation,
 			ownEmit: analyzer.aggregates.some((aggregate) => aggregate.function.ownEmit),
+			isConsistent: await this.#isConsistent(joinPlan),
 		};
+	}
+
+	/** Whether all rows that the query has seen can be read again in the same way. */
+	async #isConsistent(joinPlan: JoinPlan | undefined): Promise<boolean> {
+		if (!this.#settings.bool("enable_backfill_from_historical_store") || !this.#subqueryIsConsistent) return false;
+		if (joinPlan?.joinsStreams || (!this.#options.isSubquery && this.#semantics.output.changelog)) return false;
+		const origin = this.#table?.origin;
+		if (!origin) return true;
+		if ("queries" in origin) {
+			const options = { isSubquery: true, depth: this.#options.depth + 1 };
+			return (await describeQuery(origin, formatNode(origin), subqueryContext(this.#context), options)).isConsistentWithoutCheckpoint;
+		}
+		if (isKeyedStorage(origin.semantic)) return true;
+		const { ttl, columnTtl } = origin.metadata;
+		return !ttl && !columnTtl?.size && this.#seekTo.every(isFixedPoint);
 	}
 
 	#checkTable({ id }: Table): void {

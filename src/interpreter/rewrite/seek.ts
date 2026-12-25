@@ -19,6 +19,13 @@ export interface SeekPoint {
 	readonly by: "time" | "sequence";
 	/** Milliseconds since 1970, or a sequence number; -2 for the earliest. */
 	readonly point: bigint;
+	/** A time such as `-1h`, which is another one with each start of the query. */
+	readonly isRelative?: boolean;
+}
+
+/** The query finds the same rows when it starts again. */
+export function isFixedPoint({ by, point, isRelative }: SeekPoint): boolean {
+	return by === "time" ? !isRelative : point !== latestPoint;
 }
 
 const earliest: SeekPoint = { text: "earliest", by: "sequence", point: -2n };
@@ -60,7 +67,7 @@ export function parseSeekTo(setting: string, now: number): SeekPoint[] {
 	const points = setting.split(",").map((text): SeekPoint => {
 		const found = (kind: string, point: bigint): SeekPoint => {
 			kinds.push(kind);
-			return { text, by: kind === "sequence number" ? "sequence" : "time", point };
+			return { text, by: kind === "sequence number" ? "sequence" : "time", point, ...(kind === "relative time" && { isRelative: true }) };
 		};
 		if (text === "latest") return found("sequence number", latestPoint);
 		if (text === "earliest") return found("sequence number", earliest.point);

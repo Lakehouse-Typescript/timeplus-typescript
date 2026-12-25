@@ -67,6 +67,8 @@ export interface QueryInterpreter {
 	readonly hasAggregation: boolean;
 	readonly ignoresLimits: boolean;
 	readonly ignoresQuota: boolean;
+	/** When the query starts again without a saved state, it comes to the same result, from old rows. Always so if it ends. */
+	readonly isConsistentWithoutCheckpoint: boolean;
 	/** The query that uses this one aggregates, and has no use for totals. */
 	ignoreTotals(): void;
 	plan(): Promise<PlanStep>;
@@ -92,7 +94,7 @@ function isIntersect({ modes }: SelectUnion): boolean {
 }
 
 /** What is known of a query without its plan. */
-export type QueryDescription = Pick<QueryInterpreter, "header" | "facts" | "hasAggregation">;
+export type QueryDescription = Pick<QueryInterpreter, "header" | "facts" | "hasAggregation" | "isConsistentWithoutCheckpoint">;
 
 const descriptionsKey = "descriptions of subqueries";
 
@@ -111,8 +113,9 @@ export async function describeQuery(
 	const key = `${context.settings.string("query_mode")} ${text}`;
 	const found = known.get(key);
 	if (found) return found;
-	const { header, facts, hasAggregation } = await interpretQuery(query, context, { ...options, onlyAnalyze: true });
-	const result = { header, facts, hasAggregation };
+	const interpreter = await interpretQuery(query, context, { ...options, onlyAnalyze: true });
+	const { header, facts, hasAggregation, isConsistentWithoutCheckpoint } = interpreter;
+	const result = { header, facts, hasAggregation, isConsistentWithoutCheckpoint };
 	known.set(key, result);
 	return result;
 }

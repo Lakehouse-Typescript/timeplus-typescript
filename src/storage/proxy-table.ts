@@ -3,7 +3,7 @@ import { DbError } from "../common/errors.ts";
 import type { ActionsDag } from "../interpreter/actions.ts";
 import type { QueryContext } from "../interpreter/context.ts";
 import { interpretQuery, type Stage } from "../interpreter/query.ts";
-import { canTrackChanges, rewriteAsChangelogQuery, type StreamSemantic, semanticOf } from "../interpreter/rewrite/index.ts";
+import { canTrackChanges, isKeyedStorage, rewriteAsChangelogQuery, type StreamSemantic, semanticOf } from "../interpreter/rewrite/index.ts";
 import type { PreparedSets } from "../interpreter/set.ts";
 import type { SelectQuery, SelectUnion } from "../parser/ast.ts";
 import { cloneNode } from "../parser/index.ts";
@@ -21,7 +21,6 @@ import { metadataOf } from "./rows-table.ts";
 import { type ReadRequest, type StorageSemantic, type StreamFacts, Table, type TableFeatures, type TableId } from "./table.ts";
 
 const deltaColumn = "_tp_delta";
-const keyedSemantics: ReadonlySet<StorageSemantic> = new Set(["versioned_kv", "changelog_kv", "mutable"]);
 
 export type ProxyFunction = "table" | "python" | "dedup" | "rowify" | "tumble" | "hop" | "session" | "changelog";
 
@@ -93,6 +92,11 @@ export class ProxyTable extends Table {
 		return source instanceof Table ? source : undefined;
 	}
 
+	override get origin(): Table | SelectUnion {
+		const { source } = this.options;
+		return source instanceof Table ? source.origin : source;
+	}
+
 	get #isView(): boolean {
 		return this.sourceTable?.inlineQuery !== undefined;
 	}
@@ -113,7 +117,7 @@ export class ProxyTable extends Table {
 		if (inner) return inner.virtuals;
 		const { sourceTable } = this;
 		const virtuals = (streaming ? sourceTable?.virtuals : sourceTable?.historicalVirtuals) ?? [];
-		if (!keyedSemantics.has(semantic.storage) || virtuals.some(({ name }) => name === deltaColumn)) return virtuals;
+		if (!isKeyedStorage(semantic.storage) || virtuals.some(({ name }) => name === deltaColumn)) return virtuals;
 		return [...virtuals, { name: deltaColumn, type: types.int8 }];
 	}
 

@@ -97,6 +97,10 @@ abstract class CombinedInterpreter implements QueryInterpreter {
 		return this.children.some((child) => child.hasAggregation);
 	}
 
+	get isConsistentWithoutCheckpoint(): boolean {
+		return this.children.every((child) => child.isConsistentWithoutCheckpoint);
+	}
+
 	get ignoresLimits(): boolean {
 		return this.options.ignoreLimits || this.children.every((child) => child.ignoresLimits);
 	}

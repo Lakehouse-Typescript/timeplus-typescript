@@ -30,6 +30,13 @@ export interface SemanticOptions {
 	readonly appendOnly?: boolean | undefined;
 }
 
+const keyedStorages: ReadonlySet<StorageSemantic> = new Set(["versioned_kv", "changelog_kv", "mutable"]);
+
+/** Later rows take the place of earlier ones with the same key. */
+export function isKeyedStorage(semantic: StorageSemantic): boolean {
+	return keyedStorages.has(semantic);
+}
+
 /** What is known of the rows of a table. */
 export function semanticOf(storage: StorageSemantic, streaming = true): StreamSemantic {
 	return { storage, streaming, changelog: storage === "changelog" || storage === "changelog_kv" };
