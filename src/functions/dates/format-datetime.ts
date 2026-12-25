@@ -7,7 +7,7 @@ import { columnName } from "../core/convert-numbers.ts";
 import { register } from "../core/define.ts";
 import { type Argument, constantValue, type FunctionContext, type FunctionDefinition } from "../function.ts";
 import { jodaFormat, Moments, mysqlFormat, type Piece } from "./format-pieces.ts";
-import { isWholeNumber, isDay, isMoment, typeZone, zoneOf } from "./moments.ts";
+import { isDay, isMoment, isWholeNumber, typeZone, zoneOf } from "./moments.ts";
 
 interface Variant {
 	readonly name: string;
@@ -17,9 +17,38 @@ interface Variant {
 	readonly joda: boolean;
 }
 
+/** From this number of rows on, rows of one day share a text that is written once. */
+const SHARE_FROM = 256;
+
+/** The first row of each day, and for all rows which of these has its day. Nothing if there are too many days. */
+function daysOf({ indexes }: Moments): { firsts: Int32Array; days: Int32Array } | undefined {
+	let least = indexes[0]!;
+	let greatest = least;
+	for (const index of indexes) {
+		if (index < least) least = index;
+		else if (index > greatest) greatest = index;
+	}
+	if (greatest - least >= indexes.length >> 2) return undefined;
+	const places = new Int32Array(greatest - least + 1).fill(-1);
+	const firsts: number[] = [];
+	const days = indexes.map((index, row) => {
+		const place = places[index - least]!;
+		return place >= 0 ? place : (places[index - least] = firsts.push(row) - 1);
+	});
+	return { firsts: Int32Array.from(firsts), days };
+}
+
 /** Writes the rows of a column. */
 function format(moment: Argument, zone: TimeZone, pieces: readonly Piece[], rows: number): ColumnString {
 	const moments = new Moments(moment, zone);
+	if (rows >= SHARE_FROM && pieces.every(({ byDay }) => byDay)) {
+		const shared = daysOf(moments);
+		if (shared) {
+			const { firsts, days } = shared;
+			const some = { ...moment, column: moment.column.full().gather(firsts) };
+			return format(some, zone, pieces, firsts.length).gather(days);
+		}
+	}
 	const result = new StringBuilder(rows);
 	if (rows === 0) return result.finish();
 	const width = pieces.reduce((sum, piece) => sum + piece.width(moments.scale), 0);

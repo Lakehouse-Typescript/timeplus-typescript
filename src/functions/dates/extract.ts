@@ -22,20 +22,20 @@ import {
 import { DbError } from "../../common/errors.ts";
 import { TimeZone } from "../../common/time-zone.ts";
 import { type DataType, DateTimeType, isDateTime64, types } from "../../types/index.ts";
-import { type Argument, type ArgumentInfo, constantValue, type FunctionDefinition } from "../function.ts";
 import { register } from "../core/define.ts";
+import { type Argument, type ArgumentInfo, constantValue, type FunctionDefinition } from "../function.ts";
 import {
 	clocksOf,
-	dayIndexesOf,
 	DayTable,
+	dayIndexesOf,
 	isDay,
 	isMoment,
 	isUnsigned,
 	newNumbers,
+	resultZone,
 	type Seconds,
 	secondsOf,
 	secondsOfTicks,
-	resultZone,
 	typeZone,
 	zoneOf,
 } from "./moments.ts";
@@ -292,7 +292,8 @@ export function hoursOf(times: Seconds, zone: TimeZone): Uint8Array {
 	const result = new Uint8Array(clocks.length);
 	for (let row = 0; row < clocks.length; row++) {
 		const clock = clocks[row]!;
-		result[row] = clock <= -3600 ? 23 : ((clock % secondsPerDay) / 3600) | 0;
+		if (clock < 0) result[row] = clock <= -3600 ? 23 : 0;
+		else result[row] = (clock - Math.floor(clock / secondsPerDay) * secondsPerDay) / 3600;
 	}
 	return result;
 }

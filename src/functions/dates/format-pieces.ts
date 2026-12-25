@@ -1,5 +1,6 @@
 /** Formats for dates and times, cut into pieces that write one part each. */
 
+import type { ColumnVector } from "../../columns/index.ts";
 import { putPair, SplitTicks } from "../../common/date-text.ts";
 import { dayOfMonthOf, dayOfWeek, dayOfYear, isoWeek, isoYear, monthOf, quarterOf, yearOf } from "../../common/days.ts";
 import { DbError } from "../../common/errors.ts";
@@ -9,7 +10,6 @@ import type { Argument } from "../function.ts";
 import { hoursOf, minutesOf, needsTime, notBefore1970, offsetsOf, secondsOfMinute } from "./extract.ts";
 import { dayIndexesOf, isDay, type Seconds, secondsOf } from "./moments.ts";
 import { monthNames, weekdayNames } from "./names.ts";
-import type { ColumnVector } from "../../columns/index.ts";
 
 /** The dates or times to write, and what can be read off them. */
 export class Moments {
@@ -62,6 +62,8 @@ export interface Piece {
 	/** The most bytes that the piece takes. */
 	readonly width: (scale: number) => number;
 	readonly bind: (moments: Moments) => Write;
+	/** The text is the same for all times of a day. */
+	readonly byDay?: boolean;
 }
 
 const zero = 48;
@@ -75,7 +77,7 @@ function put(chars: Uint8Array, at: number, bytes: Uint8Array): number {
 
 function literal(text: string): Piece {
 	const bytes = bytesOf(text);
-	return { width: () => bytes.length, bind: () => (chars, at) => put(chars, at, bytes) };
+	return { width: () => bytes.length, bind: () => (chars, at) => put(chars, at, bytes), byDay: true };
 }
 
 /** Writes the digits of a number with zeros in front. */
@@ -83,7 +85,7 @@ function putDigits(chars: Uint8Array, at: number, value: number, digits: number)
 	let rest = value;
 	for (let i = digits - 1; i >= 0; i--) {
 		chars[at + i] = zero + (rest % 10);
-		rest = Math.trunc(rest / 10);
+		rest = (rest / 10) | 0;
 	}
 	return at + digits;
 }
@@ -96,6 +98,7 @@ function dayPart(digits: number, compute: (index: number) => number, since1970 =
 			const indexes = since1970 ? moments.indexesSince1970 : moments.indexes;
 			return (chars, at, row) => putDigits(chars, at, compute(indexes[row]!), digits);
 		},
+		byDay: true,
 	};
 }
 
@@ -109,6 +112,7 @@ function namePart(names: readonly string[], choose: (index: number) => number): 
 			const { indexes } = moments;
 			return (chars, at, row) => put(chars, at, texts[choose(indexes[row]!)]!);
 		},
+		byDay: true,
 	};
 }
 
@@ -188,6 +192,7 @@ const dayOfMonthWithSpace: Piece = {
 			return at + 2;
 		};
 	},
+	byDay: true,
 };
 
 const sundayAsZero = (index: number) => dayOfWeek(index) % 7;
