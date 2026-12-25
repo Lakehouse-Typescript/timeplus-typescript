@@ -110,7 +110,7 @@ export const tableTables = [
 			loading_dependencies_table: ["array(string)", (item, context) => namesOf(needs(item, context))],
 			loading_dependent_database: ["array(string)", (item, context) => databasesOf(dependents(item, context, "others"))],
 			loading_dependent_table: ["array(string)", (item, context) => namesOf(dependents(item, context, "others"))],
-			schema_version: ["int32", ({ table, database }) => (database ? table.metadata.version + 1 : 0)],
+			schema_version: ["int32", ({ table, database }) => database && (table.engine === "Stream" ? table.metadata.version : 1)],
 			read_bytes: ["uint64"],
 			read_rows: ["uint64"],
 			written_bytes: ["uint64"],

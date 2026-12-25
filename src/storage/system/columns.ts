@@ -3,9 +3,8 @@ import { formatNode } from "../../parser/index.ts";
 import { type DataType, type DateTime64Type, type DecimalType, type FixedStringType, isNullable } from "../../types/index.ts";
 import type { ColumnDescription } from "../columns.ts";
 import type { StoredSize } from "../mergetree/part.ts";
-import type { MergeTreeTable } from "../mergetree/table.ts";
 import type { IndexDescription, KeyDescription, Table } from "../table.ts";
-import { allTables, isMergeTree, mergeTrees } from "./catalog-items.ts";
+import { allTables, isMergeTree, mergeTreesOf } from "./catalog-items.ts";
 import { defineTable } from "./system-table.ts";
 
 /** `system.columns` and `system.data_skipping_indices`. */
@@ -61,12 +60,13 @@ function timeDigits(type: DataType): number | null {
 }
 
 interface IndexItem {
-	readonly table: MergeTreeTable;
+	readonly table: Table;
 	readonly index: IndexDescription;
 }
 
-/** Bytes of the files of one index in all parts that queries read. */
+/** Bytes of the files of one index in all parts that queries read. Streams do not tell. */
 function indexSize({ table, index: { name } }: IndexItem, what: keyof StoredSize): number {
+	if (!isMergeTree(table)) return 0;
 	let total = 0;
 	for (const { content } of table.store.parts.active) {
 		for (const [file, { size, uncompressed }] of content.checksums.entries()) {
@@ -125,7 +125,10 @@ export const columnTables = [
 		},
 		filterBy: ["database", "table", "name"],
 		*items(context) {
-			for (const table of mergeTrees(context)) for (const index of table.metadata.indexes ?? []) yield { table, index };
+			for (const table of allTables(context)) {
+				if (mergeTreesOf(table).length === 0) continue;
+				for (const index of table.metadata.indexes ?? []) yield { table, index };
+			}
 		},
 	}),
 ];
