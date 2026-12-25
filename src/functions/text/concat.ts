@@ -2,6 +2,7 @@
 import { type Column, ColumnString, StringBuilder, type Value } from "../../columns/index.ts";
 import { stringToBytes } from "../../common/bstr.ts";
 import { DbError } from "../../common/errors.ts";
+import { type Kernels, kernels } from "../../common/kernels/index.ts";
 import { countCharacters, promisedLength } from "../../common/utf8.ts";
 import { type DataType, isArray, isFloat, isInteger, isMap, isStringOrFixedString, isTuple, types } from "../../types/index.ts";
 import { valuesToText } from "../core/convert-text.ts";
@@ -19,6 +20,39 @@ function asTexts({ column, type }: Argument): Texts {
 
 const textOfBytes = (chars: Uint8Array): Texts => ({ chars, offsets: Uint32Array.of(0, chars.length), step: 0 });
 
+/** So many rows and more are put together by a kernel, but not more than so many bytes. */
+const LEAST_FOR_KERNEL = 64;
+const MOST_FOR_KERNEL = 1 << 25;
+
+function joinInKernel(quick: Kernels, parts: readonly Texts[], rows: number, target: Uint8Array): void {
+	const texts = parts.map(({ chars, offsets, step }) => {
+		const ends = offsets.subarray(0, step === 0 ? 2 : rows + 1);
+		return { ends, step, first: ends[0]!, chars: chars.subarray(ends[0]!, ends[ends.length - 1]!) };
+	});
+	const numbers = new Int32Array(3 * parts.length);
+	let at = numbers.byteLength;
+	for (const [i, { ends }] of texts.entries()) {
+		numbers[3 * i] = at;
+		at += ends.byteLength;
+	}
+	const endsAt = at;
+	at += 4 * rows;
+	for (const [i, { step, first, chars }] of texts.entries()) {
+		numbers[3 * i + 1] = at - first;
+		numbers[3 * i + 2] = 4 * step;
+		at += chars.length;
+	}
+	const targetAt = at + 16;
+	const memory = quick.bytes(targetAt + target.length + 16);
+	memory.set(new Uint8Array(numbers.buffer));
+	for (const [i, { ends, first, chars }] of texts.entries()) {
+		memory.set(new Uint8Array(ends.buffer, ends.byteOffset, ends.byteLength), numbers[3 * i]!);
+		memory.set(chars, numbers[3 * i + 1]! + first);
+	}
+	quick.run.texts_join(0, parts.length, rows, endsAt, targetAt);
+	target.set(memory.subarray(targetAt, targetAt + target.length));
+}
+
 /** Puts the texts of each row one behind the other. */
 function joinTexts(parts: readonly Texts[], rows: number): ColumnString {
 	const offsets = new Uint32Array(rows + 1);
@@ -29,6 +63,11 @@ function joinTexts(parts: readonly Texts[], rows: number): ColumnString {
 	}
 	for (let row = 0; row < rows; row++) offsets[row + 1]! += offsets[row]! + fixed;
 	const target = new Uint8Array(offsets[rows]!);
+	const quick = rows >= LEAST_FOR_KERNEL && target.length <= MOST_FOR_KERNEL ? kernels() : undefined;
+	if (quick) {
+		joinInKernel(quick, parts, rows, target);
+		return new ColumnString(offsets, target);
+	}
 	const places = offsets.slice(0, rows);
 	for (const { chars, offsets: ends, step } of parts) {
 		for (let row = 0; row < rows; row++) {

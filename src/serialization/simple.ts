@@ -127,10 +127,19 @@ const TEXTS = PIECE + 32;
 const PLACE = 2 * TEXTS;
 const ENDS = PLACE + 4;
 
+/** More bytes than this are written without a kernel, as they would take a lot of memory twice. */
+const MOST_FOR_KERNEL = 1 << 24;
+
 export class StringSerialization extends PlainSerialization {
 	protected writeRows(column: Column, start: number, end: number, output: ByteWriter): void {
 		const { chars, offsets } = column as ColumnString;
-		output.reserve(offsets[end]! - offsets[start]! + (end - start) * 5);
+		const total = offsets[end]! - offsets[start]!;
+		output.reserve(total + (end - start) * 5);
+		const quick = end - start >= LEAST_FOR_KERNEL && total <= MOST_FOR_KERNEL ? kernels() : undefined;
+		if (quick) {
+			this.#writeInKernel(quick, offsets.subarray(start, end + 1), chars, output);
+			return;
+		}
 		const { bytes } = output;
 		let at = output.length;
 		let from = offsets[start]!;
@@ -151,6 +160,20 @@ export class StringSerialization extends PlainSerialization {
 			}
 		}
 		output.length = at;
+	}
+
+	#writeInKernel({ run, bytes }: Kernels, offsets: Uint32Array, chars: Uint8Array, output: ByteWriter): void {
+		const rows = offsets.length - 1;
+		const first = offsets[0]!;
+		const total = offsets[rows]! - first;
+		const charsAt = offsets.byteLength;
+		const at = charsAt + total + 16;
+		const memory = bytes(at + total + 5 * rows + 16);
+		memory.set(new Uint8Array(offsets.buffer, offsets.byteOffset, offsets.byteLength));
+		memory.set(chars.subarray(first, first + total), charsAt);
+		const stop = run.texts_write(0, rows, charsAt - first, at);
+		output.bytes.set(memory.subarray(at, stop), output.length);
+		output.length += stop - at;
 	}
 
 	protected readRows(rows: number, input: ByteReader): Column {

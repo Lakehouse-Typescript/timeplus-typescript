@@ -1,14 +1,17 @@
 import assert from "node:assert/strict";
 import { after, test } from "node:test";
 import { assembleKernels } from "../../scripts/generate-kernels.ts";
-import { ColumnString } from "../../src/columns/index.ts";
+import { type Column, ColumnString } from "../../src/columns/index.ts";
 import { ByteReader, ByteWriter } from "../../src/common/bytes.ts";
 import { lz4Bound, lz4CompressInto, lz4Decode, lz4DecompressInto } from "../../src/common/compression/lz4.ts";
 import { cityHash64, cityHash128Into } from "../../src/common/hash/city.ts";
 import { kernels, useKernels } from "../../src/common/kernels/index.ts";
 import { module } from "../../src/common/kernels/module.ts";
+import { getFunction } from "../../src/functions/core/define.ts";
+import type { Argument, FunctionContext } from "../../src/functions/function.ts";
+import "../../src/functions/text/concat.ts";
 import { getSerialization } from "../../src/serialization/index.ts";
-import type { BulkReadOptions } from "../../src/serialization/serialization.ts";
+import type { BulkReadOptions, BulkWriteOptions } from "../../src/serialization/serialization.ts";
 import { types } from "../../src/types/index.ts";
 
 let seed = 1;
@@ -152,6 +155,48 @@ test("texts are gathered as without kernels", () => {
 		const quick = column.gather(rows);
 		useKernels(false);
 		assert.deepEqual(quick, column.gather(rows), `round ${round}`);
+	}
+	useKernels(true);
+});
+
+test("columns of texts are written as without kernels", () => {
+	const texts = getSerialization(types.string);
+	for (let round = 0; round < 200; round++) {
+		const size = 40 + random(600);
+		const most = [2, 20, 130, 1000][round % 4]!;
+		const long = (row: number) => (round % 50 === 1 && row === 30 ? 40_000 : random(most));
+		const column = ColumnString.of(Array.from({ length: size }, (_, row) => Buffer.from(randomBytes(long(row))).toString("latin1")));
+		const start = random(5);
+		const count = size - start - random(3);
+		const write = (use: boolean): Uint8Array => {
+			useKernels(use);
+			const output = new ByteWriter();
+			output.varUInt(300);
+			texts.writeBulk(column, start, start + count, [], { stream: () => output } as unknown as BulkWriteOptions, undefined);
+			return output.view().slice();
+		};
+		assert.deepEqual(write(true), write(false), `round ${round}`);
+	}
+	useKernels(true);
+});
+
+test("texts are joined as without kernels", () => {
+	const concat = getFunction("concat");
+	const context = {} as FunctionContext;
+	for (let round = 0; round < 200; round++) {
+		const rows = 64 + random(500);
+		const args = Array.from({ length: 2 + random(5) }, (): Argument => {
+			const text = () => Buffer.from(randomBytes(random([2, 18, 200][random(3)]!))).toString("latin1");
+			if (random(3) === 0) return { name: "", type: types.string, column: types.string.constant(text(), rows) };
+			const skipped = random(3);
+			const column = ColumnString.of(Array.from({ length: rows + skipped }, text)).slice(skipped, rows + skipped);
+			return { name: "", type: types.string, column };
+		});
+		const join = (use: boolean): Column => {
+			useKernels(use);
+			return concat.execute(args, types.string, rows, context);
+		};
+		assert.deepEqual(join(true), join(false), `round ${round}`);
 	}
 	useKernels(true);
 });
