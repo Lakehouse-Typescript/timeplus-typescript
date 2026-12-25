@@ -10,6 +10,7 @@ import {
 } from "../../columns/index.ts";
 import { sipHash128Into } from "../../common/hash/index.ts";
 import type { DataType } from "../../types/index.ts";
+import { type KeyCodes, keyCodes } from "./codes.ts";
 import { betterBytesHash, betterHashOfWords4, betterHashOfWords8, bytesHash, crcOfWords4, crcOfWords8, firstWord } from "./hashes.ts";
 import { BytesMap, NumberMap, WordsMap } from "./maps.ts";
 import { numberWords, type PackedLayout, packKeys, serializeKeys } from "./packing.ts";
@@ -36,8 +37,29 @@ export abstract class KeyTable {
 	insert(columns: readonly Column[], rows: number, groups: Uint32Array, skip?: Uint8Array): number {
 		if (this.fresh.length < rows) this.fresh = new Uint32Array(rows);
 		this.added = 0;
-		this.take(columns, rows, groups, skip);
+		const codes = skip || this.isDirect ? undefined : keyCodes(columns, rows);
+		if (codes) this.#takeCodes(columns, codes, rows, groups);
+		else this.take(columns, rows, groups, skip);
 		return this.added;
+	}
+
+	/** Looks for each key only once, by its first row. */
+	#takeCodes(columns: readonly Column[], { places, firsts }: KeyCodes, rows: number, groups: Uint32Array): void {
+		const count = firsts.length;
+		const found = new Uint32Array(count);
+		this.take(
+			columns.map((column) => column.gather(firsts)),
+			count,
+			found,
+			undefined,
+		);
+		for (let i = 0; i < this.added; i++) this.fresh[i] = firsts[this.fresh[i]!]!;
+		for (let row = 0; row < rows; row++) groups[row] = found[places[row]!]!;
+	}
+
+	/** Keys lead to their groups without a search. */
+	protected get isDirect(): boolean {
+		return false;
 	}
 
 	protected abstract take(columns: readonly Column[], rows: number, groups: Uint32Array, skip: Uint8Array | undefined): void;
@@ -88,6 +110,10 @@ class SmallTable extends KeyTable {
 
 	get byteSize(): number {
 		return this.#places.byteLength;
+	}
+
+	protected override get isDirect(): boolean {
+		return true;
 	}
 
 	protected take(columns: readonly Column[], rows: number, groups: Uint32Array, skip: Uint8Array | undefined): void {
@@ -387,6 +413,10 @@ class DictionaryTable extends KeyTable {
 
 	override get hasNull(): boolean {
 		return this.#inner.hasNull;
+	}
+
+	protected override get isDirect(): boolean {
+		return true;
 	}
 
 	/** Which values of the dictionary the rows use, in the order in which they come, and the first row of each. */
