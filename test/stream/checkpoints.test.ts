@@ -90,6 +90,38 @@ test("the states of an aggregation come back", async () => {
 	await client.engine.stop();
 });
 
+test("dedup, changelogs and limits remember what they have seen", async () => {
+	const client = await StreamClient.start();
+	await client.run("CREATE STREAM s (k int32, v string)");
+	await client.run("CREATE STREAM vk (k int32, v string) PRIMARY KEY k SETTINGS mode = 'versioned_kv'");
+	const settings = "SETTINGS exec_mode = 'subscribe', checkpoint_interval = 1";
+	const queries = {
+		dedup: `SELECT k, v FROM dedup(s, k) ${settings}`,
+		changelog: `SELECT k, v, _tp_delta FROM changelog(s, k) ${settings}`,
+		keyed: `SELECT k, v, _tp_delta FROM vk EMIT CHANGELOG ${settings}`,
+		limit: `SELECT k, v FROM s LIMIT 5 ${settings}`,
+		replay: `SELECT k, v FROM s ${settings}, replay_speed = 1000`,
+	};
+	const insert = async (values: string): Promise<void> => {
+		for (const name of ["s", "vk"]) await client.run(`INSERT INTO ${name} (k, v) VALUES ${values}`);
+	};
+	const names = Object.keys(queries) as (keyof typeof queries)[];
+	let live = await Promise.all(names.map((name) => Live.start(client, queries[name], name)));
+	const take = (counts: readonly number[]) => Promise.all(live.map((query, i) => query.take(counts[i]!)));
+	await insert("(1, 'a'), (2, 'b')");
+	const first = ["1 a 1", "2 b 1"];
+	assert.deepEqual(await take([2, 2, 2, 2, 2]), [["1 a", "2 b"], first, first, ["1 a", "2 b"], ["1 a", "2 b"]]);
+	await Promise.all([...live.map((query) => query.ended()), client.restart()]);
+
+	await insert("(2, 'c'), (3, 'd'), (4, 'e'), (5, 'f')");
+	live = await Promise.all(names.map((name) => Live.start(client, `RECOVER FROM '${name}'`, `${name} again`)));
+	const changes = ["2 b -1", "2 c 1", "3 d 1", "4 e 1", "5 f 1"];
+	const rows = ["2 c", "3 d", "4 e", "5 f"];
+	assert.deepEqual(await take([3, 5, 5, 3, 4]), [rows.slice(1), changes, changes, rows.slice(0, 3), rows]);
+	for (const query of live) await query.stop();
+	await client.engine.stop();
+});
+
 test("only streaming queries can be subscribed to", async () => {
 	const client = await StreamClient.start();
 	assert.match(await client.run("SUBSCRIBE TO SELECT 1"), /SUBSCRIBE can only work with streaming query/);
