@@ -52,8 +52,7 @@ function guarded(read: () => boolean, strict: boolean, restore: () => void): boo
 }
 
 function indentLine(output: ByteWriter, settings: FormatSettings, indent: number): void {
-	const count = indent * settings.json.prettyIndent;
-	for (let i = 0; i < count; i++) output.u8(32);
+	for (let i = 0; i < indent; i++) output.text(settings.json.prettyIndent);
 }
 
 /** Writes the lines of an object or an array of JSON. */

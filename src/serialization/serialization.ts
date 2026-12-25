@@ -58,7 +58,7 @@ export interface BulkReadOptions {
 }
 
 /** How a value stands in text: `escaped` as in TSV, `quoted` as in SQL, and `plain` as in a string made of the value. */
-export type TextMode = "plain" | "escaped" | "quoted" | "csv" | "json" | "xml" | "raw" | "markdown";
+export type TextMode = "plain" | "escaped" | "quoted" | "csv" | "json" | "xml" | "raw";
 
 /** Values of one type as bytes and as text. Columns are never constant. */
 export interface Serialization {

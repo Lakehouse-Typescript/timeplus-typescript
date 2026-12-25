@@ -12,7 +12,6 @@ const control = { "\b": "b", "\f": "f", "\n": "n", "\r": "r", "\t": "t", "\0": "
 const tsvEscapes = escapes({ ...control, "'": "'" });
 const doubleQuoteEscapes = escapes({ ...control, '"': '"' });
 const backQuoteEscapes = escapes({ ...control, "`": "`" });
-const markdownEscapes = escapes(Object.fromEntries([..."!\"#$%&'()*+,-./:;<=>?@[\\]^_`{|}~"].map((char) => [char, char])));
 
 function writeWithEscapes(output: ByteWriter, table: Uint8Array, bytes: Uint8Array, start: number, end: number): void {
 	output.reserve((end - start) * 2);
@@ -32,10 +31,6 @@ function writeWithEscapes(output: ByteWriter, table: Uint8Array, bytes: Uint8Arr
 /** Text as in TabSeparated. */
 export function writeEscaped(output: ByteWriter, bytes: Uint8Array, start = 0, end: number = bytes.length): void {
 	writeWithEscapes(output, tsvEscapes, bytes, start, end);
-}
-
-export function writeMarkdownEscaped(output: ByteWriter, bytes: Uint8Array, start = 0, end: number = bytes.length): void {
-	writeWithEscapes(output, markdownEscapes, bytes, start, end);
 }
 
 /** Text in single quotes as in SQL. */

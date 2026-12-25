@@ -11,6 +11,7 @@ import {
 import { stringToBytes } from "../common/bstr.ts";
 import { ByteReader, ByteWriter } from "../common/bytes.ts";
 import { DbError } from "../common/errors.ts";
+import { findHints } from "../common/hints.ts";
 import type { BoolType, DataType, DecimalType, EnumType, FixedStringType } from "../types/index.ts";
 import { BaseSerialization, PlainSerialization, readFixed } from "./base.ts";
 import type { FormatSettings } from "./format-settings.ts";
@@ -35,16 +36,7 @@ import {
 	tryByte,
 } from "./read-text.ts";
 import type { TextMode } from "./serialization.ts";
-import {
-	writeCsvString,
-	writeDecimal,
-	writeDecimal64,
-	writeEscaped,
-	writeJsonString,
-	writeMarkdownEscaped,
-	writeQuoted,
-	writeXmlText,
-} from "./write-text.ts";
+import { writeCsvString, writeDecimal, writeDecimal64, writeEscaped, writeJsonString, writeQuoted, writeXmlText } from "./write-text.ts";
 
 /** Writes bytes as the text of a string. */
 export function writeStringText(
@@ -74,10 +66,6 @@ export function writeStringText(
 			break;
 		case "xml":
 			writeXmlText(output, bytes, start, end);
-			break;
-		case "markdown":
-			if (settings.markdown.escapeSpecialCharacters) writeMarkdownEscaped(output, bytes, start, end);
-			else writeEscaped(output, bytes, start, end);
 	}
 }
 
@@ -281,36 +269,6 @@ export class FixedStringSerialization extends FixedBytesSerialization {
 	}
 }
 
-/** Up to how many names a message suggests and how far they may be from what was given. */
-export function similarNames(name: string, names: Iterable<string>, count: number): string[] {
-	const mistakes = Math.floor((name.length + 2) / 3);
-	const found: { distance: number; order: number; name: string }[] = [];
-	let order = 0;
-	for (const candidate of names) {
-		const at = order++;
-		const difference = Math.abs(name.length - candidate.length);
-		if (difference > mistakes || (difference > 0 && Math.floor(name.length / difference) < 3)) continue;
-		const distance = editDistance(candidate.toLowerCase(), name.toLowerCase());
-		if (distance <= mistakes) found.push({ distance, order: at, name: candidate });
-	}
-	found.sort((a, b) => a.distance - b.distance || a.order - b.order);
-	return found.slice(0, count).map((candidate) => candidate.name);
-}
-
-function editDistance(a: string, b: string): number {
-	const row = Array.from({ length: b.length + 1 }, (_, i) => i);
-	for (let j = 1; j <= a.length; j++) {
-		let previous = j - 1;
-		row[0] = j;
-		for (let i = 1; i <= b.length; i++) {
-			const old = row[i]!;
-			row[i] = Math.min(previous + (a[j - 1] === b[i - 1] ? 0 : 1), Math.min(row[i - 1]!, old) + 1);
-			previous = old;
-		}
-	}
-	return row[b.length]!;
-}
-
 export class EnumSerialization extends FixedWidthSerialization {
 	declare readonly type: EnumType;
 	readonly #names = new Map<number, Uint8Array>();
@@ -348,7 +306,7 @@ export class EnumSerialization extends FixedWidthSerialization {
 			}
 		}
 		if (!strict) return undefined;
-		const [hint] = similarNames(
+		const [hint] = findHints(
 			name,
 			this.type.values.map(([known]) => known),
 			1,
@@ -417,6 +375,11 @@ export class BoolSerialization extends FixedWidthSerialization {
 		const value = (column as ColumnVector).data[row] !== 0;
 		if (mode === "json" || mode === "quoted" || mode === "xml") output.append(value ? trueText : falseText);
 		else output.text(value ? settings.boolTrue : settings.boolFalse);
+	}
+
+	/** With indentation it is the number below, not a word. */
+	override writeJsonPretty(column: Column, row: number, output: ByteWriter): void {
+		output.u8((column as ColumnVector).data[row] === 0 ? 48 : 49);
 	}
 
 	/** Reads any word for true or false in front of a byte for which `ends` is true. */

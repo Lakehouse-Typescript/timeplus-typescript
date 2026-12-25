@@ -40,7 +40,7 @@ export class AggregateStateSerialization extends PlainSerialization {
 	writeText(mode: TextMode, column: Column, row: number, output: ByteWriter, settings: FormatSettings): void {
 		const state = new ByteWriter();
 		this.writeBinary(column, row, state);
-		writeStringText(mode === "markdown" ? "escaped" : mode, output, settings, state.view());
+		writeStringText(mode, output, settings, state.view());
 	}
 
 	parse(mode: TextMode, input: ByteReader, output: ColumnBuilder, settings: FormatSettings, strict: boolean): boolean {

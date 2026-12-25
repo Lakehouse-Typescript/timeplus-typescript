@@ -17,7 +17,6 @@ export function nullText(mode: TextMode, settings: FormatSettings): string {
 	switch (mode) {
 		case "escaped":
 		case "raw":
-		case "markdown":
 			return settings.tsv.nullText;
 		case "csv":
 			return settings.csv.nullText;

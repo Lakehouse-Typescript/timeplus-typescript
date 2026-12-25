@@ -163,7 +163,8 @@ const json = {
 	escapeSlashes: flag("output_format_json_escape_forward_slashes"),
 	validateUtf8: flag("output_format_json_validate_utf8"),
 	prettyPrint: flag("output_format_json_pretty_print"),
-	prettyIndent: fixed(4),
+	/** One step of indentation. */
+	prettyIndent: fixed("    " as string),
 	/** `JSONStrings…`: every value is a string. */
 	valuesAsStrings: fixed(false),
 	/** Errors in the middle of a result are written as a part of the document. */
@@ -228,6 +229,8 @@ const template = {
 const schema = {
 	formatSchema: text("format_schema"),
 	outputFormatSchema: text("output_format_schema"),
+	/** Reads a file of the directory for schemas. A place without files has none. */
+	readFile: fixed(undefined as ((path: string) => string) | undefined),
 };
 
 const rawstore = {
@@ -243,7 +246,6 @@ const search = {
 };
 
 const xml = { validOutputOnException: fixed(false) };
-const markdown = { escapeSpecialCharacters: flag("output_format_markdown_escape_special_characters") };
 
 const sections = {
 	binary,
@@ -260,7 +262,6 @@ const sections = {
 	rawstore,
 	search,
 	xml,
-	markdown,
 };
 
 type Read<T> = { readonly [K in keyof T]: T[K] extends Reader<infer V> ? V : never };
