@@ -23,7 +23,8 @@ export function areClose(a: Point, b: Point): boolean {
 
 const isBelow = (a: number, b: number) => a < b && !nearly(a, b);
 
-function isBeside(from: Point, to: Point, [left, right, bottom, top]: Box): boolean {
+/** The segment and the box have no common point. */
+export function isBeside(from: Point, to: Point, [left, right, bottom, top]: Box): boolean {
 	return (
 		isBelow(Math.max(from.x, to.x), left) ||
 		isBelow(right, Math.min(from.x, to.x)) ||

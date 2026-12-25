@@ -1,5 +1,5 @@
 /** Cuts a box out of a polygon. */
-import { areClose, type BoxTurn, boxTurnsOf } from "./box-turns.ts";
+import { areClose, type BoxTurn, boxTurnsOf, isBeside } from "./box-turns.ts";
 import type { Box } from "./boxes.ts";
 import { areaOf, isSpike, nearly, type Point, type Polygon, type Ring, samePoint, sideOf, whereInRing } from "./plane.ts";
 import type { Operation } from "./turns.ts";
@@ -56,13 +56,13 @@ class Circuit {
 	readonly length: number;
 	readonly corners: readonly { readonly point: Point; readonly at: number }[];
 	readonly tolerance: number;
-	readonly #box: Box;
+	readonly box: Box;
 
 	constructor(box: Box, corners: readonly Point[]) {
 		const [left, right, bottom, top] = box;
 		const width = right - left;
 		const height = top - bottom;
-		this.#box = box;
+		this.box = box;
 		this.length = 2 * (width + height);
 		const places = [0, width, width + height, 2 * width + height];
 		this.corners = corners.map((point, i) => ({ point, at: places[i] as number }));
@@ -77,7 +77,7 @@ class Circuit {
 
 	/** The place of a point on the border and its side. A corner belongs to the side that starts there. */
 	placeOf({ x, y }: Point): { at: number; side: number } {
-		const [left, right, bottom, top] = this.#box;
+		const [left, right, bottom, top] = this.box;
 		const corner = this.corners.findIndex(({ point }) => Math.max(Math.abs(point.x - x), Math.abs(point.y - y)) <= this.tolerance);
 		if (corner >= 0) return { at: (this.corners[corner] as { at: number }).at, side: corner };
 		const distances = [y - bottom, right - x, top - y, x - left].map(Math.abs);
@@ -125,7 +125,9 @@ function partInside(from: Point, to: Point, turns: readonly BoxTurn[], corners: 
 const goesInside = (operation: Operation) => operation === "i" || operation === "c";
 
 /** Adds the chains of a ring. False if the whole ring lies inside the box. */
-function addChains(ring: Ring, turns: readonly BoxTurn[], circuit: Circuit, corners: readonly Point[], chains: Chain[]): boolean {
+function addChains(ring: Ring, turns: readonly BoxTurn[], circuit: Circuit, chains: Chain[]): boolean {
+	const { box } = circuit;
+	const corners = circuit.corners.map(({ point }) => point);
 	const start = ring.findIndex((point) => whereInBox(point, corners) <= 0);
 	if (start < 0) return false;
 	const count = ring.length - 1;
@@ -135,12 +137,9 @@ function addChains(ring: Ring, turns: readonly BoxTurn[], circuit: Circuit, corn
 		const at = (start + i) % count;
 		const from = ring[at] as Point;
 		const to = ring[at + 1] as Point;
-		const part = partInside(
-			from,
-			to,
-			turns.filter(({ segment }) => segment === at),
-			corners,
-		);
+		if (isBeside(from, to, box)) continue;
+		const own = turns.filter(({ segment }) => segment === at);
+		const part = partInside(from, to, own, corners);
 		if (!part) continue;
 		if (part.entry) {
 			points = [part.entry.point];
@@ -254,8 +253,8 @@ export function clip(polygon: Polygon, box: Box): Clipping | undefined {
 	const circuit = new Circuit(box, corners);
 	const [outerTurns, ...holeTurns] = boxTurnsOf(polygon, box, corners) as [BoxTurn[], ...BoxTurn[][]];
 	const found: Chain[] = [];
-	const holes = polygon.holes.filter((hole, i) => !addChains(hole, holeTurns[i] as BoxTurn[], circuit, corners, found));
-	const isOuterInside = !addChains(polygon.outer, outerTurns, circuit, corners, found);
+	const holes = polygon.holes.filter((hole, i) => !addChains(hole, holeTurns[i] as BoxTurn[], circuit, found));
+	const isOuterInside = !addChains(polygon.outer, outerTurns, circuit, found);
 	const isTouchingHole = ({ points, entry, exit }: Chain) => circuit.distance(exit.at, entry.at) === 0 && areaOf(points) < 0;
 	holes.push(...found.filter(isTouchingHole).map(({ points }) => points));
 	const chains = found.filter((chain) => !isTouchingHole(chain));
