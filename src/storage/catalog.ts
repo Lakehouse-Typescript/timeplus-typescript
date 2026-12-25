@@ -53,9 +53,12 @@ export interface Catalog {
 	find(id: TableId): Table | undefined;
 	/** Finds a table or throws `UNKNOWN_DATABASE` or `UNKNOWN_STREAM`. */
 	get(id: TableId): Table;
-	createDatabase(definition: CreateQuery): Database;
-	/** Takes out a database that has no tables any more. */
-	removeDatabase(name: string): void;
+	/** Makes a database, which is kept in a file unless it says otherwise. */
+	createDatabase(definition: CreateQuery, isKept?: boolean): Database;
+	/** What the file of a database says, which may be detached. */
+	savedDatabase(name: string): CreateQuery | undefined;
+	/** Takes out a database that has no tables any more. Its definition stays if it is only detached. */
+	removeDatabase(name: string, isDetached?: boolean): void;
 	renameDatabase(name: string, newName: string): void;
 	readonly dependencies: Dependencies;
 	readonly histories: DefinitionHistories;

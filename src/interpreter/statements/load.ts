@@ -34,13 +34,15 @@ const rank = ({ object }: CreateQuery): number => {
 	return object === "materialized_view" || object === "scheduled_materialized_view" ? 3 : 0;
 };
 
-export async function loadTables(catalog: LocalCatalog, context: QueryContext): Promise<void> {
-	const definitions = [...catalog.savedTables()].sort((a, b) => rank(a) - rank(b));
+/** Loads the tables of all databases, or those of one, where a table that cannot be read is an error. */
+export async function loadTables(catalog: LocalCatalog, context: QueryContext, database?: string): Promise<void> {
+	const definitions = [...catalog.savedTables(database)].sort((a, b) => rank(a) - rank(b));
 	const tables: Table[] = [];
 	for (const definition of definitions) {
 		try {
 			tables.push(await loadTable(definition, catalog, context));
 		} catch (error) {
+			if (database !== undefined) throw error;
 			// One table that cannot be read must not keep the others away.
 			context.engine.log("error", "loadTables", `Cannot attach ${definition.database}.${definition.table}: ${error}`);
 		}

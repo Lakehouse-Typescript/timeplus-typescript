@@ -250,7 +250,8 @@ export class LocalCatalog implements Catalog {
 		throw new DbError("UNKNOWN_STREAM", `Stream ${backQuoteIfNeeded(id.database)}.${backQuoteIfNeeded(id.name)} doesn't exist`);
 	}
 
-	#pathOf(name: string): string {
+	/** The file with the definition of a database. */
+	pathOf(name: string): string {
 		return `metadata/${escapeFileName(name)}.sql`;
 	}
 
@@ -258,16 +259,24 @@ export class LocalCatalog implements Catalog {
 	load(): void {
 		for (const file of this.#files.list("metadata")) {
 			if (!file.endsWith(".sql")) continue;
-			const definition = parseDefinition(this.#files, `metadata/${file}`);
-			definition.database = unescapeFileName(file.slice(0, -4));
-			delete definition.attach;
-			this.add(this.#make(definition));
+			this.add(this.#make(this.savedDatabase(unescapeFileName(file.slice(0, -4)))!));
 		}
 	}
 
-	/** Definitions of all tables that were there when the server was last stopped. */
-	*savedTables(): Generator<CreateQuery, void> {
-		for (const database of this.#databases.values()) if (database instanceof LocalDatabase) yield* database.savedDefinitions();
+	savedDatabase(name: string): CreateQuery | undefined {
+		const path = this.pathOf(name);
+		if (!this.#files.exists(path)) return undefined;
+		const definition = parseDefinition(this.#files, path);
+		definition.database = name;
+		delete definition.attach;
+		return definition;
+	}
+
+	/** Definitions of all tables in the files, or of those of one database. */
+	*savedTables(name?: string): Generator<CreateQuery, void> {
+		for (const database of this.#databases.values()) {
+			if (database instanceof LocalDatabase && (name === undefined || database.name === name)) yield* database.savedDefinitions();
+		}
 	}
 
 	/** Adds a table that was in the files. */
@@ -278,7 +287,8 @@ export class LocalCatalog implements Catalog {
 
 	/** Puts tables of the engine itself into a database, which is made if it is not there. */
 	addBuiltIn(definition: CreateQuery, tables: Iterable<readonly [name: string, make: () => Table]>): void {
-		const database = this.#databases.get(definition.database!) ?? this.createDatabase(definition);
+		const isKept = definition.storage!.engine!.name !== "Memory";
+		const database = this.#databases.get(definition.database!) ?? this.createDatabase(definition, isKept);
 		if (database instanceof LocalDatabase) for (const [name, make] of tables) database.addBuiltIn(name, make);
 	}
 
@@ -287,22 +297,23 @@ export class LocalCatalog implements Catalog {
 		return make?.(definition) ?? new LocalDatabase(this.#files, this.histories, definition);
 	}
 
-	createDatabase(definition: CreateQuery): Database {
+	createDatabase(definition: CreateQuery, isKept = true): Database {
 		const database = this.#make(cloneNode(definition));
-		if (database.engine !== "Memory") this.#save(database);
+		if (isKept) this.#save(database);
 		this.add(database);
 		return database;
 	}
 
 	#save({ name, definition }: Database): void {
-		this.#files.write(this.#pathOf(name), stringToBytes(definitionText(definition)), { sync: true });
+		this.#files.write(this.pathOf(name), stringToBytes(definitionText(definition)), { sync: true });
 	}
 
-	removeDatabase(name: string): void {
+	removeDatabase(name: string, isDetached = false): void {
 		const database = this.#databases.get(name);
 		if (!database) return;
 		this.#databases.delete(name);
-		this.#files.remove(this.#pathOf(name));
+		if (isDetached) return;
+		this.#files.remove(this.pathOf(name));
 		if (database.engine === "Atomic") this.#files.remove(`store/${database.uuid}`);
 	}
 
@@ -316,7 +327,7 @@ export class LocalCatalog implements Catalog {
 		database.definition.database = newName;
 		this.add(database);
 		this.#save(database);
-		this.#files.remove(this.#pathOf(name));
+		this.#files.remove(this.pathOf(name));
 		for (const tableName of database.tableNames()) {
 			const table = database.table(tableName)!;
 			table.rename({ ...table.id, database: newName });

@@ -349,8 +349,9 @@ registerStatement("create", async (query, context) => {
 	if (query.table !== undefined) await createTable(query, context);
 	else {
 		try {
-			createDatabase(query, context);
+			await createDatabase(query, context);
 		} catch (error) {
+			if (query.attach) throw error;
 			const failure = toDbError(error);
 			failure.message = `Failed to create database, error=${failure.message}`;
 			throw failure;

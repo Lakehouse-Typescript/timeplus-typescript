@@ -126,7 +126,7 @@ async function changeDatabase({ action, database: name, ifExists, cascade, perma
 			await dropTable(table, context, true);
 		}
 	}
-	catalog.removeDatabase(name!);
+	catalog.removeDatabase(name!, action === "detach");
 }
 
 registerStatement("drop", async (query, context) => {

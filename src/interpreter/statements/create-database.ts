@@ -1,7 +1,9 @@
 import { DbError } from "../../common/errors.ts";
 import { randomUuid } from "../../common/uuid.ts";
 import type { CreateQuery, FunctionCall, StorageDefinition } from "../../parser/ast.ts";
-import type { QueryContext } from "../context.ts";
+import type { LocalCatalog } from "../../storage/local-catalog.ts";
+import { QueryContext, Session } from "../context.ts";
+import { loadTables } from "./load.ts";
 
 /** What the engines of databases take. */
 const engines: Readonly<Record<string, { arguments?: boolean; settings?: boolean; overrides?: boolean }>> = {
@@ -67,15 +69,25 @@ function checkEngine({ storage, overrides }: CreateQuery): void {
 	if (overrides && !features.overrides) throw new DbError("BAD_ARGUMENTS", `Database engine \`${name}\` cannot have table overrides`);
 }
 
-export function createDatabase(query: CreateQuery, context: QueryContext): void {
+/** Text of the error of a file system that has a file already. */
+const fileExists = (path: string): string =>
+	`Cannot rename ${path}.tmp to ${path} because the second path already exists, errno: 17, strerror: File exists: , errno: 17, strerror: File exists`;
+
+export async function createDatabase(query: CreateQuery, context: QueryContext): Promise<void> {
 	const name = query.database!;
-	const { catalog, settings } = context;
+	const { settings } = context;
+	const catalog = context.engine.catalog as LocalCatalog;
 	if (catalog.database(name)) {
 		if (query.ifNotExists) return;
 		throw new DbError("DATABASE_ALREADY_EXISTS", `Database ${name} already exists.`);
 	}
+	const saved = catalog.savedDatabase(name);
+	if (!query.storage && query.attach) {
+		if (!saved) throw new DbError("UNKNOWN_DATABASE_ENGINE", "Database engine must be specified for ATTACH DATABASE query");
+		await attachDatabase(saved, false, context);
+		return;
+	}
 	if (!query.storage) {
-		if (query.attach) throw new DbError("UNKNOWN_DATABASE_ENGINE", "Database engine must be specified for ATTACH DATABASE query");
 		query.storage = { kind: "storage" };
 		const engine = settings.string("default_database_engine") === "Ordinary" ? "Ordinary" : "Atomic";
 		query.storage.engine = { kind: "function", name: engine, args: [], noBrackets: true };
@@ -91,7 +103,25 @@ export function createDatabase(query: CreateQuery, context: QueryContext): void 
 	if (query.uuid && !isAtomic) {
 		throw new DbError("INCORRECT_QUERY", `${query.storage.engine!.name} database engine does not support UUID`);
 	}
+	if (isAtomic && query.attach && !query.uuid) {
+		const message = `UUID must be specified for ATTACH. If you want to attach existing database, use just ATTACH DATABASE ${name};`;
+		throw new DbError("INCORRECT_QUERY", message);
+	}
 	if (isAtomic) query.uuid ??= randomUuid();
 	const { attach, ifNotExists, ...definition } = query;
-	catalog.createDatabase(definition);
+	if (attach) await attachDatabase(definition, !saved, context);
+	else if (saved) throw new DbError("ATOMIC_RENAME_FAIL", fileExists(catalog.pathOf(name)));
+	else catalog.createDatabase(definition);
+}
+
+/** Brings back a database whose files are there. */
+async function attachDatabase(definition: CreateQuery, isKept: boolean, context: QueryContext): Promise<void> {
+	const catalog = context.engine.catalog as LocalCatalog;
+	const { name } = catalog.createDatabase(definition, isKept);
+	try {
+		await loadTables(catalog, new QueryContext(new Session(context.engine), { internal: true }), name);
+	} catch (error) {
+		catalog.removeDatabase(name, true);
+		throw error;
+	}
 }
