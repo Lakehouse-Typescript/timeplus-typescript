@@ -811,7 +811,10 @@ function rememberCall(definition: FunctionDefinition, form: string): void {
 	forms.add(form);
 }
 
-/** The types and constants of the arguments of a call. Undefined with lambdas, whose code is not in them, and with large constants. */
+/**
+ * The types and constants of the arguments of a call. Undefined with lambdas, whose code is not in them, and with large constants. Not to
+ * be asked for if an argument is only constant in the input: the call may fail for its value alone.
+ */
 function formOf({ children }: ActionNode): string | undefined {
 	let form = "";
 	for (const { type, constant } of children) {
