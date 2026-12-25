@@ -2,6 +2,7 @@ import type { Block, Header } from "../../common/block.ts";
 import type { QueryContext } from "../../interpreter/context.ts";
 import { formatNode } from "../../parser/index.ts";
 import { KeyFinder } from "../../processors/operators/distinct.ts";
+import { types } from "../../types/index.ts";
 import type { Files } from "../files.ts";
 import { addComputed, filterRows } from "./blocks.ts";
 import { type PartCodec, partCodec, readPartCodec } from "./codecs.ts";
@@ -16,6 +17,7 @@ import { mergeSequences } from "./sequence-info.ts";
 import { PartSparsity } from "./sparse.ts";
 import { knowsAllTtl, TtlTransform } from "./ttl.ts";
 import { chooseTtl, PartTtl } from "./ttl-info.ts";
+import { ROW_EXISTS } from "./virtuals.ts";
 
 export interface MergeRequest {
 	readonly files: Files;
@@ -206,7 +208,7 @@ async function* mergedRows(request: MergeRequest, columns: Header, vertical: boo
 		context,
 		columns: metadata.columns,
 		names: columns.map(({ name }) => name),
-		virtuals: new Map(),
+		virtuals: new Map([[ROW_EXISTS, types.uint8]]),
 		filters: [],
 		keep: new Set<string>(),
 		withDeleted: false,

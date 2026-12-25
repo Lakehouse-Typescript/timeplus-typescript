@@ -1,22 +1,20 @@
 import type { Block, Header } from "../../common/block.ts";
 import { stringToBytes } from "../../common/bstr.ts";
 import type { Settings } from "../../common/settings.ts";
-import { ColumnsDescription } from "../columns.ts";
 import type { Files } from "../files.ts";
 import { Checksums } from "./checksums.ts";
 import { type PartCodec, writePartCodec } from "./codecs.ts";
 import { writeColumnList } from "./column-list.ts";
 import type { SkipIndex } from "./indexes/index.ts";
-import { type MarkType, markExtension } from "./marks.ts";
+import { type Granularity, type MarkType, markExtension } from "./marks.ts";
 import { MinMaxIndex } from "./minmax.ts";
-import { checksumsCompression, DataPart } from "./part.ts";
+import { checksumsCompression, DataPart, filesOfColumn } from "./part.ts";
 import type { PartName } from "./part-name.ts";
 import { CompactPartWriter, type PartWriter, WidePartWriter, type WriterSettings, type WrittenPart } from "./part-writer.ts";
 import { type PartitionValues, writePartition } from "./partition.ts";
 import type { PartSchema } from "./schema.ts";
 import type { StorageSettings } from "./settings.ts";
 import type { PartSparsity } from "./sparse.ts";
-import { hashedName, streamFileName } from "./streams.ts";
 import { PartTtl } from "./ttl-info.ts";
 
 /** Settings of new files. Some of them are those of the table, and some are those of the query. */
@@ -59,6 +57,10 @@ export interface PartOutputOptions {
 	readonly compact: boolean;
 	/** Granules can have different sizes. */
 	readonly adaptive: boolean;
+	/** Whether marks are compressed, if it is not as the table says. */
+	readonly compressMarks?: boolean | undefined;
+	/** Sizes of the granules if they are known, since the rows are those of another part. */
+	readonly granularity?: Granularity | undefined;
 	readonly settings: Settings;
 	readonly indexes?: readonly SkipIndex[] | undefined;
 	readonly blocksAreGranules?: boolean | undefined;
@@ -83,6 +85,8 @@ export interface PartEnding {
 	readonly checksums?: Checksums | undefined;
 	/** The result has these ranges instead of those given before. */
 	readonly ranges?: MinMaxIndex | undefined;
+	/** The part that some files were taken over from, with their names. Rows, key and partition are as they were. */
+	readonly taken?: { readonly part: DataPart; readonly files: ReadonlySet<string> } | undefined;
 }
 
 /** Writes a part: its columns first, and at the end all that is known about them. */
@@ -92,10 +96,12 @@ export class PartOutput {
 	readonly #markType: MarkType;
 	rows = 0;
 
-	constructor(options: PartOutputOptions, writtenOffsets?: Set<string>) {
+	/** `writesKey` is false if only some columns are written. */
+	constructor(options: PartOutputOptions, writtenOffsets?: Set<string>, writesKey = true) {
 		const { files, path, schema, compact, adaptive } = options;
 		this.options = options;
-		const settings = writerSettings(options.settings, schema.settings, adaptive);
+		const common = writerSettings(options.settings, schema.settings, adaptive);
+		const settings = { ...common, compressMarks: options.compressMarks ?? common.compressMarks };
 		this.#markType = { compact, adaptive, compressed: settings.compressMarks };
 		files.makeFolder(path);
 		const writer = {
@@ -107,8 +113,9 @@ export class PartOutput {
 			sparsity: options.sparsity,
 			codec: options.codec,
 			settings,
-			primaryKey: schema.primaryKey,
+			primaryKey: writesKey ? schema.primaryKey : undefined,
 			indexes: options.indexes,
+			granularity: options.granularity,
 			blocksAreGranules: options.blocksAreGranules,
 			sync: options.sync,
 		};
@@ -130,14 +137,14 @@ export class PartOutput {
 
 /** Writes the small files of a part whose columns are there. */
 export function finishPart(
-	options: Omit<PartOutputOptions, "settings" | "compact" | "adaptive" | "indexes">,
+	options: Omit<PartOutputOptions, "settings" | "compact" | "adaptive" | "indexes" | "granularity">,
 	markType: MarkType,
 	written: WrittenPart,
 	rows: number,
 	ending: PartEnding,
 ): DataPart {
 	const { files, path, schema, parent, uuid, codec, sync, partition = [] } = options;
-	const { projections = new Map<string, DataPart>(), ttl = new PartTtl() } = ending;
+	const { projections = new Map<string, DataPart>(), ttl = new PartTtl(), taken } = ending;
 	const ranges = ending.ranges ?? options.ranges ?? new MinMaxIndex();
 	const checksums = new Checksums();
 	if (ending.checksums) checksums.addAll(ending.checksums);
@@ -155,6 +162,7 @@ export function finishPart(
 	}
 
 	const put = (name: string, content: string | Uint8Array, hashed: boolean): void => {
+		if (taken?.files.has(name)) return;
 		const bytes = typeof content === "string" ? stringToBytes(content) : content;
 		files.write(`${path}/${name}`, bytes, { sync: sync ?? false });
 		if (hashed) checksums.addPlain(name, bytes);
@@ -194,7 +202,7 @@ export function finishPart(
 			codec,
 			metadataVersion: schema.metadata.version,
 			uuid,
-			primaryIndex: written.primaryIndex,
+			primaryIndex: taken ? undefined : written.primaryIndex,
 			projections,
 			sequences: ending.sequences,
 		},
@@ -214,22 +222,11 @@ function removeColumns(
 	checksums: Checksums,
 	marks: string,
 ): void {
-	const serializations = ColumnsDescription.of(columns);
+	const streams = new Map(columns.map((column) => [column.name, filesOfColumn(column, sparsity.serialization(column), checksums)]));
 	const uses = new Map<string, number>();
-	const streamsOf = (name: string): string[] => {
-		const found: string[] = [];
-		const column = serializations.get(name)!;
-		sparsity.serialization(column).streams([], (stream) => {
-			const full = streamFileName(name, stream);
-			const file = [full, hashedName(full)].find((candidate) => checksums.has(`${candidate}.bin`));
-			if (file) found.push(file);
-		});
-		return found;
-	};
-	for (const { name } of columns) for (const file of streamsOf(name)) uses.set(file, (uses.get(file) ?? 0) + 1);
-	for (const { name } of columns) {
-		if (!names.has(name)) continue;
-		for (const file of streamsOf(name)) {
+	for (const own of streams.values()) for (const file of own) uses.set(file, (uses.get(file) ?? 0) + 1);
+	for (const name of names) {
+		for (const file of streams.get(name) ?? []) {
 			const left = uses.get(file)! - 1;
 			uses.set(file, left);
 			if (left > 0) continue;
@@ -238,6 +235,6 @@ function removeColumns(
 				files.remove(`${path}/${file}${extension}`);
 			}
 		}
+		sparsity.columns.delete(name);
 	}
-	for (const name of names) sparsity.columns.delete(name);
 }

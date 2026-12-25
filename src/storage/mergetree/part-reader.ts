@@ -313,15 +313,19 @@ export class PartReader {
 		this.#description = columns;
 		const byName = new Map(others.map((column) => [column.name, column]));
 		const find = (name: string): NameAndType | undefined => columns.get(name) ?? byName.get(name);
+		const oldNames = new Set(renames?.values());
 		const nameInPart = (name: string): string => renames?.get(name) ?? name;
+		// The part may have a column of this name that is known under another one now.
+		const inPart = (name: string): NameAndType | undefined =>
+			oldNames.has(name) && !renames!.has(name) ? undefined : part.column(nameInPart(name));
 		const plan = (name: string): PlannedColumn => {
 			const column = find(name);
-			if (column) return this.#plan({ name, type: column.type }, part.column(nameInPart(name)), nameInPart(name));
+			if (column) return this.#plan({ name, type: column.type }, inPart(name), nameInPart(name));
 			const resolved = resolveSubcolumn({ get: find }, name);
 			if (!resolved) throw new DbError("NO_SUCH_COLUMN_IN_STREAM", `There is no physical column or subcolumn ${name} in stream`);
 			const { columnName, part: subcolumn } = resolved;
 			const whole = { name: columnName, type: resolved.column.type };
-			return this.#planPart(name, whole, subcolumn, part.column(nameInPart(columnName)));
+			return this.#planPart(name, whole, subcolumn, inPart(columnName));
 		};
 		this.#planned = names.map(plan);
 		this.header = this.#planned.map(({ name, type }) => ({ name, type }));

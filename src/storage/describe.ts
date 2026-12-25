@@ -305,6 +305,7 @@ export class TableDescriber {
 			throw new DbError("BAD_TTL_EXPRESSION", "More than one DELETE TTL expression without WHERE expression is not allowed");
 		}
 		return {
+			definition: elements,
 			rows: plain[0],
 			rowsWhere: list.filter(({ mode, where }) => mode === "delete" && where),
 			moves: list.filter(({ mode }) => mode === "move"),

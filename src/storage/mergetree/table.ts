@@ -1,17 +1,36 @@
 import type { NameAndType } from "../../common/block.ts";
 import { DbError } from "../../common/errors.ts";
+import { randomUuid } from "../../common/uuid.ts";
 import type { QueryContext } from "../../interpreter/context.ts";
+import type { AlterCommand, Partition } from "../../parser/index.ts";
 import type { PlanStep } from "../../processors/plan.ts";
-import { type ColumnSize, type OptimizeRequest, type ReadRequest, type Sink, Table, type TableFeatures, type TableId } from "../table.ts";
+import {
+	type ColumnSize,
+	type MutationCommand,
+	type OptimizeRequest,
+	type ReadRequest,
+	type Sink,
+	Table,
+	type TableChange,
+	type TableFeatures,
+	type TableId,
+} from "../table.ts";
+import { mutationsOf } from "../alter-commands.ts";
+import { viewsOfColumn } from "../dependent-views.ts";
+import { checkAlter, isSettingChange } from "./alter.ts";
 import type { MergeTreeDefinition } from "./definition.ts";
 import { InsertSink } from "./insert-sink.ts";
-import { Maintenance } from "./maintenance.ts";
+import { Maintenance, poolTasks } from "./maintenance.ts";
+import { mutatePart } from "./mutate.ts";
+import { MutationPlan } from "./mutation-plan.ts";
 import { MutationQueue } from "./mutation-queue.ts";
 import type { DataPart } from "./part.ts";
+import type { PartName } from "./part-name.ts";
 import { PartStore } from "./part-store.ts";
 import { partitionIdOf } from "./partition-commands.ts";
 import { ReadFromMergeTree } from "./read-step.ts";
 import { PartSchema } from "./schema.ts";
+import { StorageSettings } from "./settings.ts";
 import { virtualColumns } from "./virtuals.ts";
 
 export interface MergeTreeTableOptions {
@@ -46,11 +65,8 @@ export class MergeTreeTable extends Table {
 			restore,
 		});
 		this.mutations = new MutationQueue(this.store);
-		this.maintenance = new Maintenance({
-			store: this.store,
-			mutations: this.mutations,
-			mutate: () => Promise.reject(new DbError("NOT_IMPLEMENTED", "Mutations")),
-		});
+		const { store, mutations } = this;
+		this.maintenance = new Maintenance({ store, mutations, mutate: (...args) => this.#mutatePart(...args) });
 	}
 
 	override get features(): TableFeatures {
@@ -82,7 +98,9 @@ export class MergeTreeTable extends Table {
 
 	override read(request: ReadRequest): PlanStep {
 		const { name, schema, rules, parts } = this.store;
-		return new ReadFromMergeTree({ name, schema, columns: this.metadata.columns, rules, parts: parts.active }, request);
+		const { columns } = this.metadata;
+		const renames = this.mutations.list.length > 0 ? (part: DataPart) => this.mutations.renamesFor(part) : undefined;
+		return new ReadFromMergeTree({ name, schema, columns, rules, parts: parts.active, renames }, request);
 	}
 
 	override async write(context: QueryContext): Promise<Sink> {
@@ -132,6 +150,81 @@ export class MergeTreeTable extends Table {
 			return false;
 		}
 		return true;
+	}
+
+	/** Applies all mutations up to the one in the name. */
+	#mutatePart(source: DataPart, name: PartName, pause: () => void | Promise<void>): Promise<DataPart> {
+		const { id, store, mutations } = this;
+		const { schema, rules, folder } = store;
+		const waiting = mutations.waitingFor(source).filter(({ version }) => version <= name.mutation);
+		const context = store.backgroundContext();
+		return mutatePart({
+			id,
+			source,
+			name,
+			path: `${folder}/tmp_mut_${name}`,
+			commands: waiting.flatMap(({ commands }) => commands),
+			renames: mutations.renamesFor(source, name.mutation),
+			schema,
+			rules,
+			context,
+			partitionId: (partition) => partitionIdOf(partition, store, context),
+			time: Math.floor(Date.now() / 1000),
+			uuid: schema.settings.bool("assign_part_uuids") ? randomUuid() : undefined,
+			pause,
+		});
+	}
+
+	override async mutate(commands: readonly MutationCommand[], context: QueryContext): Promise<void> {
+		const { id, store } = this;
+		const { schema, rules } = store;
+		const partitionId = (partition: Partition): string => partitionIdOf(partition, store, context);
+		const forRows = commands.filter(({ kind }) => kind !== "clear_column" && kind !== "clear_index");
+		if (forRows.length > 0) await MutationPlan.create(forRows, { id, schema, rules, context, partitionId });
+		await this.#startMutation(commands, context, context.settings.number("mutations_sync") > 0);
+	}
+
+	override checkAlter(commands: readonly AlterCommand[], context: QueryContext): Promise<void> {
+		const { engine, metadata, store } = this;
+		return checkAlter(commands, context, {
+			engine,
+			metadata,
+			settings: store.schema.settings,
+			rules: store.rules,
+			isOld: store.dateColumn !== undefined,
+			parts: store.parts.active,
+			partitionId: (partition) => partitionIdOf(partition, store, context),
+			viewsOf: (column) => viewsOfColumn(this, column, context),
+		});
+	}
+
+	override async alter({ commands, metadata, save }: TableChange, context: QueryContext): Promise<void> {
+		const { store, mutations, maintenance } = this;
+		const { settings: old } = store.schema;
+		const changes = commands.every(isSettingChange) ? [] : mutationsOf(commands, this.metadata, context);
+		if (changes.some(({ kind }) => kind === "rename_column")) {
+			// Parts must not wait for two new names of the same column.
+			const last = mutations.list.at(-1);
+			if (last) await maintenance.waitForMutation(last.version, context);
+		}
+		const settings = metadata.settings.length > 0 ? new StorageSettings(metadata.settings) : old;
+		settings.check(poolTasks);
+		await save();
+		this.metadata = metadata;
+		store.schema = new PartSchema(metadata, settings);
+		if (changes.length > 0) await this.#startMutation(changes, context, context.settings.number("alter_sync") > 0);
+		const window = settings.number("non_replicated_deduplication_window");
+		if (window === old.number("non_replicated_deduplication_window")) return;
+		if (window !== 0 && store.dateColumn) {
+			throw new DbError("BAD_ARGUMENTS", "Deduplication for the current engine in old syntax is not supported");
+		}
+		store.deduplication.setWindow(window);
+	}
+
+	async #startMutation(commands: readonly AlterCommand[], context: QueryContext, waits: boolean): Promise<void> {
+		const { version } = this.mutations.add(commands);
+		this.maintenance.trigger();
+		if (waits) await this.maintenance.waitForMutation(version, context);
 	}
 
 	override startup(): void {

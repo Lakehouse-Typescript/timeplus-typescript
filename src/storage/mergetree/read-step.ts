@@ -190,7 +190,7 @@ export class ReadFromMergeTree extends FilterableSource {
 			virtuals: new Map(Array.from(this.#virtuals.values(), ({ name, type }) => [name, type])),
 			filters: this.#filters,
 			keep,
-			withDeleted: false,
+			withDeleted: !context.settings.bool("apply_deleted_mask"),
 			sampleFactor,
 			shard,
 			maxRows: maxBlockSize,

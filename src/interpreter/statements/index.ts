@@ -1,4 +1,5 @@
 /** All statements besides queries. */
+import "./alter.ts";
 import "./create.ts";
 import "./describe.ts";
 import "./drop.ts";

@@ -66,6 +66,38 @@ export interface PartContent {
 	readonly sequences?: Uint8Array | undefined;
 }
 
+/** The file with a stream of a column, without its extension. Undefined if there is none. */
+export function fileOfStream(column: string, path: SubstreamPath, checksums: Checksums, extension = ".bin"): string | undefined {
+	const name = streamFileName(column, path);
+	if (checksums.has(name + extension)) return name;
+	const short = hashedName(name);
+	return checksums.has(short + extension) ? short : undefined;
+}
+
+/** Files with the streams of a column of a wide part, without extensions, as far as they are there. */
+export function filesOfColumn(
+	{ name, type }: NameAndType,
+	serialization: BulkSerialization,
+	checksums: Checksums,
+	sample?: Column,
+): string[] {
+	const files = new Set<string>();
+	serialization.streams(
+		[],
+		(path) => {
+			const file = fileOfStream(name, path, checksums);
+			if (file) files.add(file);
+		},
+		sample,
+	);
+	if (hasDynamicStreams(type) && !sample) {
+		// Without the values the streams are not known, but all of them start with the name of the column.
+		const prefix = `${streamFileName(name, [])}.`;
+		for (const file of checksums.names()) if (file.startsWith(prefix) && file.endsWith(".bin")) files.add(file.slice(0, -4));
+	}
+	return [...files];
+}
+
 /** Some rows of a table in the order of its key, in files that never change. */
 export class DataPart {
 	readonly files: Files;
@@ -165,10 +197,7 @@ export class DataPart {
 
 	/** Name of the file with a stream of a wide part, without its extension. Undefined if the part does not have it. */
 	streamFile(column: string, path: SubstreamPath, extension = ".bin"): string | undefined {
-		const name = streamFileName(column, path);
-		if (this.has(name + extension)) return name;
-		const short = hashedName(name);
-		return this.has(short + extension) ? short : undefined;
+		return fileOfStream(column, path, this.content.checksums, extension);
 	}
 
 	/** Marks of a file, given without its extension. */
@@ -208,23 +237,7 @@ export class DataPart {
 
 	/** Files that belong to the streams of a column of a wide part, without extensions. */
 	filesOfColumn(column: NameAndType, sample?: Column): string[] {
-		const names = new Set<string>();
-		this.serialization(column).streams(
-			[],
-			(path) => {
-				const file = this.streamFile(column.name, path);
-				if (file) names.add(file);
-			},
-			sample,
-		);
-		if (hasDynamicStreams(column.type) && !sample) {
-			// Without the values the streams are not known, but all of them start with the name of the column.
-			const prefix = `${streamFileName(column.name, [])}.`;
-			for (const file of this.content.checksums.names()) {
-				if (file.startsWith(prefix) && file.endsWith(".bin")) names.add(file.slice(0, -4));
-			}
-		}
-		return [...names];
+		return filesOfColumn(column, this.serialization(column), this.content.checksums, sample);
 	}
 
 	#sizeOfFile(file: string): StoredSize {

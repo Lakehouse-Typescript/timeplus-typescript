@@ -56,7 +56,6 @@ export function parseCommands(text: string): readonly AlterCommand[] {
 const fileOf = (version: number): string => `mutation_${version}.txt`;
 
 const escapes: Record<string, string> = { "\b": "b", "\f": "f", "\n": "n", "\r": "r", "\t": "t", "\0": "0", "'": "'", "\\": "\\" };
-// biome-ignore lint/suspicious/noControlCharactersInRegex: these are the characters that are escaped
 const escape = (text: string): string => text.replace(/[\b\f\n\r\t\0'\\]/g, (char) => `\\${escapes[char]}`);
 const unescape = (text: string): string =>
 	text.replace(/\\(.)/g, (_, letter: string) => Object.keys(escapes).find((char) => escapes[char] === letter) ?? letter);
@@ -129,6 +128,21 @@ export class MutationQueue {
 	waitingFor(part: DataPart): readonly Mutation[] {
 		const { dataVersion } = part.name;
 		return this.#list.filter(({ version }) => version > dataVersion);
+	}
+
+	/** New names of columns that a part has under older ones, by mutations up to `last`. */
+	renamesFor(part: DataPart, last = Number.POSITIVE_INFINITY): ReadonlyMap<string, string> {
+		const renames = new Map<string, string>();
+		for (const { version, commands } of this.waitingFor(part)) {
+			if (version > last) break;
+			for (const command of commands) {
+				if (command.kind !== "rename_column") continue;
+				const [from, to] = [command.name.parts.join("."), command.to.parts.join(".")];
+				renames.set(to, renames.get(from) ?? from);
+				renames.delete(from);
+			}
+		}
+		return renames;
 	}
 
 	find(version: number): Mutation | undefined {

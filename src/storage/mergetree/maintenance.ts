@@ -148,10 +148,13 @@ export class Maintenance {
 	/** Waits for the end of a merge or a mutation, whether it worked or not. */
 	async #change(context?: QueryContext): Promise<void> {
 		const signal = context?.abort.signal;
+		// Timers of background work do not keep a program alive, but a query that waits for it has to.
+		const hold = setInterval(() => {}, 60_000);
 		await new Promise<void>((resolve) => {
 			this.#waiting.add(resolve);
 			signal?.addEventListener("abort", () => resolve(), { once: true });
 		});
+		clearInterval(hold);
 		context?.checkCancelled();
 	}
 
@@ -190,17 +193,22 @@ export class Maintenance {
 	/** One look at the parts: starts one merge or mutation, or else cleans up. */
 	#round(): void {
 		if (!this.#isRunning) return;
-		if (this.#mergeStops > 0) return this.#postpone();
+		if (this.#mergeStops > 0) {
+			this.#postpone();
+			return;
+		}
 		const context = this.#store.backgroundContext();
 		const selected = this.#select({ context });
 		if ("parts" in selected) {
 			this.#inBackground(this.#merge(selected, { context }));
-			return this.trigger();
+			this.trigger();
+			return;
 		}
 		const mutation = this.#selectMutation();
 		if (mutation) {
 			this.#inBackground(this.#mutate(mutation.part, mutation.name));
-			return this.trigger();
+			this.trigger();
+			return;
 		}
 		if (this.#mutations.list.length > 0) this.#notify();
 		this.#cleanUp();

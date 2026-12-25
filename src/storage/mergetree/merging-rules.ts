@@ -15,7 +15,7 @@ export interface MergingRules {
 
 export const ordinaryMerging: MergingRules = { mode: "ordinary" };
 
-function canBeVersion(type: DataType): boolean {
+export function canBeVersion(type: DataType): boolean {
 	if (isLowCardinality(type)) return canBeVersion(type.nested);
 	return type.id === "float32" || type.id === "float64" || type.id === "bool" || isInteger(type) || isDateOrDateTime(type);
 }

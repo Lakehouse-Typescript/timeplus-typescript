@@ -19,10 +19,29 @@ const K2_HIGH = 0x9ae16a3b | 0;
 
 const scratch = new Int32Array(2);
 
-/** Remainder of an unsigned 64-bit number. */
-function remainder(low: number, top: number, divisor: number): number {
-	if (divisor <= 2 ** 26) return (((top >>> 0) % divisor) * (2 ** 32 % divisor) + (low >>> 0)) % divisor;
-	return Number(((BigInt(top >>> 0) << 32n) | BigInt(low >>> 0)) % BigInt(divisor));
+/** Finds the remainder of unsigned 64-bit numbers. */
+class Divisor {
+	readonly #divisor: number;
+	readonly #inverse: number;
+	/** What is left of 2³². */
+	readonly #word: number;
+
+	constructor(divisor: number) {
+		this.#divisor = divisor;
+		this.#inverse = 1 / divisor;
+		this.#word = 2 ** 32 % divisor;
+	}
+
+	/** For whole numbers below 2⁵³. This is much faster than `%`. */
+	#small(value: number): number {
+		const rest = value - Math.floor(value * this.#inverse) * this.#divisor;
+		return rest < 0 ? rest + this.#divisor : rest >= this.#divisor ? rest - this.#divisor : rest;
+	}
+
+	remainder(low: number, top: number): number {
+		if (this.#divisor <= 2 ** 26) return this.#small(this.#small(top >>> 0) * this.#word + (low >>> 0));
+		return Number(((BigInt(top >>> 0) << 32n) | BigInt(low >>> 0)) % BigInt(this.#divisor));
+	}
 }
 
 /** The seeds that make several hashes out of the one hash of a value. */
@@ -52,19 +71,19 @@ const seeds = Int32Array.from(
 /** A set of bits that says of a value that it was surely not added, or that it may have been. */
 export class BloomFilter {
 	readonly bytes: Uint8Array;
-	readonly #bits: number;
+	readonly #bits: Divisor;
 
 	constructor(bytes: Uint8Array) {
 		this.bytes = bytes;
 		// Whole 64-bit words are kept in memory, but only the bits of the given bytes are used.
-		this.#bits = bytes.length * 8;
+		this.#bits = new Divisor(bytes.length * 8);
 	}
 
 	/** Adds a value by its hash. */
 	addHash(low: number, top: number, functions: number): void {
 		for (let i = 0; i < functions; i++) {
 			const word = hash128to64(low, top, seeds[2 * i]!, seeds[2 * i + 1]!);
-			const bit = remainder(word, high, this.#bits);
+			const bit = this.#bits.remainder(word, high);
 			this.bytes[bit >>> 3]! |= 1 << (bit & 7);
 		}
 	}
@@ -72,7 +91,7 @@ export class BloomFilter {
 	hasHash(low: number, top: number, functions: number): boolean {
 		for (let i = 0; i < functions; i++) {
 			const word = hash128to64(low, top, seeds[2 * i]!, seeds[2 * i + 1]!);
-			const bit = remainder(word, high, this.#bits);
+			const bit = this.#bits.remainder(word, high);
 			if ((this.bytes[bit >>> 3]! & (1 << (bit & 7))) === 0) return false;
 		}
 		return true;
@@ -88,7 +107,7 @@ export class BloomFilter {
 		const stepLow = hash128to64(low, top, seed.secondLow, seed.secondHigh);
 		const stepHigh = high;
 		for (let i = 0; i < functions; i++) {
-			const bit = remainder(atLow, atHigh, this.#bits);
+			const bit = this.#bits.remainder(atLow, atHigh);
 			this.bytes[bit >>> 3]! |= 1 << (bit & 7);
 			// The next one is `first + i * second + i * i`.
 			atLow = add(atLow, atHigh, stepLow, stepHigh);

@@ -89,16 +89,16 @@ async function offsetCondition({ filter, context }: SelectOptions): Promise<KeyC
 	return KeyCondition.make(own, names, new ActionsDag(context, offsetHeader), new IndexSets(context), context);
 }
 
-/** Reads names with commas between them, with or without quotes. Undefined if there is something else. */
+/** Reads names with commas between them, with or without quotes, up to something else. Undefined if there are none. */
 function parseNames(text: string): string[] | undefined {
 	const pattern = /\s*(?:([A-Za-z_]\w*)|(["'`])((?:\\.|\2\2|(?!\2|\\).)*)\2)\s*(,?)/y;
 	const names: string[] = [];
 	for (let match = pattern.exec(text); match; match = pattern.exec(text)) {
 		const [, word, quote, quoted, comma] = match;
 		names.push(word ?? quoted!.replaceAll(quote! + quote!, quote!).replace(/\\(.)/g, "$1"));
-		if (!comma) return names;
+		if (!comma) break;
 	}
-	return undefined;
+	return names.length > 0 ? names : undefined;
 }
 
 function namesOfSetting(settings: Settings, name: string): string[] {

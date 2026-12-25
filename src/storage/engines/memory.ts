@@ -34,6 +34,7 @@ const alterable = new Set<AlterCommand["kind"]>([
 	"add_column",
 	"modify_column",
 	"drop_column",
+	"clear_column",
 	"comment_column",
 	"modify_comment",
 	"rename_column",
@@ -128,9 +129,7 @@ export class MemoryTable extends Table {
 	}
 
 	override checkAlter(commands: readonly AlterCommand[]): void {
-		const command = commands.find(({ kind }) => !alterable.has(kind));
-		if (!command) return;
-		throw new DbError("NOT_IMPLEMENTED", `Alter of type '${command.kind.toUpperCase()}' is not supported by storage Memory`);
+		this.allowOnly(commands, ({ kind }) => alterable.has(kind));
 	}
 
 	override async alter(change: TableChange, context: QueryContext): Promise<void> {

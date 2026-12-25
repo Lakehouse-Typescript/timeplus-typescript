@@ -292,7 +292,8 @@ function readOffsets(input: ByteReader, rows: number): { places: Int32Array; val
 	const places = new Int32Array(rows).fill(-1);
 	let row = 0;
 	let values = 0;
-	while (row < rows && !input.atEnd) {
+	// What is after the last value of a granule has to be read too, even if that is the last row.
+	while (!input.atEnd) {
 		let isLast = false;
 		if (input.peek() < 128) row += input.u8();
 		else {
@@ -300,10 +301,8 @@ function readOffsets(input: ByteReader, rows: number): { places: Int32Array; val
 			isLast = group >= BigInt(END_OF_GRANULE);
 			row += Number(isLast ? group - BigInt(END_OF_GRANULE) : group);
 		}
-		if (!isLast) {
-			if (row < rows) places[row] = values++;
-			row++;
-		}
+		if (row >= rows) break;
+		if (!isLast) places[row++] = values++;
 	}
 	return { places: row < rows ? places.subarray(0, row) : places, values };
 }

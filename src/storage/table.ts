@@ -1,6 +1,5 @@
 import type { Header, NameAndType } from "../common/block.ts";
 import { DbError } from "../common/errors.ts";
-import { findHints } from "../common/hints.ts";
 import type { ActionsDag } from "../interpreter/actions.ts";
 import type { QueryContext } from "../interpreter/context.ts";
 import type { Stage } from "../interpreter/query.ts";
@@ -124,6 +123,8 @@ export interface TtlDescription {
 
 /** When rows of a table go away, are put together, compressed in another way or moved. */
 export interface TableTtl {
+	/** As it was written. */
+	readonly definition: readonly TtlElement[];
 	readonly rows?: TtlDescription | undefined;
 	readonly rowsWhere: readonly TtlDescription[];
 	readonly moves: readonly TtlDescription[];
@@ -298,6 +299,20 @@ export type PartitionCommand = CommandOf<
 	| "unfreeze"
 >;
 
+/** The name that messages have for a command which changes the definition of a table. */
+export function alterTypeOf({ kind }: AlterCommand): string {
+	if (kind === "modify_comment") return "COMMENT_TABLE";
+	return kind.replace("clear", "drop").toUpperCase();
+}
+
+/** Whether a command only changes a comment. */
+export function isCommentChange(command: AlterCommand): boolean {
+	if (command.kind === "modify_comment" || command.kind === "comment_column") return true;
+	if (command.kind !== "modify_column") return false;
+	const { comment, codec, type, default: made, ttl } = command.column;
+	return comment !== undefined && !codec && !type && !made && !ttl;
+}
+
 /** An `ALTER` that changes the definition of a table. */
 export interface TableChange {
 	readonly commands: readonly AlterCommand[];
@@ -430,8 +445,7 @@ export abstract class Table {
 
 	/** Names of columns that look like a name that is not there. */
 	columnHints(name: string): string[] {
-		const names = Array.from(this.queryMetadata.columns, (column) => column.name).filter((other) => !other.includes("."));
-		return findHints(name, names, 1);
+		return this.queryMetadata.columns.hints(name);
 	}
 
 	/** Adds the step that reads the table. */
@@ -472,12 +486,16 @@ export abstract class Table {
 		throw new DbError("NOT_IMPLEMENTED", `Truncate is not supported by storage ${this.engine}`);
 	}
 
-	/** Throws if the definition cannot be changed in this way. */
+	/** Throws if the definition cannot be changed in this way. An engine that takes more than comments overrides it. */
 	checkAlter(commands: readonly AlterCommand[], _context: QueryContext): void | Promise<void> {
-		const command = commands.find(({ kind }) => kind !== "comment_column" && kind !== "modify_comment");
+		this.allowOnly(commands, isCommentChange);
+	}
+
+	/** Throws if there is a command that `allowed` is false for. */
+	protected allowOnly(commands: readonly AlterCommand[], allowed: (command: AlterCommand) => boolean): void {
+		const command = commands.find((one) => !allowed(one));
 		if (!command) return;
-		const type = command.kind.toUpperCase();
-		throw new DbError("NOT_IMPLEMENTED", `Alter of type '${type}' is not supported by storage ${this.engine}`);
+		throw new DbError("NOT_IMPLEMENTED", `Alter of type '${alterTypeOf(command)}' is not supported by storage ${this.engine}`);
 	}
 
 	/** Changes the definition. Comes after {@link checkAlter}. */

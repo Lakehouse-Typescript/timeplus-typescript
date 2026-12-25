@@ -1,4 +1,5 @@
 import type { NameAndType } from "../common/block.ts";
+import { findHints } from "../common/hints.ts";
 import type { Expression, SettingChange } from "../parser/ast.ts";
 import type { DataType } from "../types/index.ts";
 
@@ -50,6 +51,15 @@ export class ColumnsDescription implements Iterable<ColumnDescription> {
 
 	has(name: string): boolean {
 		return this.#byName.has(name);
+	}
+
+	/** A name that looks like one that is not there. */
+	hints(name: string): string[] {
+		return findHints(
+			name,
+			this.#list.map((column) => column.name).filter((other) => !other.includes(".")),
+			1,
+		);
 	}
 
 	/** Columns that `SELECT *` gives and that an `INSERT` without a list of columns fills. */

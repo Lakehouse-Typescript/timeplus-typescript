@@ -122,7 +122,7 @@ export function checkProperties(
 
 const sampleTypes = new Set(["uint8", "uint16", "uint32", "uint64"]);
 
-function checkSampling(metadata: TableMetadata, settings: StorageSettings, attach: boolean): void {
+export function checkSampling(metadata: TableMetadata, settings: StorageSettings, attach: boolean): void {
 	const { samplingKey, primaryKey } = metadata;
 	if (!samplingKey) return;
 	const { names, types } = samplingKey;
@@ -170,8 +170,8 @@ export function checkFileNames(columns: ColumnsDescription, settings: StorageSet
 	}
 }
 
-function checkTtl(metadata: TableMetadata): void {
-	const { columnTtl, partitionKey, sortingKey, ttl } = metadata;
+/** `before` has the keys that columns with a `TTL` must not be in. */
+export function checkTtl({ columnTtl, ttl }: TableMetadata, { partitionKey, sortingKey }: TableMetadata): void {
 	const forbidden = new Set([...rangeColumns(partitionKey), ...(sortingKey?.actions.requiredNames ?? [])]);
 	for (const name of columnTtl?.keys() ?? []) {
 		if (forbidden.has(name)) throw new DbError("ILLEGAL_COLUMN", `Trying to set TTL for key column ${name}`);
@@ -197,5 +197,5 @@ export function checkDefinition(metadata: TableMetadata, settings: StorageSettin
 	checkMergingRules(rules, metadata.columns);
 	checkSampling(metadata, settings, attach);
 	if (!attach) checkFileNames(metadata.columns, settings);
-	checkTtl(metadata);
+	checkTtl(metadata, metadata);
 }

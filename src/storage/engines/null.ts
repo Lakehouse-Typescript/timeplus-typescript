@@ -7,7 +7,14 @@ import { type ReadRequest, type Sink, Table, type TableFeatures } from "../table
 import { plainMetadata } from "./plain-metadata.ts";
 import { registerTableEngine } from "./registry.ts";
 
-const alterable = new Set<AlterCommand["kind"]>(["add_column", "modify_column", "drop_column", "comment_column", "modify_comment"]);
+const alterable = new Set<AlterCommand["kind"]>([
+	"add_column",
+	"modify_column",
+	"drop_column",
+	"clear_column",
+	"comment_column",
+	"modify_comment",
+]);
 
 /** Forgets everything that is written to it. Materialized views still see it. */
 export class NullTable extends Table {
@@ -37,9 +44,7 @@ export class NullTable extends Table {
 	override truncate(): void {}
 
 	override checkAlter(commands: readonly AlterCommand[]): void {
-		const command = commands.find(({ kind }) => !alterable.has(kind));
-		if (!command) return;
-		throw new DbError("NOT_IMPLEMENTED", `Alter of type '${command.kind.toUpperCase()}' is not supported by storage Null`);
+		this.allowOnly(commands, ({ kind }) => alterable.has(kind));
 	}
 }
 

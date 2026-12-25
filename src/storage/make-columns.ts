@@ -28,43 +28,39 @@ function typeOf({ type: node, nullable }: ColumnDeclaration, allNullable: boolea
 }
 
 /** `n nested(a int, b string)` is kept as arrays `n.a` and `n.b`. */
-function flattenNested(column: ColumnDescription): ColumnDescription[] {
+export function flattenNested(column: ColumnDescription): ColumnDescription[] {
 	const { name, type } = column;
 	if (!isArray(type) || !isTuple(type.nested) || !type.nested.hasNames) return [column];
 	const { elements, names } = type.nested;
 	return elements.map((element, i) => ({ ...column, name: `${name}.${names[i]}`, type: new ArrayType(element) }));
 }
 
-/** Types of the columns that have a default, after a check that all defaults can be computed. */
-async function checkDefaults(
-	columns: readonly ColumnDeclaration[],
-	known: ReadonlyMap<string, DataType>,
-	context: QueryContext,
-): Promise<ReadonlyMap<string, DataType>> {
-	const expressions: Expression[] = [];
-	const aliases = new Map<string, Expression>();
-	for (const { name, default: made } of columns) if (made?.expression) aliases.set(name, made.expression);
-	if (aliases.size === 0) return known;
+/** A column with the expression that makes its values. The type is that of the expression if there is none. */
+export interface ColumnDefault {
+	readonly name: string;
+	readonly type?: DataType | undefined;
+	readonly expression: Expression;
+}
+
+/** Checks that defaults can be computed from the columns in `source`, and from each other, and gives their types. */
+export async function checkDefaults(defaults: readonly ColumnDefault[], source: Header, context: QueryContext): Promise<DataType[]> {
+	if (defaults.length === 0) return [];
 	// Defaults can use each other. Those in the places of names are used as they are.
-	for (const [name, expression] of aliases) {
+	const expressions = defaults.map(({ name, type, expression }): Expression => {
 		if (expression.kind === "subquery") {
 			throw new DbError("THERE_IS_NO_DEFAULT_VALUE", "Select query is not allowed in columns DEFAULT expression");
 		}
-		const type = known.get(name);
 		const value = cloneNode(expression);
-		expressions.push({ ...(type ? cast(value, type) : value), alias: name });
-	}
-	const source: Header = columns.map(({ name }) => ({ name, type: known.get(name) ?? types.uint8 }));
+		return { ...(type ? cast(value, type) : value), alias: name };
+	});
 	try {
 		const list: Expression = call("tuple_cast", ...expressions);
 		const { actions } = await resolveExpressions([list], source, context, new QueryRewriteContext(context), { allowSelfAliases: false });
 		if (actions.hasArrayJoin) {
 			throw new DbError("THERE_IS_NO_DEFAULT_VALUE", "Unsupported default value that requires ARRAY JOIN action");
 		}
-		const result = new Map(known);
-		const values = actions.nodes.findLast((node) => node.kind === "function" && node.children.length === expressions.length);
-		for (const [i, name] of [...aliases.keys()].entries()) if (!known.has(name)) result.set(name, values!.children[i]!.type);
-		return result;
+		const values = actions.nodes.findLast((node) => node.kind === "function" && node.children.length === expressions.length)!;
+		return defaults.map(({ type }, i) => type ?? values.children[i]!.type);
 	} catch (error) {
 		const failure = toDbError(error);
 		failure.addMessage("default expression and column type are incompatible.");
@@ -85,7 +81,12 @@ export async function makeColumns(
 		const type = typeOf(declaration, allNullable);
 		if (type) known.set(declaration.name, type);
 	}
-	const found = await checkDefaults(declarations, known, context);
+	const defaults = declarations.flatMap(({ name, default: made }) =>
+		made?.expression ? [{ name, type: known.get(name), expression: made.expression }] : [],
+	);
+	const source: Header = declarations.map(({ name }) => ({ name, type: known.get(name) ?? types.uint8 }));
+	const found = new Map(known);
+	for (const [i, type] of (await checkDefaults(defaults, source, context)).entries()) found.set(defaults[i]!.name, type);
 	let columns = declarations.map(({ name, default: made, comment = "", codec, ttl, settings: own }): ColumnDescription => {
 		const type = found.get(name);
 		if (!type) throw new DbError("LOGICAL_ERROR", `Column ${name} has no type`);
