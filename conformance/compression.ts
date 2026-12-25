@@ -3,7 +3,7 @@
  * decompressor must read each file, and codecs whose output does not depend on an implementation must give the same bytes.
  */
 import { readFileSync } from "node:fs";
-import { checkCodec, codecOf, compressBlock, decompressBlock, blockSize } from "../src/common/compression/index.ts";
+import { blockSize, checkCodec, codecOf, compressBlock, decompressBlock } from "../src/common/compression/index.ts";
 import { DbError } from "../src/common/errors.ts";
 import { formatNode, parseExpression } from "../src/parser/index.ts";
 import { parseType } from "../src/types/index.ts";

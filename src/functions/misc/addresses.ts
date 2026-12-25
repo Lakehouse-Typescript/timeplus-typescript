@@ -1,6 +1,6 @@
 import { type Column, ColumnFixedString, ColumnNullable, ColumnTuple, ColumnVector } from "../../columns/index.ts";
-import { ByteReader } from "../../common/bytes.ts";
 import { stringToBytes } from "../../common/bstr.ts";
+import { ByteReader } from "../../common/bytes.ts";
 import { DbError } from "../../common/errors.ts";
 import { readIpv4, readIpv6 } from "../../serialization/quoted.ts";
 import {

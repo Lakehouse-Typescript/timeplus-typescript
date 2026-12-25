@@ -1,5 +1,5 @@
 import { findFunction } from "../functions/function.ts";
-import { ActionsDag, type ActionNode } from "../interpreter/actions.ts";
+import { type ActionNode, ActionsDag } from "../interpreter/actions.ts";
 import type { QueryContext } from "../interpreter/context.ts";
 import type { FilterableSource } from "../processors/plan.ts";
 

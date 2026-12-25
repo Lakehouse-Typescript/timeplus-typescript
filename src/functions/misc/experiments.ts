@@ -3,8 +3,8 @@ import { normalPart, normalQuantileAbove } from "../../aggregates/distributions.
 import { type Column, type ColumnString, ColumnTuple, ColumnVector } from "../../columns/index.ts";
 import { DbError } from "../../common/errors.ts";
 import { type DataType, FloatType, TupleType, types } from "../../types/index.ts";
-import { dataOf, register } from "../core/define.ts";
 import { convertNumbers } from "../core/convert-numbers.ts";
+import { dataOf, register } from "../core/define.ts";
 import type { Argument, FunctionDefinition } from "../function.ts";
 import { isNativeNumber, isUnsigned } from "../text/texts.ts";
 

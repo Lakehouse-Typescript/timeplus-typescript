@@ -13,6 +13,6 @@ export * from "./murmur.ts";
 export * from "./shingles.ts";
 export * from "./sip.ts";
 export * from "./url.ts";
-export { type HashInto, give, high, joinWords, toBigInt64, toBigInt128, viewOf } from "./words.ts";
+export { give, type HashInto, high, joinWords, toBigInt64, toBigInt128, viewOf } from "./words.ts";
 export * from "./wy.ts";
 export * from "./xx.ts";

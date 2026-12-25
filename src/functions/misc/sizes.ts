@@ -13,6 +13,7 @@ import {
 	NULL_DISCRIMINATOR,
 	VariantValue,
 } from "../../columns/index.ts";
+import { stringToBytes } from "../../common/bstr.ts";
 import { ByteWriter } from "../../common/bytes.ts";
 import { DbError } from "../../common/errors.ts";
 import { sharedDataSettings, writeDynamicValue } from "../../serialization/dynamic.ts";
@@ -22,7 +23,6 @@ import { type DataType, isLowCardinality, isNullable, isTuple, parseType, types 
 import { maximumSize } from "../../types/memory-size.ts";
 import { register } from "../core/define.ts";
 import { TextWriter, toUint64 } from "../text/texts.ts";
-import { stringToBytes } from "../../common/bstr.ts";
 import { stateSize } from "./state-sizes.ts";
 
 /** Bytes of a place in a column of texts, arrays or variants. */
