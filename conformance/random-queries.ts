@@ -59,12 +59,15 @@ export async function waitForRows(stream: string, rows: number): Promise<void> {
 	throw new Error(`The rows of ${stream} do not come`);
 }
 
-/** The text of an error without the place where it happened, the numbers of subqueries and the contents of blocks. */
+/** The text of an error without the place where it happened, the numbers of subqueries, the contents of blocks and lists of columns. */
 const message = (text: string): string =>
 	text
 		.replace(/\.?: (while executing 'FUNCTION |While executing )[\s\S]*(?=\. \([A-Z_0-9]+\)\s*$)/, "")
 		.replace(/(Not found column [\s\S]*?):? {1,2}in block[\s\S]*(?=\. \([A-Z_0-9]+\)\s*$)/, "$1")
 		.replace(/(Unknown column: [\s\S]*?), there are only columns[\s\S]*(?=\. \([A-Z_0-9]+\)\s*$)/, "$1")
+		.replace(/(Unknown identifier: [\s\S]*?); there are columns: [\s\S]*(?=\. \([A-Z_0-9]+\)\s*$)/, "$1")
+		.replace(/,? required columns: '[\s\S]*(?=\. \([A-Z_0-9]+\)\s*$)/, "")
+		.replace(/(not in GROUP BY)\. Have columns: [\s\S]*(?=\. \([A-Z_0-9]+\)\s*$)/, "$1")
 		.replace(/_subquery\d+/g, "_subquery")
 		.replace(/_cast\([^()]*, ('[^']*')\) AS _subquery/g, "_cast(…, $1) AS _subquery")
 		.trimEnd();
@@ -88,6 +91,12 @@ const mistakes: readonly (readonly [error: RegExp, name: string, query?: RegExp]
 	[/Unknown column: .*there are only columns/, "GROUP BY a constant that is an argument too"],
 	[/Input columns should not be constant: While executing MergeSorting/, "ORDER BY what is constant in some blocks only"],
 	[/Not found column .*: {2}in block .*OVER/, "ORDER BY a constant that is in the frame of a window too"],
+	[
+		/Argument of GROUPING function .* is not a part of GROUP BY/,
+		"grouping() in a query of WITH, looked at for a table with parts",
+		/^WITH [\s\S]*FROM random_(sorted|tree)/,
+	],
+	[/must be a constant/, "a constant that a key of a join and the order of a window have", /JOIN[\s\S]*OVER|OVER[\s\S]*JOIN/],
 	[/columns with identical name must have identical structure/, "a filter on a union whose parts have other types", / UNION /],
 	[/Cannot convert null value to non-nullable type/, "the value of a subquery is null while types are looked for", /JOIN[\s\S]*\(SELECT /],
 ];

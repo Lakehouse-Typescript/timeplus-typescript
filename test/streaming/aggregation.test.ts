@@ -243,6 +243,18 @@ test("stateful functions go on from chunk to chunk, for each group of PARTITION 
 	]);
 });
 
+test("groups of groups give one result for the rows that rowify makes of a chunk, if there are several shards", async () => {
+	const sql = "select k, count(), max(a) from (select k, sum(i) as a from rowify(s) group by k emit on update) group by k emit on update";
+	const rows = at([1, "a", 0], [2, "b", 0], [3, "a", 0]);
+	const one = await streams.start(sql);
+	assert.deepEqual(rowsOf(await one.send(rows)), ["a 1 1", "b 1 2", "a 1 4"]);
+	const two = await streams.start(sql, { shards: 2 });
+	assert.deepEqual(rowsOf(await two.send(rows, { input: 1 })), ["b 1 2", "a 1 4"]);
+	const windows = await streams.start("select window_start, sum(i) from tumble(rowify(s), t, 5s) group by window_start", { shards: 2 });
+	await windows.send(at([1, "a", 7], [1, "a", 13]), { input: 1 });
+	assert.deepEqual(rowsOf(await windows.send(at([2, "a", 8], [2, "a", 12]), { input: 0 })), ["2020-01-01 00:00:05 3"]);
+});
+
 test("a query that goes on after a checkpoint gives the same as one that was never stopped", async (context) => {
 	stopTime(context);
 	const chunks: Row[][] = [];

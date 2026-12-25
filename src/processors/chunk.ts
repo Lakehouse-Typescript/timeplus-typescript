@@ -37,6 +37,10 @@ export interface ChunkContext {
 	readonly overflow?: boolean;
 	/** Which of several inputs side by side, such as the shards of a stream, the rows come from. Each has a watermark of its own. */
 	readonly input?: number;
+	/** More rows from the same place come at once, before other inputs have a turn. */
+	readonly hasMore?: boolean;
+	/** Only one of several inputs has come to the watermark so far. What puts the rows of all of them together again waits for the others. */
+	readonly isAhead?: boolean;
 }
 
 /** Columns of the same length on their way through a query. The {@link Operator} that gives them knows their names and types. */

@@ -1,4 +1,4 @@
-import type { Chunk } from "../processors/chunk.ts";
+import { Chunk } from "../processors/chunk.ts";
 import { type Next, Operator } from "../processors/operator.ts";
 import type { PipelineModel } from "../processors/pipeline-model.ts";
 import { TransformStep } from "../processors/steps/step.ts";
@@ -31,15 +31,14 @@ export class RowifyTransform extends Operator {
 	/** Watermarks and requests for checkpoints come with the last row. */
 	#take(): Chunk {
 		const chunk = this.#chunk!;
+		const input = chunk.context?.input;
 		const row = this.#row++;
 		const single = chunk.slice(row, row + 1);
-		if (this.#row < chunk.rows) return single.context ? single.withContext(nothing(single.context)) : single;
+		if (this.#row < chunk.rows) return new Chunk(single.columns, 1, { hasMore: true, ...(input !== undefined && { input }) });
 		this.#chunk = undefined;
 		return single;
 	}
 }
-
-const nothing = (context: object): Record<string, undefined> => Object.fromEntries(Object.keys(context).map((key) => [key, undefined]));
 
 export class RowifyStep extends TransformStep {
 	readonly name = "RowifyTransformStep";

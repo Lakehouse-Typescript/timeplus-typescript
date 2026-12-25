@@ -57,6 +57,9 @@ abstract class StampingOperator extends QueueOperator {
 	}
 }
 
+const withoutWatermark = (chunk: Chunk): Chunk =>
+	chunk.context?.watermark === undefined ? chunk : chunk.withContext({ watermark: undefined, isAhead: undefined });
+
 /** One of several inputs side by side, such as a shard. */
 interface InputTime {
 	readonly stamper: WatermarkStamper;
@@ -96,7 +99,7 @@ export class WatermarkOperator extends StampingOperator {
 	}
 
 	#stamp(input: InputTime, original: Chunk): Chunk {
-		const chunk = original.context?.watermark === undefined ? original : original.withContext({ watermark: undefined });
+		const chunk = withoutWatermark(original);
 		const { stamper, consecutive } = input;
 		const { context } = chunk;
 		input.consecutive = context?.consecutive === true;
@@ -175,7 +178,7 @@ export class SubstreamWatermarkOperator extends StampingOperator {
 
 	#stamp(input: number, original: Chunk): void {
 		const groups = this.#inputs[input]!;
-		const chunk = original.context?.watermark === undefined ? original : original.withContext({ watermark: undefined });
+		const chunk = withoutWatermark(original);
 		const { context } = chunk;
 		const before = groups.consecutive;
 		groups.consecutive = context?.consecutive ? context.substream : undefined;

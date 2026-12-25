@@ -210,7 +210,8 @@ export class StreamingAggregatingOperator extends QueueOperator {
 		this.push(emptyChunk(this.header, { checkpoint }));
 	}
 
-	protected take(chunk: Chunk): void | Promise<void> {
+	protected take(original: Chunk): void | Promise<void> {
+		const chunk = original.context?.isAhead ? original.withContext({ watermark: undefined, isAhead: undefined }) : original;
 		const { context, rows } = chunk;
 		if (context?.checkpoint) return this.#save(context.checkpoint);
 		let isQuiet = rows === 0;
@@ -220,7 +221,9 @@ export class StreamingAggregatingOperator extends QueueOperator {
 			const isApart = this.#parts.length > 1;
 			const results = isApart ? this.#parts[input]!.take(0, chunk) : this.#parts[0]!.take(input, chunk);
 			if (results.length > 0) isQuiet = false;
-			for (const result of results) this.push(isApart ? result.withContext({ input }) : result);
+			// Other inputs go on to the new watermark when the rows of this one are through.
+			const mark = isApart ? { input } : inputs > 1 && context?.hasMore ? { isAhead: true } : undefined;
+			for (const result of results) this.push(mark ? result.withContext(mark) : result);
 		}
 		if (isQuiet) this.push(this.#quiet);
 	}
