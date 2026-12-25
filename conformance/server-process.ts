@@ -25,7 +25,8 @@ export interface Answer {
 	readonly text: string;
 }
 
-const authorization = `Basic ${btoa("proton:proton@t+")}`;
+// With a connection for each request nobody sends one just when the server closes a connection that was quiet for too long.
+const headers = { authorization: `Basic ${btoa("proton:proton@t+")}`, connection: "close" };
 const sleep = (milliseconds: number): Promise<void> => new Promise((done) => setTimeout(done, milliseconds));
 
 export class ServerProcess {
@@ -149,7 +150,7 @@ export class ServerProcess {
 
 	request(sql: string, settings: Readonly<Record<string, string>> = {}, signal?: AbortSignal): Promise<Response> {
 		const query = new URLSearchParams({ default_format: "TabSeparated", ...settings });
-		return fetch(`${this.url}/?${query}`, { method: "POST", body: sql, headers: { authorization }, ...(signal && { signal }) });
+		return fetch(`${this.url}/?${query}`, { method: "POST", body: sql, headers, ...(signal && { signal }) });
 	}
 
 	/** Runs a statement to its end. */
