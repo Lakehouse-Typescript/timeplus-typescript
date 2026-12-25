@@ -139,7 +139,7 @@ export function runnerOptions(options: GivenOptions, config: Configuration, sett
 		insertFormat: isLocal ? "Values" : config.string("insert_format", "Values"),
 		insertBlockSize: settings.number("max_insert_block_size"),
 		isLocal,
-		echoes: options.has("echo") || options.has("verbose"),
+		echoes: options.has("echo"),
 		ignoresErrors: options.has("ignore-error"),
 		printsTime: options.has("time"),
 		isTest: options.has("testmode"),
