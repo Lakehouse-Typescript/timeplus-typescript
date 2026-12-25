@@ -5,9 +5,9 @@ the same machine. Times are milliseconds, medians of five runs.
 
 | Times as long as Proton | Clock: 1 thread | default | Processor: 1 thread | default |
 |---|---:|---:|---:|---:|
-| geometric mean | 2.6 | 3.5 | 2.8 | 2.4 |
-| least | 1.2 | 1.6 | 1.0 | 1.0 |
-| most | 5.9 | 8.3 | 8.0 | 5.0 |
+| geometric mean | 2.6 | 6.4 | 2.7 | 2.4 |
+| least | 1.1 | 1.8 | 1.0 | 1.0 |
+| most | 5.4 | 14.2 | 5.8 | 5.8 |
 
 Proton uses as many threads as the machine has processors (4) for one query.
 Here one query runs in one thread. So the clock shows a larger distance to the
@@ -15,39 +15,39 @@ default of Proton than the time of the processor does.
 
 | | Clock: here | 1 thread | default | Processor: here | 1 thread | default |
 |---|---:|---:|---:|---:|---:|---:|
-| scan: count with a filter | 106 | 40 | 31 | 80 | 20 | 20 |
-| scan: sum and average | 160 | 64 | 48 | 100 | 40 | 40 |
-| scan: three conditions | 267 | 67 | 45 | 240 | 30 | 50 |
-| scan: one key of the index | 7 | 5 | 5 | 10 | < 10 | < 10 |
-| group: low_cardinality | 215 | 64 | 50 | 190 | 50 | 60 |
-| group: 1,000 keys, five functions | 338 | 83 | 66 | 270 | 60 | 70 |
-| group: two keys | 166 | 141 | 64 | 160 | 140 | 150 |
-| group: 1,000,000 numbers | 890 | 242 | 183 | 1,020 | 230 | 400 |
-| group: 5,000,000 texts | 4,730 | 1,725 | 570 | 5,720 | 1,750 | 1,930 |
-| distinct: uniq | 211 | 87 | 69 | 150 | 60 | 100 |
-| distinct: count(distinct) | 652 | 262 | 220 | 580 | 170 | 300 |
-| quantiles by key | 487 | 149 | 139 | 420 | 100 | 130 |
-| top: ten by number | 121 | 80 | 54 | 100 | 50 | 50 |
-| top: ten by text | 410 | 149 | 105 | 380 | 120 | 130 |
-| sort: all rows | 2,161 | 1,168 | 1,183 | 1,570 | 830 | 820 |
-| text: LIKE | 415 | 160 | 80 | 410 | 150 | 210 |
-| text: regular expression | 1,028 | 517 | 264 | 1,000 | 490 | 500 |
-| text: domain and length | 1,294 | 360 | 195 | 1,190 | 300 | 300 |
-| date: by hour | 443 | 75 | 82 | 240 | 50 | 60 |
-| date: parts of a date | 393 | 104 | 89 | 250 | 50 | 50 |
-| date: as text | 727 | 233 | 190 | 350 | 110 | 130 |
-| join: 1,000,000 rows on the right | 1,577 | 657 | 411 | 1,400 | 590 | 600 |
-| join: 1,000 rows on the right | 377 | 206 | 97 | 340 | 180 | 190 |
-| in: a subquery | 454 | 208 | 155 | 260 | 120 | 140 |
-| window: row_number | 1,215 | 588 | 745 | 810 | 380 | 400 |
-| window: running sum | 2,539 | 1,070 | 1,098 | 1,520 | 570 | 630 |
-| json: a text | 2,618 | 985 | 539 | 2,510 | 940 | 970 |
-| json: a nested number | 5,078 | 1,650 | 825 | 4,760 | 1,540 | 1,660 |
-| arrays: split and join | 841 | 171 | 208 | 670 | 120 | 170 |
-| stream: count and sum | 67 | 40 | 25 | 50 | 30 | 20 |
-| stream: last price by symbol | 535 | 399 | 246 | 390 | 270 | 260 |
-| stream: windows of a minute | 741 | 268 | 279 | 490 | 150 | 240 |
-| insert: 1,000,000 rows | 5,302 | 2,127 | 2,818 | 3,000 | 1,230 | 1,520 |
+| scan: count with a filter | 75 | 21 | 10 | 80 | 20 | 20 |
+| scan: sum and average | 93 | 40 | 15 | 100 | 40 | 40 |
+| scan: three conditions | 214 | 40 | 16 | 230 | 40 | 40 |
+| scan: one key of the index | 5 | 3 | 3 | 10 | < 10 | < 10 |
+| group: low_cardinality | 180 | 57 | 21 | 190 | 50 | 60 |
+| group: 1,000 keys, five functions | 254 | 64 | 25 | 270 | 60 | 70 |
+| group: two keys | 158 | 140 | 49 | 160 | 140 | 150 |
+| group: 1,000,000 numbers | 652 | 208 | 93 | 780 | 210 | 330 |
+| group: 5,000,000 texts | 4,386 | 1,626 | 506 | 5,510 | 1,660 | 1,880 |
+| distinct: uniq | 141 | 57 | 30 | 160 | 60 | 90 |
+| distinct: count(distinct) | 446 | 150 | 77 | 510 | 150 | 270 |
+| quantiles by key | 313 | 96 | 38 | 370 | 100 | 120 |
+| top: ten by number | 84 | 48 | 20 | 100 | 50 | 50 |
+| top: ten by text | 337 | 119 | 41 | 340 | 120 | 130 |
+| sort: all rows | 1,194 | 806 | 254 | 1,320 | 830 | 770 |
+| text: LIKE | 361 | 152 | 49 | 370 | 150 | 160 |
+| text: regular expression | 1,046 | 485 | 134 | 1,050 | 490 | 490 |
+| text: domain and length | 1,193 | 283 | 84 | 1,200 | 280 | 300 |
+| date: by hour | 204 | 47 | 18 | 210 | 50 | 60 |
+| date: parts of a date | 196 | 43 | 16 | 210 | 40 | 50 |
+| date: as text | 315 | 98 | 32 | 320 | 100 | 100 |
+| join: 1,000,000 rows on the right | 988 | 551 | 209 | 1,110 | 550 | 580 |
+| join: 1,000 rows on the right | 326 | 179 | 55 | 340 | 180 | 180 |
+| in: a subquery | 187 | 105 | 37 | 200 | 110 | 110 |
+| window: row_number | 672 | 301 | 285 | 700 | 300 | 340 |
+| window: running sum | 1,197 | 512 | 224 | 1,350 | 520 | 570 |
+| json: a text | 2,527 | 929 | 266 | 2,530 | 930 | 940 |
+| json: a nested number | 4,664 | 1,540 | 433 | 4,670 | 1,560 | 1,630 |
+| arrays: split and join | 485 | 109 | 55 | 610 | 110 | 150 |
+| stream: count and sum | 45 | 23 | 9 | 50 | 20 | 20 |
+| stream: last price by symbol | 344 | 262 | 68 | 350 | 260 | 250 |
+| stream: windows of a minute | 463 | 147 | 109 | 530 | 150 | 360 |
+| insert: 1,000,000 rows | 1,290 | 567 | 545 | 1,770 | 1,310 | 1,470 |
 
 ## How it was measured
 
@@ -64,9 +64,10 @@ default of Proton than the time of the processor does.
   `/proc/<pid>/stat`. It counts in steps of 10 ms, so small numbers are rough.
 - Machine: 4 virtual processors (Intel Xeon, 2.1 GHz), 15 GB of memory, Linux,
   Node.js 22.24.
-- The machine was not idle: the load was between 7 and 24 while these numbers
-  were taken. That makes the clock slower for both sides, and single rows differ
-  by up to a third between two measurements.
+- Other programs used about a fifth of one processor just before and after these
+  numbers were taken. On a busy machine the distance to the default of Proton is
+  smaller, since it does not get all processors then: with a load between 7 and
+  24 it was 3.5 times on the clock and not 6.4.
 - The insert goes into a table whose parts are merged meanwhile. These merges
   are part of its processor time.
 
