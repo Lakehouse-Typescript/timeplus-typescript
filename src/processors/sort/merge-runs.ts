@@ -2,7 +2,7 @@ import { type Column, type ColumnLowCardinality, ColumnNullable, concatColumns }
 import type { Header } from "../../common/block.ts";
 import type { DataType } from "../../types/index.ts";
 import type { SortDescription } from "../descriptions.ts";
-import { type Compare, dictionaryRanks, rowsCompare, type SortKey } from "./compare.ts";
+import { type Compare, dictionaryRanks, rowsCompare, type SortKey, usedDictionary } from "./compare.ts";
 import { MergeQueue } from "./merge-queue.ts";
 import { type RadixKeys, radixKeys, radixSort } from "./radix.ts";
 
@@ -44,7 +44,7 @@ export class SortKeys {
 /** Numbers that sort like the values of one key downwards or upwards, whichever the key asks for. */
 function numbersOf(key: SortKey): RadixKeys | undefined {
 	if (key.column.kind === "low_cardinality") {
-		const { dictionary, indexes } = key.column as ColumnLowCardinality;
+		const { dictionary, indexes } = usedDictionary(key.column as ColumnLowCardinality);
 		const ranks = dictionaryRanks(dictionary, key);
 		const low = new Uint32Array(indexes.length);
 		for (let row = 0; row < low.length; row++) low[row] = ranks[indexes[row]!]!;

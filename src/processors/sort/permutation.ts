@@ -1,6 +1,6 @@
 import { type Column, type ColumnLowCardinality, ColumnNullable, type ColumnTuple } from "../../columns/index.ts";
 import type { NullableType, TupleType } from "../../types/index.ts";
-import { type Compare, dictionaryRanks, keyCompare, type SortKey } from "./compare.ts";
+import { type Compare, dictionaryRanks, keyCompare, type SortKey, usedDictionary } from "./compare.ts";
 import { radixKeys, radixSort } from "./radix.ts";
 import { partialSort, trySort, unstableSort } from "./unstable.ts";
 
@@ -135,7 +135,8 @@ function sortRanges(key: SortKey, order: Uint32Array, ranges: readonly Range[], 
 }
 
 /** Rows with equal values stay in their order here. */
-function sortDictionary({ dictionary, indexes }: ColumnLowCardinality, key: SortKey): Uint32Array {
+function sortDictionary(column: ColumnLowCardinality, key: SortKey): Uint32Array {
+	const { dictionary, indexes } = usedDictionary(column);
 	const ranks = dictionaryRanks(dictionary, key);
 	const starts = new Uint32Array(dictionary.size + 1);
 	for (const index of indexes) starts[ranks[index]! + 1]!++;

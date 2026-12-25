@@ -231,8 +231,11 @@ export class ColumnLowCardinality extends Column {
 		return this.dictionary.isDefaultAt(this.indexes[row]!);
 	}
 
+	/** Several columns can share a large dictionary, so only a part of it counts for one with fewer rows. */
 	byteSize(): number {
-		return this.dictionary.byteSize() + this.indexes.byteLength;
+		const { dictionary, size } = this;
+		const share = dictionary.size > size ? size / dictionary.size : 1;
+		return Math.round(dictionary.byteSize() * share) + this.indexes.byteLength;
 	}
 
 	builder(capacity = 16): LowCardinalityBuilder {

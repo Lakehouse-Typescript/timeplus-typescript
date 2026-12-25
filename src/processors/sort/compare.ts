@@ -1,7 +1,7 @@
 import {
 	type Column,
 	type ColumnArray,
-	type ColumnLowCardinality,
+	ColumnLowCardinality,
 	ColumnNullable,
 	type ColumnString,
 	type ColumnTuple,
@@ -59,6 +59,23 @@ export function compareCollated(a: Column, i: number, b: Column, j: number, null
 		default:
 			return a.compare(i, b, j, nullsDirection);
 	}
+}
+
+/** The same column without values that no row has, if there are many of them: parts of a column share its dictionary. */
+export function usedDictionary(column: ColumnLowCardinality): ColumnLowCardinality {
+	const { dictionary, indexes } = column;
+	if (dictionary.size <= 2 * indexes.length) return column;
+	const places = new Int32Array(dictionary.size).fill(-1);
+	const used = new Uint32Array(indexes.length);
+	let count = 0;
+	const numbers = indexes.map((index) => {
+		if (places[index]! < 0) {
+			places[index] = count;
+			used[count++] = index;
+		}
+		return places[index]!;
+	});
+	return new ColumnLowCardinality(dictionary.gather(used.subarray(0, count)), numbers);
 }
 
 /** The place of each value of a dictionary when it is sorted; the same place for equal values. */
@@ -134,7 +151,7 @@ export function keyCompare(key: SortKey): Compare {
 	const { direction, nullsDirection, collator } = key;
 	const column = key.column.full();
 	if (column.kind === "low_cardinality") {
-		const { dictionary, indexes } = column as ColumnLowCardinality;
+		const { dictionary, indexes } = usedDictionary(column as ColumnLowCardinality);
 		const ranks = dictionaryRanks(dictionary, key);
 		return (a, b) => ranks[indexes[a]!]! - ranks[indexes[b]!]!;
 	}

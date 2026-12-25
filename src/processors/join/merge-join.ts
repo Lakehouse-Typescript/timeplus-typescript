@@ -108,6 +108,8 @@ function* mergePairs(left: SortedSide, right: SortedSide, options: MergeOptions)
 	let i = 0;
 	let j = 0;
 	let chunk = 0;
+	/** The rows of the right side from `j` to here have the same keys. */
+	let sameUntil = 0;
 	while (i < leftOrder.length && j < rightOrder.length) {
 		if (!onCut && leftRows.length > limit) yield take();
 		const [leftRow, rightRow] = [leftOrder[i]!, rightOrder[j]!];
@@ -125,8 +127,9 @@ function* mergePairs(left: SortedSide, right: SortedSide, options: MergeOptions)
 		let leftEnd = i + 1;
 		while (leftEnd < leftOrder.length && sameLeft(leftRow, leftOrder[leftEnd]!)) leftEnd++;
 		const most = onCut && all ? Math.min((Math.floor(j / RIGHT_BLOCK) + 1) * RIGHT_BLOCK, rightOrder.length) : rightOrder.length;
-		let rightEnd = j + 1;
+		let rightEnd = Math.max(j + 1, sameUntil);
 		while (rightEnd < most && sameRight(rightRow, rightOrder[rightEnd]!)) rightEnd++;
+		sameUntil = rightEnd;
 		if (onCut && all) {
 			const [size, left] = [leftEnd - i, Math.max(limit - leftRows.length, 0)];
 			const isCut = size * (rightEnd - j) > left;
