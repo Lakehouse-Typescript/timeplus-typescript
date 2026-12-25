@@ -72,6 +72,8 @@ const general = {
 	tryInferVariant: flag("input_format_try_infer_variants"),
 	clickhouseCompatible: flag("is_clickhouse_compatible"),
 	preciseFloatParsing: flag("precise_float_parsing"),
+	/** `VALUES` reads floats exactly if the setting is not given. */
+	preciseFloatsInValues: (settings: Settings) => !settings.isChanged("precise_float_parsing") || settings.bool("precise_float_parsing"),
 	dateTimeInput: choice<"basic" | "best_effort" | "best_effort_us">("date_time_input_format"),
 	dateTimeOutput: choice<"simple" | "iso" | "unix_timestamp">("date_time_output_format"),
 	allowErrors: number("input_format_allow_errors_num"),

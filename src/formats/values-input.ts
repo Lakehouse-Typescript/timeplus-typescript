@@ -82,7 +82,8 @@ export class ValuesInput extends InputFormat {
 	/** The last piece ended behind a row, so that its comma may be in the next one. */
 	#commaMayFollow = false;
 
-	constructor(header: Header, settings: FormatSettings, params: InputParams) {
+	constructor(header: Header, given: FormatSettings, params: InputParams) {
+		const settings = { ...given, preciseFloatParsing: given.preciseFloatsInValues };
 		super(header, settings, params);
 		this.#cells = header.map(({ name, type }) => new CellReader(name, type, settings));
 		this.#waiting = header.map(() => ({ cells: [], rows: [], places: [] }));
