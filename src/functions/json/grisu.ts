@@ -52,8 +52,11 @@ function power(index: number): Scaled & { readonly k: number } {
 const double = new Float64Array(1);
 const doubleBits = new BigUint64Array(double.buffer);
 
-/** Digits and the power of ten of the last one, for a number above 0. */
-function findDigits(value: number): { digits: number[]; exponent: number } {
+/**
+ * Digits and the power of ten of the last one, for a number above 0.
+ * The tolerant parser does not bring the last digit nearer to the value if it is the ninth or a later one behind the whole part.
+ */
+function findDigits(value: number, tolerant: boolean): { digits: number[]; exponent: number } {
 	double[0] = value;
 	const bits = doubleBits[0]!;
 	const biased = Number(bits >> 52n);
@@ -105,16 +108,16 @@ function findDigits(value: number): { digits: number[]; exponent: number } {
 		toMiddle *= 10n;
 		exponent--;
 	} while (rest > delta);
-	return round(rest, one);
+	return tolerant && -cached.k - exponent >= 9 ? { digits, exponent } : round(rest, one);
 }
 
 /** The digits of a number and how many of them stand before the point. */
-function digitsOf(size: number): { text: string; point: number } {
+function digitsOf(size: number, tolerant: boolean): { text: string; point: number } {
 	if (size < 1e15 && Number.isInteger(size)) {
 		const text = String(size);
 		return { text: text.replace(/0+$/, "") || "0", point: text.length };
 	}
-	const { digits, exponent } = findDigits(size);
+	const { digits, exponent } = findDigits(size, tolerant);
 	return { text: digits.join(""), point: digits.length + exponent };
 }
 
@@ -130,7 +133,7 @@ const scientific = (text: string): string => (text.length > 1 ? `${text[0]}.${te
 
 /** A double as the strict parser writes it: `1.5e+300`. */
 export function pointedDouble(value: number): string {
-	const { text, point } = digitsOf(Math.abs(value));
+	const { text, point } = digitsOf(Math.abs(value), false);
 	const exponent = point - 1;
 	const near = withoutExponent(text, point, -4, 15);
 	const far = () => `${scientific(text)}e${exponent < 0 ? "-" : "+"}${String(Math.abs(exponent)).padStart(2, "0")}`;
@@ -139,6 +142,6 @@ export function pointedDouble(value: number): string {
 
 /** A double as the tolerant parser writes it: `1.5e300`. */
 export function plainDouble(value: number): string {
-	const { text, point } = digitsOf(Math.abs(value));
+	const { text, point } = digitsOf(Math.abs(value), true);
 	return signOf(value) + (withoutExponent(text, point, -6, 21) ?? `${scientific(text)}e${point - 1}`);
 }

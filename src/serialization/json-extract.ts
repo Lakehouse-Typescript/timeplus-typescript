@@ -222,8 +222,9 @@ function integerInserter(type: DataType & { readonly kind: VectorKind | WideKind
 				return fail(problem, `cannot convert bool value to ${name}`);
 			case JsonKind.string: {
 				if (!options.convert) break;
-				if (serialization.parse("plain", readerOf(document, index), output, settings, false)) {
-					if (!isBoolType) return true;
+				const target = isBoolType ? serialization.type.builder(1) : output;
+				if (serialization.parse("plain", readerOf(document, index), target, settings, false)) {
+					return !isBoolType || append(output, target.finish().get(0) as number);
 				}
 				const input = readerOf(document, index);
 				const double = readFloat(input, false, false);

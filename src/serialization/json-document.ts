@@ -434,7 +434,7 @@ export class JsonDocument {
 				digits++;
 			}
 			value = Number(exact);
-			while (hasDigit()) value = value * 10 + bytes[at++]! - 48;
+			while (hasDigit()) value = value * 10 + (bytes[at++]! - 48);
 		}
 		let shift = 0;
 		if (at < end && bytes[at] === 46) {
@@ -452,7 +452,7 @@ export class JsonDocument {
 			}
 			while (hasDigit()) {
 				if (digits < 17) {
-					value = value * 10 + bytes[at]! - 48;
+					value = value * 10 + (bytes[at]! - 48);
 					shift--;
 					if (value > 0) digits++;
 				}
