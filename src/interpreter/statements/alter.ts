@@ -375,12 +375,12 @@ const forShared: ReadonlySet<AlterCommand["kind"]> = new Set([
 async function alterDefinition(table: Table, commands: readonly AlterCommand[], context: QueryContext): Promise<void> {
 	await new CommandChecker(table, context).check(commands);
 	await table.checkAlter(commands, context);
+	const metadata = applyCommands(table.metadata, commands, context);
 	const [first] = commands;
 	if (sharedEngines.has(table.engine) && !forShared.has(first!.kind)) {
 		const message = `Alter command='${alterTypeOf(first!)}' is not supported for storage engine='${table.engine}' yet`;
 		throw new DbError("NOT_IMPLEMENTED", message);
 	}
-	const metadata = applyCommands(table.metadata, commands, context);
 	const save = async (): Promise<void> => {
 		if (table.definition) table.definition = changedQuery(table.definition, metadata, commands);
 		await databaseOf(context.catalog.getDatabase(table.id.database)).save(table, context.session.user);
