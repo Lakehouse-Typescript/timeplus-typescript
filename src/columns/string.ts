@@ -130,8 +130,9 @@ export class ColumnString extends Column {
 		return this.offsets[row] === this.offsets[row + 1];
 	}
 
+	/** Proton keeps a zero after each text, so a row takes 9 bytes more than its text. */
 	byteSize(): number {
-		return this.offsets[this.size]! - this.offsets[0]! + this.size * 8;
+		return this.offsets[this.size]! - this.offsets[0]! + this.size * 9;
 	}
 
 	builder(capacity = 16): StringBuilder {
@@ -286,8 +287,9 @@ export class ColumnFixedString extends Column {
 		return true;
 	}
 
+	/** The width of the texts is kept in 8 bytes. */
 	byteSize(): number {
-		return this.chars.length;
+		return this.chars.length + 8;
 	}
 
 	builder(capacity = 16): FixedStringBuilder {
