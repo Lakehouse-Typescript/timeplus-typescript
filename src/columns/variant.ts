@@ -7,6 +7,9 @@ export const NULL_DISCRIMINATOR = 255;
 /** The most types that a dynamic column keeps apart from the others. */
 export const dynamicTypesLimit = 254;
 
+/** Stands for the types in the shared data where the types of a dynamic column are listed. */
+export const sharedTypesName = "shared_variant";
+
 const nothingShared: ReadonlySet<number> = new Set();
 
 /** How many values the parts of a json or dynamic column had where it was read or merged from. */

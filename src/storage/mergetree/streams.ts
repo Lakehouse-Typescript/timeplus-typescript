@@ -20,6 +20,9 @@ import type { SubstreamPath } from "../../serialization/serialization.ts";
 import { type DataType, isArray, isLowCardinality, isMap, isNullable, isTuple, isVariant, TupleType } from "../../types/index.ts";
 import { escapeFileName } from "../file-name.ts";
 
+/** True for types whose streams depend on the values, such as `json`. */
+export { hasDynamicStructure as hasDynamicStreams } from "../../types/index.ts";
+
 /** The part of a name before the first dot, as in `nested.column`; the whole name if there is none. */
 export function nestedName(name: string): string {
 	const dot = name.indexOf(".");
@@ -78,15 +81,6 @@ export function streamFileName(column: string, path: SubstreamPath): string {
 		}
 	}
 	return name;
-}
-
-/** True for types whose streams depend on the values, such as `json`. */
-export function hasDynamicStreams(type: DataType): boolean {
-	if (type.id === "json" || type.id === "dynamic") return true;
-	if (isArray(type) || isNullable(type) || isLowCardinality(type)) return hasDynamicStreams(type.nested);
-	if (isMap(type)) return hasDynamicStreams(type.key) || hasDynamicStreams(type.value);
-	if (isTuple(type)) return type.elements.some(hasDynamicStreams);
-	return isVariant(type) && type.variants.some(hasDynamicStreams);
 }
 
 /** What the files of a stream are called if its name is too long. */

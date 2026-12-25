@@ -20,6 +20,7 @@ import { JsonDocument } from "./json-document.ts";
 import { defaultInsertOptions, type JsonInserter, jsonInserter, startsWithSkipped } from "./json-extract.ts";
 import { type PieceOfBytes, readCsvString, readEscaped, readJsonBrackets, readQuoted, readRest, readUntilTab } from "./read-text.ts";
 import type { BulkReadOptions, BulkWriteOptions, Substream, SubstreamPath, TextMode } from "./serialization.ts";
+import { writeStatistics } from "./statistics.ts";
 import { writeCsvString, writeEscaped, writeJsonString, writeQuoted, writeXmlText } from "./write-text.ts";
 
 const structureStream: Substream = { kind: "object_structure" };
@@ -63,15 +64,6 @@ const writers: Partial<Record<TextMode, typeof writeEscaped>> = {
 	csv: writeCsvString,
 	xml: writeXmlText,
 };
-
-function writeStatistics(output: ByteWriter, counts: readonly number[], shared: ReadonlyMap<ByteString, number>): void {
-	for (const count of counts) output.varUInt(count);
-	output.varUInt(shared.size);
-	for (const [path, count] of shared) {
-		output.string(path);
-		output.varUInt(count);
-	}
-}
 
 function countShared({ sharedData, sharedPaths }: ColumnObject, start: number, end: number, counts: Map<ByteString, number>): void {
 	for (let i = sharedData.offsets[start]!; i < sharedData.offsets[end]!; i++) {

@@ -7,6 +7,7 @@ import {
 	NULL_DISCRIMINATOR,
 	type SharedValueCodec,
 	StringBuilder,
+	sharedTypesName,
 	type VariantBuilder,
 } from "../columns/index.ts";
 import { ByteReader, ByteWriter } from "../common/bytes.ts";
@@ -19,6 +20,7 @@ import { type EscapingRule, type FormatSettings, formatSettingsFrom } from "./fo
 import { finishJsonType, inferField, isCompleteType, JsonInference } from "./infer-type.ts";
 import { nullText } from "./nullable.ts";
 import type { BulkReadOptions, BulkWriteOptions, Substream, SubstreamPath, TextMode } from "./serialization.ts";
+import { writeStatistics } from "./statistics.ts";
 import { readFieldText, type VariantCounts, VariantSerialization } from "./variant.ts";
 
 export type SerializationLookup = (type: DataType) => BaseSerialization;
@@ -31,8 +33,7 @@ const version1 = 1n;
 const version2 = 2n;
 
 /** In streams the values beyond the largest number of types are strings of the type and the value, as one more type of the variant. */
-const sharedName = "shared_variant";
-const sharedType = withCustomName(types.string, sharedName);
+const sharedType = withCustomName(types.string, sharedTypesName);
 
 /** How many types of shared data the statistics can have. */
 const sharedStatisticsLimit = 256;
@@ -110,14 +111,14 @@ export function readDynamicValue(
 
 /** The names of the types that are written, with the shared data as one of them. */
 function streamNames({ types: names, shared }: ColumnVariant): string[] {
-	return [...names.filter((_, i) => !shared.has(i)), sharedName].sort((a, b) => (a < b ? -1 : 1));
+	return [...names.filter((_, i) => !shared.has(i)), sharedTypesName].sort((a, b) => (a < b ? -1 : 1));
 }
 
 /** A dynamic column as it is in streams: a variant of the types with these names. */
 function toStreams(column: ColumnVariant, names: readonly string[], lookup: SerializationLookup): ColumnVariant {
 	const { types: known, variants, shared, discriminators, offsets, size } = column;
 	const places = new Uint8Array(256).fill(NULL_DISCRIMINATOR);
-	const parts = names.map((name): Column => (name === sharedName ? ColumnString.of([]) : typeNamed(name).createColumn()));
+	const parts = names.map((name): Column => (name === sharedTypesName ? ColumnString.of([]) : typeNamed(name).createColumn()));
 	known.forEach((name, i) => {
 		if (shared.has(i)) return;
 		const place = names.indexOf(name);
@@ -130,7 +131,7 @@ function toStreams(column: ColumnVariant, names: readonly string[], lookup: Seri
 		places[i] = place;
 		parts[place] = variants[i]!;
 	});
-	const sharedPlace = names.indexOf(sharedName);
+	const sharedPlace = names.indexOf(sharedTypesName);
 	const numbers = new Uint8Array(size);
 	let rows = offsets;
 	if (shared.size === 0) for (let row = 0; row < size; row++) numbers[row] = places[discriminators[row]!]!;
@@ -157,7 +158,7 @@ function fromStreams(
 	statistics: ColumnStatistics | undefined,
 	lookup: SerializationLookup,
 ): ColumnVariant {
-	const place = names.indexOf(sharedName);
+	const place = names.indexOf(sharedTypesName);
 	const maxTypes = names.length - 1;
 	const numbers = new Uint8Array(discriminators.length);
 	let hasShared = false;
@@ -212,15 +213,6 @@ interface ReadState {
 	readonly state: unknown;
 }
 
-function writeStatistics(output: ByteWriter, counts: readonly number[], shared: ReadonlyMap<string, number>): void {
-	for (const count of counts) output.varUInt(count);
-	output.varUInt(shared.size);
-	for (const [name, count] of shared) {
-		output.string(name);
-		output.varUInt(count);
-	}
-}
-
 /** Counts the types in the shared data of some rows. */
 function countShared(
 	{ types: names, shared, discriminators }: ColumnVariant,
@@ -253,8 +245,8 @@ export class DynamicSerialization extends BaseSerialization {
 
 	#variantOf(names: readonly string[]): VariantSerialization {
 		return new VariantSerialization(
-			new VariantType(names.map((name) => (name === sharedName ? sharedType : typeNamed(name)))),
-			names.map((name) => this.#lookup(name === sharedName ? sharedType : typeNamed(name))),
+			new VariantType(names.map((name) => (name === sharedTypesName ? sharedType : typeNamed(name)))),
+			names.map((name) => this.#lookup(name === sharedTypesName ? sharedType : typeNamed(name))),
 		);
 	}
 
@@ -272,7 +264,7 @@ export class DynamicSerialization extends BaseSerialization {
 			throw new DbError("LOGICAL_ERROR", "Missing stream for Dynamic column structure during serialization of binary bulk state prefix");
 		const names = streamNames(column);
 		const inStreams = toStreams(column, names, this.#lookup);
-		const own = names.filter((name) => name !== sharedName);
+		const own = names.filter((name) => name !== sharedTypesName);
 		output.u64(options.objectVersion1 ? version1 : version2);
 		if (options.objectVersion1) output.varUInt(own.length);
 		output.varUInt(own.length);
@@ -339,7 +331,7 @@ export class DynamicSerialization extends BaseSerialization {
 		for (let i = 0; i < count; i++) {
 			names.push(options.native && options.format.native.decodeTypes ? decodeDataType(input).name : typeNamed(input.string()).name);
 		}
-		names.push(sharedName);
+		names.push(sharedTypesName);
 		names.sort((a, b) => (a < b ? -1 : 1));
 		let statistics: ColumnStatistics | undefined;
 		if (options.readStatistics) {

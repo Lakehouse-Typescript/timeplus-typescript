@@ -144,6 +144,7 @@ class WideSource implements ColumnSource {
 			format: storageFormat,
 			native: false,
 			continuous: false,
+			readStatistics: true,
 			stream: (path) => {
 				const name = part.streamFile(this.#column, path);
 				if (name === undefined) return undefined;
@@ -158,8 +159,9 @@ class WideSource implements ColumnSource {
 		if (!this.#hasState) {
 			this.#state = this.#serialization.readPrefix(
 				this.#path,
-				// What comes before the first mark.
-				this.#options((_, marks, file) => {
+				// What comes before the first mark. The structure of json and dynamic columns has a file of its own, with statistics at the end.
+				this.#options((_, marks, file, path) => {
+					if (/_structure$/.test(path.at(-1)?.kind ?? "")) return file.read({ block: 0, inside: 0 }, file.end, file.end.block);
 					const place = { block: marks.block(0), inside: marks.inside(0) };
 					return file.read({ block: 0, inside: 0 }, place, limitOf(marks, 0, place, file.end.block));
 				}),
@@ -209,7 +211,13 @@ class CompactSource implements ColumnSource {
 			const stop =
 				nextMark < marks.count ? { block: marks.block(nextMark, nextColumn), inside: marks.inside(nextMark, nextColumn) } : file.end;
 			const input = file.read(start, stop, stop.inside === 0 ? stop.block : file.end.block);
-			const options: BulkReadOptions = { stream: () => input, format: storageFormat, native: false, continuous: false };
+			const options: BulkReadOptions = {
+				stream: () => input,
+				format: storageFormat,
+				native: false,
+				continuous: false,
+				readStatistics: true,
+			};
 			const state = this.#serialization.readPrefix([], options);
 			chunks.push(this.#serialization.readBulk(part.granularity.rowsOf(mark), [], options, state));
 		}

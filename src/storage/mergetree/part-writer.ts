@@ -1,8 +1,9 @@
 import type { Column, ColumnBuilder } from "../../columns/index.ts";
-import type { Block, Header, NameAndType } from "../../common/block.ts";
+import { Block, type Header, type NameAndType } from "../../common/block.ts";
 import type { ByteWriter } from "../../common/bytes.ts";
 import { cityHash128SeededInto } from "../../common/hash/index.ts";
 import type { BulkWriteOptions, SubstreamPath } from "../../serialization/serialization.ts";
+import { commonStructure, withStructure } from "../../types/index.ts";
 import type { ColumnsDescription } from "../columns.ts";
 import type { Files } from "../files.ts";
 import { concatBlocks } from "./blocks.ts";
@@ -137,6 +138,8 @@ export abstract class PartWriter {
 	readonly #primaryBuilders: ColumnBuilder[] | undefined;
 	#lastKeys: readonly Column[] = [];
 	readonly #indexes: { readonly index: SkipIndex; readonly stream: MarkedStream; aggregator: IndexAggregator; granules: number }[];
+	/** The paths and types that the columns in the first block have, for those where they depend on the values. */
+	readonly #structures = new Map<string, Column>();
 
 	constructor(options: PartWriterOptions) {
 		this.options = options;
@@ -172,6 +175,23 @@ export abstract class PartWriter {
 	abstract write(block: Block): void;
 
 	protected abstract finishColumns(): string[];
+
+	/** Gives the columns of a block the paths and types that those in the first block had. */
+	protected adjusted(block: Block): Block {
+		const dynamic = this.options.columns.filter(({ type }) => hasDynamicStreams(type));
+		if (dynamic.length === 0) return block;
+		const changed = new Map<string, Column>();
+		for (const { name, type } of dynamic) {
+			const column = block.find(name)!.column.full();
+			const structure = this.#structures.get(name);
+			if (structure) changed.set(name, withStructure(column, structure));
+			else this.#structures.set(name, commonStructure(type, [column]));
+		}
+		return new Block(
+			block.columns.map((entry) => ({ ...entry, column: changed.get(entry.name) ?? entry.column })),
+			block.rows,
+		);
+	}
 
 	finish(): WrittenPart {
 		const replaced = this.options.columns.length > 0 ? this.finishColumns() : [];
@@ -293,7 +313,8 @@ export class CompactPartWriter extends PartWriter {
 		return stream;
 	}
 
-	write(block: Block): void {
+	write(source: Block): void {
+		const block = this.adjusted(source);
 		if (this.computesGranularity) this.#plan(this.granuleRows(block), block.rows);
 		this.#waiting.push(block);
 		this.#waitingRows += block.rows;
@@ -476,7 +497,8 @@ export class WidePartWriter extends PartWriter {
 		};
 	}
 
-	write(block: Block): void {
+	write(source: Block): void {
+		const block = this.adjusted(source);
 		const { granularity } = this;
 		if (this.computesGranularity) {
 			const granuleRows = this.granuleRows(block);

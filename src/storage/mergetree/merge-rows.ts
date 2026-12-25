@@ -3,6 +3,7 @@ import { type Column, ColumnAggregateState, concatColumns } from "../../columns/
 import { Block, type Header } from "../../common/block.ts";
 import { DbError } from "../../common/errors.ts";
 import { MergeQueue } from "../../processors/sort/merge-queue.ts";
+import { commonStructure, hasDynamicStructure, withStructure } from "../../types/index.ts";
 import type { MergingRules } from "./merging-rules.ts";
 
 /** Gives rows that are in order, block by block, and nothing at the end. */
@@ -515,9 +516,25 @@ export async function* mergeSorted(inputs: readonly SortedInput[], options: Merg
 	const first: (Block | undefined)[] = [];
 	for (let input = 0; input < inputs.length; input++) first.push(await read(input));
 	merger.start(first);
+	const structures = options.header.map(({ type }, i) => {
+		if (!hasDynamicStructure(type)) return undefined;
+		return commonStructure(
+			type,
+			first.flatMap((block) => (block ? [block.columns[i]!.column.full()] : [])),
+		);
+	});
+	const isDynamic = structures.some((structure) => structure);
+	/** All blocks have the paths and types in their columns that the first blocks of the inputs have together. */
+	const adjusted = ({ columns, rows }: Block): Block => {
+		const changed = columns.map((entry, i) => {
+			const structure = structures[i];
+			return structure ? { ...entry, column: withStructure(entry.column.full(), structure) } : entry;
+		});
+		return new Block(changed, rows);
+	};
 	for (;;) {
 		const { block, input, done } = merger.step();
-		if (block && block.rows > 0) yield block;
+		if (block && block.rows > 0) yield isDynamic ? adjusted(block) : block;
 		if (done) return;
 		if (input === undefined) continue;
 		const next = await read(input);
