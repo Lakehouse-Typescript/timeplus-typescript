@@ -10,9 +10,10 @@ import {
 	type GroupedStates,
 	registerAggregateFunctions,
 } from "./aggregate-function.ts";
-import { parameterText } from "./parameters.ts";
+import { argumentsKey, parameterText } from "./parameters.ts";
 
 export {
+	argumentsKey,
 	badGet,
 	getArray,
 	getFloat,
@@ -89,7 +90,7 @@ export abstract class BoundAggregate<S> implements AggregateFunction<S> {
 	/** Functions with the same key can read and merge the states of each other, as `sum_if` and `sum` can. */
 	get stateKey(): string {
 		const { name, parameters, argumentTypes } = this;
-		return `${name}(${parameters.map(parameterText).join(", ")})(${argumentTypes.map((type) => type.baseName).join(", ")})`;
+		return `${name}(${parameters.map(parameterText).join(", ")})(${argumentsKey(argumentTypes)})`;
 	}
 
 	/** The type of states, if it is not made from the name and the arguments. */

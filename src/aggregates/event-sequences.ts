@@ -5,6 +5,7 @@ import { DbError, fail } from "../common/errors.ts";
 import { unstableSort } from "../processors/sort/unstable.ts";
 import { ArrayType, type DataType, types } from "../types/index.ts";
 import {
+	argumentsKey,
 	BoundAggregate,
 	type Call,
 	defineAggregate,
@@ -469,7 +470,7 @@ class SequenceFunction extends EventsFunction {
 
 	/** States do not depend on the pattern. */
 	override get stateKey(): string {
-		return `${this.name}(${this.argumentTypes.map((type) => type.baseName).join(", ")})`;
+		return `${this.name}(${argumentsKey(this.argumentTypes)})`;
 	}
 
 	override create(): SequenceState {

@@ -5,7 +5,7 @@ import { DbError, fail } from "../common/errors.ts";
 import { ArrayType, type DataType, types } from "../types/index.ts";
 import type { AggregateFunction } from "./aggregate-function.ts";
 import { floatToInt64, floatToUInt64, noNumber, numericWidth } from "./numbers.ts";
-import { BoundAggregate, type Call, defineAggregate, numberParameter, wrongCount } from "./support.ts";
+import { argumentsKey, BoundAggregate, type Call, defineAggregate, numberParameter, wrongCount } from "./support.ts";
 import { numberWords } from "./unique-hashes.ts";
 import { isFloatKind, type NumberKind, type NumberValue, numberKindOf, zeroOf } from "./value-list.ts";
 
@@ -73,7 +73,7 @@ export abstract class QuantileFunction<S> extends BoundAggregate<S> {
 
 	/** Those for one level and for many can read each other's states, with any levels. */
 	override get stateKey(): string {
-		return `${this.#fusedName}(${this.argumentTypes.map((type) => type.baseName).join(", ")})`;
+		return `${this.#fusedName}(${argumentsKey(this.argumentTypes)})`;
 	}
 
 	/** The quantile of one level. */

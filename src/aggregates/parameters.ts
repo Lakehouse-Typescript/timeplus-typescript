@@ -201,3 +201,16 @@ export function getFloat(value: Value): number {
 export function getArray(value: Value): readonly Value[] {
 	return Array.isArray(value) ? (value as readonly Value[]) : badGet(value, "Array");
 }
+
+/** Quoted names, and the types that differ in name only: digits of decimals, time zones, bool. */
+const nameParts = /'(?:\\.|[^'\\])*'|`(?:\\.|[^`\\])*`|decimal\(\d+, (\d+)\)|(datetime(?:64\(\d)?)(?:, |\()'[^']*'\)|\bbool\b/g;
+
+/** Is the same for types whose values are kept in the same way. */
+export function argumentsKey(types: readonly DataType[]): string {
+	const names = types.map((type) => type.baseName).join(", ");
+	return names.replace(nameParts, (part, scale?: string, time?: string) => {
+		if (scale) return `${parseType(part).id}(${scale})`;
+		if (time) return time === "datetime" ? time : `${time})`;
+		return part === "bool" ? "uint8" : part;
+	});
+}

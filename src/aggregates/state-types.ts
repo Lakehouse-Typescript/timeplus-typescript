@@ -1,13 +1,13 @@
 import type { Value } from "../columns/index.ts";
 import type { DataType } from "../types/index.ts";
 import { type AggregateFunction, AggregateFunctionType } from "./aggregate-function.ts";
-import { BoundAggregate, parameterText } from "./support.ts";
+import { argumentsKey, BoundAggregate, parameterText } from "./support.ts";
 
 /** Functions with the same key have the same states. */
 export function stateKeyOf(aggregate: AggregateFunction): string {
 	if (aggregate instanceof BoundAggregate) return aggregate.stateKey;
 	const { name, parameters, argumentTypes } = aggregate;
-	return `${name}(${parameters.map(parameterText).join(", ")})(${argumentTypes.map((type) => type.baseName).join(", ")})`;
+	return `${name}(${parameters.map(parameterText).join(", ")})(${argumentsKey(argumentTypes)})`;
 }
 
 /** A type of states that is equal to other types with the same states. */

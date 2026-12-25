@@ -4,7 +4,7 @@ import type { ByteReader, ByteWriter } from "../common/bytes.ts";
 import { fail } from "../common/errors.ts";
 import { type DataType, NullableType } from "../types/index.ts";
 import { isCondition, isTime } from "./event-sequences.ts";
-import { BoundAggregate, type Call, defineAggregate, illegalType, type RowStep, wrongCount } from "./support.ts";
+import { argumentsKey, BoundAggregate, type Call, defineAggregate, illegalType, type RowStep, wrongCount } from "./support.ts";
 
 interface Node {
 	readonly value: string;
@@ -50,7 +50,7 @@ class SequenceNextNodeFunction extends BoundAggregate<Nodes> {
 	}
 
 	override get stateKey(): string {
-		return `${this.name}(${this.argumentTypes.map((type) => type.baseName).join(", ")})`;
+		return `${this.name}(${argumentsKey(this.argumentTypes)})`;
 	}
 
 	create(): Nodes {
