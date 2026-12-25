@@ -149,7 +149,7 @@ export function printValue(value: Bound, type: DataType): string {
 		case "float64":
 			return formatFloat(value as number);
 		case "uuid":
-			return `'${(value as bigint)
+			return `'${(((value as bigint) & 0xffffffffffffffffn) * 2n ** 64n + ((value as bigint) >> 64n))
 				.toString(16)
 				.padStart(32, "0")
 				.replace(/^(.{8})(.{4})(.{4})(.{4})/, "$1-$2-$3-$4-")}'`;

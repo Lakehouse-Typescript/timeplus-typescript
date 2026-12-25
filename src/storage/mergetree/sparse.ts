@@ -127,7 +127,7 @@ export class ColumnSparsity {
 
 	toJson(name?: string): string {
 		const parts = [`"kind":"${this.sparse ? "Sparse" : "Default"}"`];
-		if (name !== undefined) parts.push(`"name":${JSON.stringify(name)}`);
+		if (name !== undefined) parts.push(`"name":${JSON.stringify(name).replaceAll("/", "\\/")}`);
 		parts.push(`"num_defaults":${this.defaults}`, `"num_rows":${this.rows}`);
 		if (this.elements) parts.push(`"subcolumns":[${this.elements.map((element) => element.toJson()).join(",")}]`);
 		return `{${parts.join(",")}}`;
@@ -180,13 +180,13 @@ export class PartSparsity {
 		return this.columns.get(name);
 	}
 
-	/** Adds counts of columns with the same names. */
 	/** How the values of a column are read and written. */
 	serialization({ name, type }: NameAndType): BulkSerialization {
 		const plain = getSerialization(type);
 		return this.get(name)?.wrap(plain, getSerialization) ?? plain;
 	}
 
+	/** Adds counts of columns with the same names. */
 	merge(other: PartSparsity): void {
 		for (const [name, sparsity] of other.columns) this.columns.get(name)?.merge(sparsity);
 	}

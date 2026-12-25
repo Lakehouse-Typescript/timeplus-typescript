@@ -1,0 +1,243 @@
+import { DbError, toDbError } from "../../common/errors.ts";
+import type { QueryContext } from "../../interpreter/context.ts";
+import { evaluateLiteral } from "../../interpreter/constant.ts";
+import { call } from "../../interpreter/tree.ts";
+import { cloneNode, type ColumnsDefinition, type Expression, type SettingChange, type StorageDefinition } from "../../parser/index.ts";
+import { isFloat } from "../../types/index.ts";
+import type { ColumnsDescription } from "../columns.ts";
+import { TableDescriber } from "../describe.ts";
+import type { ConstraintDescription, KeyDescription, TableMetadata, TtlDescription } from "../table.ts";
+import { type MergingMode, type MergingRules, ordinaryMerging } from "./merging-rules.ts";
+import { StorageSettings } from "./settings.ts";
+
+const help = `
+
+Syntax for the MergeTree table engine:
+
+CREATE STREAM [IF NOT EXISTS] [db.]table_name [ON CLUSTER cluster]
+(
+    name1 [type1] [DEFAULT|MATERIALIZED|ALIAS expr1] [TTL expr1],
+    name2 [type2] [DEFAULT|MATERIALIZED|ALIAS expr2] [TTL expr2],
+    ...
+    INDEX index_name1 expr1 TYPE type1(...) GRANULARITY value1,
+    INDEX index_name2 expr2 TYPE type2(...) GRANULARITY value2
+) ENGINE = MergeTree()
+ORDER BY expr
+[PARTITION BY expr]
+[PRIMARY KEY expr]
+[SAMPLE BY expr]
+[TTL expr [DELETE|TO DISK 'xxx'|TO VOLUME 'xxx'], ...]
+[SETTINGS name=value, ...]
+`;
+
+const wrongArguments = (text: string): DbError => new DbError("BAD_ARGUMENTS", text);
+
+/** What the engines of the family have besides keys: their mode and the arguments that they take at the end. */
+export const mergeTreeEngines: Record<string, { mode: MergingMode; parameters: readonly { name: string; optional?: boolean }[] }> = {
+	MergeTree: { mode: "ordinary", parameters: [] },
+	CollapsingMergeTree: { mode: "collapsing", parameters: [{ name: "sign column" }] },
+	ReplacingMergeTree: { mode: "replacing", parameters: [{ name: "version", optional: true }] },
+	VersionedCollapsingMergeTree: { mode: "versioned_collapsing", parameters: [{ name: "sign column" }, { name: "version" }] },
+};
+
+const oldParameters = [
+	{ name: "name of column with date" },
+	{ name: "sampling element of primary key", optional: true },
+	{ name: "primary key expression" },
+	{ name: "index granularity" },
+];
+
+function checkCount(engine: string, count: number, extended: boolean): void {
+	const parameters = [...(extended ? [] : oldParameters), ...mergeTreeEngines[engine]!.parameters];
+	const least = parameters.filter(({ optional }) => !optional).length;
+	const most = parameters.length;
+	if (count >= least && count <= most) return;
+	let needed = "";
+	for (const { name, optional } of parameters) {
+		const separator = needed === "" ? "\n" : optional ? ",\n[" : ",\n";
+		needed += separator + name + (optional ? "]" : "");
+	}
+	const wanted = most === 0 ? "no parameters" : `${least === most ? least : `${least} to ${most}`} parameters: ${needed}`;
+	const start = extended
+		? "With extended storage definition syntax"
+		: "ORDER BY or PRIMARY KEY clause is missing. Consider using extended storage definition syntax with ORDER BY or PRIMARY KEY clause. With deprecated old syntax (highly not recommended)";
+	throw new DbError("NUMBER_OF_ARGUMENTS_DOESNT_MATCH", `${start} storage ${engine} requires ${wanted}${help}`);
+}
+
+const nameOf = (node: Expression | undefined): string | undefined => (node?.kind === "identifier" ? node.parts.join(".") : undefined);
+
+/** Puts the values of constant expressions in their place. */
+function evaluateArguments(args: Expression[], context: QueryContext): void {
+	for (const [i, node] of args.entries()) {
+		if (node.kind !== "function" || node.name === "array_cast" || node.name === "tuple_cast") continue;
+		try {
+			args[i] = { kind: "literal", value: evaluateLiteral(node, context) };
+		} catch (error) {
+			throw wrongArguments(`Cannot evaluate engine argument ${i}: ${toDbError(error).message} ${help}`);
+		}
+	}
+}
+
+/** Takes the arguments that are about merging from the end of the list. */
+function takeRules(engine: string, args: Expression[]): MergingRules {
+	const { mode } = mergeTreeEngines[engine]!;
+	const take = (what: string): string => {
+		const name = nameOf(args.pop());
+		if (name === undefined) throw wrongArguments(`${what} column name must be an unquoted string${help}`);
+		return name;
+	};
+	switch (mode) {
+		case "ordinary":
+			return ordinaryMerging;
+		case "collapsing":
+			return { mode, sign: take("Sign") };
+		case "replacing":
+			// A literal would be the granularity of the old syntax.
+			return args.length > 0 && args.at(-1)!.kind !== "literal" ? { mode, version: take("Version") } : { mode };
+		case "versioned_collapsing": {
+			const version = take("Version");
+			return { mode, sign: take("Sign"), version };
+		}
+	}
+}
+
+export interface MergeTreeDefinitionInput {
+	readonly engine: string;
+	readonly args: Expression[];
+	readonly storage: StorageDefinition;
+	readonly definition?: ColumnsDefinition | undefined;
+	readonly columns: ColumnsDescription;
+	readonly comment: string;
+	readonly attach: boolean;
+	readonly context: QueryContext;
+	/** Settings that all tables start with, from the configuration of the server. */
+	readonly defaults?: readonly SettingChange[] | undefined;
+}
+
+export interface MergeTreeDefinition {
+	readonly metadata: TableMetadata;
+	readonly settings: StorageSettings;
+	readonly rules: MergingRules;
+	/** Column of the old syntax that rows are partitioned by month of. */
+	readonly dateColumn?: string | undefined;
+}
+
+export function constraintsOf(definition: ColumnsDefinition | undefined, describer: TableDescriber): ConstraintDescription[] {
+	return (definition?.constraints ?? []).map((constraint) => describer.constraint(constraint));
+}
+
+/** `TTL` of columns, by name. */
+export function columnTtls(columns: ColumnsDescription, describer: TableDescriber): Map<string, TtlDescription> {
+	const list = columns.all.filter(({ ttl }) => ttl);
+	return new Map(list.map(({ name, ttl }) => [name, describer.columnTtl(ttl!)]));
+}
+
+/** Reads what `CREATE … ENGINE = MergeTree` says. */
+export function defineMergeTree(input: MergeTreeDefinitionInput): MergeTreeDefinition {
+	const { engine, args, storage, definition, columns, comment, attach, context } = input;
+	const extended = Boolean(
+		storage.partitionBy ||
+			storage.primaryKey ||
+			storage.orderBy ||
+			storage.sampleBy ||
+			storage.settings ||
+			definition?.indices?.length ||
+			definition?.projections?.length,
+	);
+	checkCount(engine, args.length, extended);
+	if (extended) evaluateArguments(args, context);
+	const rest = [...args];
+	const rules = takeRules(engine, rest);
+	const settings = new StorageSettings(input.defaults);
+	const describer = new TableDescriber(columns, context);
+	const additional = rules.mode === "versioned_collapsing" ? rules.version : undefined;
+
+	let dateColumn: string | undefined;
+	let keys: { partition: Expression | undefined; order: Expression; primary: Expression; sample: Expression | undefined };
+	if (extended) {
+		if (!storage.orderBy && storage.primaryKey) storage.orderBy = cloneNode(storage.primaryKey);
+		if (!storage.orderBy) {
+			throw wrongArguments(
+				"You must provide an ORDER BY or PRIMARY KEY expression in the stream definition. If you don't want this stream to be sorted, use ORDER BY/PRIMARY KEY tuple()",
+			);
+		}
+		keys = {
+			partition: storage.partitionBy,
+			order: storage.orderBy,
+			primary: storage.primaryKey ?? storage.orderBy,
+			sample: storage.sampleBy,
+		};
+	} else {
+		dateColumn = nameOf(rest[0]);
+		if (dateColumn === undefined) throw wrongArguments(`Date column name must be an unquoted string${help}`);
+		const sample = rest.length === 4 ? rest[1] : undefined;
+		const order = rest.at(-2)!;
+		keys = { partition: call("to_YYYYMM", rest[0]!), order, primary: order, sample };
+	}
+
+	const partitionKey = describer.partitionKey(keys.partition);
+	const sortingKey = describer.key(keys.order, additional)!;
+	const primaryKey = describer.key(keys.primary)!;
+	const minMax = describer.minMaxCount(rangeColumns(partitionKey), partitionKey, primaryKey);
+	const samplingKey = describer.key(keys.sample);
+	const ttl = storage.ttl && extended ? describer.ttl(storage.ttl, primaryKey) : undefined;
+	const metadata: TableMetadata = {
+		columns,
+		comment,
+		settings: storage.settings ?? [],
+		partitionKey,
+		sortingKey,
+		primaryKey,
+		samplingKey,
+		ttl,
+		indexes: extended ? (definition?.indices ?? []).map((index) => describer.index(index)) : [],
+		projections: [...(extended ? (definition?.projections ?? []) : []).map((projection) => describer.projection(projection)), minMax],
+		constraints: constraintsOf(definition, describer),
+		columnTtl: extended ? columnTtls(columns, describer) : new Map(),
+		version: 0,
+	};
+
+	if (extended) {
+		applySettings(settings, storage);
+	} else {
+		const granularity = rest.at(-1)!;
+		if (granularity.kind !== "literal" || granularity.value.type !== "uint64") {
+			throw wrongArguments(`Index granularity must be a positive integer${help}`);
+		}
+		settings.set("index_granularity", Number(granularity.value.value));
+		if (storage.ttl && !attach) throw wrongArguments("TTL is not allowed for the current engine in old syntax");
+	}
+	if (!attach && !settings.bool("allow_floating_point_partition_key")) {
+		for (const [i, type] of (partitionKey?.types ?? []).entries()) {
+			if (!isFloat(type)) continue;
+			const name = partitionKey!.names[i]!.replaceAll("modulo_legacy(", "modulo(");
+			throw wrongArguments(`Floating point partition key is not supported: ${name}`);
+		}
+	}
+	if (extended && rest.length > 0) throw wrongArguments("Wrong number of engine arguments.");
+	return { metadata, settings, rules, dateColumn };
+}
+
+/** Names of the columns whose ranges are kept for each part. */
+export function rangeColumns(partitionKey: KeyDescription | undefined): string[] {
+	return partitionKey && partitionKey.names.length > 0 ? partitionKey.actions.requiredNames : [];
+}
+
+/** Takes the settings of a definition, and writes the granularity into it so that a change of the default does no harm. */
+function applySettings(settings: StorageSettings, storage: StorageDefinition): void {
+	if (storage.settings) {
+		try {
+			settings.apply(storage.settings);
+		} catch (error) {
+			const { codeName, message } = toDbError(error);
+			if (codeName !== "UNKNOWN_SETTING") throw error;
+			throw new DbError(codeName, `${message}: for storage ${storage.engine?.name ?? "MergeTree"}`);
+		}
+	}
+	if (settings.isChanged("disk") && settings.isChanged("storage_policy")) {
+		throw wrongArguments("MergeTree settings `storage_policy` and `disk` cannot be specified at the same time");
+	}
+	if (storage.settings?.some(({ name }) => name === "index_granularity")) return;
+	const granularity: SettingChange = { name: "index_granularity", value: { type: "uint64", value: 8192n } };
+	storage.settings = [...(storage.settings ?? []), granularity];
+}

@@ -64,6 +64,14 @@ export class MinMaxIndex {
 	/** False for parts that had no rows yet. */
 	filled = false;
 
+	/** From the days in the name of a part, `20240101_20240131`. */
+	static ofDays(days: string): MinMaxIndex {
+		const index = new MinMaxIndex();
+		const [first, last] = days.split("_").map((day) => Date.UTC(+day.slice(0, 4), +day.slice(4, 6) - 1, +day.slice(6)) / 86_400_000);
+		index.#merge([[first!, last!]]);
+		return index;
+	}
+
 	/** Takes in more rows. */
 	update(columns: readonly Column[]): void {
 		this.#merge(columns.map((column) => extremes(column)));

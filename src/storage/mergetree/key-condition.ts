@@ -197,6 +197,7 @@ export interface KeyConditionOptions {
 
 /** The condition of a query, as far as the values of a key can answer it. */
 export class KeyCondition {
+	/** The condition in terms of the key. `system.numbers` works out its ranges from it. */
 	readonly condition: Condition<KeyAtom>;
 	readonly keys: readonly string[];
 	/** Rows for which the key says yes need not meet the condition. */

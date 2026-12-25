@@ -1,0 +1,110 @@
+import type { Column } from "../columns/index.ts";
+import { Block, type Header, type NameAndType } from "../common/block.ts";
+import { DbError } from "../common/errors.ts";
+import { CompiledActions, type ActionsDag } from "../interpreter/actions.ts";
+import type { QueryContext } from "../interpreter/context.ts";
+import { buildExpressions } from "../interpreter/expression.ts";
+import { collectRequiredColumns, normalizeQuery } from "../interpreter/rewrite/index.ts";
+import { QueryRewriteContext } from "../interpreter/rewrite-context.ts";
+import { PreparedSets } from "../interpreter/set.ts";
+import { call } from "../interpreter/tree.ts";
+import { cloneNode, type Expression, type SelectQuery } from "../parser/index.ts";
+import { type DataType, isLowCardinality, isNullable } from "../types/index.ts";
+import type { ColumnsDescription } from "./columns.ts";
+
+export interface DefaultsOptions {
+	/** Put the default in the place of nulls that a column cannot take, for `insert_null_as_default`. */
+	readonly nullAsDefault?: boolean;
+	/** Expressions such as `now()` have to be computed for each block. */
+	readonly streaming?: boolean;
+}
+
+const takesNull = (type: DataType): boolean => isNullable(type) || (isLowCardinality(type) && isNullable(type.nested));
+const column = (name: string): Expression => ({ kind: "identifier", parts: [name] });
+const text = (value: string): Expression => ({ kind: "literal", value: { type: "string", value } });
+const forStreams: Record<string, string> = { now: "__streaming_now", now64: "__streaming_now64" };
+
+function useStreamingNow(node: Expression): Expression {
+	if (node.kind !== "function") return node;
+	return { ...node, name: forStreams[node.name] ?? node.name, args: node.args.map(useStreamingNow) };
+}
+
+/** Fills columns that are not there with the values of `DEFAULT` and `MATERIALIZED`, or with zeros, empty strings and so on. */
+export class DefaultsFiller {
+	/** Columns that a block has after {@link fill}. */
+	readonly header: Header;
+	readonly #available: Header;
+	/** Columns without an expression that expressions of others need. */
+	readonly #plain: NameAndType[] = [];
+	readonly #actions: CompiledActions | undefined;
+
+	/** Makes `required` out of `available`. Columns of `available` keep their types. */
+	constructor(available: Header, required: Header, columns: ColumnsDescription, context: QueryContext, options: DefaultsOptions = {}) {
+		this.#available = available;
+		const has = new Map(available.map(({ name, type }) => [name, type]));
+		const made = new Map<string, Expression>();
+		const add = (name: string, type: DataType, nullAsDefault: boolean): void => {
+			const given = has.get(name);
+			const fillsNulls = nullAsDefault && given !== undefined && takesNull(given) && !takesNull(type);
+			if ((given && !fillsNulls) || made.has(name)) return;
+			const description = columns.get(name);
+			const expression = description?.defaultKind === "ephemeral" ? undefined : description?.defaultExpression;
+			if (!expression) {
+				if (!description && !required.some((one) => one.name === name)) return;
+				const wanted = description?.type ?? type;
+				if (!given) {
+					this.#plain.push({ name, type: wanted });
+					has.set(name, wanted);
+				} else {
+					const value = call("_cast", call("default_value_of_type_name", text(wanted.name)), text(wanted.name));
+					made.set(name, { ...call("if_null", column(name), value), alias: name });
+				}
+				return;
+			}
+			const copy = options.streaming ? useStreamingNow(cloneNode(expression)) : cloneNode(expression);
+			const needed = collectRequiredColumns(copy).names;
+			const value = call("_cast", copy, text(description!.type.name));
+			made.set(name, { ...(given ? call("if_null", column(name), value) : value), alias: name });
+			// Nulls stay in columns that expressions look at, or `coalesce(a, 1)` would never see one.
+			for (const other of needed) add(other, columns.get(other)?.type ?? type, false);
+		};
+		for (const { name, type } of required) add(name, type, options.nullAsDefault ?? false);
+
+		const input = [...available, ...this.#plain];
+		if (made.size > 0) this.#actions = new CompiledActions(this.#build(made, input, context), input);
+		const types = new Map((this.#actions?.header ?? input).map(({ name, type }) => [name, type]));
+		this.header = required.map(({ name }) => {
+			const type = types.get(name);
+			if (!type) throw new DbError("LOGICAL_ERROR", `Cannot fill column ${name}`);
+			return { name, type };
+		});
+	}
+
+	#build(made: ReadonlyMap<string, Expression>, input: Header, context: QueryContext): ActionsDag {
+		const others = input.filter(({ name }) => !made.has(name)).map(({ name }) => column(name));
+		const select: SelectQuery = { kind: "select", select: [...others, ...made.values()] };
+		const { query } = normalizeQuery(select, new Set(input.map(({ name }) => name)), new QueryRewriteContext(context));
+		return buildExpressions(query.select, input, context, { sets: new PreparedSets(), aliases: true, project: true });
+	}
+
+	fill(block: Block): Block {
+		const { rows } = block;
+		const plain = this.#plain.map(({ name, type }) => ({ name, type, column: type.defaults(rows) }));
+		const columns = [...this.#available.map(({ name }) => block.find(name)!), ...plain];
+		if (!this.#actions) return pick(columns, this.header, rows);
+		const result = this.#actions.run(
+			columns.map((one) => one.column),
+			rows,
+		);
+		const filled = this.#actions.header.map(({ name, type }, i) => ({ name, type, column: result.columns[i]!.full() }));
+		return pick(filled, this.header, rows);
+	}
+}
+
+function pick(columns: readonly (NameAndType & { column: Column })[], header: Header, rows: number): Block {
+	const byName = new Map(columns.map((one) => [one.name, one]));
+	return new Block(
+		header.map(({ name }) => byName.get(name)!),
+		rows,
+	);
+}

@@ -1,4 +1,4 @@
-import type { Column } from "../../columns/index.ts";
+import type { Column, Value } from "../../columns/index.ts";
 import type { Header, NameAndType } from "../../common/block.ts";
 import { bytesToString } from "../../common/bstr.ts";
 import { ByteReader } from "../../common/bytes.ts";
@@ -338,13 +338,23 @@ export function loadPart(files: Files, path: string, name: PartName, schema: Par
 		});
 		anyFile ??= names.find((file) => file.endsWith(extension) && !file.startsWith("skp_idx_"))?.slice(0, -extension.length);
 	}
-	const granularity = readGranularity(files, path, markType, anyFile, columns.length, settings);
+	const granularity = readGranularity(files, path, markType, anyFile, markType.compact ? columns.length : 1, settings);
 	if (granularity.marks > 0 && !has.has("count.txt")) throw missing("count.txt", path);
 	const rows = has.has("count.txt") ? Number(text("count.txt")) : 0;
+	// Without the rows of each granule all of them count as full, also the last one.
+	if (!markType.adaptive && granularity.marks > 0) granularity.addToLast(rows - granularity.rows);
 
 	const { partitionTypes, partitionColumns } = schema;
-	const partition = parent || partitionTypes.length === 0 ? [] : readPartition(read("partition.dat"), partitionTypes);
-	const ranges = parent || rows === 0 || partitionColumns.length === 0 ? new MinMaxIndex() : MinMaxIndex.read(partitionColumns, read);
+	let partition: readonly Value[] = [];
+	let ranges = new MinMaxIndex();
+	if (!parent && name.days) {
+		// The old syntax has no files for them, the name of the part says it.
+		partition = [Number(name.partition)];
+		ranges = MinMaxIndex.ofDays(name.days);
+	} else if (!parent) {
+		if (partitionTypes.length > 0) partition = readPartition(read("partition.dat"), partitionTypes);
+		if (rows > 0 && partitionColumns.length > 0) ranges = MinMaxIndex.read(partitionColumns, read);
+	}
 	if (!parent) {
 		const id = partitionId(partition, partitionTypes);
 		if (id !== name.partition) {
@@ -354,7 +364,7 @@ export function loadPart(files: Files, path: string, name: PartName, schema: Par
 			);
 		}
 	}
-	checkSizes(files, path, schema, checksums, rows, parent === undefined);
+	checkSizes(files, path, schema, checksums, rows, parent === undefined && !name.days);
 
 	const projections = new Map<string, DataPart>();
 	const part = new DataPart(
@@ -395,14 +405,14 @@ export function loadPart(files: Files, path: string, name: PartName, schema: Par
 /** All parts of projections have the same name, since there is just one in each part. */
 export const projectionPartName = new PartName("all", 0, 0, 0);
 
-function checkSizes(files: Files, path: string, schema: PartSchema, checksums: Checksums, rows: number, isWhole: boolean): void {
+function checkSizes(files: Files, path: string, schema: PartSchema, checksums: Checksums, rows: number, hasPartition: boolean): void {
 	const need = (file: string, text = file): void => {
 		if (!checksums.has(file)) throw new DbError("NO_FILE_IN_DATA_PART", `No checksum for ${text}`);
 	};
 	if (schema.primaryKey.length > 0 && !checksums.has("primary.cidx")) need("primary.idx", "primary.idx or primary.cidx");
 	need("count.txt");
-	if (isWhole && schema.partitionTypes.length > 0) need("partition.dat");
-	if (isWhole && rows > 0) {
+	if (hasPartition && schema.partitionTypes.length > 0) need("partition.dat");
+	if (hasPartition && rows > 0) {
 		for (const { name } of schema.partitionColumns) {
 			if (!checksums.has(`minmax_${streamFileName(name, [])}.idx`)) {
 				throw new DbError("NO_FILE_IN_DATA_PART", `No minmax idx file checksum for column ${name}`);

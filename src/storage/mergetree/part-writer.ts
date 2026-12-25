@@ -374,8 +374,8 @@ export class CompactPartWriter extends PartWriter {
 			}
 			writeWord(this.#marks.buffer, 0);
 		}
-		// One hash made of those of all streams.
-		const hashes = [...this.#byCodec.values()].map((stream) => stream.checksum);
+		// One hash made of those of all codecs. The server takes them as its hash table has them, which is mostly the last one first.
+		const hashes = [...this.#byCodec.values()].map((stream) => stream.checksum).reverse();
 		const uncompressed = { size: hashes.reduce((total, { size }) => total + size, 0), hash: joinHashes(hashes.map(({ hash }) => hash)) };
 		this.checksums.add(`data${dataExtension}`, { ...this.#file.finish(sync), uncompressed });
 		this.checksums.add(this.#marks.file.path.split("/").at(-1)!, this.#marks.finish(sync));

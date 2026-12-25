@@ -14,10 +14,13 @@ export class PartName {
 	readonly level: number;
 	/** Version of the last mutation that changed the part, or 0. */
 	readonly mutation: number;
+	/** `20240101_20240131`: the first and the last day, for tables of the old syntax. It stands in the place of the partition. */
+	readonly days: string | undefined;
 	/** The level was written as 4294967295. */
 	readonly #legacyLevel: boolean;
 
-	constructor(partition: string, minBlock: number, maxBlock: number, level: number, mutation = 0) {
+	constructor(partition: string, minBlock: number, maxBlock: number, level: number, mutation = 0, days?: string) {
+		this.days = days;
 		this.partition = partition;
 		this.minBlock = minBlock;
 		this.maxBlock = maxBlock;
@@ -26,7 +29,14 @@ export class PartName {
 		this.mutation = mutation;
 	}
 
-	static tryParse(name: string): PartName | undefined {
+	/** `withDays` is for names that start with two days. */
+	static tryParse(name: string, withDays = false): PartName | undefined {
+		if (withDays) {
+			const days = /^(\d{6})\d\d_(\d{6})\d\d(?=_)/.exec(name);
+			if (!days || days[1] !== days[2]) return undefined;
+			const rest = PartName.tryParse(days[1] + name.slice(days[0].length));
+			return rest && new PartName(rest.partition, rest.minBlock, rest.maxBlock, rest.level, rest.mutation, days[0]);
+		}
 		const [partition, minBlock, maxBlock, level, mutation, ...more] = name.split("_");
 		if (!partition || more.length > 0) return undefined;
 		for (const part of [minBlock, maxBlock, level, mutation ?? "0"]) if (part === undefined || !integer.test(part)) return undefined;
@@ -34,15 +44,15 @@ export class PartName {
 		return new PartName(partition, Number(minBlock), Number(maxBlock), Number(level), Number(mutation ?? 0));
 	}
 
-	static parse(name: string): PartName {
-		const parsed = PartName.tryParse(name);
-		if (!parsed) throw new DbError("BAD_DATA_PART_NAME", `Unexpected part name: ${name} for format version: 1`);
+	static parse(name: string, withDays = false): PartName {
+		const parsed = PartName.tryParse(name, withDays);
+		if (!parsed) throw new DbError("BAD_DATA_PART_NAME", `Unexpected part name: ${name} for format version: ${withDays ? 0 : 1}`);
 		return parsed;
 	}
 
 	toString(): string {
 		const { partition, minBlock, maxBlock, mutation } = this;
-		const name = `${partition}_${minBlock}_${maxBlock}_${this.#legacyLevel ? LEGACY_MAX_LEVEL : this.level}`;
+		const name = `${this.days ?? partition}_${minBlock}_${maxBlock}_${this.#legacyLevel ? LEGACY_MAX_LEVEL : this.level}`;
 		return mutation ? `${name}_${mutation}` : name;
 	}
 

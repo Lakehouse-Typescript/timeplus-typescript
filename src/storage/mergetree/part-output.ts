@@ -161,8 +161,11 @@ export function finishPart(
 	};
 	if (!parent) {
 		if (uuid) put("uuid.txt", uuid, true);
-		if (schema.partitionTypes.length > 0) put("partition.dat", writePartition(partition, schema.partitionTypes), true);
-		if (ranges.filled) for (const [name, bytes] of ranges.write(schema.partitionColumns)) put(name, bytes, true);
+		// With the old syntax the names of the parts say it.
+		if (!options.name.days) {
+			if (schema.partitionTypes.length > 0) put("partition.dat", writePartition(partition, schema.partitionTypes), true);
+			if (ranges.filled) for (const [name, bytes] of ranges.write(schema.partitionColumns)) put(name, bytes, true);
+		}
 	}
 	put("count.txt", String(rows), true);
 	if (!ttl.empty) put("ttl.txt", ttl.write(), true);
