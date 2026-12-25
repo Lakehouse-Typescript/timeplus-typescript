@@ -157,6 +157,10 @@ export class ProxyTable extends Table {
 		return this.sourceTable?.totalRows(settings);
 	}
 
+	override async countRows(settings: QueryContext["settings"]): Promise<number | undefined> {
+		return this.sourceTable?.countRows(settings);
+	}
+
 	override totalRowsByPartition(query: SelectQuery, sets: PreparedSets, context: QueryContext): number | undefined {
 		return this.sourceTable?.totalRowsByPartition(query, sets, context);
 	}

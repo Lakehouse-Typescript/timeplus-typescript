@@ -533,8 +533,10 @@ export abstract class Table {
 		return undefined;
 	}
 
-	/** Like {@link totalRows}, for tables that have to ask somebody else. */
-	countRows?(settings: QueryContext["settings"]): Promise<number | undefined>;
+	/** Like {@link totalRows}, which tables cannot give if they have to ask somebody else. */
+	async countRows(settings: QueryContext["settings"]): Promise<number | undefined> {
+		return this.totalRows(settings);
+	}
 
 	/** Like {@link totalRows} for a query with conditions that only depend on the partition. */
 	totalRowsByPartition(_query: SelectQuery, _sets: PreparedSets, _context: QueryContext): number | undefined {
