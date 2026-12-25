@@ -222,9 +222,12 @@ export class ReadFromMergeTree extends FilterableSource {
 		if (final) for (const name of [rules.sign, rules.version]) if (name) keep.add(name);
 
 		const { progress } = context;
+		const { quota } = context.root;
 		const count = (rows: number, bytes: number): void => {
 			progress.readRows += rows;
 			progress.readBytes += bytes;
+			quota?.use("read_rows", rows);
+			quota?.use("read_bytes", bytes);
 		};
 		const reversed = !final && inputOrder?.direction === -1;
 		const plan: Omit<ReadPlan, "onRead"> = {

@@ -39,3 +39,20 @@ acl_u> SELECT count() FROM numbers(1)
 	Code: 201. DB::Exception: Quota for user `acl_u` for 3155695200s has been exceeded: errors = 3/1. Interval will end at 2069-12-31 06:00:00. Name of quota template: `acl_q`. (QUOTA_EXCEEDED)
 proton> SELECT count() FROM acl_d.m
 	1
+
+## quotas count what is read of a table
+proton> CREATE USER acl_u
+proton> CREATE DATABASE acl_d
+proton> CREATE STREAM acl_d.m(a int64) ENGINE = MergeTree ORDER BY a
+proton> INSERT INTO acl_d.m(a) SELECT number FROM numbers(20000)
+proton> GRANT SELECT ON acl_d.* TO acl_u
+proton> CREATE QUOTA acl_q FOR INTERVAL 100 year MAX read_rows = 10000 TO acl_u
+acl_u> SELECT max(a) FROM acl_d.m WHERE a < 100
+	99
+acl_u> SELECT max(a) FROM acl_d.m SETTINGS max_threads = 1, max_block_size = 65536
+	Code: 201. DB::Exception: Quota for user `acl_u` for 3155695200s has been exceeded: read_rows = 28192/10000. Interval will end at 2069-12-31 06:00:00. Name of quota template: `acl_q`. (QUOTA_EXCEEDED)
+proton> ALTER QUOTA acl_q FOR INTERVAL 100 year MAX read_rows = 1000000, read_bytes = 100000
+acl_u> SELECT max(a) FROM acl_d.m SETTINGS max_threads = 1, max_block_size = 65536
+	Code: 201. DB::Exception: Quota for user `acl_u` for 3155695200s has been exceeded: read_bytes = 225536/100000. Interval will end at 2069-12-31 06:00:00. Name of quota template: `acl_q`. (QUOTA_EXCEEDED)
+proton> SELECT read_rows, read_bytes FROM system.quotas_usage WHERE quota_name = 'acl_q'
+	48192	225536
