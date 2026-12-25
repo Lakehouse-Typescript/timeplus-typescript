@@ -1,4 +1,5 @@
 /** Compares the functions of dates and times with a running Proton. Arguments: groups of functions to run, all if there are none. */
+import "../src/functions/core/index.ts";
 import "../src/functions/dates/index.ts";
 import { type CompareOptions, column, constant, FunctionComparer, type Input, randomColumn } from "./functions.ts";
 import { pick, quote, random } from "./random-values.ts";
@@ -167,6 +168,250 @@ const groups: Record<string, () => Promise<void>> = {
 		await compare("time_diff", [constant("now()"), constant("1")]);
 		await compare("time_diff", [constant("1"), constant("now()")]);
 		await compare("time_diff", [constant("1")]);
+	},
+	async names() {
+		for (const part of "year quarter month week day_of_year day weekday hour minute second x Year".split(" ")) {
+			for (const moment of moments()) {
+				await compare("date_name", [constant(quote(part)), moment]);
+				await compare("date_name", [constant(quote(part)), moment, constant(quote(zone()))]);
+			}
+		}
+		for (const moment of [...moments(), ...others()]) await compare("month_name", [moment]);
+		await compare("month_name", []);
+		await compare("date_name", []);
+		await compare("date_name", [constant("1"), constant("now()")]);
+		await compare("date_name", [constant("'day'"), constant("1")]);
+		await compare("date_name", [constant("'day'"), constant("now()"), constant("1")]);
+		await compare("date_name", [constant("'day'"), constant("now()"), constant("'x'")]);
+		await compare("date_name", [constant("'day'"), constant("today()"), constant("'x'")]);
+		await compare("date_name", [column("string", ["'day'", "'hour'"]), constant("now()")]);
+	},
+	async intervalSums() {
+		const units = "nanosecond microsecond millisecond second minute hour day week month quarter year".split(" ");
+		const interval = () => `to_interval_${pick(units)}(${random(20) - 10})`;
+		const tuple = () => constant(`tuple_cast(${Array.from({ length: 1 + random(3) }, interval).join(", ")})`);
+		for (let i = 0; i < 100; i++) {
+			for (const name of ["add_tuple_of_intervals", "subtract_tuple_of_intervals"]) {
+				for (const moment of moments()) await compare(name, [moment, tuple()], { ignoreMessages: true });
+				await compare(name, [constant("'2020-01-31'::date"), constant("to_interval_day(1)")]);
+				await compare(name, [constant("'2020-01-31'::date"), constant("(1, 2)")]);
+				await compare(name, [constant("'2020-01-31'::date"), constant("(1, 'a')")]);
+				await compare(name, [constant("1"), tuple()]);
+			}
+			for (const name of ["add_interval", "subtract_interval"]) {
+				await compare(name, [constant(interval()), constant(interval())]);
+				await compare(name, [tuple(), constant(interval())]);
+				await compare(name, [constant("to_interval_day(1)"), constant("to_interval_day(5)")]);
+				await compare(name, [constant("1"), constant("to_interval_day(5)")]);
+				await compare(name, [constant("(1, 2)"), constant("to_interval_day(5)")]);
+				await compare(name, [constant("to_interval_day(5)"), constant("1")]);
+			}
+		}
+	},
+	async now() {
+		// The time of the server is another one: only types and errors can be the same.
+		const options = { normalize: () => 0 };
+		const nullable = constant("to_nullable('UTC')");
+		const wrong = [constant("1"), constant("'x'"), constant("''"), constant("[1]"), nullable, constant("null"), constant("now()")];
+		const zones = [constant("'Asia/Tokyo'"), constant("'UTC'::low_cardinality(string)"), column("string", ["'UTC'", "'Asia/Tokyo'"])];
+		for (const name of ["now", "now_in_block", "earliest_timestamp", "earliest_ts", "today", "yesterday", "utc_timestamp", "timezone"]) {
+			await compare(name, [], options);
+			for (const arg of [...wrong, ...zones]) await compare(name, [arg], options);
+			await compare(name, [constant("'UTC'"), constant("1")], options);
+		}
+		await compare("now64", [], options);
+		for (const scale of ["0", "3::uint64", "9", "10", "18", "19", "256", "-1", "true", "null", "to_nullable(2)", "1.5", "'a'"]) {
+			await compare("now64", [constant(scale)], options);
+			for (const arg of [...wrong, ...zones]) await compare("now64", [constant(scale), arg], options);
+		}
+		await compare("now64", [column("uint8", ["1", "2"])], options);
+		await compare("now64", [constant("1"), constant("'UTC'"), constant("1")], options);
+	},
+	async zones() {
+		const nullables = [randomColumn("nullable(datetime('Asia/Tokyo'))", rows), constant("null"), constant("now()::dynamic")];
+		for (const moment of [...moments(), ...others(), ...nullables, randomColumn("low_cardinality(datetime)", rows)]) {
+			await compare("timezone_of", [moment]);
+			for (const name of ["UTC", "", "x", zone(), zone()]) await compare("to_timezone", [moment, constant(quote(name))]);
+			await compare("to_timezone", [moment, column("string", ["'UTC'", "'Asia/Tokyo'"])]);
+			await compare("to_timezone", [moment, constant("1")]);
+			await compare("to_timezone", [moment]);
+		}
+	},
+	async make() {
+		const integers = (from: number, until: number, type = "int32") => {
+			const values = Array.from({ length: rows }, () => String(from + random(until - from)));
+			return column(type, values);
+		};
+		const parts = (first: number, last: number) => [
+			integers(first, last),
+			integers(1, 13, pick(["uint8", "float32", "int256"])),
+			integers(1, 32, pick(["uint8", "float64", "decimal(9, 2)"])),
+			integers(0, 24),
+			integers(0, 60, "uint64"),
+			integers(0, 60),
+		];
+		const fractions = ["float32", "float64"].map((type) =>
+			column(
+				type,
+				Array.from({ length: rows }, () => pick(["nan", "-1", "0", "1.7", "123", "999.5", "1e8", "1e30", String(random(1e9))])),
+			),
+		);
+		for (let i = 0; i < 20; i++) {
+			for (const name of ["make_date", "make_date32"]) {
+				await compare(name, parts(1960, 2160).slice(0, 3));
+				await compare(name, parts(1890, 2310).slice(0, 3));
+				await compare(name, [integers(2140, 2155), integers(4, 8), integers(3, 8)]);
+				await compare(name, [integers(1890, 2310), integers(-1, 15), integers(-1, 35)]);
+				await compare(name, [randomColumn("float32", rows), randomColumn("float64", rows), randomColumn("decimal(18, 5)", rows)]);
+				await compare(name, [integers(1950, 2100), constant("2"), integers(28, 32)]);
+				await compare(name, [constant("2020.7"), constant("2.9"), constant(String(random(32)))]);
+			}
+			const all = () => [
+				parts(1960, 2120),
+				parts(1890, 2310),
+				[integers(1890, 2310), integers(-1, 15), integers(-1, 35), integers(-2, 102), integers(-2, 102), integers(-2, 102)],
+			];
+			for (const args of all()) {
+				await compare("make_datetime", args);
+				await compare("make_datetime", [...args, constant(quote(zone()))]);
+				await compare("make_datetime64", args);
+				await compare("make_datetime64", [...args, pick(fractions)]);
+				await compare("make_datetime64", [...args, pick(fractions), constant(String(random(10)))]);
+				await compare("make_datetime64", [...args, constant("5"), constant("9"), constant(quote(zone()))]);
+			}
+		}
+		const one = constant("1");
+		const text = constant("'1'");
+		for (const name of ["make_date", "make_date32", "make_datetime", "make_datetime64"]) {
+			for (let count = 0; count < 11; count++) {
+				const ones = Array.from({ length: count }, () => one);
+				await compare(name, ones);
+				for (let i = 0; i < count; i++) await compare(name, ones.with(i, text));
+				if (count > 0) await compare(name, ones.with(0, constant("null")));
+				if (count > 0) await compare(name, ones.with(count - 1, constant("now()")));
+				if (count > 0) await compare(name, ones.with(count - 1, column("nullable(uint8)", ["1", "null", "2"])));
+			}
+		}
+		for (const precision of ["-1", "0", "9", "10", "1.7", "1.7::decimal(9, 2)", "0.05::decimal(9, 2)", "-0.5", "nan"]) {
+			await compare("make_datetime64", [...Array.from({ length: 7 }, () => one), constant(precision)]);
+		}
+	},
+	async slots() {
+		const durations = (type: string, most: number) =>
+			column(
+				type,
+				Array.from({ length: rows }, () => String(random(most) + (type === "uint32" ? 0 : -5))),
+			);
+		for (let i = 0; i < 40; i++) {
+			const start = pick([
+				randomColumn("datetime", rows),
+				randomColumn(`datetime('${zone()}')`, rows),
+				constant("'2020-01-01 10:20:30'::datetime"),
+			]);
+			const width = constant(pick(["1000", "3600", "77::uint8", "100000::uint64"]));
+			for (const duration of [durations("uint32", 10000), constant("5000::uint32")]) {
+				await compare("time_slots", [start, duration]);
+				await compare("time_slots", [start, duration, width]);
+			}
+			const start64 = pick([
+				randomColumn(`datetime64(${random(9)}, '${zone()}')`, rows),
+				constant("'2020-01-01 10:20:30.123'::datetime64(3)"),
+			]);
+			const width64 = constant(pick(["1000::decimal64(0)", "3600.5::decimal64(1)", "77.1::decimal64(4)"]));
+			for (const duration of [durations(`decimal64(${random(9)})`, 1000), constant("5000::decimal64(2)")]) {
+				await compare("time_slots", [start64, duration]);
+				await compare("time_slots", [start64, duration, width64]);
+			}
+		}
+		const now = constant("'2020-01-01 10:20:30'::datetime");
+		const now64 = constant("'2020-01-01 10:20:30'::datetime64(3)");
+		const ten = constant("10::uint32");
+		await compare("time_slots", [now]);
+		await compare("time_slots", [now, constant("1")]);
+		await compare("time_slots", [now, ten, constant("0")]);
+		await compare("time_slots", [now, ten, constant("'a'")]);
+		await compare("time_slots", [now, ten, constant("1"), constant("1")]);
+		await compare("time_slots", [now, ten, column("uint8", ["1", "2"])]);
+		await compare("time_slots", [now64, ten]);
+		await compare("time_slots", [now64, constant("1::decimal32(2)")]);
+		await compare("time_slots", [now64, constant("1::decimal64(2)"), ten]);
+		await compare("time_slots", [now64, constant("1::decimal64(2)"), constant("0::decimal64(2)")]);
+		await compare("time_slots", [now64, constant("1::decimal64(2)"), constant("-1::decimal64(2)")]);
+		await compare("time_slots", [constant("today()"), ten]);
+		await compare("time_slots", [constant("1"), ten]);
+	},
+	async format() {
+		const mysql = [..."abcCdDefFgGhHiIjklmMnpQrRsStTuUvVwWxXyYzqZ%"].map((letter) => `%${letter}`);
+		const joda = [..."GCYxweEyDMdaKhHkmszZb"].flatMap((letter) => [1, 2, 3, 4, 6].map((count) => letter.repeat(count)));
+		// Proton writes what happens to be in memory for some parts next to %W.
+		const uncertain = /%[WM].*%[DFrRTfez]|%[DFrRTfez].*%[WM]/;
+		const mysqlFormats = [
+			"",
+			"no parts",
+			"%",
+			"%Y%",
+			"%W%",
+			"%W%U%",
+			"%U%",
+			"%Y-%m-%d %H:%i:%S.%f",
+			"%%%Y%%",
+			"\n%W, %d %b\t%Y",
+			"%M %d, %y",
+		];
+		const jodaFormats = ["", "yyyy-MM-dd HH:mm:ss", "'a''b' yy ''' '", "'abc", "yyyy'", "[yyyy]ü", "''''"];
+		const names = ["format_datetime", "from_unix_timestamp", "DATE_FORMAT", "from_unixtime"];
+		for (const name of [...names, "format_datetime_in_joda_syntax", "from_unix_timestamp_in_joda_syntax"]) {
+			const isJoda = name.endsWith("syntax");
+			const parts = isJoda ? joda : mysql;
+			const mixed = Array.from({ length: 30 }, () =>
+				Array.from({ length: 1 + random(5) }, () => pick(parts) + pick(["", " ", "-", ".", "::"])).join(""),
+			);
+			for (const format of [...parts, ...(isJoda ? jodaFormats : mysqlFormats), ...mixed]) {
+				if (uncertain.test(format)) continue;
+				const text = constant(quote(format));
+				for (const value of format.includes("M") ? ["0", "1"] : ["0"]) {
+					const options = { settings: { formatdatetime_parsedatetime_m_is_month_name: value }, errorRows: 2 };
+					const chosen = [pick(days()), pick(times()), pick(times())];
+					if (name.startsWith("from")) chosen.push(randomColumn(pick(["uint8", "int32", "uint32", "int64", "uint64"]), 20));
+					const ownZones = column(
+						"string",
+						Array.from({ length: rows }, () => quote(zone())),
+					);
+					for (const moment of chosen) {
+						await compare(name, [moment, text], options);
+						await compare(name, [moment, text, pick([constant(quote(zone())), ownZones])], options);
+					}
+					await compare(name, [constant("'2020-05-06 17:08:09.012'::datetime64(3)"), text, constant("'Asia/Tokyo'")], options);
+				}
+			}
+			const text = constant("'%Y yyyy'");
+			for (const first of [...others(), constant("to_int256(1)"), constant("true"), constant("now()")]) {
+				if (!name.startsWith("from")) await compare(name, [first]);
+				await compare(name, [first, text]);
+				await compare(name, [first, constant("1")]);
+				await compare(name, [first, constant("1"), constant("'UTC'")]);
+				await compare(name, [first, text, constant("''")]);
+				await compare(name, [first, text, constant("1")]);
+				await compare(name, [first, text, constant("'x'")]);
+				await compare(name, [first, text, text, text]);
+			}
+			await compare(name, [constant("now()"), column("string", ["'%Y'", "'%d'"])]);
+			for (const zones of [constant("''"), column("string", ["'UTC'", "''"]), column("string", ["'UTC'", "'x'"])]) {
+				await compare(name, [column("datetime", ["1", "2"]), text, zones]);
+			}
+			await compare(name, []);
+		}
+		// Parts of a second whose first digit is not 0; the rest is left to chance in Proton.
+		for (let scale = 1; scale <= 9; scale++) {
+			const seconds = Array.from({ length: rows }, () => {
+				const digits = `${1 + random(9)}${random(1e9)}`.padEnd(scale, "7").slice(0, scale);
+				return quote(`2020-01-02 03:04:05.${digits}`);
+			});
+			for (let count = 1; count < 12; count++) {
+				const text = constant(quote("S".repeat(count)));
+				await compare("format_datetime_in_joda_syntax", [column(`datetime64(${scale})`, seconds), text]);
+			}
+		}
 	},
 	/** Numbers so large that the arithmetic wraps. */
 	async shiftFar() {

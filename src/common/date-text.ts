@@ -25,7 +25,8 @@ for (let i = 0; i < 100; i++) {
 	pairs[2 * i + 1] = zero + (i % 10);
 }
 
-function putPair(bytes: Uint8Array, at: number, value: number): void {
+/** Writes a number below 100 with two digits. */
+export function putPair(bytes: Uint8Array, at: number, value: number): void {
 	bytes[at] = pairs[2 * value]!;
 	bytes[at + 1] = pairs[2 * value + 1]!;
 }

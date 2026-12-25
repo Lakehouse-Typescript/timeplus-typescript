@@ -278,26 +278,26 @@ function defineWeekFunction({ name, aliases, kind, compute, since1970, monotonic
 	};
 }
 
-/** Functions of the time of the day. Each gets seconds since 1970 and fills a column. */
+/** Functions of the time of the day. Each gets seconds since 1970 and gives a number for each. */
 interface ClockFunction {
 	readonly name: string;
 	readonly aliases?: readonly string[];
-	readonly type: DataType;
-	readonly fill: (times: Seconds, zone: TimeZone) => ColumnVector;
+	readonly kind: "u8" | "i32";
+	readonly fill: (times: Seconds, zone: TimeZone) => Uint8Array | Int32Array;
 	readonly monotonicity: Monotonicity;
 }
 
-function hours(times: Seconds, zone: TimeZone): ColumnVector {
+export function hoursOf(times: Seconds, zone: TimeZone): Uint8Array {
 	const clocks = clocksOf(times, zone);
 	const result = new Uint8Array(clocks.length);
 	for (let row = 0; row < clocks.length; row++) {
 		const clock = clocks[row]!;
 		result[row] = clock <= -3600 ? 23 : ((clock % secondsPerDay) / 3600) | 0;
 	}
-	return new ColumnVector("u8", result);
+	return result;
 }
 
-function minutes(times: Seconds, zone: TimeZone): ColumnVector {
+export function minutesOf(times: Seconds, zone: TimeZone): Uint8Array {
 	const result = new Uint8Array(times.length);
 	if (zone.wholeHours && times instanceof Uint32Array) {
 		for (let row = 0; row < times.length; row++) result[row] = ((times[row]! % 3600) / 60) | 0;
@@ -312,10 +312,10 @@ function minutes(times: Seconds, zone: TimeZone): ColumnVector {
 			}
 		}
 	}
-	return new ColumnVector("u8", result);
+	return result;
 }
 
-function seconds(times: Seconds, zone: TimeZone): ColumnVector {
+export function secondsOfMinute(times: Seconds, zone: TimeZone): Uint8Array {
 	const result = new Uint8Array(times.length);
 	if (zone.wholeMinutes) {
 		for (let row = 0; row < times.length; row++) {
@@ -326,37 +326,38 @@ function seconds(times: Seconds, zone: TimeZone): ColumnVector {
 		const clocks = clocksOf(times, zone);
 		for (let row = 0; row < clocks.length; row++) result[row] = clocks[row]! % 60;
 	}
-	return new ColumnVector("u8", result);
+	return result;
 }
 
-function offsets(times: Seconds, zone: TimeZone): ColumnVector {
+export function offsetsOf(times: Seconds, zone: TimeZone): Int32Array {
 	const result = new Int32Array(times.length);
 	for (let row = 0; row < times.length; row++) result[row] = zone.offsetAt(times[row]!);
-	return new ColumnVector("i32", result);
+	return result;
 }
 
 const hourOf = (clock: number) => Math.floor(clock / 3600);
 
 const clockFunctions: readonly ClockFunction[] = [
-	{ name: "to_hour", aliases: ["hour"], type: types.uint8, fill: hours, monotonicity: increasingWithin((index) => index) },
+	{ name: "to_hour", aliases: ["hour"], kind: "u8", fill: hoursOf, monotonicity: increasingWithin((index) => index) },
 	{
 		name: "to_minute",
 		aliases: ["minute"],
-		type: types.uint8,
-		fill: minutes,
+		kind: "u8",
+		fill: minutesOf,
 		monotonicity: increasingWithin((index, clock) => index * 100 + hourOf(clock())),
 	},
 	{
 		name: "to_second",
 		aliases: ["second"],
-		type: types.uint8,
-		fill: seconds,
+		kind: "u8",
+		fill: secondsOfMinute,
 		monotonicity: increasingWithin((index, clock) => index * 10000 + Math.floor(clock() / 60)),
 	},
-	{ name: "timezone_offset", type: types.int32, fill: offsets, monotonicity: increasingWithin((index, clock) => index * 100000 + clock()) },
+	{ name: "timezone_offset", kind: "i32", fill: offsetsOf, monotonicity: increasingWithin((index, clock) => index * 100000 + clock()) },
 ];
 
-function defineClockFunction({ name, aliases, type, fill, monotonicity }: ClockFunction): FunctionDefinition {
+function defineClockFunction({ name, aliases, kind, fill, monotonicity }: ClockFunction): FunctionDefinition {
+	const type = kind === "u8" ? types.uint8 : types.int32;
 	return {
 		name,
 		...(aliases && { aliases }),
@@ -369,7 +370,7 @@ function defineClockFunction({ name, aliases, type, fill, monotonicity }: ClockF
 			const [moment] = args as [Argument];
 			const zone = zoneOf(args, 1);
 			if (isDay(moment.type)) return rows === 0 ? type.createColumn() : needsTime(name);
-			return fill(secondsOf(moment), zone);
+			return new ColumnVector(kind, fill(secondsOf(moment), zone));
 		},
 		dynamicResult: type,
 		monotonicity,

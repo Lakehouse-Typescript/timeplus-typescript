@@ -16,10 +16,13 @@ import { decodeUtf8 } from "../src/common/bstr.ts";
 import { DbError, toDbError } from "../src/common/errors.ts";
 import { Settings } from "../src/common/settings.ts";
 import { type Argument, executeFunction, type FunctionContext, findFunction, resolveReturnType } from "../src/functions/function.ts";
-import { LowCardinalityType, parseType } from "../src/types/index.ts";
+import { LowCardinalityType, parseType, setServerTimeZone } from "../src/types/index.ts";
 import { type AnswerColumn, readAnswer } from "./binary-values.ts";
 import { randomLiterals } from "./random-values.ts";
 import { reference } from "./reference.ts";
+
+// The same as on the server to compare with.
+setServerTimeZone("Etc/UTC");
 
 export type Input = { type: string; values: readonly string[] } | { sql: string };
 
@@ -37,6 +40,8 @@ export interface CompareOptions {
 	settings?: Record<string, string>;
 	/** Do not compare the texts of errors, only their codes. */
 	ignoreMessages?: boolean;
+	/** How many rows to look at one by one if one of them has an error; all if absent. */
+	errorRows?: number;
 	/** Changes a value of the result before it is compared, for example to sort an array. */
 	normalize?: (value: Value) => Value;
 }
@@ -119,7 +124,8 @@ export class FunctionComparer {
 			const single = Array.from({ length: rows }, (_, row) =>
 				inputs.map((input) => ("values" in input ? { type: input.type, values: [input.values[row % input.values.length]!] } : input)),
 			);
-			for (let i = 0; i < rows; i += 8) await Promise.all(single.slice(i, i + 8).map((one) => this.compare(name, one, options)));
+			single.length = Math.min(rows, options.errorRows ?? rows);
+			for (let i = 0; i < single.length; i += 8) await Promise.all(single.slice(i, i + 8).map((one) => this.compare(name, one, options)));
 			return;
 		}
 		const given =
@@ -139,10 +145,12 @@ export class FunctionComparer {
 			const type = parseType(input.type);
 			return type instanceof LowCardinalityType ? type.nested.name : undefined;
 		});
-		const structure = real.map(({ input, name }, i) => `${name} ${plain[i] ?? input.type}`).join(", ");
+		// The elements of a lone tuple would be taken for columns, so another column stands next to it.
+		const lonely = real.length === 1 && real[0]!.input.type.startsWith("tuple");
+		const structure = real.map(({ input, name }, i) => `${name} ${plain[i] ?? input.type}`).join(", ") + (lonely ? ", filler uint8" : "");
 		const lines = Array.from(
 			{ length: rows },
-			(_, row) => `(${real.map(({ input }) => input.values[row % input.values.length]).join(", ")})`,
+			(_, row) => `(${real.map(({ input }) => input.values[row % input.values.length]).join(", ")}${lonely ? ", 0" : ""})`,
 		);
 		const values = `values('${structure.replace(/[\\']/g, "\\$&")}', ${lines.join(", ")})`;
 		if (plain.every((type) => type === undefined)) return ` FROM ${values}`;
