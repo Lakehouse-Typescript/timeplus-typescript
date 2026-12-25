@@ -1,5 +1,5 @@
 ;; The last steps of MurmurHash3 on a number of 64 bits.
-(func $hash_64 (param $value i64) (result i64)
+(func $hash_64 (inline) (param $value i64) (result i64)
 	(local.set $value (i64.mul
 		(i64.xor (local.get $value) (i64.shr_u (local.get $value) (i64.const 33)))
 		(i64.const 0xff51afd7ed558ccd)))

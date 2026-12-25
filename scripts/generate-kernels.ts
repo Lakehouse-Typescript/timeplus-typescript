@@ -1,6 +1,7 @@
 /**
  * Makes `src/common/kernels/module.ts` from the WebAssembly text in `scripts/kernels`: a small assembler for the part of the format that
- * is used there. Instructions have to be written with their operands in parentheses.
+ * is used there. Instructions have to be written with their operands in parentheses. Functions with `(inline)` behind their name become part
+ * of those that call them, since engines do not do that on their own, and a call can take longer than what is done there.
  */
 import { readdirSync, readFileSync, writeFileSync } from "node:fs";
 
@@ -10,6 +11,13 @@ type Node = string | readonly Node[];
 const VECTORS = 0xfd;
 
 const types: Readonly<Record<string, number>> = { i32: 0x7f, i64: 0x7e, v128: 0x7b };
+
+/** Instructions that give a zero of each type. */
+const zeros: Readonly<Record<string, readonly number[]>> = {
+	i32: [0x41, 0],
+	i64: [0x42, 0],
+	v128: [VECTORS, 12, ...new Array(16).fill(0)],
+};
 
 /** Instructions whose code is all there is to them. */
 const plain: Readonly<Record<string, number | readonly number[]>> = {
@@ -130,19 +138,30 @@ interface Function {
 	readonly code: number[];
 }
 
-function readFunction(node: Node, functions: readonly string[]): Function {
+const isInline = (node: Node): boolean => (node as readonly Node[]).some((part) => part[0] === "inline");
+
+function readFunction(node: Node, functions: readonly string[], inline: ReadonlyMap<string, Node>): Function {
 	const [, name, ...parts] = node as readonly [string, string, ...Node[]];
-	const locals = new Map<string, number>();
+	let locals = new Map<string, number>();
 	const params: number[] = [];
 	const results: number[] = [];
 	const others: number[] = [];
 	let exported: string | undefined;
 	const labels: string[] = [];
+	/** Where the labels of the function begin whose code is written, which can be one inside of this one. */
+	let ownLabels = 0;
+	/** The variables of functions that became part of this one. */
+	const inner = new Map<string, Map<string, number>>();
 
 	const find = (local: Node | undefined): number[] => {
 		const place = locals.get(local as string);
 		if (place === undefined) throw new Error(`There is no variable ${local} in ${name}`);
 		return unsigned(place);
+	};
+	/** Adds the variable of a parameter or a local. */
+	const declare = (target: Map<string, number>, [, variable, type]: readonly string[], list: number[]): void => {
+		target.set(variable!, params.length + others.length);
+		list.push(types[type!]!);
 	};
 	const all = (nodes: readonly Node[]): number[] => nodes.flatMap(write);
 	const block = (label: string, nodes: readonly Node[]): number[] => {
@@ -153,12 +172,39 @@ function readFunction(node: Node, functions: readonly string[]): Function {
 	};
 	const depth = (label: Node | undefined): number[] => {
 		const place = labels.lastIndexOf(label as string);
-		if (place < 0) throw new Error(`There is no label ${label} in ${name}`);
+		if (place < ownLabels) throw new Error(`There is no label ${label} in ${name}`);
 		return unsigned(labels.length - 1 - place);
+	};
+	/** The code of a function in place of its call, with the operands on the stack. */
+	const insert = (callee: Node): number[] => {
+		const [, title, ...nodes] = callee as readonly [string, string, ...Node[]];
+		const of = (kind: string): (readonly string[])[] => nodes.filter((part) => part[0] === kind) as (readonly string[])[];
+		let own = inner.get(title);
+		if (!own) {
+			own = new Map();
+			for (const part of [...of("param"), ...of("local")]) declare(own, part, others);
+			inner.set(title, own);
+		}
+		const [outerLocals, outerLabels] = [locals, ownLabels];
+		locals = own;
+		ownLabels = labels.push("(return)") - 1;
+		const code = [
+			...of("param")
+				.reverse()
+				.flatMap(([, param]) => [variables["local.set"]!, ...find(param)]),
+			...of("local").flatMap(([, local, type]) => [...zeros[type!]!, variables["local.set"]!, ...find(local)]),
+			...[0x02, types[of("result")[0]?.[1] ?? ""] ?? 0x40],
+			...all(nodes.filter((part) => !/^(param|local|result|inline)$/.test(part[0] as string))),
+			0x0b,
+		];
+		labels.pop();
+		[locals, ownLabels] = [outerLocals, outerLabels];
+		return code;
 	};
 
 	function write(instruction: Node): number[] {
 		const [operation, ...rest] = instruction as readonly [string, ...Node[]];
+		if (operation === "return" && labels[ownLabels] === "(return)") return [...all(rest), 0x0c, ...unsigned(labels.length - 1 - ownLabels)];
 		if (operation in plain) return [...all(rest), ...[plain[operation]!].flat()];
 		if (operation in variables) return [...all(rest.slice(1)), variables[operation]!, ...find(rest[0])];
 		if (operation in memory) {
@@ -185,6 +231,8 @@ function readFunction(node: Node, functions: readonly string[]): Function {
 				return [...write(condition), 0x04, 0x40, ...block("", yes.slice(1)), ...other, 0x0b];
 			}
 			case "call": {
+				const callee = inline.get(rest[0] as string);
+				if (callee) return [...all(rest.slice(1)), ...insert(callee)];
 				const place = functions.indexOf(rest[0] as string);
 				if (place < 0) throw new Error(`There is no function ${rest[0]}`);
 				return [...all(rest.slice(1)), 0x10, ...unsigned(place)];
@@ -199,12 +247,10 @@ function readFunction(node: Node, functions: readonly string[]): Function {
 
 	const code: number[] = [];
 	for (const part of parts) {
-		const [kind, first, second] = part as readonly string[];
+		const [kind, first] = part as readonly string[];
 		if (kind === "export") exported = first!.slice(1, -1);
-		else if (kind === "param" || kind === "local") {
-			locals.set(first!, locals.size);
-			(kind === "param" ? params : others).push(types[second!]!);
-		} else if (kind === "result") results.push(types[first!]!);
+		else if (kind === "param" || kind === "local") declare(locals, part as readonly string[], kind === "param" ? params : others);
+		else if (kind === "result") results.push(types[first!]!);
 		else code.push(...write(part));
 	}
 	const body = [...vector(others.map((type) => [1, type])), ...code, 0x0b];
@@ -213,9 +259,11 @@ function readFunction(node: Node, functions: readonly string[]): Function {
 
 /** The bytes of a module with all functions of some texts, and with a memory that it exports too. */
 export function assemble(texts: readonly string[]): Uint8Array {
-	const nodes = texts.flatMap(parse);
+	const all = texts.flatMap(parse);
+	const inline = new Map(all.filter(isInline).map((node) => [node[1] as string, node]));
+	const nodes = all.filter((node) => !isInline(node));
 	const names = nodes.map((node) => node[1] as string);
-	const functions = nodes.map((node) => readFunction(node, names));
+	const functions = nodes.map((node) => readFunction(node, names, inline));
 	const exported = functions.flatMap(({ exported }, i) => (exported === undefined ? [] : [[...named(exported), 0, ...unsigned(i)]]));
 	return Uint8Array.from([
 		...[0x00, 0x61, 0x73, 0x6d, 0x01, 0x00, 0x00, 0x00],

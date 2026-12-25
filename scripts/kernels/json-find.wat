@@ -20,7 +20,7 @@
 	(local.get $p))
 
 ;; Whether a byte goes on with a character of UTF-8.
-(func $json_goes_on (param $byte i32) (result i32)
+(func $json_goes_on (inline) (param $byte i32) (result i32)
 	(i32.eq (i32.and (local.get $byte) (i32.const 0xc0)) (i32.const 0x80)))
 
 ;; The place behind the characters from $p on that have more than one byte, or -1.
@@ -62,7 +62,7 @@
 
 ;; The bytes of the 16 at $p, as bits, that are not simply part of a string: quotation marks, backslashes and all outside of ASCII, which,
 ;; seen with a sign, are less than a space.
-(func $json_stops (param $p i32) (result i32)
+(func $json_stops (inline) (param $p i32) (result i32)
 	(local $bytes v128)
 	(local.set $bytes (v128.load (local.get $p)))
 	(i8x16.bitmask (v128.or
@@ -100,7 +100,7 @@
 	(i32.const -1))
 
 ;; The place behind the digits from $p on.
-(func $json_digits (param $p i32) (result i32)
+(func $json_digits (inline) (param $p i32) (result i32)
 	(loop $next
 		(if (i32.le_u (i32.sub (i32.load8_u (local.get $p)) (i32.const 48)) (i32.const 9)) (then
 			(local.set $p (i32.add (local.get $p) (i32.const 1)))
@@ -109,7 +109,7 @@
 
 ;; The place behind what comes after the whole part of a number, which begins at $start. A number that may be too large for a double is left
 ;; to the parser.
-(func $json_fraction (param $p i32) (param $start i32) (result i32)
+(func $json_fraction (inline) (param $p i32) (param $start i32) (result i32)
 	(local $first i32) (local $byte i32)
 	(if (i32.eq (i32.load8_u (local.get $p)) (i32.const 46)) (then
 		(local.set $first (i32.add (local.get $p) (i32.const 1)))
@@ -124,7 +124,7 @@
 	(select (i32.const -2) (local.get $p) (i32.gt_u (i32.sub (local.get $p) (local.get $start)) (i32.const 200))))
 
 ;; Whether two pieces of memory are the same.
-(func $json_same (param $a i32) (param $b i32) (param $size i32) (result i32)
+(func $json_same (inline) (param $a i32) (param $b i32) (param $size i32) (result i32)
 	(block $done
 		(loop $next
 			(br_if $done (i32.eqz (local.get $size)))
@@ -135,7 +135,7 @@
 	(i32.const 1))
 
 ;; Writes down what is from $start to $p, and gives its kind. $hasSlash is whether it is a string with a backslash.
-(func $json_note (param $start i32) (param $p i32) (param $o i32) (param $chars i32) (param $hasSlash i32) (result i32)
+(func $json_note (inline) (param $start i32) (param $p i32) (param $o i32) (param $chars i32) (param $hasSlash i32) (result i32)
 	(local $byte i32) (local $place i32) (local $digit i32) (local $number i64)
 	(i32.store offset=4 (local.get $o) (i32.sub (local.get $start) (local.get $chars)))
 	(i32.store offset=8 (local.get $o) (i32.sub (local.get $p) (local.get $chars)))

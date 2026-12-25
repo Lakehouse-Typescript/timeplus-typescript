@@ -62,7 +62,7 @@
 	(call $lz4_sequence (local.get $anchor) (i32.sub (local.get $end) (local.get $anchor)) (i32.const 0) (i32.const 0) (local.get $o)))
 
 ;; The place in the table for the bytes at $p: 4 of them for small blocks, else 5.
-(func $lz4_slot (param $p i32) (param $table i32) (param $small i32) (result i32)
+(func $lz4_slot (inline) (param $p i32) (param $table i32) (param $small i32) (result i32)
 	(if (local.get $small) (then (return (i32.add (local.get $table) (i32.shl
 		(i32.shr_u (i32.mul (i32.load (local.get $p)) (i32.const 0x9e3779b1)) (i32.const 19))
 		(i32.const 2))))))
@@ -73,7 +73,7 @@
 		(i32.const 2))))
 
 ;; The end of the bytes from $p that are the same as those from $m.
-(func $lz4_match_end (param $p i32) (param $m i32) (param $limit i32) (result i32)
+(func $lz4_match_end (inline) (param $p i32) (param $m i32) (param $limit i32) (result i32)
 	(local $different i64)
 	(block $slow
 		(loop $words
@@ -94,7 +94,7 @@
 	(local.get $p))
 
 ;; Writes bytes as they are and then a match, which is left out at the end of a block (length 0). Gives the place behind it.
-(func $lz4_sequence (param $from i32) (param $literals i32) (param $distance i32) (param $length i32) (param $o i32) (result i32)
+(func $lz4_sequence (inline) (param $from i32) (param $literals i32) (param $distance i32) (param $length i32) (param $o i32) (result i32)
 	(local $extra i32) (local $stop i32)
 	(local.set $extra (select (i32.sub (local.get $length) (i32.const 4)) (i32.const 0) (local.get $length)))
 	(i32.store8 (local.get $o) (i32.or
