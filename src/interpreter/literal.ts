@@ -1,11 +1,18 @@
 import { type Value, VariantValue } from "../columns/index.ts";
+import { ByteWriter } from "../common/bytes.ts";
+import { DbError } from "../common/errors.ts";
+import { Settings } from "../common/settings.ts";
 import type { LiteralValue } from "../parser/ast.ts";
+import { formatSettingsFrom, getSerialization } from "../serialization/index.ts";
 import {
 	ArrayType,
 	type DataType,
+	DecimalType,
 	getLeastSupertype,
 	getLeastSupertypeOrVariant,
 	isArray,
+	isDateTime64,
+	isDecimal,
 	isLowCardinality,
 	isMap,
 	isNullable,
@@ -18,7 +25,6 @@ import {
 	TupleType,
 	types,
 } from "../types/index.ts";
-import { DbError } from "../common/errors.ts";
 import { convertValue } from "./convert-value.ts";
 
 const onlyNull = new NullableType(types.nothing);
@@ -49,6 +55,11 @@ export function literalType(literal: LiteralValue, useVariant = false): DataType
 				supertype(literal.value.map(([key]) => literalType(key, useVariant))),
 				supertype(literal.value.map(([, value]) => literalType(value, useVariant))),
 			);
+		case "decimal32":
+		case "decimal64":
+		case "decimal128":
+		case "decimal256":
+			return DecimalType.widest(literal.type, literal.scale);
 		default:
 			return types[literal.type];
 	}
@@ -71,7 +82,7 @@ function plainValue(literal: LiteralValue): { value: Value; type: DataType | und
 		case "map":
 			return { value: null, type: undefined };
 		default:
-			return { value: literal.value, type: types[literal.type] };
+			return { value: literal.value, type: "scale" in literal ? DecimalType.widest(literal.type, literal.scale) : types[literal.type] };
 	}
 }
 
@@ -116,6 +127,14 @@ export function canBeNull(type: DataType): boolean {
 	return isLowCardinality(type) ? isNullable(type.nested) : type.id === "nullable" || type.id === "variant" || type.id === "dynamic";
 }
 
+const textSettings = formatSettingsFrom(new Settings());
+
+function textOf(value: Value, type: DataType): string {
+	const output = new ByteWriter();
+	getSerialization(type).writeText("escaped", type.columnOf([value]), 0, output, textSettings);
+	return output.toString();
+}
+
 /** A value as a constant of the syntax tree, as if it had been written there. Undefined if constants cannot have the type. */
 export function valueToLiteral(value: Value, type: DataType): LiteralValue | undefined {
 	if (value === null) return { type: "null" };
@@ -150,6 +169,17 @@ export function valueToLiteral(value: Value, type: DataType): LiteralValue | und
 		case "string":
 		case "fixed_string":
 			return { type: "string", value: value as string };
+		case "uuid":
+		case "ipv4":
+			return { type: type.id, value: value as number | bigint, text: textOf(value, type) };
+		case "ipv6":
+			return { type: type.id, value: value as string, text: textOf(value, type) };
+	}
+	if (isDecimal(type)) return { type: type.id, value: value as number | bigint, scale: type.scale, text: textOf(value, type) };
+	if (isDateTime64(type)) {
+		// Its ticks are kept as a decimal.
+		const decimal = DecimalType.widest("decimal64", type.scale);
+		return { type: "decimal64", value: value as bigint, scale: type.scale, text: textOf(value, decimal) };
 	}
 	if (isArray(type) || isTuple(type)) {
 		const list = (value as Value[]).map((element, i) => valueToLiteral(element, isTuple(type) ? type.elements[i]! : type.nested));

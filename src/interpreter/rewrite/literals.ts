@@ -1,31 +1,14 @@
 import { ByteWriter } from "../../common/bytes.ts";
 import { sipHash128 } from "../../common/hash/sip.ts";
 import type { Expression, LiteralValue } from "../../parser/index.ts";
+import { literalTypeNumbers, writeLiteral } from "../../parser/literal-values.ts";
 import { nameOf, treeKey } from "./walk.ts";
 
 /** Order of constants and of expressions, as far as it can be seen in rewritten queries. */
 
-type LiteralType = LiteralValue["type"];
-
-const typeNumbers: Record<LiteralType, number> = {
-	null: 0,
-	uint64: 1,
-	int64: 2,
-	float64: 3,
-	uint128: 4,
-	int128: 5,
-	string: 16,
-	array: 17,
-	tuple: 18,
-	uint256: 24,
-	int256: 25,
-	map: 26,
-	bool: 28,
-};
-
 /** Constants of different types are ordered by the type. */
 export function compareLiterals(a: LiteralValue, b: LiteralValue): number {
-	if (a.type !== b.type) return typeNumbers[a.type] - typeNumbers[b.type];
+	if (a.type !== b.type) return literalTypeNumbers[a.type] - literalTypeNumbers[b.type];
 	if (a.type === "null") return 0;
 	if (a.type === "map") return compareLists(a.value.map(entryOf), (b as typeof a).value.map(entryOf));
 	if (a.type === "array" || a.type === "tuple") return compareLists(a.value, (b as typeof a).value);
@@ -48,37 +31,6 @@ function compareLists(a: readonly LiteralValue[], b: readonly LiteralValue[]): n
 /** The value of a whole number, or nothing for all else. */
 export function wholeOf(node: Expression | undefined): bigint | undefined {
 	return node?.kind === "literal" && (node.value.type === "uint64" || node.value.type === "int64") ? node.value.value : undefined;
-}
-
-function writeLiteral(out: ByteWriter, literal: LiteralValue): void {
-	out.u8(typeNumbers[literal.type]);
-	switch (literal.type) {
-		case "null":
-			break;
-		case "bool":
-			out.u8(literal.value ? 1 : 0);
-			break;
-		case "float64":
-			out.f64(literal.value);
-			break;
-		case "string":
-			out.u64(BigInt(literal.value.length));
-			out.text(literal.value);
-			break;
-		case "array":
-		case "tuple":
-			out.u64(BigInt(literal.value.length));
-			for (const item of literal.value) writeLiteral(out, item);
-			break;
-		case "map":
-			out.u64(BigInt(literal.value.length));
-			for (const entry of literal.value) writeLiteral(out, entryOf(entry));
-			break;
-		default: {
-			const words = /64$/.test(literal.type) ? 1 : /128$/.test(literal.type) ? 2 : 4;
-			for (let i = 0; i < words; i++) out.u64(literal.value >> BigInt(64 * i));
-		}
-	}
 }
 
 function writeTree(out: ByteWriter, node: Expression): void {

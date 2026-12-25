@@ -38,6 +38,7 @@ import type {
 	WithItem,
 } from "./ast.ts";
 import { shownEntities } from "./format-access.ts";
+import { writeLiteral } from "./literal-values.ts";
 import { formatLiteral, quoteString } from "./quoting.ts";
 
 /**
@@ -112,58 +113,12 @@ function dumpLiteral(value: LiteralValue): string {
 	}
 }
 
-const typeNumbers: Record<LiteralValue["type"], number> = {
-	null: 0,
-	uint64: 1,
-	int64: 2,
-	float64: 3,
-	uint128: 4,
-	int128: 5,
-	string: 16,
-	array: 17,
-	tuple: 18,
-	uint256: 24,
-	int256: 25,
-	map: 26,
-	bool: 28,
-};
-
-function hashLiteral(out: ByteWriter, literal: LiteralValue): void {
-	out.u8(typeNumbers[literal.type]);
-	switch (literal.type) {
-		case "null":
-			return;
-		case "bool":
-			flag(out, literal.value);
-			return;
-		case "float64":
-			out.f64(literal.value);
-			return;
-		case "string":
-			writeSized(out, literal.value);
-			return;
-		case "array":
-		case "tuple":
-			out.u64(BigInt(literal.value.length));
-			for (const item of literal.value) hashLiteral(out, item);
-			return;
-		case "map":
-			out.u64(BigInt(literal.value.length));
-			for (const entry of literal.value) hashLiteral(out, { type: "tuple", value: entry });
-			return;
-		default: {
-			const words = literal.type.endsWith("64") ? 1 : literal.type.endsWith("128") ? 2 : 4;
-			for (let i = 0; i < words; i++) out.u64(BigInt.asUintN(64, literal.value >> BigInt(64 * i)));
-		}
-	}
-}
-
 function settingsTree(changes: readonly SettingChange[]): TreeNode {
 	return make("Set", [], {
 		hash: (out) => {
 			for (const { name, value } of changes) {
 				writeSized(out, name);
-				hashLiteral(out, value);
+				writeLiteral(out, value);
 			}
 			return false;
 		},
@@ -244,7 +199,7 @@ export function expressionTree(node: Expression): TreeNode {
 				alias,
 				hash: (out) => {
 					out.text("Literal_");
-					hashLiteral(out, node.value);
+					writeLiteral(out, node.value);
 					return false;
 				},
 			});

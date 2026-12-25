@@ -19,7 +19,17 @@ export type LiteralValue =
 	| { type: "float64"; value: number }
 	| { type: "string"; value: string }
 	| { type: "array" | "tuple"; value: LiteralValue[] }
-	| { type: "map"; value: [LiteralValue, LiteralValue][] };
+	| { type: "map"; value: [LiteralValue, LiteralValue][] }
+	| ComputedLiteral;
+
+/**
+ * Constants of types that have no notation of their own. They are not written in queries, but come from what has been computed, for example
+ * the value of a scalar subquery. `value` is the one that columns have, `text` is what is printed in quotes.
+ */
+export type ComputedLiteral =
+	| { type: "decimal32" | "decimal64" | "decimal128" | "decimal256"; value: number | bigint; scale: number; text: string }
+	| { type: "uuid" | "ipv4"; value: number | bigint; text: string }
+	| { type: "ipv6"; value: string; text: string };
 
 interface WithAlias {
 	alias?: string;

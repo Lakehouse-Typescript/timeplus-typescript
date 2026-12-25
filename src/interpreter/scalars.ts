@@ -112,9 +112,9 @@ function nullOf(subquery: Subquery, header: readonly NameAndType[]): Expression 
 	return result;
 }
 
-/** One column out of the row of a subquery: a tuple if there are several. Without a row, columns have their default values. */
+/** One column out of the row of a subquery: a tuple if there are several. Without a row, columns that are not constant have their default values. */
 function combine(header: readonly NameAndType[], row: Chunk | undefined): Block {
-	const columns = header.map(({ type }, i) => (row ? row.columns[i]!.full() : type.columnOf([type.defaultValue()])));
+	const columns = header.map(({ type, constant }, i) => (row ? row.columns[i]!.full() : type.columnOf([constant?.get(0) ?? type.defaultValue()])));
 	if (header.length > 1) {
 		const type = new TupleType(header.map((column) => column.type));
 		return new Block([{ name: "tuple", type, column: new ColumnTuple(columns, 1) }], 1);

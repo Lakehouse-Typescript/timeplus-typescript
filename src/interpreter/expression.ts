@@ -136,6 +136,13 @@ const literalKinds: Record<LiteralValue["type"], string> = {
 	array: "Array",
 	tuple: "Tuple",
 	map: "Map",
+	decimal32: "Decimal32",
+	decimal64: "Decimal64",
+	decimal128: "Decimal128",
+	decimal256: "Decimal256",
+	uuid: "UUID",
+	ipv4: "IPv4",
+	ipv6: "IPv6",
 };
 
 /** A value from the right side of `IN` before it is known what it has to become. */

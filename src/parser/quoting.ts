@@ -56,6 +56,6 @@ export function formatLiteral(value: LiteralValue): string {
 		case "map":
 			return `(${value.value.map(([key, item]) => `(${formatLiteral(key)}, ${formatLiteral(item)})`).join(", ")})`;
 		default:
-			return String(value.value);
+			return "text" in value ? quoteString(value.text) : String(value.value);
 	}
 }

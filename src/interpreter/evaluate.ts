@@ -1,6 +1,6 @@
 import { DbError } from "../common/errors.ts";
 import type { Expression, LiteralValue } from "../parser/ast.ts";
-import { cloneNode, formatNode } from "../parser/index.ts";
+import { cloneNode } from "../parser/index.ts";
 import { type ConstantResult, evaluateSync } from "./constant.ts";
 import type { QueryContext } from "./context.ts";
 import { literalToValue, literalType, valueToLiteral } from "./literal.ts";
@@ -42,8 +42,5 @@ export async function evaluateOrName(node: Expression, context: QueryContext): P
 export async function stringArgument(node: Expression, name: string, context: QueryContext): Promise<string> {
 	const literal = await evaluateOrName(node, context);
 	if (literal.type === "string") return literal.value;
-	throw new DbError(
-		"BAD_ARGUMENTS",
-		`Argument '${name}' must be a literal with type string, got ${literal.type === "null" ? "NULL" : formatNode({ kind: "literal", value: literal })}`,
-	);
+	throw new DbError("BAD_ARGUMENTS", `Argument '${name}' must be a literal with type string, got ${literal.type}`);
 }

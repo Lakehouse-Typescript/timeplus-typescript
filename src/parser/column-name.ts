@@ -1,7 +1,9 @@
+import { ByteWriter } from "../common/bytes.ts";
 import { DbError } from "../common/errors.ts";
-import { SipHash } from "../common/hash/sip.ts";
+import { sipHash128 } from "../common/hash/sip.ts";
 import type { Expression, FunctionCall, Literal, LiteralValue, OrderByElement, WindowDefinition } from "./ast.ts";
 import { formatOneLine } from "./format.ts";
+import { writeLiteral } from "./literal-values.ts";
 import { formatLiteral } from "./quoting.ts";
 import { swapHalves, treeHash } from "./tree.ts";
 
@@ -9,54 +11,6 @@ import { swapHalves, treeHash } from "./tree.ts";
 
 /** Longer arrays and tuples are named by a hash. */
 const MAX_NAMED_ELEMENTS = 100;
-
-/** Numbers of the kinds of values in hashes. */
-const valueKinds: Readonly<Record<LiteralValue["type"], number>> = {
-	null: 0,
-	uint64: 1,
-	int64: 2,
-	float64: 3,
-	uint128: 4,
-	int128: 5,
-	string: 16,
-	array: 17,
-	tuple: 18,
-	map: 26,
-	bool: 28,
-	uint256: 24,
-	int256: 25,
-};
-
-export function hashValue(hash: SipHash, value: LiteralValue): void {
-	hash.updateU8(valueKinds[value.type]);
-	switch (value.type) {
-		case "null":
-			break;
-		case "bool":
-			hash.updateU8(value.value ? 1 : 0);
-			break;
-		case "float64":
-			hash.updateF64(value.value);
-			break;
-		case "string":
-			hash.updateU64(BigInt(value.value.length));
-			hash.updateText(value.value);
-			break;
-		case "array":
-		case "tuple":
-			hash.updateU64(BigInt(value.value.length));
-			for (const element of value.value) hashValue(hash, element);
-			break;
-		case "map":
-			hash.updateU64(BigInt(value.value.length));
-			for (const pair of value.value) hashValue(hash, { type: "tuple", value: pair });
-			break;
-		default: {
-			const words = value.type.endsWith("64") ? 1 : value.type.endsWith("128") ? 2 : 4;
-			for (let i = 0; i < words; i++) hash.updateU64(BigInt.asIntN(64, value.value >> BigInt(64 * i)));
-		}
-	}
-}
 
 /** A hash of 128 bits as text, with the first half in front. */
 const hashText = (hash: bigint): string => `${hash >> 64n}_${BigInt.asUintN(64, hash)}`;
@@ -69,9 +23,9 @@ function legacyText(value: LiteralValue): string {
 function literalName({ value, legacyTupleName }: Pick<Literal, "value" | "legacyTupleName">): string {
 	const isLong = (value.type === "array" || (value.type === "tuple" && !legacyTupleName)) && value.value.length > MAX_NAMED_ELEMENTS;
 	if (isLong) {
-		const hash = new SipHash();
-		hashValue(hash, value);
-		return `__${value.type}_${hashText(swapHalves(hash.get128()))}`;
+		const bytes = new ByteWriter();
+		writeLiteral(bytes, value);
+		return `__${value.type}_${hashText(swapHalves(sipHash128(bytes.view())))}`;
 	}
 	return legacyTupleName ? legacyText(value) : formatLiteral(value);
 }
