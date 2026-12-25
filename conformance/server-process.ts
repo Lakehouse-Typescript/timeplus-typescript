@@ -157,7 +157,7 @@ export class ServerProcess {
 		try {
 			const response = await this.request(sql, settings);
 			const text = await response.text();
-			const code = response.headers.get("x-timeplus-exception-code") ?? /(?:^|\n)Code: (\d+)\. DB::/.exec(text)?.[1];
+			const code = response.headers.get("x-timeplus-exception-code") ?? /Code: (\d+)\. DB::/.exec(text)?.[1];
 			if (code === undefined && !response.ok) return { code: -2, text };
 			return { code: Number(code ?? 0), text: text.trimEnd() };
 		} catch (error) {

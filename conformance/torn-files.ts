@@ -159,7 +159,10 @@ async function main(): Promise<void> {
 	await sleep(1500);
 	console.log(`whole: ${await look(false)}`);
 	for (const signal of ["SIGKILL", "SIGTERM"] as const) {
-		if (!server.isRunning) await server.start();
+		if (!server.isRunning) {
+			restore();
+			await server.start();
+		}
 		await server.stop(signal);
 		rmSync(saved, { recursive: true, force: true });
 		cpSync(server.folder, saved, { recursive: true });
