@@ -17,6 +17,7 @@ import { countPipeline, type PipelineCounts, setPipelineCounts } from "./pipelin
 import { buildPlan, type PlanStep } from "./plan.ts";
 import { StreamingSource, streamingSourcesOf } from "./streaming-source.ts";
 import { isTurnOver, nextTurn, turnsSoFar } from "./turns.ts";
+import { UserMemory } from "./user-memory.ts";
 
 export { nextTurn } from "./turns.ts";
 
@@ -48,10 +49,12 @@ class QueryPace implements Pace {
 	/** The last turn of the query. */
 	#turn = -1;
 	readonly limitsMemory: boolean;
+	readonly userMemory: UserMemory | undefined;
 
 	constructor(context: QueryContext) {
 		const { settings } = context;
-		this.limitsMemory = settings.number("max_memory_usage") > 0;
+		this.userMemory = UserMemory.of(context);
+		this.limitsMemory = settings.number("max_memory_usage") > 0 || this.userMemory !== undefined;
 		this.#context = context;
 		this.#quota = context.root.quota;
 		this.#speed = new SpeedLimits(settings);
@@ -209,6 +212,7 @@ export class PlanRun implements AsyncIterable<Chunk> {
 	readonly #root: Operator;
 	readonly #operators: readonly Operator[];
 	readonly #pace: QueryPace;
+	readonly #memory: MemoryLimit | undefined;
 	readonly #counters: QueryContext["counters"];
 	/** Called when there is nothing more to come, or nobody wants it. It may be called more than once. */
 	onEnd: ((error?: unknown) => void) | undefined;
@@ -244,8 +248,9 @@ export class PlanRun implements AsyncIterable<Chunk> {
 		const fail = (operator: Operator): void => {
 			this.#failed ??= operator;
 		};
-		const memory = this.#pace.limitsMemory ? new MemoryLimit(context.settings, this.#operators, !context.engine.temporary) : undefined;
-		for (const operator of this.#operators) prepare(operator, this.#pace, memory, blamed, fail);
+		const { limitsMemory, userMemory } = this.#pace;
+		this.#memory = limitsMemory ? new MemoryLimit(context, this.#operators, !context.engine.temporary, userMemory) : undefined;
+		for (const operator of this.#operators) prepare(operator, this.#pace, this.#memory, blamed, fail);
 		// Only these get a number, so that a query keeps its states when other parts of it change.
 		for (const [i, operator] of this.#stateful.entries()) operator.node = i;
 	}
@@ -342,6 +347,7 @@ export class PlanRun implements AsyncIterable<Chunk> {
 	}
 
 	#end(error?: unknown): void {
+		this.#memory?.release();
 		this.onEnd?.(error);
 		for (const follower of this.#followers.splice(0)) follower.end?.();
 	}

@@ -2,10 +2,12 @@ import type { AggregateFunction, GroupedStates } from "../aggregates/aggregate-f
 import type { DbError } from "../common/errors.ts";
 import { memoryError } from "../common/memory-limit.ts";
 import type { Settings } from "../common/settings.ts";
+import type { QueryContext } from "../interpreter/context.ts";
 import type { Chunk } from "./chunk.ts";
 import { fixedBytes } from "./lanes.ts";
 import type { Operator } from "./operator.ts";
 import type { SortingSettings } from "./steps/sorting.ts";
+import type { UserMemory } from "./user-memory.ts";
 
 /** States of this many groups are looked at to estimate those of all. */
 const SAMPLE = 100;
@@ -26,7 +28,7 @@ export interface TooMuchMemory {
 	readonly operator: Operator;
 }
 
-/** Watches over `max_memory_usage`. Only what operators keep between chunks and the last chunk count, and both are known just roughly. */
+/** Watches over `max_memory_usage` and `max_memory_usage_for_user`. Only what operators keep between chunks and the last chunk count, and both are known just roughly. */
 export class MemoryLimit {
 	readonly #limit: number;
 	readonly #operators: readonly Operator[];
@@ -34,9 +36,16 @@ export class MemoryLimit {
 	readonly #withoutDisk: boolean;
 	/** What each operator kept when it was looked at for the last time. */
 	readonly #known = new Map<Operator, number>();
+	readonly #context: QueryContext;
+	readonly #user: UserMemory | undefined;
+	/** What the user was told of. */
+	#told = 0;
 
 	/** With `withoutDisk`, what would be on a disk is in memory. */
-	constructor(settings: Settings, operators: readonly Operator[], withoutDisk: boolean) {
+	constructor(context: QueryContext, operators: readonly Operator[], withoutDisk: boolean, user: UserMemory | undefined) {
+		const { settings } = context;
+		this.#context = context;
+		this.#user = user;
 		this.#limit = settings.number("max_memory_usage");
 		this.#withoutDisk = withoutDisk;
 		this.#settings = settings;
@@ -66,8 +75,16 @@ export class MemoryLimit {
 			most = bytes;
 			operator = each;
 		}
-		const error = memoryError(used, piece, this.#limit);
+		let error = this.#limit > 0 ? memoryError(used, piece, this.#limit) : undefined;
+		error ??= this.#user?.add(this.#context, used - this.#told, piece);
+		this.#told = used;
 		return error && { error, operator };
+	}
+
+	/** Must be called when the operators have ended. */
+	release(): void {
+		this.#user?.add(this.#context, -this.#told, 0);
+		this.#told = 0;
 	}
 }
 

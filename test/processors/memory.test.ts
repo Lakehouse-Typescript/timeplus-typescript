@@ -1,5 +1,8 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
+import { LocalEngine } from "../../src/engine.ts";
+import { QueryContext, Session } from "../../src/interpreter/context.ts";
+import { executeQuery } from "../../src/interpreter/execute.ts";
 import { run } from "./support.ts";
 
 // Which of these queries fail comes from Proton 3.0.33.
@@ -17,4 +20,40 @@ test("queries that need more than max_memory_usage", async () => {
 	}
 	assert.equal(await run("SELECT sum(number) FROM numbers(1000000)", settings), "499999500000");
 	assert.equal(await run("SELECT max(length(range(number))) FROM numbers(1000)", { max_memory_usage: "1" }), "999");
+});
+
+const groups = (count: number): string => `SELECT count() FROM (SELECT number, count() FROM numbers(${count}) GROUP BY number)`;
+const decision = " OvercommitTracker decision: Query was selected to stop by OvercommitTracker";
+
+test("queries that need more than max_memory_usage_for_user", async () => {
+	const limit = { max_memory_usage_for_user: "5000000" };
+	const refused = (more: string) =>
+		new RegExp(`^Code: 241\\. .*User memory limit exceeded: would use .*, maximum: 4\\.77 MiB\\.${more}: While executing`);
+	assert.match(await run(groups(300_000), limit), refused(decision));
+	assert.match(await run(groups(300_000), { ...limit, memory_overcommit_ratio_denominator: "0" }), refused(""));
+	assert.match(await run(groups(300_000), { ...limit, max_memory_usage: "3000000" }), /Query memory limit exceeded/);
+	assert.match(
+		await run("SELECT length(repeat('x', number + 900000)) FROM numbers(9)", limit),
+		new RegExp(`${decision}: while executing 'FUNCTION repeat`),
+	);
+	assert.equal(await run("SELECT sum(number) FROM numbers(1000000)", limit), "499999500000");
+});
+
+test("the query that takes most of the memory of a user has to stop", async () => {
+	const engine = new LocalEngine();
+	const start = async (count: number, user: string) => {
+		const context = new QueryContext(new Session(engine, user));
+		context.settings.set("max_memory_usage_for_user", "17500000");
+		context.settings.set("max_block_size", "1000");
+		const { rows } = await executeQuery(`SELECT number, count() FROM numbers(${count}) GROUP BY number`, context);
+		const all = rows![Symbol.asyncIterator]();
+		return { first: await all.next(), next: () => all.next() };
+	};
+	const large = await start(240_000, "a");
+	const ofOther = await start(30_000, "b");
+	const small = await start(30_000, "a");
+	assert.equal((await small.next()).done, false);
+	assert.equal((await ofOther.next()).done, false);
+	await assert.rejects(large.next(), { message: new RegExp(decision) });
+	assert.equal((await start(30_000, "a")).first.done, false);
 });
