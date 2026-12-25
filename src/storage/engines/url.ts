@@ -133,6 +133,7 @@ export class UrlTable extends Table {
 				method: this.#source.method || "POST",
 				contentType: contentTypeOf(this.#format.name, header, settings),
 				contentEncoding: contentEncodingOf(compression),
+				settings: context.settings,
 			});
 			return new FormatSink(header, this.#format.name, settings, upload, { compression, level: 3 });
 		};

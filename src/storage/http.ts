@@ -2,13 +2,14 @@ import { encodeUtf8 } from "../common/bstr.ts";
 import { DbError, SystemError, toDbError } from "../common/errors.ts";
 import { NetError } from "../common/remote-errors.ts";
 import type { Settings } from "../common/settings.ts";
+import type { PatientFetch, PatientInit } from "../connectors/patient-fetch.ts";
 import { VERSION } from "../common/version.ts";
 
 /** Requests to other servers, for the engine `URL`. */
 
 /** What queries may do on the web. */
 export interface WebAccess {
-	readonly fetch: typeof fetch;
+	readonly fetch: PatientFetch;
 	/** Tells whether an address may be used; all may be if it is left out. */
 	allows?(url: string): boolean;
 	/** Bodies can be sent while they are made, which browsers cannot do. */
@@ -94,7 +95,6 @@ const systemErrors: Readonly<Record<string, readonly [number: number, text: stri
 	ENETUNREACH: [101, "Net Exception: Network is unreachable"],
 	EHOSTUNREACH: [113, "No route to host"],
 	ETIMEDOUT: [110, "Timeout"],
-	UND_ERR_CONNECT_TIMEOUT: [0, "Timeout"],
 	HPE_INVALID_CONSTANT: [0, "No message received"],
 	ERR_SSL_WRONG_VERSION_NUMBER: [0, "SSL Exception: error:0A00010B:SSL routines::wrong version number"],
 	ERR_SSL_PACKET_LENGTH_TOO_LONG: [0, "SSL Exception: error:0A0000C6:SSL routines::packet length too long"],
@@ -115,6 +115,12 @@ export function networkError(error: unknown, url: string): DbError {
 	if (certificateErrors.test(code)) {
 		return new SystemError(0, "SSL Exception: error:0A000086:SSL routines::certificate verify failed", { cause: error });
 	}
+	if (code === "UND_ERR_CONNECT_TIMEOUT") {
+		const { hostname, port, protocol } = new URL(url);
+		const address = /attempted address(?:es)?: ([^,)]+)/.exec(String((cause as Error).message))?.[1];
+		const own = `${hostname}:${port || (protocol === "https:" ? 443 : 80)}`;
+		return new SystemError(0, `Timeout: connect timed out: ${address ?? own}`, { cause: error });
+	}
 	const [number, text] = systemErrors[code] ?? [0, (error as Error).name === "TimeoutError" ? "Timeout" : String((error as Error).message)];
 	return new SystemError(number, text, { cause: error });
 }
@@ -122,6 +128,7 @@ export function networkError(error: unknown, url: string): DbError {
 const pause = (milliseconds: number): Promise<void> => new Promise((resolve) => setTimeout(resolve, milliseconds));
 
 async function limited<Value>(run: Promise<Value>, seconds: number, onTimeout: () => void): Promise<Value> {
+	if (seconds <= 0) return run;
 	let timer: ReturnType<typeof setTimeout> | undefined;
 	const timeout = new Promise<never>((_, reject) => {
 		timer = setTimeout(() => {
@@ -291,6 +298,7 @@ export class Download implements AsyncIterable<Uint8Array> {
 			web!.fetch(this.#url, {
 				...(body && { method: "POST", body: body as Uint8Array<ArrayBuffer> }),
 				headers: own,
+				connectTimeout: this.#options.settings.number("http_connection_timeout") * 1000,
 				redirect: this.#follows ? "follow" : "manual",
 				signal: this.#abort.signal,
 			}),
@@ -317,6 +325,7 @@ export interface UploadOptions {
 	readonly method: string;
 	readonly contentType: string;
 	readonly contentEncoding: string;
+	readonly settings: Settings;
 }
 
 export interface SendOptions {
@@ -325,7 +334,8 @@ export interface SendOptions {
 	readonly headers: Headers;
 	/** The length of the body is not told before, if the engine can do that. */
 	readonly isChunked: boolean;
-	/** Seconds to wait for the answer. */
+	/** Seconds to wait for a connection, and for the answer. */
+	readonly connectTimeout: number;
 	readonly timeout: number;
 }
 
@@ -333,7 +343,7 @@ export interface SendOptions {
 export async function send(url: string, body: Uint8Array, options: SendOptions): Promise<Uint8Array> {
 	const web = checkUrl(options.web, url);
 	if (!/^https?:\/\//i.test(url)) throw new DbError("UNSUPPORTED_URI_SCHEME", `Unsupported scheme in URI '${url}'`);
-	const { method, headers, isChunked, timeout } = options;
+	const { method, headers, isChunked, connectTimeout, timeout } = options;
 	const { url: to, pathAndQuery } = urlParts(url);
 	const bytes = body as Uint8Array<ArrayBuffer>;
 	const abort = new AbortController();
@@ -345,7 +355,8 @@ export async function send(url: string, body: Uint8Array, options: SendOptions):
 			redirect: "manual",
 			signal: abort.signal,
 			duplex: "half",
-		} as RequestInit);
+			connectTimeout: connectTimeout * 1000,
+		} as PatientInit);
 		const answer = new Uint8Array(await response.arrayBuffer());
 		if (!fine.has(response.status)) throw new HttpError(encodeUtf8(pathAndQuery), response, answer);
 		return answer;
@@ -386,10 +397,11 @@ export class Upload {
 	}
 
 	#send(body: ReadableStream<Uint8Array> | Blob): Promise<Response> {
-		const { web, method, contentType, contentEncoding } = this.#options;
+		const { web, method, contentType, contentEncoding, settings } = this.#options;
 		const headers = new Headers({ "Content-Type": contentType, "User-Agent": userAgent });
 		if (contentEncoding) headers.set("Content-Encoding", contentEncoding);
-		const request = { method, headers, body, redirect: "manual", signal: this.#abort.signal, duplex: "half" } as const;
+		const connectTimeout = settings.number("http_connection_timeout") * 1000;
+		const request = { method, headers, body, redirect: "manual", signal: this.#abort.signal, duplex: "half", connectTimeout } as const;
 		return web!.fetch(urlParts(this.#url).url, request);
 	}
 
@@ -401,7 +413,7 @@ export class Upload {
 				() => false,
 				() => true,
 			);
-			if (await Promise.race([written, this.#ended!])) await this.#check();
+			if (await this.#limited(Promise.race([written, this.#ended!]), "http_send_timeout")) await this.#check();
 		}
 	}
 
@@ -411,12 +423,16 @@ export class Upload {
 		await this.#check();
 	}
 
+	#limited<Value>(run: Promise<Value>, setting: string): Promise<Value> {
+		return limited(run, this.#options.settings.number(setting), () => this.#abort.abort());
+	}
+
 	async #check(): Promise<void> {
 		if (this.#isChecked) return;
 		this.#isChecked = true;
 		let response: Response;
 		try {
-			response = await this.#answer!;
+			response = await this.#limited(this.#answer!, "http_receive_timeout");
 		} catch (error) {
 			throw networkError(error, this.#url);
 		}

@@ -1,4 +1,5 @@
 import type { Files } from "../storage/files.ts";
+import type { PatientFetch } from "./patient-fetch.ts";
 
 /** What connectors need from the place where the engine runs. Browsers have none of it. */
 
@@ -58,7 +59,7 @@ export class ConnectionError extends Error {
 export interface Host {
 	connect(address: Address, options: ConnectOptions): Promise<Connection>;
 	/** `fetch` for servers whose certificates are not the usual ones. */
-	fetchWith(tls: TlsOptions): typeof fetch;
+	fetchWith(tls: TlsOptions): PatientFetch;
 	/** How connections to a server are encrypted if nothing else is said about it. */
 	usualTls?(server: string): TlsOptions;
 	/** All files of the machine. Paths begin at the root. */

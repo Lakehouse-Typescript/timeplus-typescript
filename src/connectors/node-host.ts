@@ -1,4 +1,4 @@
-import { request as requestPlain } from "node:http";
+import { type ClientRequest, request as requestPlain } from "node:http";
 import { request as requestSecure } from "node:https";
 import { connect as connectPlain, isIP, type Socket } from "node:net";
 import { hostname } from "node:os";
@@ -6,6 +6,7 @@ import { resolve } from "node:path";
 import { Readable } from "node:stream";
 import { type ConnectionOptions, connect as connectSecure, type PeerCertificate } from "node:tls";
 import { DiskFiles } from "../storage/disk-files.ts";
+import type { PatientFetch } from "./patient-fetch.ts";
 import {
 	type Address,
 	type Connection,
@@ -153,8 +154,25 @@ function opened(socket: Socket, host: string, timeout: number, isSecure: boolean
 	});
 }
 
+/** Fails with the same error as `fetch` of Node.js if there is no connection in time. */
+function limitConnecting(request: ClientRequest, timeout: number): void {
+	request.once("socket", (socket) => {
+		if (!socket.connecting) return;
+		let address = "";
+		socket.once("connectionAttempt", (ip, port) => {
+			address = `${ip}:${port}`;
+		});
+		const late = (): void => {
+			const error = new Error(`Connect Timeout Error (attempted address: ${address}, timeout: ${timeout}ms)`);
+			request.destroy(Object.assign(error, { code: "UND_ERR_CONNECT_TIMEOUT" }));
+		};
+		const timer = setTimeout(late, timeout);
+		for (const event of ["connect", "close"]) socket.once(event, () => clearTimeout(timer));
+	});
+}
+
 /** Sends a request and gives the answer in the form that `fetch` has. */
-function requestWith(tls: TlsOptions): typeof fetch {
+function requestWith(tls: TlsOptions): PatientFetch {
 	return async (input, init) => {
 		const given = new Request(input as string | URL | Request, { ...init, duplex: "half" } as RequestInit);
 		const url = new URL(given.url);
@@ -178,6 +196,8 @@ function requestWith(tls: TlsOptions): typeof fetch {
 					done(new Response(body, { status, statusText: incoming.statusMessage ?? "", headers }));
 				},
 			);
+			const { connectTimeout = 0 } = init ?? {};
+			if (connectTimeout > 0) limitConnecting(outgoing, connectTimeout);
 			// A request that was stopped can fail more than once.
 			outgoing.on("error", (cause) => failed(new TypeError("fetch failed", { cause })));
 			const body = init?.body;
@@ -214,7 +234,7 @@ export class NodeHost implements Host {
 		);
 	}
 
-	fetchWith(tls: TlsOptions): typeof fetch {
+	fetchWith(tls: TlsOptions): PatientFetch {
 		return requestWith(tls);
 	}
 }

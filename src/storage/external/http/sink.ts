@@ -31,7 +31,8 @@ export interface HttpSinkOptions {
 	readonly compressionOptions: CompressionOptions;
 	readonly isChunked: boolean;
 	readonly batching: Batching;
-	/** Seconds to wait for an answer. */
+	/** Seconds to wait for a connection, and for an answer. */
+	readonly connectTimeout: number;
 	readonly timeout: number;
 }
 
@@ -69,9 +70,9 @@ export class HttpSink implements Sink {
 	}
 
 	readonly #send = async (message: Uint8Array): Promise<void> => {
-		const { url, compression, compressionOptions, format, web, method, isChunked, timeout } = this.#options;
+		const { url, compression, compressionOptions, format, web, method, isChunked, connectTimeout, timeout } = this.#options;
 		const body = compression === "none" ? message : compress(compression, message, compressionOptions);
-		const answer = await send(url, body, { web, method, isChunked, timeout, headers: this.#headers });
+		const answer = await send(url, body, { web, method, isChunked, connectTimeout, timeout, headers: this.#headers });
 		if (format === "OpenSearch") checkBulkAnswer(answer);
 	};
 

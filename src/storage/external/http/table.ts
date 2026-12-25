@@ -125,6 +125,7 @@ class HttpStream extends ExternalStream {
 			},
 			isChunked: this.settings.bool("use_chunked_encoding"),
 			batching: changedBatching(this.#batching, context),
+			connectTimeout: settings.number("http_connection_timeout"),
 			timeout: settings.number("http_receive_timeout"),
 		});
 	}
