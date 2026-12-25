@@ -113,7 +113,10 @@ export function randomLiteral(type: DataType): string {
 	switch (type.id) {
 		case "bool":
 			return pick(["true", "false"]);
-		case "float32":
+		case "float32": {
+			const text = randomFloat();
+			return /^-?[\d.e+-]+$/.test(text) && Number(text) !== 0 ? String(Math.fround(Number(text))) : text;
+		}
 		case "float64":
 			return randomFloat();
 		case "date":

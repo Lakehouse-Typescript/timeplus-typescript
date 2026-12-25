@@ -224,7 +224,8 @@ export function indexOfDate(anyYear: number, month: number, day: number): number
 	return Math.min(monthStart[(year - minYear) * 12 + month - 1]! + day - 1, lastIndex);
 }
 
-function daysInMonth(anyYear: number, month: number): number {
+/** Number of days in a month; 31 for years outside of the calendar. */
+export function daysInMonth(anyYear: number, month: number): number {
 	const year = toInt16(anyYear);
 	if (year < minYear || year > maxYear) return 31;
 	return daysInMonthOf[monthStart[(year - minYear) * 12 + month - 1]!]!;

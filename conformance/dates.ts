@@ -95,6 +95,43 @@ const groups: Record<string, () => Promise<void>> = {
 			await compare(name, [constant("now()"), constant("'UTC'"), constant("1")]);
 		}
 	},
+	/** Numbers so large that the arithmetic wraps. */
+	async shiftFar() {
+		for (const unit of ["day", "week", "month", "quarter", "year", "hour", "second", "millisecond"]) {
+			for (const name of [`add_${unit}s`, `subtract_${unit}s`]) {
+				for (const moment of moments()) {
+					await compare(name, [moment, randomColumn("int64", 40)]);
+					for (const delta of ["nan", "1e30", "18446744073709551615", "9223372036854775807", "-9223372036854775807"])
+						await compare(name, [moment, constant(delta)]);
+				}
+			}
+		}
+	},
+	async shift() {
+		const units = "nanosecond microsecond millisecond second minute hour day week month quarter year".split(" ");
+		const small = () =>
+			column(
+				"int64",
+				Array.from({ length: rows }, () => String(random(2 * 10 ** random(9)) - 10 ** random(9))),
+			);
+		for (const unit of units) {
+			for (const name of [`add_${unit}s`, `subtract_${unit}s`]) {
+				for (const moment of moments()) {
+					await compare(name, [moment, small()]);
+					await compare(name, [moment, randomColumn(pick(["int8", "uint8", "int16", "uint32"]), rows)]);
+					await compare(name, [moment, randomColumn("float32", 3)]);
+					await compare(name, [moment, randomColumn("uint64", 3)]);
+					for (const delta of ["1", "-1", "100000", "1.9", "-1.9"]) await compare(name, [moment, constant(delta)]);
+				}
+				await compare(name, [randomColumn("datetime", rows), small(), constant(quote(zone()))]);
+				await compare(name, [constant(`'2020-01-31'::${pick(["date", "date32", "datetime", "datetime64(4)"])}`), small()]);
+				await compare(name, [constant("'2020-01-31'::date"), constant("1"), constant("'UTC'")]);
+				await compare(name, [constant("'2020-01-31'::date"), constant("'a'")]);
+				await compare(name, [constant("1"), constant("1")]);
+				await compare(name, [constant("1")]);
+			}
+		}
+	},
 };
 
 const chosen = process.argv.slice(2);
