@@ -33,6 +33,10 @@ function featuresOf({ kind, strictness }: JoinDescription) {
 	};
 }
 
+/** The alternatives of `ON`. If the condition is a constant that never holds, it is one without keys. */
+const clausesOf = ({ clauses }: JoinDescription): JoinDescription["clauses"] =>
+	clauses.length > 0 ? clauses : [{ leftKeys: [], rightKeys: [] }];
+
 /** The right side of a join in hash tables, one for each alternative of `ON`. */
 export class HashJoin implements JoinSide {
 	readonly join: JoinDescription;
@@ -50,7 +54,7 @@ export class HashJoin implements JoinSide {
 		this.join = join;
 		this.header = right;
 		this.rows = new RightRows(right);
-		const clauses = isCross(join) ? [] : join.clauses;
+		const clauses = isCross(join) ? [] : clausesOf(join);
 		this.#keys = clauses.map(({ rightKeys }) => rightKeys.map((name) => positionOf(right, name)));
 		this.#conditions = clauses.map(({ rightCondition }) => (rightCondition ? positionOf(right, rightCondition) : -1));
 		const equalKeys = this.#keys.map((keys) => (join.strictness === "asof" ? keys.slice(0, -1) : keys));
@@ -184,8 +188,9 @@ class HashProbe implements JoinProbe {
 		}));
 		this.#unkeyed = side.unkeyed.items;
 		this.#joiner = new Joiner(this.#rows, join, left);
-		this.#keys = join.clauses.map(({ leftKeys }) => leftKeys.map((name) => positionOf(left, name)));
-		this.#conditions = join.clauses.map(({ leftCondition }) => (leftCondition ? positionOf(left, leftCondition) : -1));
+		const clauses = clausesOf(join);
+		this.#keys = clauses.map(({ leftKeys }) => leftKeys.map((name) => positionOf(left, name)));
+		this.#conditions = clauses.map(({ leftCondition }) => (leftCondition ? positionOf(left, leftCondition) : -1));
 		const needsUsed = once || join.kind === "right" || join.kind === "full";
 		if (needsUsed) this.#used = new Uint8Array(this.#several ? this.#rows.rows : this.#tables[0]!.size);
 	}

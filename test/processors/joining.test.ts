@@ -238,3 +238,14 @@ test("limits of the right side", async () => {
 		"4",
 	);
 });
+
+test("a condition that never holds", async () => {
+	const joined = (kind: string, condition: string): Promise<string> =>
+		run(
+			`SELECT a, b FROM (SELECT number AS a FROM numbers(2)) AS l ${kind} JOIN (SELECT number AS b FROM numbers(2)) AS r ON ${condition}`,
+		);
+	assert.equal(await joined("INNER", "1 = 2"), "");
+	assert.equal(await joined("FULL", "0"), "0\t0\n1\t0\n0\t0\n0\t1");
+	assert.equal(await joined("ANY LEFT", "'a' = 'b'"), "0\t0\n1\t0");
+	assert.equal(await joined("RIGHT ANTI", "null"), "0\t0\n0\t1");
+});
