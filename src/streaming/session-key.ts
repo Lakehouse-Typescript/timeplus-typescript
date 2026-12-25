@@ -8,6 +8,7 @@ import { KeyColumns } from "../processors/hash-table/key-table.ts";
 import { type AggregationLayout, AggregationState } from "./aggregation-states.ts";
 import type { Clock } from "./clock.ts";
 import { type GroupRows, restoreState } from "./groups.ts";
+import { orderOfKeys } from "./key-order.ts";
 import type { SavedLayout } from "./saved-layout.ts";
 import { loadColumn, saveColumn } from "./state-columns.ts";
 
@@ -221,18 +222,31 @@ export class SessionKeyState extends AggregationState {
 	#closeOld(closed: ReadonlySet<number>, parts: Column[][]): void {
 		const { timeout, onlyMaxSpan } = this.layout.params.sessionKey!;
 		const now = this.#now();
-		const old: number[] = [];
+		const old: Waiting[] = [];
 		let count = 0;
 		for (const waiting of this.#waiting) {
 			if (!waiting.isDone && !closed.has(waiting.group)) {
 				if (now <= waiting.since + timeout) break;
-				old.push(waiting.group);
+				old.push(waiting);
 			}
 			count++;
 		}
 		if (count > 0) this.#waiting = this.#waiting.slice(count);
-		if (old.length > 0 && !onlyMaxSpan) parts.push(this.#resultsOf(Uint32Array.from(old)));
-		for (const group of old) this.#close(group);
+		if (old.length > 0 && !onlyMaxSpan) parts.push(this.#resultsOf(this.#sortByAge(old)));
+		for (const { group } of old) this.#close(group);
+	}
+
+	/** Sessions that began in the same millisecond come in the order of their keys. */
+	#sortByAge(sessions: readonly Waiting[]): Uint32Array {
+		const groups = Uint32Array.from(sessions, ({ group }) => group);
+		for (let start = 0, end = 0; start < groups.length; start = end) {
+			while (end < groups.length && sessions[end]!.since === sessions[start]!.since) end++;
+			if (end - start === 1) continue;
+			const run = groups.slice(start, end);
+			const keys = this.#keys.columns!.map((column) => column.gather(run));
+			for (const [i, at] of orderOfKeys(keys, this.layout.groups.keyTypes).entries()) groups[start + i] = run[at]!;
+		}
+		return groups;
 	}
 
 	/** Makes new tables without the keys that have no session. */

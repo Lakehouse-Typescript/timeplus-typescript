@@ -14,7 +14,7 @@ import {
 import { fixedWidth } from "./packing.ts";
 
 /** Keys of 128 bits and less, longest first, if all have sizes for which Proton moves them around. */
-function packedOrder(widths: readonly number[], total: number): number[] {
+export function packedOrder(widths: readonly number[], total: number): number[] {
 	const order = widths.map((_, i) => i);
 	if (total > 16 || !widths.every((width) => [1, 2, 4, 8, 16].includes(width))) return order;
 	return order.sort((a, b) => widths[b]! - widths[a]! || a - b);
