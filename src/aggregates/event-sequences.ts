@@ -1,6 +1,6 @@
 /** Functions that look for a sequence of events in time: `retention`, `window_funnel`, `sequence_match` and `sequence_count`. */
 import type { ArrayBuilder, Column, ColumnBuilder, ColumnVector } from "../columns/index.ts";
-import { type ByteReader, type ByteWriter } from "../common/bytes.ts";
+import type { ByteReader, ByteWriter } from "../common/bytes.ts";
 import { DbError, fail } from "../common/errors.ts";
 import { unstableSort } from "../processors/sort/unstable.ts";
 import { ArrayType, type DataType, types } from "../types/index.ts";

@@ -120,7 +120,7 @@ class ReservoirFunction extends QuantileFunction<ReservoirState> {
 			const { data } = args[0] as ColumnVector;
 			return (state, row) => {
 				const value = data[row] as number;
-				if (value === value) state.data.insert(value);
+				if (!Number.isNaN(value)) state.data.insert(value);
 			};
 		}
 		const read = numberValues(args[0]!, this.kind);
@@ -188,7 +188,7 @@ class DeterministicFunction extends QuantileFunction<ChosenState> {
 		const words = unsignedWords(this.argumentTypes[1]!, args[1]!);
 		return (state, row) => {
 			const value = read(row);
-			if (value !== value) return;
+			if (Number.isNaN(value)) return;
 			this.#insert(state, value, intHash64Words(words[2 * row]!, words[2 * row + 1]!) >>> 0);
 			state.total++;
 		};
@@ -307,7 +307,7 @@ abstract class AllValuesFunction extends QuantileFunction<NumberList> {
 		const read = numberValues(args[0]!, this.kind);
 		return (state, row) => {
 			const value = read(row);
-			if (value === value) state.push(value);
+			if (!Number.isNaN(value)) state.push(value);
 		};
 	}
 

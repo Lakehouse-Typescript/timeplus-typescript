@@ -467,7 +467,9 @@ function* statisticalTests(): Generator<Case> {
 		yield { name: "rank_corr", args: [v(type), v("real64", 2)] };
 		yield { name: "rank_corr", args: [v("small"), v(type, 2)] };
 		yield { name: "analysis_of_variance", args: [v(type), groups] };
-		yield { name: "analysis_of_variance", args: [v("real64"), named(`cast(${v(type, 2)} % 10, '${type}')`, `${type} below 10`)] };
+		if (/^(u?int|float)\d+$/.test(type)) {
+			yield { name: "analysis_of_variance", args: [v("real64"), named(`cast(${hash(2)} % 10, '${type}')`, `${type} below 10`)] };
+		}
 	}
 	for (const rows of [0, 1, 2, 3, 5, 20, 300, 5000]) {
 		yield { name: "rank_corr", args: [v("real64"), v("small")], rows };

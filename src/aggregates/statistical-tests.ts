@@ -1,7 +1,7 @@
 /** Tests for whether samples differ: of Student and Welch, by z-scores, by variance and by ranks; and the correlation of ranks. */
 import type { Column, ColumnBuilder, TupleBuilder, Value } from "../columns/index.ts";
 import type { ByteReader, ByteWriter } from "../common/bytes.ts";
-import { fail } from "../common/errors.ts";
+import { DbError, fail } from "../common/errors.ts";
 import { pow } from "../common/pow.ts";
 import { type DataType, isDecimal, TupleType, types } from "../types/index.ts";
 import { fisherPart, normalPart, normalQuantileAbove, studentPart, studentQuantileAbove } from "./distributions.ts";
@@ -337,26 +337,24 @@ const alternatives = ["two-sided", "less", "greater"];
 /** `mann_whitney_utest(alternative, correct for continuity)` */
 class MannWhitneyFunction extends SamplesFunction {
 	readonly resultType: DataType = floatsType("u_statistic p_value");
-	readonly #alternative: string = "two-sided";
-	readonly #isCorrected: boolean = true;
+	readonly #alternative: string;
+	readonly #isCorrected: boolean;
 
 	constructor({ name, types: argumentTypes, parameters }: Call) {
 		super(name, argumentTypes);
 		if (parameters.length > 2) wrongCount(`Aggregate function ${name} require two parameter or less`);
-		if (parameters.length === 0) return;
-		const [alternative, correction] = parameters;
+		const [alternative = "two-sided", correction = 1] = parameters;
 		if (typeof alternative !== "string") {
-			return fail("ILLEGAL_TYPE_OF_ARGUMENT", `Aggregate function ${name} require first parameter to be a string`);
+			throw new DbError("ILLEGAL_TYPE_OF_ARGUMENT", `Aggregate function ${name} require first parameter to be a string`);
 		}
 		if (!alternatives.includes(alternative)) {
 			fail("BAD_ARGUMENTS", `Unknown parameter in aggregate function ${name}. It must be one of: 'two-sided', 'less', 'greater'`);
 		}
 		this.#alternative = alternative;
-		if (parameters.length < 2) return;
 		if (!isIntegerParameter(correction) || correction < 0) {
 			fail("ILLEGAL_TYPE_OF_ARGUMENT", `Aggregate function ${name} require second parameter to be a uint64`);
 		}
-		this.#isCorrected = BigInt(correction as number) !== 0n;
+		this.#isCorrected = BigInt(correction) !== 0n;
 	}
 
 	bind(args: readonly Column[]): RowStep<Samples> {
