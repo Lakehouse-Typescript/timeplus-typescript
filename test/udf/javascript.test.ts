@@ -35,13 +35,30 @@ test("a function gets whole blocks", async () => {
 	);
 });
 
+/** What a result of these types is, whatever the function returns. */
+const defaults = {
+	int128: "0",
+	uint256: "0",
+	"decimal(10, 2)": "0",
+	uuid: "00000000-0000-0000-0000-000000000000",
+	ipv4: "0.0.0.0",
+	ipv6: "::",
+	"enum8('a' = 1, 'b' = 2)": "a",
+	"map(string, int32)": "{}",
+	json: "{}",
+	dynamic: "\\N",
+	"variant(int32, string)": "\\N",
+	interval_day: "0",
+};
+
 test("a type that JavaScript has nothing for gives its default", async () => {
 	const client = new TestClient();
-	for (const [type, value] of Object.entries({ int128: "0", uuid: "00000000-0000-0000-0000-000000000000", "map(string, int32)": "{}" })) {
-		const result = await client.run(scalar("other", "x int32", type, "(x) { return x.map(() => 1); }"), "SELECT other(1), other(2)");
-		assert.equal(result, `${value}\t${value}`);
+	for (const [type, value] of Object.entries(defaults)) {
+		const make = (body: string): string => scalar("other", "x int32", type, `(x) { return ${body}; }`);
+		assert.equal(await client.run(make("x.map(() => 1)"), "SELECT other(number::int32) FROM numbers(2)"), `${value}\n${value}`, type);
+		assert.match(await client.run(make("1"), "SELECT other(1)"), /UDF should return Array but got number/);
+		assert.match(await client.run(make("[]"), "SELECT other(1)"), /wrong result, expected 1 row\(s\), actual 0/);
 	}
-	assert.match(await client.run(scalar("other", "x int32", "int128", "(x) { return 1; }"), "SELECT other(1)"), /should return Array/);
 });
 
 test("64-bit integers go in and out", async () => {
