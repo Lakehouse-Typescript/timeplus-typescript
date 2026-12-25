@@ -22,7 +22,7 @@ import { readClientInfo, type WireClientInfo } from "../wire/client-info.ts";
 import { networkCodec } from "../wire/network-codec.ts";
 import { ClientPacket, INTERSERVER_USER, PROTOCOL_REVISION, revisions, ServerPacket } from "../wire/protocol.ts";
 import { writeTableColumns } from "../wire/table-columns.ts";
-import { readSettings, type WireSetting } from "../wire/wire-settings.ts";
+import { readSettings, readTypedSettings, type WireSetting } from "../wire/wire-settings.ts";
 import { ProfileEventsReport } from "./profile-events.ts";
 
 /** One client that speaks the native protocol. */
@@ -331,10 +331,7 @@ class TcpQuery {
 		const { input, revision } = this.#connection;
 		const id = await input.string();
 		const client = await readClientInfo(input);
-		if (revision < revisions.settingsAsStrings) {
-			throw new DbError("UNKNOWN_PROTOCOL", `Clients with protocol version ${revision} are too old`);
-		}
-		const settings = await readSettings(input);
+		const settings = await (revision < revisions.settingsAsStrings ? readTypedSettings(input) : readSettings(input));
 		if (revision >= revisions.interserverSecret) await input.string(32);
 		const stage = stages[await input.varUInt()];
 		const isCompressed = (await input.varUInt()) !== 0;
