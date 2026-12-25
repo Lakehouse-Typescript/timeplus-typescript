@@ -1,8 +1,18 @@
 /** Encryption of whole texts with AES, as OpenSSL does it for the modes without a tag. */
 import { nodeModule } from "../node.ts";
-import { Aes, readBlock, readWord, writeBlock, writeWord } from "./aes.ts";
+import { type Aes, aesOf, readBlock, readWord, writeBlock, writeWord } from "./aes.ts";
 
-export type AesMode = "ecb" | "cbc" | "cfb" | "cfb1" | "cfb8" | "ofb" | "ctr";
+/** `cbc-whole` is `cbc` for texts of whole blocks, to which nothing is added. */
+export type AesMode = "ecb" | "cbc" | "cbc-whole" | "cfb" | "cfb1" | "cfb8" | "ofb" | "ctr";
+
+function isBlockMode(mode: AesMode): mode is "ecb" | "cbc" | "cbc-whole" {
+	return mode === "ecb" || mode.startsWith("cbc");
+}
+
+/** Name of the cipher for Node.js. */
+function cipherName(mode: AesMode, key: Uint8Array): string {
+	return `aes-${key.length * 8}-${mode === "cbc-whole" ? "cbc" : mode}`;
+}
 
 /** Below this size the call into Node.js costs more than it saves. */
 const WORTH_A_CALL = 2048;
@@ -15,23 +25,24 @@ const BLOCK = 16;
 export function aesEncrypt(mode: AesMode, key: Uint8Array, text: Uint8Array, iv: Uint8Array = new Uint8Array(BLOCK)): Uint8Array {
 	const crypto = text.length >= WORTH_A_CALL ? nodeModule("node:crypto") : undefined;
 	if (crypto) {
-		const cipher = crypto.createCipheriv(`aes-${key.length * 8}-${mode}`, key, mode === "ecb" ? null : iv);
+		const cipher = crypto.createCipheriv(cipherName(mode, key), key, mode === "ecb" ? null : iv);
+		cipher.setAutoPadding(mode !== "cbc-whole");
 		return concat(cipher.update(text), cipher.final());
 	}
-	if (mode !== "ecb" && mode !== "cbc") return streamCipher(mode, new Aes(key), text, iv, true);
-	const aes = new Aes(key);
-	const filled = BLOCK - (text.length % BLOCK);
+	if (!isBlockMode(mode)) return streamCipher(mode, aesOf(key), text, iv, true);
+	const aes = aesOf(key);
+	const filled = mode === "cbc-whole" ? 0 : BLOCK - (text.length % BLOCK);
 	const out = new Uint8Array(text.length + filled).fill(filled);
 	out.set(text);
 	const block = new Int32Array(4);
 	const before = new Int32Array(4);
-	if (mode === "cbc") readBlock(iv, 0, BLOCK, before);
+	if (mode !== "ecb") readBlock(iv, 0, BLOCK, before);
 	for (let at = 0; at < out.length; at += BLOCK) {
 		readBlock(out, at, out.length, block);
-		if (mode === "cbc") for (let i = 0; i < 4; i++) block[i]! ^= before[i]!;
+		if (mode !== "ecb") for (let i = 0; i < 4; i++) block[i]! ^= before[i]!;
 		aes.encrypt(block);
 		writeBlock(out, at, block);
-		if (mode === "cbc") before.set(block);
+		if (mode !== "ecb") before.set(block);
 	}
 	return out;
 }
@@ -45,23 +56,24 @@ export function aesDecrypt(
 	data: Uint8Array,
 	iv: Uint8Array = new Uint8Array(BLOCK),
 ): Uint8Array | DecryptFailure {
-	const padded = mode === "ecb" || mode === "cbc";
-	if (padded && (data.length === 0 || data.length % BLOCK !== 0)) return "wrong final block length";
+	const inBlocks = isBlockMode(mode);
+	const padded = inBlocks && mode !== "cbc-whole";
+	if (inBlocks && ((data.length === 0 && padded) || data.length % BLOCK !== 0)) return "wrong final block length";
 	const crypto = data.length >= WORTH_A_CALL ? nodeModule("node:crypto") : undefined;
 	let out: Uint8Array;
 	if (crypto) {
-		const cipher = crypto.createDecipheriv(`aes-${key.length * 8}-${mode}`, key, mode === "ecb" ? null : iv);
+		const cipher = crypto.createDecipheriv(cipherName(mode, key), key, mode === "ecb" ? null : iv);
 		cipher.setAutoPadding(false);
 		out = concat(cipher.update(data), cipher.final());
-	} else if (!padded) out = streamCipher(mode, new Aes(key), data, iv, false);
+	} else if (!inBlocks) out = streamCipher(mode, aesOf(key), data, iv, false);
 	else {
-		const aes = new Aes(key);
+		const aes = aesOf(key);
 		out = new Uint8Array(data.length);
 		const block = new Int32Array(4);
 		for (let at = 0; at < data.length; at += BLOCK) {
 			readBlock(data, at, data.length, block);
 			aes.decrypt(block);
-			if (mode === "cbc") {
+			if (mode !== "ecb") {
 				const [before, from] = at === 0 ? [iv, 0] : [data, at - BLOCK];
 				for (let i = 0; i < 4; i++) block[i]! ^= readWord(before, from + 4 * i);
 			}

@@ -1,6 +1,6 @@
 /** AES in the modes GCM and GCM-SIV, which put a tag of 16 bytes behind the text to notice changes. */
 import { nodeModule } from "../node.ts";
-import { Aes, readBlock, readWord, writeBlock, writeWord } from "./aes.ts";
+import { Aes, aesOf, readBlock, readWord, writeBlock, writeWord } from "./aes.ts";
 import { combineWithCounters } from "./modes.ts";
 
 export const TAG_SIZE = 16;
@@ -106,7 +106,7 @@ interface Gcm {
 }
 
 function startGcm(key: Uint8Array, iv: Uint8Array): Gcm {
-	const aes = new Aes(key);
+	const aes = aesOf(key);
 	const point = new Int32Array(4);
 	aes.encrypt(point);
 	const hash = new FieldHash(point);
@@ -185,7 +185,7 @@ export function gcmDecrypt(key: Uint8Array, iv: Uint8Array, data: Uint8Array, ex
 
 /** Makes the two keys for one nonce of 12 bytes: one for the tag and one for the text (RFC 8452). */
 function sivKeys(key: Uint8Array, nonce: Uint8Array): { point: Int32Array; textKey: Uint8Array } {
-	const aes = new Aes(key);
+	const aes = aesOf(key);
 	const keys = new Uint8Array(16 + key.length);
 	const block = new Int32Array(4);
 	for (let i = 0; i < keys.length / 8; i++) {

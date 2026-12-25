@@ -165,3 +165,15 @@ export function readBlock(bytes: Uint8Array, at: number, end: number, block: Int
 export function writeBlock(bytes: Uint8Array, at: number, block: Int32Array): void {
 	for (let i = 0; i < 4; i++) writeWord(bytes, at + 4 * i, block[i]!);
 }
+
+let lastKey: Uint8Array | undefined;
+let lastAes: Aes | undefined;
+
+/** The cipher for a key. The last one is kept, since a column is mostly encrypted with one key. */
+export function aesOf(key: Uint8Array): Aes {
+	if (!lastAes || lastKey!.length !== key.length || lastKey!.some((byte, i) => byte !== key[i])) {
+		lastAes = new Aes(key);
+		lastKey = Uint8Array.from(key);
+	}
+	return lastAes;
+}
