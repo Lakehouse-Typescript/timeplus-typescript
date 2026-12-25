@@ -15,6 +15,7 @@ import "./storage/engines/executable.ts";
 import "./storage/engines/file.ts";
 import "./storage/engines/join.ts";
 import "./storage/engines/join-get.ts";
+import "./storage/engines/materialized-view.ts";
 import "./storage/engines/memory.ts";
 import "./storage/engines/merge-tree.ts";
 import "./storage/engines/null.ts";
@@ -48,6 +49,7 @@ import { systemTables } from "./storage/system/index.ts";
 import { countPart, PartLog } from "./storage/system/part-log.ts";
 import { schemaViews, storedTables } from "./storage/system/stored.ts";
 import { defaultUserFiles, type UserFiles, userFileFacts } from "./storage/user-files.ts";
+import { CheckpointCoordinator } from "./streaming/checkpoints/index.ts";
 
 class TimerBackground implements Background {
 	readonly #timers = new Set<ReturnType<typeof setTimeout>>();
@@ -109,6 +111,7 @@ export class LocalEngine implements Engine {
 	readonly namedCollections: NamedCollections;
 	readonly catalog: LocalCatalog;
 	readonly logs: LogStore;
+	readonly checkpoints: CheckpointCoordinator;
 	readonly settings: Settings;
 	readonly background: Background;
 	readonly services: FunctionServices;
@@ -149,6 +152,7 @@ export class LocalEngine implements Engine {
 			background: this.background,
 			log: (level, message) => this.log(level, "LogStore", message),
 		});
+		this.checkpoints = new CheckpointCoordinator(this);
 		this.catalog = new LocalCatalog(this.files);
 		this.catalog.load();
 		this.catalog.addBuiltIn(databaseDefinition("system"), [...systemTables, ...storedTables(this)]);
@@ -162,6 +166,7 @@ export class LocalEngine implements Engine {
 	async start(): Promise<void> {
 		await loadTables(this.catalog, new QueryContext(new Session(this), { internal: true }));
 		this.logs.start(new Set(Array.from(this.catalog.savedTables(), ({ uuid }) => uuid ?? "")));
+		this.checkpoints.start();
 	}
 
 	partLog(event: PartEvent): void {
@@ -175,6 +180,7 @@ export class LocalEngine implements Engine {
 
 	/** Ends all work and writes down what is only in memory. */
 	async stop(): Promise<void> {
+		await this.checkpoints.stop();
 		if (this.files.root !== undefined && this.#partLog.hasRows) await this.flushLogs();
 		await this.catalog.shutdown();
 		this.logs.stop();

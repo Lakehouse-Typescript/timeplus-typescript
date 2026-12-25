@@ -186,7 +186,10 @@ class StreamReading {
 		const readsParts = backfill && shards[0]!.storage !== undefined && (isKeyed(semantic) || !isLatest);
 		const starts = readsParts && isLatest ? shards.map(() => EARLIEST_SN) : startsOf(seekTo, shards);
 		const isShared =
-			!readsParts && context.settings.string("query_resource_group") === "shared" && starts.every((start) => start === LATEST_SN);
+			!readsParts &&
+			context.settings.string("query_resource_group") === "shared" &&
+			context.settings.string("exec_mode") === "normal" &&
+			starts.every((start) => start === LATEST_SN);
 		const names = columns.length > 0 ? columns : [eventTime];
 		const all = readsParts && inOrder && !names.includes(eventTime) ? [...names, eventTime] : names;
 		const steps = wanted.map((shard) => {

@@ -20,6 +20,7 @@ import { getTable, runTableFunction } from "../find-table.ts";
 import { inputParams } from "../input-params.ts";
 import { canBeNull } from "../literal.ts";
 import { describeQuery, interpretQuery } from "../query.ts";
+import { checkExecMode, keepStates } from "../resumable.ts";
 import { completePlan, startPlan } from "../run-query.ts";
 import { insertedColumns, TableWriter } from "../table-writer.ts";
 import { nothing, targetId } from "./common.ts";
@@ -133,6 +134,7 @@ async function openSelect(
 		return { name, type: isNull ? withNull(type) : type };
 	});
 	const { streaming } = interpreter.facts;
+	checkExecMode(streaming, context);
 	const writer = await TableWriter.open(table, header, context, { fromQuery: true, streaming, partitionBy });
 	return { plan, context: inner, header, writer };
 }
@@ -140,6 +142,8 @@ async function openSelect(
 async function insertFrom({ plan, context, header, writer }: InsertedSelect): Promise<void> {
 	try {
 		const run = await startPlan(plan, context);
+		run.follow({ idle: () => writer.idle() });
+		keepStates(run, context, { flush: () => writer.flush() });
 		for await (const chunk of run) {
 			if (chunk.rows === 0) continue;
 			await writer.write(

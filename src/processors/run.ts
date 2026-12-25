@@ -223,7 +223,7 @@ export class PlanRun implements AsyncIterable<Chunk> {
 	/** Goes on with the states of an earlier run. Must be called before the first call of {@link next}. */
 	restore(states: CheckpointStates): void {
 		// From the end to the sources: a step that leaves out an input which it has seen already must do that first.
-		for (const operator of this.#operators.toReversed()) operator.restore(states);
+		for (const operator of this.#stateful.toReversed()) operator.restore(states);
 	}
 
 	follow(follower: RunFollower): void {

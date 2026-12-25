@@ -15,6 +15,7 @@ import type { LogStore } from "../storage/nativelog/log-store.ts";
 import type { Scripts } from "../storage/scripts.ts";
 import type { Table, TableId } from "../storage/table.ts";
 import type { UserFiles } from "../storage/user-files.ts";
+import type { CheckpointCoordinator } from "../streaming/checkpoints/index.ts";
 import type { TimeRange } from "./time-range.ts";
 
 /** Counts what a query has done so far; sent to clients while it runs. */
@@ -57,6 +58,8 @@ export interface Engine {
 	readonly catalog: Catalog;
 	/** The logs of streams, which take new rows first. */
 	readonly logs: LogStore;
+	/** The states of queries that can go on after a restart. */
+	readonly checkpoints: CheckpointCoordinator;
 	/** Settings that new sessions start with. */
 	readonly settings: Settings;
 	readonly background: Background;
@@ -142,7 +145,9 @@ export class QueryContext implements FunctionContext {
 	readonly engine: Engine;
 	readonly session: Session;
 	settings: Settings;
-	readonly queryId: string;
+	queryId: string;
+	/** True if the query goes on with the states of an earlier run, whatever its own settings say. */
+	isRecovery = false;
 	readonly queryStart: bigint;
 	/** Values of `{name:type}`. */
 	readonly parameters: ReadonlyMap<string, string>;
@@ -200,6 +205,13 @@ export class QueryContext implements FunctionContext {
 	/** The context of a subquery. Settings are copied, so the subquery can change them. */
 	child(settings?: Settings): QueryContext {
 		return new QueryContext(this.session, settings ? { settings } : {}, this);
+	}
+
+	/** Runs a query of `RECOVER FROM …` in the place of this one, under the id of that one. */
+	recover(queryId: string, text: string): void {
+		this.queryId = queryId;
+		this.text = text;
+		this.isRecovery = true;
 	}
 
 	/** The context of the whole query. */

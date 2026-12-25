@@ -1,6 +1,6 @@
 import type { Block, Header } from "../common/block.ts";
 import { DbError } from "../common/errors.ts";
-import type { SelectUnion, SettingChange, Statement } from "../parser/ast.ts";
+import type { SelectUnion, SettingChange, Statement, SubscriptionQuery } from "../parser/ast.ts";
 import { checkTreeLimits, parseQueryPipe, parseStatement } from "../parser/index.ts";
 import { Chunk } from "../processors/chunk.ts";
 import { PlanRun } from "../processors/run.ts";
@@ -8,6 +8,7 @@ import type { QueryContext } from "./context.ts";
 import { isParameterizedView, parseParameter } from "./parameters.ts";
 import { interpretQuery } from "./query.ts";
 import { QueryLife } from "./query-life.ts";
+import { checkExecMode, keepStates } from "./resumable.ts";
 import { applyWithGlobal, normalizeUnions, replaceQueryParameters, separateIntersectExcept } from "./rewrite/index.ts";
 import { startPlan } from "./run-query.ts";
 import { applySettings } from "./setting-changes.ts";
@@ -122,6 +123,10 @@ async function run(statement: Statement, context: QueryContext, life: QueryLife 
 	const { settings, counters } = context;
 	if (settings.string("query_mode") === "snapshot") settings.set("query_mode", statement.kind === "create" ? "stream" : "table");
 	applySettingsOf(statement, context);
+	if (context.isRecovery) settings.set("exec_mode", "recover");
+	else if (statement.kind === "union" && statement.executeMode && settings.string("exec_mode") === "normal") {
+		settings.set("exec_mode", statement.executeMode);
+	}
 	if (context.parameters.size > 0 && !makesParameterizedView(statement)) {
 		replaceQueryParameters(statement, context.parameters, parseParameter);
 	}
@@ -158,19 +163,31 @@ export async function executeStatement(statement: Statement, context: QueryConte
 	}
 }
 
+function subscriptionId({ kind, id }: SubscriptionQuery): string {
+	if (id.kind === "literal" && id.value.type === "string") return id.value.value;
+	const [what, example] = kind === "recover" ? ["Recovery", "RECOVER FROM"] : ["Unsubscribe", "UNSUBSCRIBE TO"];
+	throw new DbError("SYNTAX_ERROR", `${what} query requires a string query ID, for example, ${example} 'my-query-id'`);
+}
+
 /** Runs a query given as a byte string. */
 export async function executeQuery(sql: string, context: QueryContext): Promise<QueryResult> {
 	context.text = sql;
 	const { settings, internal } = context;
 	const parse = settings.bool("enable_query_pipe") ? parseQueryPipe : parseStatement;
+	const options = {
+		maxSize: internal ? 0 : settings.number("max_query_size"),
+		maxDepth: settings.number("max_parser_depth"),
+		allowSettingsAfterFormat: settings.bool("allow_settings_after_format_in_insert"),
+		clickhouseCompatible: settings.bool("is_clickhouse_compatible"),
+	};
 	let statement: Statement;
 	try {
-		statement = parse(sql, {
-			maxSize: internal ? 0 : settings.number("max_query_size"),
-			maxDepth: settings.number("max_parser_depth"),
-			allowSettingsAfterFormat: settings.bool("allow_settings_after_format_in_insert"),
-			clickhouseCompatible: settings.bool("is_clickhouse_compatible"),
-		});
+		statement = parse(sql, options);
+		if (statement.kind === "recover") {
+			const id = subscriptionId(statement);
+			context.recover(id, context.engine.checkpoints.savedQuery(id));
+			statement = parse(context.text, options);
+		}
 	} catch (error) {
 		if (!internal) new QueryLife(context).end(error);
 		throw error;
@@ -180,7 +197,16 @@ export async function executeQuery(sql: string, context: QueryContext): Promise<
 
 registerStatement("union", async (query, context) => {
 	const interpreter = await interpretQuery(query, context);
-	context.counters.add(interpreter.facts.streaming ? "StreamingSelectQuery" : "HistoricalSelectQuery");
+	const { streaming } = interpreter.facts;
+	context.counters.add(streaming ? "StreamingSelectQuery" : "HistoricalSelectQuery");
+	checkExecMode(streaming, context);
 	const rows = await startPlan(await interpreter.plan(), context, true);
+	keepStates(rows, context);
 	return { header: rows.header, rows };
+});
+
+registerStatement("unsubscribe", async (query, { engine }) => {
+	const id = subscriptionId(query);
+	if (id !== "") engine.checkpoints.remove(id);
+	return { header: [] };
 });

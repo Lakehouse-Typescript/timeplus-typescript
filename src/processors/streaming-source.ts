@@ -5,6 +5,27 @@ import type { CheckpointRequest, CheckpointStates } from "./checkpoint.ts";
 import { type Chunk, type ChunkContext, emptyChunk } from "./chunk.ts";
 import { type Next, Operator } from "./operator.ts";
 
+/** A range of sequence numbers, with both ends. */
+export interface SequenceRange {
+	readonly start: number;
+	readonly end: number;
+}
+
+/** What is known of a source from outside. */
+export interface SourceFacts {
+	readonly name: string;
+	/** What it reads, for example the name of a stream and the number of a shard. */
+	readonly description: string;
+	/** The records that it has given last; -1 if there were none. */
+	readonly processed: SequenceRange;
+	/** Milliseconds since 1970 when that was, or 0. */
+	readonly processedTime: number;
+	/** The last record that a checkpoint knows of. */
+	readonly saved: number;
+	/** The first and the last record that there are. */
+	readonly available: SequenceRange;
+}
+
 /**
  * Reads something that does not end. It gives a chunk without rows now and then if there is nothing new, so that time goes on for
  * the query. Checkpoints begin here: the state is how far the source has read.
@@ -12,6 +33,8 @@ import { type Next, Operator } from "./operator.ts";
 export abstract class StreamingSource extends Operator {
 	#request: CheckpointRequest | undefined;
 	readonly #empty: Chunk;
+	/** The position that the last checkpoint knows of; none if there was no checkpoint. */
+	#saved: number | undefined;
 
 	constructor(header: Header) {
 		super(header);
@@ -24,6 +47,32 @@ export abstract class StreamingSource extends Operator {
 	protected abstract save(output: ByteWriter): void;
 
 	protected abstract load(input: ByteReader): void;
+
+	/** The last record that the query knows, so that a checkpoint has something to say if it has changed. */
+	get position(): number {
+		return -1;
+	}
+
+	/** The first record that can still be read. */
+	get firstAvailable(): number {
+		return -1;
+	}
+
+	get facts(): SourceFacts {
+		const { name, position } = this;
+		const nothing = { start: -1, end: -1 };
+		return { name, description: name, processed: nothing, processedTime: 0, saved: this.#saved ?? position, available: nothing };
+	}
+
+	/** Records as they came from outside, to look for what is wrong with them. Streams have none, since they are read as columns. */
+	rawRecords(_range: SequenceRange): Promise<readonly string[]> | readonly string[] {
+		return [];
+	}
+
+	/** True if a checkpoint would save something new. That is so for the first one: rows that come while the query is away must be read. */
+	get hasNews(): boolean {
+		return this.#saved !== this.position;
+	}
 
 	/** Goes on with the record `sn`; for a query that has read the ones before from somewhere else. */
 	restartAt(_sn: number): void {
@@ -45,6 +94,7 @@ export abstract class StreamingSource extends Operator {
 		if (!checkpoint) return this.read();
 		this.#request = undefined;
 		checkpoint.save(this.node, 1, (output) => this.save(output));
+		this.#saved = this.position;
 		return this.silence({ checkpoint });
 	}
 
@@ -62,6 +112,7 @@ export abstract class StreamingSource extends Operator {
 
 	override restore(states: CheckpointStates): void {
 		states.load(this.node, (input) => this.load(input));
+		this.#saved = this.position;
 	}
 }
 

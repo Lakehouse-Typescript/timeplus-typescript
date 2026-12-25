@@ -102,6 +102,10 @@ export class InsertSink implements Sink {
 		if (added.length > 0) this.#added(added);
 	}
 
+	flush(): void {
+		this.#commit();
+	}
+
 	finish(): void {
 		this.#commit();
 	}

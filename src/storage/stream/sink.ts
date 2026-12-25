@@ -76,6 +76,8 @@ export class StreamSink implements Sink {
 		}
 	}
 
+	flush(): void {}
+
 	finish(): void {}
 
 	abort(): void {}

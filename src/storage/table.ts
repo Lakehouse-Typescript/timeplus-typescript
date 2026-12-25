@@ -239,6 +239,8 @@ export interface Sink {
 	/** Columns that chunks must have. */
 	readonly header: Header;
 	write(chunk: Chunk): void | Promise<void>;
+	/** Makes the rows readable that were written so far. Absent if only {@link finish} does that. */
+	flush?(): void | Promise<void>;
 	/** Called once after the last chunk. When it is done, the rows are safe and can be read. */
 	finish(): void | Promise<void>;
 	/** Called instead of {@link finish} if the query fails. */

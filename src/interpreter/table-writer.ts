@@ -74,6 +74,9 @@ function checkNestedSizes(header: Header, columns: readonly Column[]): void {
 	}
 }
 
+/** Milliseconds that rows of a query without an end wait for others to come. */
+const PATIENCE = 1000;
+
 /** Puts blocks together until they are large enough. Rows keep their order. */
 class Squasher {
 	readonly #rows: number;
@@ -81,6 +84,8 @@ class Squasher {
 	#chunks: Chunk[] = [];
 	#heldRows = 0;
 	#heldBytes = 0;
+	/** When the first of the held rows came. */
+	#since = 0;
 
 	/** Blocks are large enough with this many rows or bytes, where 0 means that the number does not matter. */
 	constructor(rows: number, bytes: number) {
@@ -98,10 +103,16 @@ class Squasher {
 		const isEnough = this.#isEnough(rows, byteSize);
 		if (isEnough && this.#chunks.length === 0) return chunk;
 		const ready = isEnough || this.#isEnough(this.#heldRows, this.#heldBytes) ? this.take() : undefined;
+		if (this.#chunks.length === 0) this.#since = Date.now();
 		this.#chunks.push(chunk);
 		this.#heldRows += rows;
 		this.#heldBytes += byteSize;
 		return ready ?? (this.#isEnough(this.#heldRows, this.#heldBytes) ? this.take() : undefined);
+	}
+
+	/** Gives what is held back if that has waited for long. */
+	takeOld(): Chunk | undefined {
+		return this.#chunks.length > 0 && Date.now() - this.#since >= PATIENCE ? this.take() : undefined;
 	}
 
 	/** Gives what is held back. */
@@ -136,14 +147,26 @@ export class TableWriter implements Sink {
 	readonly #context: QueryContext;
 	readonly #filler: DefaultsFiller;
 	readonly #squasher: Squasher | undefined;
-	readonly #sink: Sink;
+	#sink: Sink;
+	/** Opens another sink; only for queries that do not end, whose rows must be readable before that. */
+	readonly #open: (() => Sink | Promise<Sink>) | undefined;
+	/** Rows that the sink may not have made readable yet. */
+	#isUnsettled = false;
 
-	private constructor(header: Header, context: QueryContext, filler: DefaultsFiller, squasher: Squasher | undefined, sink: Sink) {
+	private constructor(
+		header: Header,
+		context: QueryContext,
+		filler: DefaultsFiller,
+		squasher: Squasher | undefined,
+		sink: Sink,
+		open: (() => Sink | Promise<Sink>) | undefined,
+	) {
 		this.header = header;
 		this.#context = context;
 		this.#filler = filler;
 		this.#squasher = squasher;
 		this.#sink = sink;
+		this.#open = open;
 	}
 
 	/** `given` are the columns with values, as {@link insertedColumns} finds them. */
@@ -159,7 +182,8 @@ export class TableWriter implements Sink {
 			});
 		}
 		const names = required.map(({ name }) => name);
-		const sink = await table.write(context, names, options);
+		const open = () => table.write(context, names, options);
+		const sink = await open();
 		const fillerOptions = {
 			nullAsDefault: (options.fromQuery ?? false) && settings.bool("insert_null_as_default"),
 			streaming: features.streaming || (options.streaming ?? false),
@@ -171,7 +195,7 @@ export class TableWriter implements Sink {
 		else if (insertBlocks === "large") {
 			squasher = new Squasher(settings.number("min_insert_block_size_rows"), settings.number("min_insert_block_size_bytes"));
 		}
-		return new TableWriter(given, context, filler, squasher, sink);
+		return new TableWriter(given, context, filler, squasher, sink, options.streaming ? open : undefined);
 	}
 
 	async #pass(chunk: Chunk): Promise<void> {
@@ -185,6 +209,7 @@ export class TableWriter implements Sink {
 			return castColumn(column, from, type, this.#context);
 		});
 		checkNestedSizes(this.#sink.header, columns);
+		this.#isUnsettled = true;
 		await this.#sink.write(chunk.with(columns));
 	}
 
@@ -197,6 +222,33 @@ export class TableWriter implements Sink {
 		if (chunk.rows === 0) return;
 		const ready = this.#squasher.add(chunk);
 		if (ready) await this.#pass(ready);
+		if (this.#open) await (ready ? this.#settle() : this.idle());
+	}
+
+	/** Makes the rows that the table has got readable. */
+	async #settle(): Promise<void> {
+		if (!this.#isUnsettled) return;
+		this.#isUnsettled = false;
+		if (this.#sink.flush) await this.#sink.flush();
+		else if (this.#open) {
+			await this.#sink.finish();
+			this.#sink = await this.#open();
+		}
+	}
+
+	/** Writes rows of a query without an end that have waited for long. Has to be called now and then while there are no new ones. */
+	async idle(): Promise<void> {
+		const old = this.#squasher?.takeOld();
+		if (!old) return;
+		await this.#pass(old);
+		await this.#settle();
+	}
+
+	/** Writes all rows that are held back to make larger blocks. */
+	async flush(): Promise<void> {
+		const rest = this.#squasher?.take();
+		if (rest) await this.#pass(rest);
+		await this.#settle();
 	}
 
 	async finish(): Promise<void> {

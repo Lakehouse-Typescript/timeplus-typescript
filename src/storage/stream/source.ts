@@ -9,7 +9,7 @@ import { backQuote, parseStatement, type SelectUnion } from "../../parser/index.
 import { Chunk } from "../../processors/chunk.ts";
 import type { Next } from "../../processors/operator.ts";
 import type { PlanRun } from "../../processors/run.ts";
-import { StreamingSource } from "../../processors/streaming-source.ts";
+import { type SourceFacts, StreamingSource } from "../../processors/streaming-source.ts";
 import { types } from "../../types/index.ts";
 import { resolveSubcolumn } from "../../types/subcolumns.ts";
 import type { ColumnsDescription } from "../columns.ts";
@@ -112,6 +112,9 @@ export class StreamSource extends StreamingSource {
 	#next = 0;
 	/** The last record that the query knows. */
 	#processed: number;
+	/** The record whose rows were given last. */
+	#given = -1;
+	#givenTime = 0;
 	#seen: SeenKeys | undefined;
 	/** Reads what is not in the log any more. */
 	#history: AsyncGenerator<Chunk, void> | undefined;
@@ -136,6 +139,26 @@ export class StreamSource extends StreamingSource {
 		const { settings } = context;
 		if (!settings.bool("enable_idempotent_processing")) return;
 		this.#seen = shard.seenKeys(this.#processed, settings.number("max_idempotent_ids"));
+	}
+
+	override get position(): number {
+		return this.#processed;
+	}
+
+	override get firstAvailable(): number {
+		return this.#reader.log.startSn;
+	}
+
+	override get facts(): SourceFacts {
+		const { id, shard } = this.#options.shard;
+		const { startSn, committedSn } = this.#reader.log;
+		return {
+			...super.facts,
+			description: `stream=${id.database}.${id.name},shard=${shard}`,
+			processed: { start: this.#given, end: this.#given },
+			processedTime: this.#givenTime,
+			available: { start: startSn, end: committedSn },
+		};
 	}
 
 	override restartAt(sn: number): void {
@@ -167,6 +190,8 @@ export class StreamSource extends StreamingSource {
 			const { operation, idempotentKey, schemaVersion, block } = this.#records.read(data);
 			if (operation !== operations.insert || block.rows === 0) continue;
 			if (idempotentKey !== "" && this.#seen && !this.#seen.add(idempotentKey, sn)) continue;
+			this.#given = sn;
+			this.#givenTime = Date.now();
 			return columns.chunk(block, { sn, appendTime, schemaVersion, shard: shard.shard });
 		}
 		return undefined;
@@ -217,7 +242,7 @@ export class StreamSource extends StreamingSource {
 			after = last;
 			this.#processed = last;
 		}
-		if (!isFound && this.#options.context.settings.bool("throw_if_sequence_has_hole")) {
+		if (!isFound && this.#options.context.settings.bool("throw_if_sequence_has_hole") && !(await this.#hasParts(end))) {
 			const { committedSn } = this.#reader.log;
 			throw new DbError(
 				"SEQUENCE_COMPACTED_AWAY",
@@ -226,6 +251,17 @@ export class StreamSource extends StreamingSource {
 		}
 		this.#history = undefined;
 		this.restartAt(end);
+	}
+
+	/** Whether the parts have any rows from the record `start` on. If so, the ones before it went away because of a TTL or the like. */
+	async #hasParts(start: number): Promise<boolean> {
+		const run = await this.#queryParts(start - 1, this.#reader.log.committedSn);
+		try {
+			for await (const { rows } of run) if (rows > 0) return true;
+			return false;
+		} finally {
+			run.close();
+		}
 	}
 
 	async #queryParts(after: number, last: number): Promise<PlanRun> {
