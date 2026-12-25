@@ -11,3 +11,4 @@ import "./now.ts";
 import "./time-slots.ts";
 import "./zones.ts";
 import "./format-datetime.ts";
+import "./parse-datetime.ts";

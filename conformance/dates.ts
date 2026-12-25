@@ -413,6 +413,153 @@ const groups: Record<string, () => Promise<void>> = {
 			}
 		}
 	},
+	/** Texts that are read with a format: ones that match it, nearly match it or do not match it at all. */
+	async parse() {
+		const two = (from: number, to: number) => () => String(from + random(to - from + 1)).padStart(2, "0");
+		const month = two(0, 13);
+		const day = two(0, 32);
+		const hour = two(0, 25);
+		const sixty = two(0, 61);
+		const year = () => String(pick([1969, 1970, 1999, 2000, 2024, 2100, 2106, 2107, 1970 + random(137)]));
+		const cased = (text: string) => pick([text, text.toLowerCase(), text.toUpperCase()]);
+		const months = [
+			"January",
+			"February",
+			"March",
+			"April",
+			"May",
+			"June",
+			"July",
+			"August",
+			"September",
+			"October",
+			"November",
+			"December",
+		];
+		const weekdays = ["Monday", "Tuesday", "Wednesday", "Thursday", "Friday", "Saturday", "Sunday"];
+		const monthName = () => cased(pick([...months, "Foobar"]));
+		const weekdayName = () => cased(pick([...weekdays, "Foobar"]));
+		const digit = () => String(random(10));
+		const half = () => pick(["am", "PM", "pm", "Am", "xm"]);
+		const mysql: Record<string, () => string> = {
+			a: () => weekdayName().slice(0, 3),
+			b: () => monthName().slice(0, 3),
+			c: month,
+			C: two(18, 22),
+			d: day,
+			D: () => `${two(1, 12)()}/${two(1, 28)()}/${pick(["20", "x"])}`,
+			e: () => pick([day(), ` ${digit()}`]),
+			F: () => `${year()}-${month()}-${day()}`,
+			g: two(0, 99),
+			G: year,
+			j: () => String(random(380)).padStart(3, "0"),
+			m: month,
+			M: () => pick([monthName(), sixty()]),
+			u: digit,
+			V: two(0, 54),
+			w: digit,
+			W: weekdayName,
+			y: two(0, 99),
+			Y: year,
+			z: () => pick(["+", "-", "x"]) + hour() + sixty(),
+			p: half,
+			r: () => `${two(0, 13)()}:${sixty()} ${half()}`,
+			R: () => `${hour()}:${sixty()}`,
+			s: sixty,
+			S: sixty,
+			T: () => `${hour()}:${sixty()}:${sixty()}`,
+			h: two(0, 13),
+			H: hour,
+			i: sixty,
+			I: two(0, 13),
+			k: hour,
+			l: two(0, 13),
+			t: () => "\t",
+			n: () => "\n",
+			"%": () => "%",
+		};
+		const signed = () => pick(["", "", "-", "+"]) + pick([year(), two(0, 99)(), "2147483648", "012020"]);
+		const short = (value: () => string) => () => pick([value(), value().replace(/^0/, ""), `0${value()}`]);
+		const joda: Record<string, () => string> = {
+			G: () => pick(["AD", "ad", "BC", "xx"]),
+			C: two(18, 22),
+			Y: signed,
+			x: signed,
+			w: short(two(0, 54)),
+			e: digit,
+			E: () => pick([weekdayName(), weekdayName().slice(0, 3)]),
+			y: signed,
+			D: short(() => String(random(380)).padStart(3, "0")),
+			M: () => pick([monthName(), monthName().slice(0, 3), short(month)()]),
+			d: short(day),
+			a: half,
+			K: short(two(0, 13)),
+			h: short(two(0, 13)),
+			H: short(hour),
+			k: short(hour),
+			m: short(sixty),
+			s: short(sixty),
+		};
+		const spoil = (text: string) => {
+			const at = random(text.length + 1);
+			return pick([text.slice(0, at), `${text}x`, text.slice(0, at) + pick(["a", "7", " ", "-"]) + text.slice(at + 1), ""]);
+		};
+		for (const name of ["parse_datetime", "TO_UNIXTIME", "parse_datetime_in_joda_syntax"]) {
+			const isJoda = name.endsWith("syntax");
+			const letters = isJoda ? joda : mysql;
+			const parts = Object.keys(letters);
+			const written = (letter: string) => (isJoda ? letter.repeat(pick([1, 2, 2, 3, 4, 5])) : `%${letter}`);
+			const formats: [string, () => string][] = [];
+			const add = (chosen: readonly string[], separators: readonly string[]) => {
+				const format = chosen.map((letter, i) => written(letter) + separators[i]!).join("");
+				formats.push([format, () => chosen.map((letter, i) => letters[letter]!() + separators[i]!).join("")]);
+			};
+			for (const letter of parts) for (let i = 0; i < (isJoda ? 5 : 1); i++) add([letter], [""]);
+			const useful = isJoda
+				? ["yMdHms", "yMdhma", "xwe", "yD", "GYMd", "CDH", "yMdKa", "dMy"]
+				: ["FT", "YmdHiS", "GVu", "Yj", "gVw", "dby", "YMdIip", "FTz", "er", "FR", "CmdR", "WdbY"];
+			for (const group of useful)
+				for (let i = 0; i < 6; i++)
+					add(
+						[...group],
+						[...group].map(() => pick(["", " ", "-", "/", ":"])),
+					);
+			for (let i = 0; i < 60; i++) {
+				const chosen = Array.from({ length: 1 + random(5) }, () => pick(parts));
+				add(
+					chosen,
+					chosen.map(() => pick(["", " ", "-", ".", "::"])),
+				);
+			}
+			for (const [format, text] of formats) {
+				const texts = Array.from({ length: 30 }, () => (random(5) ? text() : spoil(text())));
+				const options = { settings: { formatdatetime_parsedatetime_m_is_month_name: pick(["0", "1"]) } };
+				await compare(name, [column("string", texts.map(quote)), constant(quote(format)), constant(quote(zone()))], options);
+				await compare(name, [constant(quote(texts[0]!)), constant(quote(format))], options);
+			}
+			const strange = isJoda
+				? ["", "S", "z", "ZZ", "b", "qq", "'ab' yyyy", "'a''b'", "'ab", "yyyy''", "ü", "[yy]", "yyyy--"]
+				: ["", "%", "%Y%", "%Q", "%f", "%U", "%v", "%x", "%X", "%E", "%Yü", "a%Y%%", "%Y%%%%", "x"];
+			for (const format of strange) {
+				const text = column("string", ["'2020'", "''", "'2020%'", "'a2020%'", "'ab 2020'", "'a''b'", "'2020''b'", "'ü'", "'2020ü'", "'x'"]);
+				await compare(name, [text, constant(quote(format))]);
+			}
+			const text = constant("'x'");
+			await compare(name, []);
+			for (const first of [...others(), text, constant("now()"), constant("to_fixed_string('2020', 4)")]) {
+				await compare(name, [first]);
+				await compare(name, [first, text]);
+				await compare(name, [first, constant("1")]);
+				await compare(name, [first, text, text]);
+				await compare(name, [first, text, constant("1")]);
+				await compare(name, [first, text, constant("''")]);
+				await compare(name, [first, text, text, text]);
+			}
+			await compare(name, [text, column("string", ["'%Y'", "'%d'"])]);
+			// A time zone that is not constant is left out: it makes Proton crash.
+			await compare(name, [column("string", ["'2020-01-02 03:04:05'", "'2020-01-02 03:04:5'"])]);
+		}
+	},
 	/** Numbers so large that the arithmetic wraps. */
 	async shiftFar() {
 		for (const unit of ["day", "week", "month", "quarter", "year", "hour", "second", "millisecond"]) {

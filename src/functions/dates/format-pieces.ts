@@ -236,9 +236,9 @@ const mysqlShorthands: Record<string, string> = {
 	T: "%H:%i:%S",
 };
 
-const unsupported = (what: string): never => {
+export function unsupported(what: string): never {
 	throw new DbError("NOT_IMPLEMENTED", `format is not supported for ${what}`);
-};
+}
 
 const mysqlUnsupported: Record<string, string> = {
 	U: "WEEK (Sun-Sat)",
@@ -371,24 +371,24 @@ const jodaPieces: Record<string, (count: number) => Piece> = {
 };
 
 /** A part of a Joda format: a text, or a letter that is repeated. */
-export type JodaToken = { readonly text: string } | { readonly letter: string; readonly count: number };
+export type JodaToken = { readonly text: string; readonly quoted: boolean } | { readonly letter: string; readonly count: number };
 
 /** Cuts a format like `yyyy-MM-dd 'at' HH:mm` into tokens. Two quotes are one quote. */
 export function* jodaTokens(format: string): Generator<JodaToken> {
 	for (let i = 0; i < format.length; ) {
 		const char = format[i]!;
 		if (char === "'" && format[i + 1] === "'") {
-			yield { text: "'" };
+			yield { text: "'", quoted: true };
 			i += 2;
 		} else if (char === "'") {
 			const quoted = /^(?:[^']|'')*(?=')/s.exec(format.slice(i + 1));
 			if (!quoted) throw new DbError("BAD_ARGUMENTS", "No closing single quote for literal");
-			yield { text: quoted[0].replaceAll("''", "'") };
+			yield { text: quoted[0].replaceAll("''", "'"), quoted: true };
 			i += quoted[0].length + 2;
 		} else {
 			let end = i + 1;
 			while (format[end] === char) end++;
-			yield /[a-z]/i.test(char) ? { letter: char, count: end - i } : { text: format.slice(i, end) };
+			yield /[a-z]/i.test(char) ? { letter: char, count: end - i } : { text: format.slice(i, end), quoted: false };
 			i = end;
 		}
 	}
