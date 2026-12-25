@@ -60,6 +60,12 @@ function settingsIn(config: Configuration, section: string, exists: (name: strin
 	});
 }
 
+/** The settings of the server itself: views, alerts, tasks and mutations have them. A profile comes before what is set for all. */
+function readSettings(config: Configuration, access: AccessControl, log: EngineOptions["log"]): Record<string, string> {
+	const forAll = settingsIn(config, "settings.global", settingInfo, log);
+	return Object.fromEntries([...forAll, ...access.settingsOf(config.string("system_profile") || undefined)]);
+}
+
 /** What the configuration says for all streams. */
 function readStreamSettings(config: Configuration, log: EngineOptions["log"]): SettingChange[] {
 	return settingsIn(config, "settings.stream", mergeTreeSettingInfo, log).map(([name, value]) => ({
@@ -143,6 +149,7 @@ export function openDatabase({ config, live, configPath, displayName, ports, log
 	setMasks(readMasks(config));
 	const tcpPort = ports.get("tcp.port") ?? ports.get("tcp_secure.port");
 	try {
+		const access = new AccessControl({ files, config, users: readUsers(config, usersPath), usersPath, network: nodeNetwork, timeZone });
 		return new LocalEngine({
 			files,
 			disks: {
@@ -182,7 +189,7 @@ export function openDatabase({ config, live, configPath, displayName, ports, log
 			...(schemaFiles && { schemaFiles }),
 			...(queryLog && { queryLog }),
 			streamSettings: readStreamSettings(config, log),
-			settings: Object.fromEntries(settingsIn(config, "settings.global", settingInfo, log)),
+			settings: readSettings(config, access, log),
 			serverSettings: live.serverSettings,
 			memoryLimits: live.memoryLimits,
 			defaultDatabase: encodeUtf8(config.string("default_database", "default")),
@@ -196,7 +203,7 @@ export function openDatabase({ config, live, configPath, displayName, ports, log
 				macros: live.macros,
 				logFiles: logFilesIn(config),
 			},
-			access: new AccessControl({ files, config, users: readUsers(config, usersPath), usersPath, network: nodeNetwork, timeZone }),
+			access,
 			logLevel,
 			...(log && { log }),
 		});

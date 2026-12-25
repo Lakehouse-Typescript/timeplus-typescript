@@ -1,12 +1,12 @@
 import { ByteWriter } from "../common/bytes.ts";
 import { writeDateTimeText } from "../common/date-text.ts";
-import { DbError } from "../common/errors.ts";
+import { DbError, toDbError } from "../common/errors.ts";
 import type { Settings } from "../common/settings.ts";
 import { TimeZone } from "../common/time-zone.ts";
 import type { QueryOrigin } from "../functions/misc/server.ts";
 import { type ClientInfo, type Engine, type QueryContext, Session } from "../interpreter/context.ts";
 import type { Authentication, Expression, Statement } from "../parser/ast.ts";
-import { backQuoteIfNeeded } from "../parser/quoting.ts";
+import { backQuote, backQuoteIfNeeded } from "../parser/quoting.ts";
 import type { Chunk } from "../processors/chunk.ts";
 import type { Configuration } from "../server/config/node.ts";
 import { type Files, MemoryFiles } from "../storage/files.ts";
@@ -156,6 +156,19 @@ export class AccessControl {
 		const session = new Session(engine, user.name, client);
 		this.enter(session);
 		return session;
+	}
+
+	/** What a profile sets, by default the one that all users have. */
+	settingsOf(profile = this.#defaultProfile): readonly (readonly [name: string, value: string])[] {
+		if (this.storages.find("settings_profile", this.#defaultProfile) === undefined) {
+			throw new DbError("THERE_IS_NO_PROFILE", `Settings profile ${backQuote(this.#defaultProfile)} not found`);
+		}
+		try {
+			const parent = this.storages.idOf("settings_profile", profile);
+			return sumOf([{ parent }], [], (id) => this.storages.read("settings_profile", id)).changes;
+		} catch (error) {
+			throw toDbError(error).addMessage(`, while trying to set settings profile ${profile}`);
+		}
 	}
 
 	/** Gives a session the settings, limits and database of its user. */

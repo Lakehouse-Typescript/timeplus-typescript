@@ -68,7 +68,11 @@ describe("start of the program", () => {
 		assert.match(portAsText.last, /The value of node\.tcp\.port in the configuration is not a valid number: abc\./);
 		assert.match(start("", "--http_port=70000").last, /The port 70000 of http_port in the configuration is larger than 65535/);
 		assert.match(start("users_config: nobody.yaml").last, /Configuration file .*nobody\.yaml doesn't exist/);
-		assert.equal(start("node: { tcp: { prot: 1 } }\nsettings: { global: { max_blok_size: 1 } }").status, 139);
+		const mistakes = "node: { tcp: { prot: 1 } }\nsettings: { global: { max_blok_size: 1 } }";
+		const withoutProfile = start(mistakes);
+		assert.equal(withoutProfile.status, 180);
+		assert.match(withoutProfile.last, /Settings profile `default` not found\. \(THERE_IS_NO_PROFILE\)/);
+		assert.equal(start(`${mistakes}\nprofiles: { default: { max_threads: 3 } }`).status, 139);
 		const log = readFileSync(join(folder, "start.log"), "utf8");
 		assert.match(
 			log,

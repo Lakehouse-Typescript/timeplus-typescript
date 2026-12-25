@@ -112,7 +112,7 @@ npx timeplus-ts server -- --path=./data --node.tcp.port=9000 --logger.level=warn
 | `listen_host` | The addresses to listen on. |
 | `node.tcp.port`, `node.http.port`, `node.table_tcp.port`, `node.table_http.port`, `node.postgresql.port`, `prometheus.port` | The ports. 0 leaves one closed. |
 | `users_config` | The file with the users, their passwords, networks and profiles. |
-| `settings.global` | Settings that every query starts with. |
+| `settings.global` | Settings that every query starts with. Those of the default profile come before them. Views, alerts, tasks and changes of tables have both. |
 | `openSSL.server`, `openSSL.client` | Certificates and keys: for ports with `is_tls_port`, and for connections to other servers. |
 | `tmp_path` | The folder for what queries do not keep in memory, such as large sorts, groups and joins, and answers that wait for the end of their query. It is `tmp` in `path` if you leave it out. Files there have no name while they are used, so none stays when the server ends. |
 | `query_state_spill_path` | The folder for the keys of streaming queries with `default_hash_table = 'hybrid'` that are not in memory. It is `query_states_spilled` in `path` if you leave it out. Files there have no name either. |
