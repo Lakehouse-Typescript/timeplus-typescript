@@ -113,7 +113,7 @@ test("types of states", () => {
 });
 
 test("parameters in the names of states", () => {
-	const uuid = 1n;
+	const uuid = 1n << 64n;
 	const names: readonly (readonly [type: string, value: Value, parameter: string])[] = [
 		["float64", 1, "1."],
 		["decimal(9, 2)", 150, "'1.5'"],
