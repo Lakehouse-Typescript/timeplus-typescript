@@ -7,6 +7,7 @@ import { parseValue } from "../../interpreter/convert-value.ts";
 import { literalType } from "../../interpreter/literal.ts";
 import type { Catalog } from "../../storage/catalog.ts";
 import { ArrayType, type DataType, isStringOrFixedString, parseType, types } from "../../types/index.ts";
+import type { DomainList } from "./domain-lists.ts";
 import { register } from "../core/define.ts";
 import type { ArgumentInfo, FunctionContext, FunctionDefinition } from "../function.ts";
 import { settingInfo } from "../../common/settings.ts";
@@ -37,6 +38,8 @@ export interface ServerFacts {
 	readonly tcpPort?: number;
 	/** Ports by the name of their setting, such as `http_port`. */
 	readonly ports?: ReadonlyMap<string, number>;
+	/** The lists in `top_level_domains_lists` of the configuration, by name. */
+	readonly domainLists?: ReadonlyMap<string, DomainList>;
 	readonly macros?: ReadonlyMap<string, string>;
 	/** Milliseconds since 1970 when the engine started. */
 	readonly startTime?: number;
@@ -76,7 +79,7 @@ declare module "../function.ts" {
 const loadTime = Date.now();
 const strings = new ArrayType(types.string);
 
-const factsOf = ({ services }: FunctionContext): ServerFacts => services?.server ?? {};
+export const factsOf = ({ services }: FunctionContext): ServerFacts => services?.server ?? {};
 const hostName = (facts: ServerFacts) => facts.hostName ?? nodeModule("node:os")?.hostname() ?? "localhost";
 const fullHostName = (facts: ServerFacts) => facts.fullHostName ?? hostName(facts);
 

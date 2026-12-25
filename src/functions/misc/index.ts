@@ -7,4 +7,6 @@ import "./readable.ts";
 import "./rows.ts";
 import "./server.ts";
 import "./transform.ts";
+import "./url-parameters.ts";
+import "./urls.ts";
 import "./uuids.ts";

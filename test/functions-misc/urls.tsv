@@ -1,0 +1,50 @@
+domain(concat('https://user:pw@www.shop.example.co.uk:8443/a/b', to_string(number), '?q=1&n=', to_string(number), '#top'))	string
+domain_rfc(concat('https://user:pw@www.shop.example.co.uk:8443/a/b', to_string(number), '?q=1&n=', to_string(number), '#top'))	string	www.shop.example.co.uk
+domain_without_www_rfc(concat('https://user:pw@www.shop.example.co.uk:8443/a/b', to_string(number), '?q=1&n=', to_string(number), '#top'))	string	shop.example.co.uk
+top_level_domain_rfc(concat('https://user:pw@www.shop.example.co.uk:8443/a/b', to_string(number), '?q=1&n=', to_string(number), '#top'))	string	uk
+first_significant_subdomain_rfc(concat('https://user:pw@www.shop.example.co.uk:8443/a/b', to_string(number), '?q=1&n=', to_string(number), '#top'))	string	example
+cut_to_first_significant_subdomain_rfc(concat('https://user:pw@www.shop.example.co.uk:8443/a/b', to_string(number), '?q=1&n=', to_string(number), '#top'))	string	example.co.uk
+cut_to_first_significant_subdomain_with_www_rfc(concat('https://user:pw@www.shop.example.co.uk:8443/a/b', to_string(number), '?q=1&n=', to_string(number), '#top'))	string	example.co.uk
+port_rfc(concat('https://user:pw@www.shop.example.co.uk:8443/a/b', to_string(number), '?q=1&n=', to_string(number), '#top'))	uint16	8443
+netloc(concat('https://user:pw@www.shop.example.co.uk:8443/a/b', to_string(number), '?q=1&n=', to_string(number), '#top'))	string	user:pw@www.shop.example.co.uk:8443
+protocol(concat('https://user:pw@www.shop.example.co.uk:8443/a/b', to_string(number), '?q=1&n=', to_string(number), '#top'))	string	https
+path(concat('https://user:pw@www.shop.example.co.uk:8443/a/b', to_string(number), '?q=1&n=', to_string(number), '#top'))	string	/a/b0	/a/b1	/a/b2	/a/b3
+path_full(concat('https://user:pw@www.shop.example.co.uk:8443/a/b', to_string(number), '?q=1&n=', to_string(number), '#top'))	string	/a/b0?q=1&n=0#top	/a/b1?q=1&n=1#top	/a/b2?q=1&n=2#top	/a/b3?q=1&n=3#top
+query_string(concat('https://user:pw@www.shop.example.co.uk:8443/a/b', to_string(number), '?q=1&n=', to_string(number), '#top'))	string	q=1&n=0	q=1&n=1	q=1&n=2	q=1&n=3
+fragment(concat('https://user:pw@www.shop.example.co.uk:8443/a/b', to_string(number), '?q=1&n=', to_string(number), '#top'))	string	top
+query_string_and_fragment(concat('https://user:pw@www.shop.example.co.uk:8443/a/b', to_string(number), '?q=1&n=', to_string(number), '#top'))	string	q=1&n=0#top	q=1&n=1#top	q=1&n=2#top	q=1&n=3#top
+basename(concat('https://user:pw@www.shop.example.co.uk:8443/a/b', to_string(number), '?q=1&n=', to_string(number), '#top'))	string	b0?q=1&n=0#top	b1?q=1&n=1#top	b2?q=1&n=2#top	b3?q=1&n=3#top
+cut_www(concat('https://user:pw@www.shop.example.co.uk:8443/a/b', to_string(number), '?q=1&n=', to_string(number), '#top'))	string	https://user:pw@www.shop.example.co.uk:8443/a/b0?q=1&n=0#top	https://user:pw@www.shop.example.co.uk:8443/a/b1?q=1&n=1#top	https://user:pw@www.shop.example.co.uk:8443/a/b2?q=1&n=2#top	https://user:pw@www.shop.example.co.uk:8443/a/b3?q=1&n=3#top
+cut_query_string(concat('https://user:pw@www.shop.example.co.uk:8443/a/b', to_string(number), '?q=1&n=', to_string(number), '#top'))	string	https://user:pw@www.shop.example.co.uk:8443/a/b0#top	https://user:pw@www.shop.example.co.uk:8443/a/b1#top	https://user:pw@www.shop.example.co.uk:8443/a/b2#top	https://user:pw@www.shop.example.co.uk:8443/a/b3#top
+cut_fragment(concat('https://user:pw@www.shop.example.co.uk:8443/a/b', to_string(number), '?q=1&n=', to_string(number), '#top'))	string	https://user:pw@www.shop.example.co.uk:8443/a/b0?q=1&n=0	https://user:pw@www.shop.example.co.uk:8443/a/b1?q=1&n=1	https://user:pw@www.shop.example.co.uk:8443/a/b2?q=1&n=2	https://user:pw@www.shop.example.co.uk:8443/a/b3?q=1&n=3
+cut_query_string_and_fragment(concat('https://user:pw@www.shop.example.co.uk:8443/a/b', to_string(number), '?q=1&n=', to_string(number), '#top'))	string	https://user:pw@www.shop.example.co.uk:8443/a/b0	https://user:pw@www.shop.example.co.uk:8443/a/b1	https://user:pw@www.shop.example.co.uk:8443/a/b2	https://user:pw@www.shop.example.co.uk:8443/a/b3
+extract_url_parameters(concat('https://user:pw@www.shop.example.co.uk:8443/a/b', to_string(number), '?q=1&n=', to_string(number), '#top'))	array(string)	['q=1','n=0']	['q=1','n=1']	['q=1','n=2']	['q=1','n=3']
+extract_url_parameter_names(concat('https://user:pw@www.shop.example.co.uk:8443/a/b', to_string(number), '?q=1&n=', to_string(number), '#top'))	array(string)	['q','n']
+url_hierarchy(concat('https://user:pw@www.shop.example.co.uk:8443/a/b', to_string(number), '?q=1&n=', to_string(number), '#top'))	array(string)	['https://user:pw@www.shop.example.co.uk:8443/','https://user:pw@www.shop.example.co.uk:8443/a/','https://user:pw@www.shop.example.co.uk:8443/a/b0?','https://user:pw@www.shop.example.co.uk:8443/a/b0?q=1&n=0#','https://user:pw@www.shop.example.co.uk:8443/a/b0?q=1&n=0#top']	['https://user:pw@www.shop.example.co.uk:8443/','https://user:pw@www.shop.example.co.uk:8443/a/','https://user:pw@www.shop.example.co.uk:8443/a/b1?','https://user:pw@www.shop.example.co.uk:8443/a/b1?q=1&n=1#','https://user:pw@www.shop.example.co.uk:8443/a/b1?q=1&n=1#top']	['https://user:pw@www.shop.example.co.uk:8443/','https://user:pw@www.shop.example.co.uk:8443/a/','https://user:pw@www.shop.example.co.uk:8443/a/b2?','https://user:pw@www.shop.example.co.uk:8443/a/b2?q=1&n=2#','https://user:pw@www.shop.example.co.uk:8443/a/b2?q=1&n=2#top']	['https://user:pw@www.shop.example.co.uk:8443/','https://user:pw@www.shop.example.co.uk:8443/a/','https://user:pw@www.shop.example.co.uk:8443/a/b3?','https://user:pw@www.shop.example.co.uk:8443/a/b3?q=1&n=3#','https://user:pw@www.shop.example.co.uk:8443/a/b3?q=1&n=3#top']
+url_path_hierarchy(concat('https://user:pw@www.shop.example.co.uk:8443/a/b', to_string(number), '?q=1&n=', to_string(number), '#top'))	array(string)	['/a/','/a/b0?','/a/b0?q=1&n=0#','/a/b0?q=1&n=0#top']	['/a/','/a/b1?','/a/b1?q=1&n=1#','/a/b1?q=1&n=1#top']	['/a/','/a/b2?','/a/b2?q=1&n=2#','/a/b2?q=1&n=2#top']	['/a/','/a/b3?','/a/b3?q=1&n=3#','/a/b3?q=1&n=3#top']
+encode_url_component(concat('https://user:pw@www.shop.example.co.uk:8443/a/b', to_string(number), '?q=1&n=', to_string(number), '#top'))	string	https%3A%2F%2Fuser%3Apw%40www.shop.example.co.uk%3A8443%2Fa%2Fb0%3Fq%3D1%26n%3D0%23top	https%3A%2F%2Fuser%3Apw%40www.shop.example.co.uk%3A8443%2Fa%2Fb1%3Fq%3D1%26n%3D1%23top	https%3A%2F%2Fuser%3Apw%40www.shop.example.co.uk%3A8443%2Fa%2Fb2%3Fq%3D1%26n%3D2%23top	https%3A%2F%2Fuser%3Apw%40www.shop.example.co.uk%3A8443%2Fa%2Fb3%3Fq%3D1%26n%3D3%23top
+encode_url_form_component(concat('https://user:pw@www.shop.example.co.uk:8443/a/b', to_string(number), '?q=1&n=', to_string(number), '#top'))	string	https%3A%2F%2Fuser%3Apw%40www.shop.example.co.uk%3A8443%2Fa%2Fb0%3Fq%3D1%26n%3D0%23top	https%3A%2F%2Fuser%3Apw%40www.shop.example.co.uk%3A8443%2Fa%2Fb1%3Fq%3D1%26n%3D1%23top	https%3A%2F%2Fuser%3Apw%40www.shop.example.co.uk%3A8443%2Fa%2Fb2%3Fq%3D1%26n%3D2%23top	https%3A%2F%2Fuser%3Apw%40www.shop.example.co.uk%3A8443%2Fa%2Fb3%3Fq%3D1%26n%3D3%23top
+extract_url_parameter(concat('https://user:pw@www.shop.example.co.uk:8443/a/b', to_string(number), '?q=1&n=', to_string(number), '#top'), 'n')	string	0	1	2	3
+cut_url_parameter(concat('https://user:pw@www.shop.example.co.uk:8443/a/b', to_string(number), '?q=1&n=', to_string(number), '#top'), 'q')	string	https://user:pw@www.shop.example.co.uk:8443/a/b0?n=0#top	https://user:pw@www.shop.example.co.uk:8443/a/b1?n=1#top	https://user:pw@www.shop.example.co.uk:8443/a/b2?n=2#top	https://user:pw@www.shop.example.co.uk:8443/a/b3?n=3#top
+cut_url_parameter(concat('https://user:pw@www.shop.example.co.uk:8443/a/b', to_string(number), '?q=1&n=', to_string(number), '#top'), ['q', 'n'])	string	https://user:pw@www.shop.example.co.uk:8443/a/b0?#top	https://user:pw@www.shop.example.co.uk:8443/a/b1?#top	https://user:pw@www.shop.example.co.uk:8443/a/b2?#top	https://user:pw@www.shop.example.co.uk:8443/a/b3?#top
+domain('//www.a.b.com:80/x')	string	www.a.b.com
+domain('a b')	string
+domain_without_www('www.example.com')	string	example.com
+top_level_domain('http://127.0.0.1/')	string
+first_significant_subdomain('http://a.example.com./')	string
+cut_to_first_significant_subdomain('http://a.b.gov.uk')	string	b.gov.uk
+port('http://a.b/', 443)	uint16	443
+port('http://a.b:80/', 44::uint16)	uint16	4480
+port('http://a.b:99999/')	uint16	0
+port('http://a.b/', 1)	43	Illegal type uint8 of second argument of function port. Must be uint16
+netloc('http://a.b/c/d')	string	a.b/c
+path(to_nullable('/a?b'))	nullable(string)	/a
+domain(null)	nullable(nothing)	\N
+domain(1)	43	Illegal type uint8 of argument of function domain
+domain(to_fixed_string('a.b', 3))	44	Column of type fixed_string is not supported by URL functions
+decode_url_component('%41%zz%%41%4+')	string	A%zz%%41%4+
+decode_url_form_component('a+b%2B%+a')	string	a b+%+a
+cut_url_parameter('a?b=1', [1])	44	Second argument of function cut_url_parameter must be constant array of strings
+extract_url_parameters(1)	43	Illegal type of argument #1 'URL' of function extract_url_parameters, expected String, got uint8
+url_hierarchy('zz://a/b')	array(string)	['zz://a/b']
+cut_to_first_significant_subdomain_custom('http://a.b', 'unknown')	562	TLD list unknown does not exist
