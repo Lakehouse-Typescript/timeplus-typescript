@@ -104,6 +104,8 @@ function shorterTexts(sql: string): string[] {
 export async function shrink({ sql, settings }: RandomQuery): Promise<RandomQuery> {
 	const wanted = await difference({ sql, settings });
 	for (const name of Object.keys(settings)) {
+		// With more threads the order of rows is not the same each time.
+		if (name === "max_threads") continue;
 		const { [name]: _, ...others } = settings;
 		if ((await difference({ sql, settings: others })) === wanted) settings = others;
 	}

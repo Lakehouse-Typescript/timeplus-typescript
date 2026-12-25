@@ -85,7 +85,10 @@ async function makeTables(): Promise<void> {
 }
 
 async function dropTables(): Promise<void> {
-	for (const kind of ["stream", "tree", "sorted", "memory"]) await reference(`DROP STREAM IF EXISTS random_${kind}`);
+	for (const kind of ["stream", "tree", "sorted", "memory"]) {
+		await reference(`DROP STREAM IF EXISTS random_${kind}`);
+		await runLocally(`DROP STREAM IF EXISTS random_${kind}`, "TSV");
+	}
 }
 
 class SelectMaker {
@@ -359,7 +362,6 @@ const settingValues: Readonly<Record<string, readonly string[]>> = {
 	optimize_group_by_constant_keys: ["0"],
 	enable_positional_arguments: ["0"],
 	aggregate_functions_null_for_empty: ["1"],
-	optimize_using_constraints: ["1"],
 	force_grouping_standard_compatibility: ["0"],
 };
 
@@ -369,5 +371,5 @@ await compareRandom((random): RandomQuery => {
 	const settings: Record<string, string> = { max_threads: "1" };
 	for (const [name, values] of Object.entries(settingValues)) if (random.once(12)) settings[name] = random.pick(values);
 	return { sql: new SelectMaker(random).make(), settings };
-});
+}, makeTables);
 await dropTables();

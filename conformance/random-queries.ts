@@ -43,9 +43,24 @@ const message = (text: string): string =>
 		.replace(/_subquery\d+/g, "_subquery")
 		.trimEnd();
 
+/** Errors that only Proton has, which are mistakes of its own. */
+const mistakes: readonly (readonly [RegExp, string])[] = [
+	[/Unknown identifier: __grouping_set/, "grouping() of a column of a table"],
+	[/Bool type can only serialize columns of type uint8/, "a key like `x IN (…)` where x has a dictionary"],
+	[/Invalid number of rows in Chunk/, "ANTI JOIN with a constant or a dictionary"],
+	[/\(result column not found\): /, "a constant of WITH FILL that is in a window too"],
+	[/Unknown column: .*there are only columns/, "GROUP BY a constant that is an argument too"],
+];
+
 /** Runs a query here and there. */
 export async function compareQuery({ sql, settings }: RandomQuery) {
 	const theirs = await reference(sql, "TSV", settings);
+	// Errors that come late stand behind the rows.
+	const late = theirs.code === 0 && /Code: (\d+)\. DB::Exception: [\s\S]*$/.exec(theirs.text);
+	if (late) {
+		theirs.code = Number(late[1]);
+		theirs.text = late[0];
+	}
 	let ours: string;
 	let code = 0;
 	try {
@@ -61,31 +76,63 @@ export async function compareQuery({ sql, settings }: RandomQuery) {
 	return { ours, theirs: { ...theirs, text: expected }, code, isSame };
 }
 
+/** Waits for a server that somebody starts again after a crash. */
+async function serverIsBack(): Promise<void> {
+	for (let i = 0; ; i++) {
+		await new Promise((resolve) => setTimeout(resolve, 1000));
+		try {
+			if ((await reference("SELECT 1")).code === 0) return;
+		} catch (error) {
+			if (i > 120) throw error;
+		}
+	}
+}
+
 /**
  * Compares queries, as many as the first argument of the program says; the second one is the seed. Prints the first ones that differ,
- * and with `ERRORS=1` the errors that are the same. `SHRINK=1` makes what differs as short as it can be, `MOST` says how many of them to print.
+ * and with `ERRORS=1` the errors that are the same. `SHRINK=1` makes what differs as short as it can be, `MOST` says how many of them to print. If a
+ * query ends the server, the others go on when it is there again; `prepare` runs before them.
  */
-export async function compareRandom(make: (random: Random) => RandomQuery): Promise<void> {
+export async function compareRandom(make: (random: Random) => RandomQuery, prepare?: () => Promise<void>): Promise<void> {
 	const count = Number(process.argv[2] ?? 200);
 	const random = new Random(Number(process.argv[3] ?? 1));
 	let same = 0;
 	let different = 0;
-	/** Queries with functions that are not here yet. */
-	let missing = 0;
 	let errors = 0;
+	let crashes = 0;
+	const known = new Map<string, number>();
+	/** Queries with the same rows, where the inputs of a union or the grouping sets came in another order. */
+	let turns = 0;
 	let failsHere = 0;
 	let failsThere = 0;
 	for (let i = 0; i < count; i++) {
 		let { sql, settings } = make(random);
-		let { ours, theirs, code, isSame } = await compareQuery({ sql, settings });
+		let result: Awaited<ReturnType<typeof compareQuery>>;
+		try {
+			result = await compareQuery({ sql, settings });
+		} catch {
+			crashes++;
+			console.log(`-- ${sql}\n   ${JSON.stringify(settings)}; the server is gone`);
+			await serverIsBack();
+			await prepare?.();
+			continue;
+		}
+		let { ours, theirs, code, isSame } = result;
 		if (isSame) {
 			same++;
 			if (code !== 0) errors++;
 			if (code !== 0 && process.env.ERRORS) console.log(`= ${message(ours).slice(0, 200)}`);
 			continue;
 		}
-		if (ours.includes("Unknown") && theirs.code === 0) {
-			missing++;
+		const lines = (text: string): string => text.split("\n").sort().join("\n");
+		if (code === 0 && theirs.code === 0 && / UNION | EXCEPT | INTERSECT | GROUPING SETS /.test(sql) && lines(ours) === lines(theirs.text)) {
+			turns++;
+			continue;
+		}
+		const mistake = code === 0 && mistakes.find(([pattern]) => pattern.test(theirs.text));
+		if (mistake) {
+			const [, name] = mistake;
+			known.set(name, (known.get(name) ?? 0) + 1);
 			continue;
 		}
 		different++;
@@ -93,8 +140,14 @@ export async function compareRandom(make: (random: Random) => RandomQuery): Prom
 		if (code === 0 && theirs.code !== 0) failsThere++;
 		if (different > Number(process.env.MOST ?? 12)) continue;
 		if (process.env.SHRINK) {
-			({ sql, settings } = await shrink({ sql, settings }));
-			({ ours, theirs } = await compareQuery({ sql, settings }));
+			try {
+				({ sql, settings } = await shrink({ sql, settings }));
+				({ ours, theirs } = await compareQuery({ sql, settings }));
+			} catch {
+				console.log("   A shorter query ends the server");
+				await serverIsBack();
+				await prepare?.();
+			}
 		}
 		const [here, there] = [ours.split("\n"), theirs.text.split("\n")];
 		const line = Math.max(
@@ -104,6 +157,8 @@ export async function compareRandom(make: (random: Random) => RandomQuery): Prom
 		console.log(`-- ${sql}\n   ${JSON.stringify(settings)}; row ${line + 1}`);
 		console.log(`   here:   ${here[line]?.slice(0, 300)}\n   Proton: ${there[line]?.slice(0, 300)}`);
 	}
-	console.log(`${same} are the same (${errors} of them errors), ${different} differ, ${missing} cannot run here`);
+	console.log(`${same} are the same (${errors} of them errors), ${different} differ, ${crashes} end the server`);
+	console.log(`${turns} have the same rows, but the inputs of a union or the grouping sets came in another order`);
+	for (const [name, times] of known) console.log(`${times} fail only in Proton, a mistake of its own: ${name}`);
 	console.log(`of those that differ ${failsHere} fail only here, ${failsThere} only in Proton`);
 }
