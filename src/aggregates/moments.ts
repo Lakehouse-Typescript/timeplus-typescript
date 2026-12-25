@@ -6,7 +6,7 @@ import { pow } from "../common/pow.ts";
 import { floatToWide } from "../functions/core/extended.ts";
 import { type DataType, isDecimal, types } from "../types/index.ts";
 import type { AggregateFunction } from "./aggregate-function.ts";
-import { decimalScale, decimalToNumber, floatReader, numericWidth } from "./numbers.ts";
+import { atLeastZero, decimalScale, decimalToNumber, floatReader, numericWidth } from "./numbers.ts";
 import { type Rows, SlotsFunction } from "./slots.ts";
 import {
 	BoundAggregate,
@@ -22,9 +22,6 @@ import { readNumber, writeNumber } from "./value-list.ts";
 
 type Round = (value: number) => number;
 const exact: Round = (value) => value;
-
-/** Zero in place of what is negative or no number. */
-const atLeastZero = (value: number): number => (value > 0 ? value : 0);
 
 /** The spread of values from their count, their sum and the sum of their squares. */
 function populationVariance(m: Float64Array, round: Round): number {

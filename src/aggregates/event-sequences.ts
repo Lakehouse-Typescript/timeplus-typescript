@@ -195,7 +195,7 @@ class WindowFunnelFunction extends EventsFunction {
 		sortFunnel(state);
 		const { times, marks } = state;
 		// for each event, when the sequence that leads to it began and when the event itself was
-		const starts = new Array<NumberValue | undefined>(size);
+		const starts = new Array<NumberValue | undefined>(size).fill(undefined);
 		const lasts = new Array<NumberValue>(size);
 		const addWindow = windowAdder(this.#window, 64);
 		let hasFirst = false;
@@ -214,7 +214,7 @@ class WindowFunnelFunction extends EventsFunction {
 			if (isUnique && starts[event] !== undefined) return marks.get(i - 1) as number;
 			const start = starts[event - 1];
 			if (start === undefined) {
-				if (isStrict && hasFirst) return starts.findIndex((value) => value === undefined);
+				if (isStrict && hasFirst) return starts.indexOf(undefined);
 				continue;
 			}
 			if (time > addWindow(start) || (isIncreasing && lasts[event - 1]! >= time)) continue;

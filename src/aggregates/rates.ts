@@ -47,7 +47,7 @@ class ExponentialAverageFunction extends SlotsFunction {
 		const values = this.floats(args, 0);
 		const times = this.floats(args, 1);
 		for (let row = start; row < end; row++) {
-			if (!mask || mask[row - start] !== 0) this.#add(slots, (groups ? groups[row]! : group) * 2, values[row]!, times[row]!);
+			if (mask?.[row - start] !== 0) this.#add(slots, (groups ? groups[row]! : group) * 2, values[row]!, times[row]!);
 		}
 	}
 

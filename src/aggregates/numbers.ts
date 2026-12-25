@@ -54,6 +54,9 @@ export function floatToUInt64(value: number): bigint {
 	return BigInt.asUintN(64, near < 0n ? near | floatToInt64(value - TWO_63) : near);
 }
 
+/** Zero in place of what is negative or no number. */
+export const atLeastZero = (value: number): number => (Number.isNaN(value) ? 0 : Math.max(value, 0));
+
 export const POWERS_OF_TEN: readonly bigint[] = Array.from({ length: 77 }, (_, power) => 10n ** BigInt(power));
 
 export function decimalScale(type: DataType): number {

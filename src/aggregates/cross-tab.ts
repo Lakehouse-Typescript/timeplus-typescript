@@ -6,7 +6,7 @@ import { hash128to64 } from "../common/hash/index.ts";
 import { log, log2 } from "../common/log.ts";
 import { ArrayType, type DataType, types } from "../types/index.ts";
 import { type BytesHash, wordAt } from "./hash-tables.ts";
-import { numericWidth } from "./numbers.ts";
+import { atLeastZero, numericWidth } from "./numbers.ts";
 import { type Rows, SlotsFunction } from "./slots.ts";
 import { BoundAggregate, defineAggregate, illegalType, noParameters, type RowStep, twoArguments, wrongCount } from "./support.ts";
 import { cityHashes, isInOnePiece, numberWords, rowSipHashes } from "./unique-hashes.ts";
@@ -33,7 +33,7 @@ const statistics: Record<string, (tab: CrossTab) => number> = {
 		const b = second.size - 1;
 		const rest = count - 1;
 		const phi = phiSquared(tab) - (a * b) / rest;
-		return Math.sqrt((phi > 0 ? phi : 0) / (Math.min(first.size - (a * a) / rest, second.size - (b * b) / rest) - 1));
+		return Math.sqrt(atLeastZero(phi) / (Math.min(first.size - (a * a) / rest, second.size - (b * b) / rest) - 1));
 	},
 	contingency(tab) {
 		const phi = phiSquared(tab);
