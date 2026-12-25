@@ -27,6 +27,7 @@ import {
 } from "../types/index.ts";
 import { AggregateStateSerialization } from "./aggregate-state.ts";
 import type { BaseSerialization } from "./base.ts";
+import { CellWriter } from "./cell-writer.ts";
 import { DynamicSerialization, sharedValueCodec } from "./dynamic.ts";
 import { LowCardinalitySerialization } from "./low-cardinality.ts";
 import { ArraySerialization, MapSerialization, TupleSerialization } from "./nested.ts";
@@ -53,6 +54,7 @@ import {
 } from "./simple.ts";
 import { VariantSerialization } from "./variant.ts";
 
+export type { CellSerialization, CellWriter } from "./cell-writer.ts";
 export * from "./format-settings.ts";
 export { readTextOrDefault, takeNull } from "./nullable.ts";
 export type * from "./serialization.ts";
@@ -72,6 +74,11 @@ export function serializationOf(type: DataType): BaseSerialization {
 /** How values of a type are written and read. */
 export function getSerialization(type: DataType): Serialization {
 	return serializationOf(type);
+}
+
+/** For formats that write one value after the other. Each of them needs writers of its own, since these remember a column. */
+export function newCellWriter(type: DataType): CellWriter {
+	return new CellWriter(serializationOf(type), newCellWriter);
 }
 
 function make(type: DataType): BaseSerialization {

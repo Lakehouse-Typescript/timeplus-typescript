@@ -4,7 +4,13 @@ import { stringToBytes } from "../common/bstr.ts";
 import { ByteWriter } from "../common/bytes.ts";
 import { DbError } from "../common/errors.ts";
 import { encodeDataType } from "../serialization/binary-types.ts";
-import { type FormatSettings, getSerialization, type Serialization, type TextMode } from "../serialization/index.ts";
+import {
+	type CellSerialization,
+	type FormatSettings,
+	getSerialization,
+	type Serialization,
+	type TextMode,
+} from "../serialization/index.ts";
 import { writeCsvString, writeEscaped, writeTskvName, writeXmlText } from "../serialization/write-text.ts";
 import { type DataType, isDecimal, removeNullable } from "../types/index.ts";
 import { modeOfRule, writeStringByRule } from "./escaping-rules.ts";
@@ -58,6 +64,12 @@ export class TabSeparatedOutput extends RowOutputFormat {
 		this.#lines = lines;
 		this.#mode = isRaw ? "raw" : "escaped";
 		this.#lineEnd = settings.tsv.crlf ? "\r\n" : "\n";
+		this.layout = {
+			mode: this.#mode,
+			before: header.map((_, i) => stringToBytes(i === 0 ? "" : "\t")),
+			rowEnd: stringToBytes(""),
+			betweenRows: stringToBytes(this.#lineEnd),
+		};
 	}
 
 	#writeLine(values: readonly string[]): void {
@@ -76,7 +88,7 @@ export class TabSeparatedOutput extends RowOutputFormat {
 		}
 	}
 
-	protected writeField(serialization: Serialization, column: Column, row: number): void {
+	protected writeField(serialization: CellSerialization, column: Column, row: number): void {
 		serialization.writeText(this.#mode, column, row, this.output, this.settings);
 	}
 
@@ -120,9 +132,10 @@ export class TskvOutput extends TabSeparatedOutput {
 			writeTskvName(output, stringToBytes(name));
 			return output.copy();
 		});
+		this.layout = undefined;
 	}
 
-	protected override writeField(serialization: Serialization, column: Column, row: number): void {
+	protected override writeField(serialization: CellSerialization, column: Column, row: number): void {
 		this.output.append(this.#names[this.field]!);
 		super.writeField(serialization, column, row);
 	}
@@ -141,6 +154,12 @@ export class CsvOutput extends RowOutputFormat {
 		super(header, settings);
 		this.#lines = lines;
 		this.#lineEnd = settings.csv.crlf ? "\r\n" : "\n";
+		this.layout = {
+			mode: "csv",
+			before: header.map((_, i) => (i === 0 ? new Uint8Array(0) : Uint8Array.of(settings.csv.delimiter))),
+			rowEnd: stringToBytes(""),
+			betweenRows: stringToBytes(this.#lineEnd),
+		};
 		this.contentType = `text/csv; charset=UTF-8; header=${lines.names ? "present" : "absent"}`;
 	}
 
@@ -157,7 +176,7 @@ export class CsvOutput extends RowOutputFormat {
 		if (this.#lines.types) this.#writeLine(this.types.map(({ name }) => name));
 	}
 
-	protected writeField(serialization: Serialization, column: Column, row: number): void {
+	protected writeField(serialization: CellSerialization, column: Column, row: number): void {
 		serialization.writeText("csv", column, row, this.output, this.settings);
 	}
 
@@ -219,7 +238,7 @@ export class CustomSeparatedOutput extends RowOutputFormat {
 		this.output.text(this.settings.custom.resultAfter);
 	}
 
-	protected writeField(serialization: Serialization, column: Column, row: number): void {
+	protected writeField(serialization: CellSerialization, column: Column, row: number): void {
 		serialization.writeText(modeOfRule(this.settings.custom.escapingRule), column, row, this.output, this.settings);
 	}
 
@@ -241,7 +260,17 @@ export class CustomSeparatedOutput extends RowOutputFormat {
 }
 
 export class ValuesOutput extends RowOutputFormat {
-	protected writeField(serialization: Serialization, column: Column, row: number): void {
+	constructor(header: Header, settings: FormatSettings) {
+		super(header, settings);
+		this.layout = {
+			mode: "quoted",
+			before: header.map((_, i) => stringToBytes(i === 0 ? "(" : ",")),
+			rowEnd: stringToBytes(")"),
+			betweenRows: stringToBytes(","),
+		};
+	}
+
+	protected writeField(serialization: CellSerialization, column: Column, row: number): void {
 		serialization.writeText("quoted", column, row, this.output, this.settings);
 	}
 
@@ -269,7 +298,7 @@ export class NullOutput extends OutputFormat {
 
 /** `RawBLOB`: the bytes of the values and nothing else. */
 export class RawBlobOutput extends RowOutputFormat {
-	protected writeField(_serialization: Serialization, column: Column, row: number): void {
+	protected writeField(_serialization: CellSerialization, column: Column, row: number): void {
 		this.#writeRaw(column, row, this.types[this.field]!);
 	}
 
@@ -303,6 +332,8 @@ export class RowBinaryOutput extends RowOutputFormat {
 	constructor(header: Header, settings: FormatSettings, lines: HeaderLines) {
 		super(header, settings);
 		this.#lines = lines;
+		const nothing = new Uint8Array(0);
+		this.layout = { mode: "binary", before: header.map(() => nothing), rowEnd: nothing, betweenRows: nothing };
 	}
 
 	protected override writePrefix(): void {
@@ -315,7 +346,7 @@ export class RowBinaryOutput extends RowOutputFormat {
 		}
 	}
 
-	protected writeField(serialization: Serialization, column: Column, row: number): void {
+	protected writeField(serialization: CellSerialization, column: Column, row: number): void {
 		serialization.writeBinary(column, row, this.output, this.settings);
 	}
 }
@@ -343,7 +374,7 @@ export class VerticalOutput extends RowOutputFormat {
 		return this.#row > this.settings.pretty.maxRows;
 	}
 
-	protected writeField(serialization: Serialization, column: Column, row: number): void {
+	protected writeField(serialization: CellSerialization, column: Column, row: number): void {
 		if (this.#isOver) return;
 		this.output.text(this.#names[this.field]!);
 		serialization.writeText("plain", column, row, this.output, this.settings);
@@ -402,7 +433,7 @@ export class MarkdownOutput extends RowOutputFormat {
 		this.output.u8(10);
 	}
 
-	protected writeField(serialization: Serialization, column: Column, row: number): void {
+	protected writeField(serialization: CellSerialization, column: Column, row: number): void {
 		serialization.writeText("escaped", column, row, this.output, this.settings);
 	}
 
@@ -466,7 +497,7 @@ export class XmlOutput extends RowOutputFormat {
 		this.output.text("\t\t</columns>\n\t</meta>\n\t<data>\n");
 	}
 
-	protected writeField(serialization: Serialization, column: Column, row: number): void {
+	protected writeField(serialization: CellSerialization, column: Column, row: number): void {
 		const tag = this.#tags[this.field]!;
 		this.output.text(`\t\t\t<${tag}>`);
 		serialization.writeText("xml", column, row, this.output, this.settings);
@@ -558,7 +589,7 @@ export class OdbcOutput extends RowOutputFormat {
 		this.#writeStrings(["type", ...this.types.map((type) => withoutLowCardinality(type).name)]);
 	}
 
-	protected writeField(serialization: Serialization, column: Column, row: number): void {
+	protected writeField(serialization: CellSerialization, column: Column, row: number): void {
 		if (column.isNullAt(row)) {
 			this.output.i32(-1);
 			return;

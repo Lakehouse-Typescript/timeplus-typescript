@@ -33,8 +33,9 @@ export function putPair(bytes: Uint8Array, at: number, value: number): void {
 
 function putDate(bytes: Uint8Array, at: number, index: number): void {
 	const year = yearOf[index]!;
-	putPair(bytes, at, Math.trunc(year / 100));
-	putPair(bytes, at + 2, year % 100);
+	const century = (year / 100) | 0;
+	putPair(bytes, at, century);
+	putPair(bytes, at + 2, year - century * 100);
 	bytes[at + 4] = dash;
 	putPair(bytes, at + 5, monthOf[index]!);
 	bytes[at + 7] = dash;
@@ -72,10 +73,12 @@ export function writeDateTimeText(output: ByteWriter, time: number, zone: TimeZo
 	if ((time >= zone.from && time < zone.until) || zone.seek(time)) {
 		const clock = time + zone.offset;
 		const day = Math.floor(clock / secondsPerDay);
-		const rest = clock - day * secondsPerDay;
-		const minutes = Math.trunc(rest / 60);
+		// Whole numbers of 32 bits are divided faster than others.
+		const rest = (clock - day * secondsPerDay) | 0;
+		const minutes = (rest / 60) | 0;
+		const hours = (minutes / 60) | 0;
 		putDate(bytes, length, day + epochIndex);
-		putTime(bytes, length + 11, Math.trunc(minutes / 60), minutes % 60, rest % 60);
+		putTime(bytes, length + 11, hours, minutes - hours * 60, rest - minutes * 60);
 	} else putOutside(bytes, length, BigInt(time), zone);
 	bytes[length + 10] = between;
 	output.length = length + 19;
@@ -144,16 +147,25 @@ function putFraction(output: ByteWriter, ticks: number, scale: number): void {
 	output.reserve(scale + 1);
 	const { bytes, length } = output;
 	bytes[length] = dot;
-	let rest = ticks;
+	let rest = ticks | 0;
 	for (let i = scale; i > 0; i--) {
-		bytes[length + i] = zero + (rest % 10);
-		rest = Math.trunc(rest / 10);
+		const next = (rest / 10) | 0;
+		bytes[length + i] = zero + rest - next * 10;
+		rest = next;
 	}
 	output.length = length + scale + 1;
 }
 
 /** Writes a `datetime64`, given by the low and high 32 bits of its ticks, as `YYYY-MM-DD hh:mm:ss.fff`. */
 export function writeDateTime64Words(output: ByteWriter, low: number, high: number, scale: number, zone: TimeZone, between = 32): void {
+	const value = high * 0x1_0000_0000 + (low >>> 0);
+	if (value >= 0 && value <= Number.MAX_SAFE_INTEGER) {
+		const perSecond = ticksPerSecond[scale]!;
+		const seconds = Math.floor(value / perSecond);
+		writeDateTimeText(output, seconds, zone, between);
+		putFraction(output, value - seconds * perSecond, scale);
+		return;
+	}
 	split.set(low, high, scale);
 	if (split.exact) writeDateTimeText(output, split.seconds, zone, between);
 	else {

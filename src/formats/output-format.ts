@@ -2,7 +2,7 @@ import type { Column } from "../columns/index.ts";
 import { Block, type Header } from "../common/block.ts";
 import { ByteWriter } from "../common/bytes.ts";
 import type { DbError } from "../common/errors.ts";
-import { type FormatSettings, getSerialization, type Serialization } from "../serialization/index.ts";
+import { type CellSerialization, type CellWriter, type FormatSettings, newCellWriter, type TextMode } from "../serialization/index.ts";
 import type { DataType } from "../types/index.ts";
 import { fixUtf8, holdsOnlyUtf8 } from "./utf8.ts";
 
@@ -164,12 +164,47 @@ export abstract class OutputFormat {
 	}
 }
 
+/** What stands around the values, for formats in which that is the same in every row. */
+export interface RowLayout {
+	/** How values are written; `binary` is the way of `RowBinary`. */
+	readonly mode: TextMode | "binary";
+	/** For JSON that puts parts of values on lines of their own. */
+	readonly indent?: number;
+	/** What stands in front of each value. */
+	readonly before: readonly Uint8Array[];
+	readonly rowEnd: Uint8Array;
+	readonly betweenRows: Uint8Array;
+}
+
+/**
+ * Writes a row. There are many formats, and a loop that asks each of them for every step is several times slower than this one, for which
+ * all are the same.
+ */
+function writeLayoutRow(
+	{ mode, indent, before, rowEnd }: RowLayout,
+	writers: readonly CellWriter[],
+	columns: readonly Column[],
+	row: number,
+	output: ByteWriter,
+	settings: FormatSettings,
+): void {
+	for (let i = 0; i < columns.length; i++) {
+		output.append(before[i]!);
+		if (mode === "binary") writers[i]!.writeBinary(columns[i]!, row, output, settings);
+		else if (indent === undefined) writers[i]!.writeText(mode, columns[i]!, row, output, settings);
+		else writers[i]!.writeJsonPretty(columns[i]!, row, output, settings, indent);
+	}
+	output.append(rowEnd);
+}
+
 /** Formats that write rows one after the other, each made of the values of its columns. */
 export abstract class RowOutputFormat extends OutputFormat {
 	readonly types: readonly DataType[];
-	readonly serializations: readonly Serialization[];
-	/** True as soon as there was a row. */
-	protected hasRows = false;
+	readonly serializations: readonly CellWriter[];
+	/** Takes the place of {@link writeField} and the methods for what stands around it, for rows of blocks. */
+	protected layout: RowLayout | undefined;
+	/** Number of the rows that were written, without totals and extremes. */
+	protected rowCount = 0;
 	/** Number of the column that is written now. */
 	protected field = 0;
 	/** Takes back what was written of a row if it cannot be finished. */
@@ -178,23 +213,28 @@ export abstract class RowOutputFormat extends OutputFormat {
 	constructor(header: Header, settings: FormatSettings) {
 		super(header, settings);
 		this.types = header.map(({ type }) => type);
-		this.serializations = this.types.map(getSerialization);
+		this.serializations = this.types.map(newCellWriter);
 	}
 
 	override get writesRows(): boolean {
 		return true;
 	}
 
+	/** True as soon as there was a row. */
+	protected get hasRows(): boolean {
+		return this.rowCount > 0;
+	}
+
 	override reset(): void {
 		super.reset();
-		this.hasRows = false;
+		this.rowCount = 0;
 	}
 
 	/** Writes one row as an output of its own. */
 	writeOnly(columns: readonly Column[], row: number): void {
 		this.reset();
 		this.run(() => this.writeRow(columns, row));
-		this.hasRows = true;
+		this.rowCount++;
 		this.finish();
 	}
 
@@ -204,10 +244,10 @@ export abstract class RowOutputFormat extends OutputFormat {
 			if (this.hasRows) this.betweenRows();
 			this.writeRow(columns, row);
 		});
-		this.hasRows = true;
+		this.rowCount++;
 	}
 
-	protected abstract writeField(serialization: Serialization, column: Column, row: number): void;
+	protected abstract writeField(serialization: CellSerialization, column: Column, row: number): void;
 	protected fieldDelimiter(): void {}
 	protected rowStart(): void {}
 	protected rowEnd(): void {}
@@ -228,16 +268,25 @@ export abstract class RowOutputFormat extends OutputFormat {
 
 	protected writeBlock(block: Block): void {
 		const columns = fullColumns(block);
-		for (let row = 0; row < block.rows; row++) {
-			const start = this.output.length;
-			try {
-				if (this.hasRows) this.betweenRows();
-				this.writeRow(columns, row);
-			} catch (error) {
-				if (this.undoesFailedRows) this.output.length = start;
-				throw error;
+		const { output, settings, layout, serializations } = this;
+		let start = 0;
+		let row = 0;
+		try {
+			for (; row < block.rows; row++) {
+				start = output.length;
+				if (!layout) {
+					if (row > 0 || this.hasRows) this.betweenRows();
+					this.writeRow(columns, row);
+				} else {
+					if (row > 0 || this.hasRows) output.append(layout.betweenRows);
+					writeLayoutRow(layout, serializations, columns, row, output, settings);
+				}
 			}
-			this.hasRows = true;
+		} catch (error) {
+			if (this.undoesFailedRows) output.length = start;
+			throw error;
+		} finally {
+			this.rowCount += row;
 		}
 	}
 

@@ -1,6 +1,7 @@
 /** Modules of Node.js for the core, which must also run where there are none. */
 
 interface Builtins {
+	"node:buffer": typeof import("node:buffer");
 	"node:zlib": typeof import("node:zlib");
 	"node:crypto": typeof import("node:crypto");
 	"node:fs": typeof import("node:fs");

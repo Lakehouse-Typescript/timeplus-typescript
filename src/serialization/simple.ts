@@ -51,7 +51,7 @@ export function writeStringText(
 	switch (mode) {
 		case "plain":
 		case "raw":
-			output.append(bytes.subarray(start, end));
+			output.appendRange(bytes, start, end);
 			break;
 		case "escaped":
 			writeEscaped(output, bytes, start, end);
@@ -109,7 +109,7 @@ function readJsonAsString(input: ByteReader, settings: FormatSettings, strict: b
 	return undefined;
 }
 
-function checkStringSize(size: number, settings: FormatSettings): void {
+export function checkStringSize(size: number, settings: FormatSettings): void {
 	const limit = settings.binary.maxStringSize;
 	if (limit !== 0 && size > limit) {
 		throw new DbError(
@@ -277,7 +277,7 @@ export class StringSerialization extends PlainSerialization {
 		const size = offsets[row + 1]! - offsets[row]!;
 		checkStringSize(size, settings);
 		output.varUInt(size);
-		output.append(chars.subarray(offsets[row]!, offsets[row + 1]!));
+		output.appendRange(chars, offsets[row]!, offsets[row + 1]!);
 	}
 
 	readBinary(input: ByteReader, output: ColumnBuilder, settings: FormatSettings): void {

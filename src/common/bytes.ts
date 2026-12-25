@@ -1,6 +1,9 @@
 import { bytesToString, writeString } from "./bstr.ts";
 import { DbError } from "./errors.ts";
 
+/** Up to so many bytes are copied one by one, which is faster than to ask for a copy of all. */
+const FEW = 64;
+
 /** Writes bytes one after the other into memory that grows. */
 export class ByteWriter {
 	bytes: Uint8Array;
@@ -52,6 +55,14 @@ export class ByteWriter {
 		this.length += 8;
 	}
 
+	/** 64 bits, given by the low and the high half. */
+	words(low: number, high: number): void {
+		this.reserve(8);
+		this.#view.setInt32(this.length, low, true);
+		this.#view.setInt32(this.length + 4, high, true);
+		this.length += 8;
+	}
+
 	f32(value: number): void {
 		this.reserve(4);
 		this.#view.setFloat32(this.length, value, true);
@@ -90,9 +101,26 @@ export class ByteWriter {
 	}
 
 	append(bytes: Uint8Array): void {
+		if (bytes.length <= FEW) {
+			this.appendRange(bytes, 0, bytes.length);
+			return;
+		}
 		this.reserve(bytes.length);
 		this.bytes.set(bytes, this.length);
 		this.length += bytes.length;
+	}
+
+	/** Bytes from the middle of others. */
+	appendRange(bytes: Uint8Array, start: number, end: number): void {
+		if (end - start > FEW) {
+			this.append(bytes.subarray(start, end));
+			return;
+		}
+		this.reserve(end - start);
+		const target = this.bytes;
+		let { length } = this;
+		for (let i = start; i < end; i++) target[length++] = bytes[i]!;
+		this.length = length;
 	}
 
 	/** A byte string without its length. */

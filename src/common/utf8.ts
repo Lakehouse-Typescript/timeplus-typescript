@@ -1,3 +1,8 @@
+import { nodeModule } from "./node.ts";
+
+/** Node.js is faster at looking through so many bytes. */
+const WORTH_A_CALL = 512;
+
 /** The number of bytes of the character at `position`, or 0 if there is no valid one. */
 export function utf8Length(bytes: Uint8Array, position: number, end: number): number {
 	const first = bytes[position]!;
@@ -15,6 +20,7 @@ export function utf8Length(bytes: Uint8Array, position: number, end: number): nu
 
 /** The place of the first byte that is not valid UTF-8, or -1. */
 export function findInvalidUtf8(bytes: Uint8Array, start: number, end: number): number {
+	if (end - start >= WORTH_A_CALL && nodeModule("node:buffer")?.isUtf8(bytes.subarray(start, end))) return -1;
 	for (let i = start; i < end; ) {
 		if (bytes[i]! < 0x80) i++;
 		else {

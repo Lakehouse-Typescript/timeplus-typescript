@@ -74,11 +74,13 @@ function writeLines(
 	output.text(brackets[1]!);
 }
 
+const csvText = new ByteWriter();
+
 /** Writes the text that a value has as in SQL as one value of CSV. */
 function writeAsCsvString(self: BaseSerialization, column: Column, row: number, output: ByteWriter, settings: FormatSettings): void {
-	const text = new ByteWriter(64);
-	self.writeText("plain", column, row, text, settings);
-	writeStringText("csv", output, settings, text.view());
+	csvText.clear();
+	self.writeText("plain", column, row, csvText, settings);
+	writeStringText("csv", output, settings, csvText.bytes, 0, csvText.length);
 }
 
 /** Reads a value of CSV and gives a reader for what is in it. The bytes are copied, because reading inside of them may use the same memory. */

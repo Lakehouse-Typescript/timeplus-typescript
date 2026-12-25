@@ -2,11 +2,18 @@ import type { Column } from "../columns/index.ts";
 import type { Block, Header } from "../common/block.ts";
 import { stringToBytes } from "../common/bstr.ts";
 import { ByteWriter } from "../common/bytes.ts";
+import { joinBytes } from "../common/compression/index.ts";
 import { DbError } from "../common/errors.ts";
-import { changeFormatSettings, type FormatSettings, getSerialization, type Serialization } from "../serialization/index.ts";
+import {
+	type CellSerialization,
+	changeFormatSettings,
+	type FormatSettings,
+	getSerialization,
+	type Serialization,
+} from "../serialization/index.ts";
 import { writeJsonString } from "../serialization/write-text.ts";
 import { isStringOrFixedString } from "../types/index.ts";
-import { fullColumns, joinBlocks, mayBreakUtf8, OutputFormat, type Progress, RowOutputFormat } from "./output-format.ts";
+import { fullColumns, joinBlocks, mayBreakUtf8, OutputFormat, type Progress, type RowLayout, RowOutputFormat } from "./output-format.ts";
 import type { HeaderLines } from "./text-output.ts";
 import { writeValidUtf8 } from "./utf8.ts";
 
@@ -43,7 +50,7 @@ class ValueWriter {
 	}
 
 	/** `indent` is given for formats that put parts of values on lines of their own. */
-	write(output: ByteWriter, serialization: Serialization, column: Column, row: number, indent = -1): void {
+	write(output: ByteWriter, serialization: CellSerialization, column: Column, row: number, indent = -1): void {
 		if (this.#asStrings) {
 			const text = this.#text;
 			text.clear();
@@ -79,7 +86,6 @@ export class JsonOutput extends RowOutputFormat {
 	/** Names as strings of JSON. */
 	protected readonly names: readonly string[];
 	protected readonly values: ValueWriter;
-	protected rows = 0;
 
 	constructor(header: Header, settings: FormatSettings, asStrings: boolean) {
 		super(header, changeFormatSettings(settings, { json: { prettyIndent: "\t" } }));
@@ -87,15 +93,21 @@ export class JsonOutput extends RowOutputFormat {
 		this.values = new ValueWriter(this.settings, asStrings);
 		this.checksUtf8 = mayBreakUtf8(header);
 		this.undoesFailedRows = settings.json.validOutputOnException;
+		if (!asStrings) this.layout = this.rowLayout();
+	}
+
+	protected rowLayout(): RowLayout {
+		return {
+			mode: "json",
+			...(this.settings.json.prettyPrint && { indent: 3 }),
+			before: this.names.map((name, i) => stringToBytes(`${i === 0 ? "\t\t{\n" : ",\n"}\t\t\t${name}: `)),
+			rowEnd: stringToBytes("\n\t\t}"),
+			betweenRows: stringToBytes(",\n"),
+		};
 	}
 
 	override get showsExceptions(): boolean {
 		return true;
-	}
-
-	override reset(): void {
-		super.reset();
-		this.rows = 0;
 	}
 
 	protected override writePrefix(): void {
@@ -104,7 +116,7 @@ export class JsonOutput extends RowOutputFormat {
 		this.output.text(',\n\n\t"data":\n\t[\n');
 	}
 
-	protected writeField(serialization: Serialization, column: Column, row: number, indent = 3): void {
+	protected writeField(serialization: CellSerialization, column: Column, row: number, indent = 3): void {
 		this.output.text(`${tabs(indent)}${this.names[this.field]}: `);
 		this.values.write(this.output, serialization, column, row, this.settings.json.prettyPrint ? indent : -1);
 	}
@@ -119,7 +131,6 @@ export class JsonOutput extends RowOutputFormat {
 
 	protected override rowEnd(): void {
 		this.output.text("\n\t\t}");
-		this.rows++;
 	}
 
 	protected override betweenRows(): void {
@@ -159,7 +170,7 @@ export class JsonOutput extends RowOutputFormat {
 
 	protected override writeEnd(): void {
 		writeSummary(this.output, {
-			rows: this.rows,
+			rows: this.rowCount,
 			rowsBeforeLimit: this.rowsBeforeLimit,
 			elapsed: this.elapsed,
 			progress: this.progress,
@@ -172,7 +183,16 @@ export class JsonOutput extends RowOutputFormat {
 
 /** `JSONCompact` and `JSONCompactStrings`: rows are arrays. */
 export class JsonCompactOutput extends JsonOutput {
-	protected override writeField(serialization: Serialization, column: Column, row: number): void {
+	protected override rowLayout(): RowLayout {
+		return {
+			mode: "json",
+			before: this.names.map((_, i) => stringToBytes(i === 0 ? "\t\t[" : ", ")),
+			rowEnd: stringToBytes("]"),
+			betweenRows: stringToBytes(",\n"),
+		};
+	}
+
+	protected override writeField(serialization: CellSerialization, column: Column, row: number): void {
 		this.values.write(this.output, serialization, column, row);
 	}
 
@@ -186,7 +206,6 @@ export class JsonCompactOutput extends JsonOutput {
 
 	protected override rowEnd(): void {
 		this.output.u8(93);
-		this.rows++;
 	}
 
 	#writeArray(title: string, columns: readonly Column[], row: number, indent: number): void {
@@ -229,6 +248,19 @@ export class JsonEachRowOutput extends RowOutputFormat {
 		this.values = new ValueWriter(settings, asStrings);
 		this.checksUtf8 = settings.json.validateUtf8 && mayBreakUtf8(header);
 		this.undoesFailedRows = settings.json.validOutputOnException;
+		// The relatives have other rows.
+		if (!asStrings && new.target === JsonEachRowOutput) this.layout = this.#rowLayout();
+	}
+
+	#rowLayout(): RowLayout {
+		const lineEnd = this.#isPretty ? "\n" : "";
+		return {
+			mode: "json",
+			...(this.#isPretty && { indent: 1 }),
+			before: this.#titles.map((title, i) => joinBytes([stringToBytes(`${i === 0 ? "{" : ","}${lineEnd}`), title])),
+			rowEnd: stringToBytes(`${lineEnd}}${this.#asArray ? "" : "\n"}`),
+			betweenRows: stringToBytes(this.#asArray ? ",\n" : ""),
+		};
 	}
 
 	override get showsExceptions(): boolean {
@@ -239,22 +271,25 @@ export class JsonEachRowOutput extends RowOutputFormat {
 		if (this.#asArray) this.output.text("[\n");
 	}
 
-	protected writeField(serialization: Serialization, column: Column, row: number): void {
+	protected writeField(serialization: CellSerialization, column: Column, row: number): void {
 		this.output.append(this.#titles[this.field]!);
 		this.values.write(this.output, serialization, column, row, this.#isPretty ? 1 : -1);
 	}
 
 	protected override fieldDelimiter(): void {
-		this.output.text(this.#isPretty ? ",\n" : ",");
+		this.output.u8(44);
+		if (this.#isPretty) this.output.u8(10);
 	}
 
 	protected override rowStart(): void {
-		this.output.text(this.#isPretty ? "{\n" : "{");
+		this.output.u8(123);
+		if (this.#isPretty) this.output.u8(10);
 	}
 
 	protected override rowEnd(): void {
 		if (this.#isPretty) this.output.u8(10);
-		this.output.text(this.#asArray ? "}" : "}\n");
+		this.output.u8(125);
+		if (!this.#asArray) this.output.u8(10);
 	}
 
 	protected override betweenRows(): void {
@@ -351,7 +386,7 @@ export class JsonObjectEachRowOutput extends JsonEachRowOutput {
 		this.#nameColumn = objectNameColumn(header, settings);
 	}
 
-	protected override writeField(serialization: Serialization, column: Column, row: number): void {
+	protected override writeField(serialization: CellSerialization, column: Column, row: number): void {
 		if (this.field !== this.#nameColumn) super.writeField(serialization, column, row);
 	}
 
@@ -401,6 +436,13 @@ export class JsonCompactEachRowOutput extends RowOutputFormat {
 		this.#values = new ValueWriter(settings, asStrings);
 		this.checksUtf8 = settings.json.validateUtf8 && mayBreakUtf8(header);
 		this.undoesFailedRows = settings.json.validOutputOnException;
+		if (asStrings) return;
+		this.layout = {
+			mode: "json",
+			before: header.map((_, i) => stringToBytes(i === 0 ? "[" : ", ")),
+			rowEnd: stringToBytes("]\n"),
+			betweenRows: stringToBytes(""),
+		};
 	}
 
 	override get showsExceptions(): boolean {
@@ -417,7 +459,7 @@ export class JsonCompactEachRowOutput extends RowOutputFormat {
 		if (this.#lines.types) this.#writeLine(this.types.map(({ name }) => name));
 	}
 
-	protected writeField(serialization: Serialization, column: Column, row: number): void {
+	protected writeField(serialization: CellSerialization, column: Column, row: number): void {
 		this.#values.write(this.output, serialization, column, row);
 	}
 
@@ -628,7 +670,7 @@ export class SearchOutput extends JsonEachRowOutput {
 		super.writeRow(columns, row);
 	}
 
-	protected override writeField(serialization: Serialization, column: Column, row: number): void {
+	protected override writeField(serialization: CellSerialization, column: Column, row: number): void {
 		if (this.#left.has(this.field)) this.#skipped = true;
 		else super.writeField(serialization, column, row);
 	}

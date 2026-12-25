@@ -130,26 +130,50 @@ export function writeIdentifier(output: ByteWriter, name: string): void {
 }
 
 const digits = new Uint8Array(80);
+/** The digits of 0 to 99, two for each number. */
+const pairs = new Uint8Array(200);
+for (let i = 0; i < 100; i++) {
+	pairs[2 * i] = 48 + Math.floor(i / 10);
+	pairs[2 * i + 1] = 48 + (i % 10);
+}
 
 /** Writes the digits of a whole number of up to 2^53 to the end of `digits`; gives where they start. */
 function digitsOf(value: number, end: number): number {
 	let at = end;
-	let rest = value;
-	while (rest > 0xffffffff) {
-		const high = Math.floor(rest / 1e9);
-		let low = rest - high * 1e9;
-		for (let i = 0; i < 9; i++) {
-			const next = (low / 10) >>> 0;
-			digits[--at] = 48 + low - next * 10;
-			low = next;
-		}
-		rest = high;
+	let large = value;
+	while (large > 0xffffffff) {
+		const high = Math.floor(large / 1e9);
+		at = nineDigits(large - high * 1e9, at);
+		large = high;
 	}
-	do {
-		const next = (rest / 10) >>> 0;
-		digits[--at] = 48 + rest - next * 10;
+	// Whole numbers of 32 bits are divided much faster than others.
+	let rest = large >>> 0;
+	while (rest >= 100) {
+		const next = (rest / 100) >>> 0;
+		const pair = (rest - next * 100) << 1;
+		digits[--at] = pairs[pair + 1]!;
+		digits[--at] = pairs[pair]!;
 		rest = next;
-	} while (rest > 0);
+	}
+	if (rest >= 10) {
+		digits[--at] = pairs[2 * rest + 1]!;
+		digits[--at] = pairs[2 * rest]!;
+	} else digits[--at] = 48 + rest;
+	return at;
+}
+
+/** Writes a number below 10^9 with zeros in front. */
+function nineDigits(value: number, end: number): number {
+	let at = end;
+	let rest = value >>> 0;
+	for (let i = 0; i < 4; i++) {
+		const next = (rest / 100) >>> 0;
+		const pair = (rest - next * 100) << 1;
+		digits[--at] = pairs[pair + 1]!;
+		digits[--at] = pairs[pair]!;
+		rest = next;
+	}
+	digits[--at] = 48 + rest;
 	return at;
 }
 
@@ -181,15 +205,8 @@ function digitsOfWords(low: number, high: number, end: number): number {
 	const middle = Math.floor(rest / 1e9);
 	rest = (rest - middle * 1e9) * 65536 + (low & 0xffff);
 	const quotientLow = Math.floor(rest / 1e9);
-	let remainder = rest - quotientLow * 1e9;
 	const quotient = quotientHigh * 4294967296 + middle * 65536 + quotientLow;
-	let at = end;
-	for (let i = 0; i < 9; i++) {
-		const next = (remainder / 10) >>> 0;
-		digits[--at] = 48 + remainder - next * 10;
-		remainder = next;
-	}
-	return digitsOf(quotient, at);
+	return digitsOf(quotient, nineDigits(rest - quotientLow * 1e9, end));
 }
 
 /** A 64-bit integer given by its halves. */
@@ -245,6 +262,21 @@ export function float64Text(value: number): string {
 	if (!Number.isFinite(value)) return nonFinite(value);
 	const text = String(value);
 	return Math.abs(value) >= 1e21 ? text.replace("+", "") : text;
+}
+
+/** Writes the same text as {@link float64Text} gives. */
+export function writeFloat64(output: ByteWriter, value: number): void {
+	const size = Math.abs(value);
+	// With up to 15 digits there is just one shortest text, and many numbers have few digits behind the point.
+	if (size >= 0.001 && size < 1e9) {
+		const millionths = Math.round(size * 1e6);
+		if (millionths / 1e6 === size) {
+			if (value < 0) output.u8(45);
+			writeScaled(output, digitsOf(millionths, 80), 6, false);
+			return;
+		}
+	}
+	output.text(float64Text(value));
 }
 
 function nonFinite(value: number): string {
