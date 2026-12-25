@@ -11,7 +11,7 @@ import { call } from "../tree.ts";
 import { isAggregateCall, isWindowCall } from "./collect.ts";
 import type { RewriteContext } from "./context.ts";
 import { splitConjunction } from "./joins.ts";
-import { chooseTable, hasColumn, shortenName } from "./names.ts";
+import { chooseTable, hasColumn, setShortName, shortenName } from "./names.ts";
 import { rewriteAsSubquery } from "./streaming.ts";
 import { aliasOf, nameOf, visitChildren, visitTable } from "./walk.ts";
 import { takesQuery } from "./with.ts";
@@ -211,8 +211,7 @@ class PushDown {
 				// Parameters of lambdas are no columns.
 				const position = outerNames.indexOf(nameOf(node));
 				if (position < 0) return node;
-				node.parts = [innerNames[position]!];
-				delete node.membership;
+				setShortName(node, innerNames[position]!);
 				return node;
 			};
 			const moved = rename(cloneNode(condition));

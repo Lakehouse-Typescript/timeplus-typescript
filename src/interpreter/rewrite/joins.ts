@@ -21,6 +21,7 @@ import {
 	hasColumn,
 	identifiersOf,
 	lengthenName,
+	setShortName,
 	tableOfExpression,
 	transformColumns,
 } from "./names.ts";
@@ -172,14 +173,6 @@ class NeededColumns {
 
 function addTo<V>(map: LibcxxMap<V>, key: string, value: V): void {
 	if (map.get(key) === undefined) map.add(key, value);
-}
-
-/** The name becomes one part, and what is known about its table is forgotten. */
-function setShortName(node: Identifier, name: string): void {
-	const table = node.table ?? node.parts.at(-2);
-	if (table) node.table = table;
-	node.parts = [name];
-	delete node.membership;
 }
 
 const subqueryAlias = "--.s";

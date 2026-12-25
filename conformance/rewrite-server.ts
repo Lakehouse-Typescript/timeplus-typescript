@@ -2,7 +2,11 @@ import { MessageChannel, receiveMessageOnPort, Worker } from "node:worker_thread
 import { bytesToString } from "../src/common/bstr.ts";
 import { ByteReader } from "../src/common/bytes.ts";
 import type { Settings } from "../src/common/settings.ts";
-import type { FunctionDefinition } from "../src/functions/function.ts";
+import { type FunctionDefinition, findFunction } from "../src/functions/function.ts";
+import "../src/aggregates/index.ts";
+import "../src/functions/core/index.ts";
+import { conversionMonotonicity } from "../src/functions/core/convert-monotonicity.ts";
+import "../src/functions/dates/index.ts";
 import { type AggregateTraits, type Counters, newCounters, type RewriteContext } from "../src/interpreter/rewrite/index.ts";
 import { backQuoteIfNeeded, cloneNode, type Expression, formatNode } from "../src/parser/index.ts";
 import { formatSettingsFrom, getSerialization } from "../src/serialization/index.ts";
@@ -16,7 +20,7 @@ const { port, flag } = workerData;
 port.on("message", async ({ url, sql, auth }) => {
 	let answer;
 	try {
-		const response = await fetch(url, { method: "POST", body: sql, headers: { authorization: auth } });
+		const response = await fetch(url, { method: "POST", body: sql, headers: { authorization: auth }, signal: AbortSignal.timeout(20000) });
 		const code = Number(response.headers.get("x-timeplus-exception-code") ?? 0);
 		answer = { code, bytes: new Uint8Array(await response.arrayBuffer()) };
 	} catch (error) {
@@ -107,31 +111,37 @@ const dependsOnOrder =
 	/^(any|any_last|any_heavy|first_value|last_value|earliest|latest|group_array(_.*)?|arg_min|arg_max|top_k.*|quantile.*|median.*|lag|lead)$/i;
 
 const stateful = new Set([
-	"neighbor",
-	"running_difference",
-	"running_accumulate",
-	"lag",
-	"lags",
-	"row_number_in_block",
-	"row_number_in_all_blocks",
+	...["running_difference", "running_difference_starting_with_first_value", "running_accumulate", "running_concurrency", "neighbor"],
+	...["__streaming_neighbor", "lag", "lags", "row_number_in_block", "row_number_in_all_blocks", "__streaming_row_number", "block_number"],
+	...["grok", "monotonic"],
 ]);
 const injective = new Set([
 	...[
-		"negate",
-		"bit_not",
-		"reverse",
-		"hex",
-		"unhex",
 		"to_string",
+		"to_fixed_string",
 		"tuple_cast",
 		"tuple",
-		"base64_encode",
-		"plus",
-		"minus",
-		"bitmap_to_array",
+		"map_cast",
+		"materialize",
+		"concat_assume_injective",
+		"reverse",
+		"reverse_utf8",
 	],
-	...["to_fixed_string", "xx_hash64", "ip_v4_num_to_string", "uuid_string_to_num", "uuid_num_to_string", "array_cast"],
+	...["negate", "bit_not", "hex", "unhex", "bin", "unbin", "char", "bitmask_to_list", "bitmask_to_array", "bit_positions_to_array"],
+	...["uuid_num_to_string", "uuid_string_to_num", "uuid_to_num", "ipv4_num_to_string", "ipv4_to_ipv6", "ipv6_num_to_string"],
+	...["make_date", "make_date32", "to_modified_julian_day", "to_modified_julian_day_or_null", "from_modified_julian_day"],
+	...["from_modified_julian_day_or_null", "running_concurrency", "partition_id", "region_to_name", "mac_num_to_string"],
 ]);
+const random =
+	/^(rand.*|generate_uuid.*|generate_ulid|uuid.*7|monotonic|fuzz_bits|random_.*|emit_version|neighbor|__streaming_(now|now64|neighbor))$/;
+
+/** For functions that are not there yet when this runs. */
+function monotonicityOf(name: string): FunctionDefinition["monotonicity"] {
+	if (name === "negate") return () => ({ increasing: false });
+	if (name === "round_to_exp2") return () => ({ increasing: true });
+	const [, target] = /^to_(u?int\d+|float\d+|date|datetime|string)$/.exec(name) ?? [];
+	return target ? (type, left, right) => conversionMonotonicity(type, parseType(target), left, right) : undefined;
+}
 
 /** The functions of the server. What the server does not tell is written down here for the more common ones. */
 export class ServerFunctions {
@@ -163,7 +173,15 @@ export class ServerFunctions {
 	findFunction(name: string): FunctionDefinition | undefined {
 		const found = this.#find(name, false);
 		if (!found) return undefined;
-		return { ...found, stateful: stateful.has(found.name), injective: injective.has(found.name) } as unknown as FunctionDefinition;
+		const known = findFunction(found.name);
+		return {
+			monotonicity: monotonicityOf(found.name),
+			...known,
+			...found,
+			stateful: stateful.has(found.name),
+			injective: injective.has(found.name),
+			deterministicInQuery: !random.test(found.name),
+		} as unknown as FunctionDefinition;
 	}
 
 	findAggregateFunction(name: string): AggregateTraits | undefined {
@@ -211,7 +229,7 @@ export class ServerContext implements RewriteContext {
 
 	/** Rows of a query with the settings of the session. */
 	ask(sql: string): string[][] {
-		return rows(this.#server.run(sql, { default_format: "TSV", ...this.#options }));
+		return rows(this.#server.run(sql, { ...this.#options, default_format: "TSV", max_rows_to_read: "0" }));
 	}
 
 	findFunction(name: string): FunctionDefinition | undefined {
@@ -224,6 +242,8 @@ export class ServerContext implements RewriteContext {
 
 	evaluate(expression: Expression) {
 		const text = plainText(expression);
+		// `identity` keeps its argument from being taken for a constant.
+		if (/\b(identity|materialize|now|now64|today|yesterday)\(/.test(text)) throw new Error("not constant");
 		const [[isConstant, typeName] = [], [value] = []] = [
 			...this.ask(`SELECT is_constant(${text}), to_type_name(${text})`),
 			...this.ask(`SELECT ${text}`),
@@ -240,6 +260,8 @@ export class ServerContext implements RewriteContext {
 	typeOf(expression: Expression, columns: Iterable<{ name: string; type: DataType }>): DataType {
 		const list = Array.from(columns, ({ name, type }) => `${backQuoteIfNeeded(name)} ${type.name}`).join(", ");
 		const source = list ? ` FROM null('${list.replace(/[\\']/g, "\\$&")}')` : "";
-		return parseType(this.ask(`DESCRIBE TABLE (SELECT ${plainText(expression)} AS result${source})`)[0]![1]!);
+		return parseType(
+			this.ask(`DESCRIBE (SELECT ${plainText({ ...expression, alias: undefined } as Expression)} AS result${source})`)[0]![1]!,
+		);
 	}
 }

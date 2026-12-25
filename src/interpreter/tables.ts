@@ -26,8 +26,8 @@ export interface TableColumns {
 
 export type Aliases = Map<string, Expression>;
 
-/** The text in front of the columns of a table: its alias, or `db.table` or `table`, with a dot. */
-export function tablePrefix({ database, table, alias }: TableAlias, dot = true): string {
-	const name = alias || (database && table ? `${database}.${table}` : table);
+/** The text in front of the columns of a table: its alias or its name without the database, with a dot. */
+export function tablePrefix({ table, alias }: TableAlias, dot = true): string {
+	const name = alias || table;
 	return name && dot ? `${name}.` : name;
 }

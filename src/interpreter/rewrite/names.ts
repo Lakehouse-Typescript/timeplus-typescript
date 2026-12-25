@@ -115,6 +115,14 @@ export function nameWithoutTable(node: Identifier, table: TableAlias): string {
 	return node.parts.slice(partsToStrip(node, table)).join(".");
 }
 
+/** Gives an identifier a name of one part. It is still known of which table it was. */
+export function setShortName(node: Identifier, name: string): void {
+	const table = node.table ?? node.parts.at(-2);
+	if (table) node.table = table;
+	node.parts = [name];
+	delete node.membership;
+}
+
 /** `db.t.x` or `t.x` → `x` */
 export function shortenName(node: Identifier, table: TableAlias): void {
 	const strip = partsToStrip(node, table);
