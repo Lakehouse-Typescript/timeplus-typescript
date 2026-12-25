@@ -1,4 +1,4 @@
-import { ColumnVector } from "../../columns/index.ts";
+import { type Column, ColumnVector } from "../../columns/index.ts";
 import { ticksPerSecond } from "../../common/date-text.ts";
 import {
 	dayOfWeek,
@@ -30,6 +30,7 @@ import {
 	typeZone,
 	zoneOf,
 } from "./moments.ts";
+import { fillByPeriods } from "./tick-periods.ts";
 
 /** With this setting, functions of `date32` and `datetime64` give these types as well, and not `date` and `datetime`. */
 const extended = (type: DataType, context: FunctionContext): boolean =>
@@ -152,19 +153,26 @@ export function roundSeconds(times: Seconds, step: number, plain: boolean, zone:
 	return result;
 }
 
-type Rounding = (times: Seconds, zone: TimeZone, unsigned: boolean, inResultType: boolean) => Seconds;
+interface TimePeriod {
+	readonly name: string;
+	readonly aliases?: readonly string[];
+	round(times: Seconds, zone: TimeZone, unsigned: boolean, inResultType: boolean): Seconds;
+	/** Seconds that {@link round} rounds down to a multiple of, if it does nothing else in this time zone. */
+	step?(zone: TimeZone): number | undefined;
+}
 
-const minutes =
-	(count: number): Rounding =>
-	(times, zone, unsigned) =>
-		roundSeconds(times, count * 60, zone.wholeMinutes, zone, unsigned);
+const steps = (seconds: number, isPlain: (zone: TimeZone) => boolean): Pick<Required<TimePeriod>, "round" | "step"> => ({
+	round: (times, zone, unsigned) => roundSeconds(times, seconds, isPlain(zone), zone, unsigned),
+	step: (zone) => (isPlain(zone) ? seconds : undefined),
+});
+const minutes = (count: number) => steps(count * 60, (zone) => zone.wholeMinutes);
 
-const timePeriods: readonly { name: string; aliases?: readonly string[]; round: Rounding }[] = [
-	{ name: "to_start_of_minute", round: minutes(1) },
-	{ name: "to_start_of_five_minutes", aliases: ["to_start_of_five_minute"], round: minutes(5) },
-	{ name: "to_start_of_ten_minutes", round: minutes(10) },
-	{ name: "to_start_of_fifteen_minutes", round: minutes(15) },
-	{ name: "to_start_of_hour", round: (times, zone, unsigned) => roundSeconds(times, 3600, zone.wholeHours, zone, unsigned) },
+const timePeriods: readonly TimePeriod[] = [
+	{ name: "to_start_of_minute", ...minutes(1) },
+	{ name: "to_start_of_five_minutes", aliases: ["to_start_of_five_minute"], ...minutes(5) },
+	{ name: "to_start_of_ten_minutes", ...minutes(10) },
+	{ name: "to_start_of_fifteen_minutes", ...minutes(15) },
+	{ name: "to_start_of_hour", ...steps(3600, (zone) => zone.wholeHours) },
 	{
 		name: "time_slot",
 		round: (times, zone, unsigned, wide) => {
@@ -193,7 +201,18 @@ export function timesColumn(seconds: Seconds, type: DataType): ColumnVector {
 	return new ColumnVector("u32", result);
 }
 
-function defineTimePeriod({ name, aliases, round }: (typeof timePeriods)[number]): FunctionDefinition {
+/** The seconds of `datetime64` values, rounded down to a multiple of `step`. */
+function roundTicks(column: Column, scale: number, step: number): Column | undefined {
+	const result = new Uint32Array(column.size);
+	const isDone = fillByPeriods(column, scale, true, result, (time, period) => {
+		period.start = Math.floor(time / step) * step;
+		period.end = period.start + step;
+		period.value = period.start;
+	});
+	return isDone ? new ColumnVector("u32", result) : undefined;
+}
+
+function defineTimePeriod({ name, aliases, round, step }: TimePeriod): FunctionDefinition {
 	return {
 		name,
 		...(aliases && { aliases }),
@@ -206,8 +225,14 @@ function defineTimePeriod({ name, aliases, round }: (typeof timePeriods)[number]
 				if (isDateTime64(resultType)) throw new DbError("ILLEGAL_TYPE_OF_ARGUMENT", `Illegal type Date32 of argument for function ${name}`);
 				needsTime(name);
 			}
+			const zone = typeZone(resultType);
+			const plainStep = step?.(zone);
+			if (plainStep && isDateTime64(type) && !isDateTime64(resultType)) {
+				const rounded = roundTicks(moment.column, type.scale, plainStep);
+				if (rounded) return rounded;
+			}
 			const times = isDateTime64(type) ? secondsOfTicks(moment.column, type.scale, true) : secondsOf(moment);
-			return timesColumn(round(times, typeZone(resultType), isDateTime(type), isDateTime64(resultType)), resultType);
+			return timesColumn(round(times, zone, isDateTime(type), isDateTime64(resultType)), resultType);
 		},
 		monotonicity: alwaysIncreasing,
 	};

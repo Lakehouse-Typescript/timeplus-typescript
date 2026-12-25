@@ -14,6 +14,7 @@ import {
 	isInteger,
 } from "../../types/index.ts";
 import { type Argument, type ArgumentInfo, constantValue } from "../function.ts";
+import { fillByPeriods } from "./tick-periods.ts";
 
 /** Seconds of many rows. Those of a `datetime` column are its own data. */
 export type Seconds = Uint32Array | Float64Array;
@@ -94,8 +95,12 @@ export function secondsOf(arg: Argument, towardsZero = false): Seconds {
 	return (arg.column.full() as ColumnVector).data as Uint32Array;
 }
 
+/** A search for the stretch of a time is worth it only if the rows after it are in the same one. */
+const tooManySearches = (searches: number, rows: number) => searches * 16 > rows + 64;
+
 /** Index of the day of each row, see common/days.ts. */
 export function dayIndexesOf(arg: Argument, zone: TimeZone): Int32Array {
+	if (isDateTime64(arg.type)) return dayIndexesOfTicks(arg.column, arg.type.scale, zone);
 	if (!isDay(arg.type)) return dayIndexesOfSeconds(secondsOf(arg), zone);
 	const days = (arg.column.full() as ColumnVector).data as Uint16Array | Int32Array;
 	const result = new Int32Array(days.length);
@@ -104,8 +109,24 @@ export function dayIndexesOf(arg: Argument, zone: TimeZone): Int32Array {
 	return result;
 }
 
-/** A search for the stretch of a time is worth it only if the rows after it are in the same one. */
-const tooManySearches = (searches: number, rows: number) => searches * 16 > rows + 64;
+function dayIndexesOfTicks(column: Column, scale: number, zone: TimeZone): Int32Array {
+	const result = new Int32Array(column.size);
+	let searches = 0;
+	const isDone = fillByPeriods(column, scale, false, result, (time, period, row) => {
+		if (tooManySearches(++searches, row) || !zone.seek(time)) {
+			period.start = 0;
+			period.end = 0;
+			period.value = zone.dayAt(time);
+			return;
+		}
+		const day = Math.trunc((time + zone.offset + epochIndex * secondsPerDay) / secondsPerDay);
+		const start = (day - epochIndex) * secondsPerDay - zone.offset;
+		period.start = Math.max(zone.from, start);
+		period.end = Math.min(zone.until, start + secondsPerDay);
+		period.value = day;
+	});
+	return isDone ? result : dayIndexesOfSeconds(secondsOfTicks(column, scale), zone);
+}
 
 export function dayIndexesOfSeconds(times: Seconds, zone: TimeZone): Int32Array {
 	const result = new Int32Array(times.length);
