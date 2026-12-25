@@ -49,6 +49,34 @@ export function lz4Decode(
 	while (p < end) {
 		const token = source[p++]!;
 		let length = token >>> 4;
+		// Most sequences are short: then a fixed number of bytes is copied, of which some are too many.
+		if (length < 15 && (token & 15) < 15 && p <= safeSource && o <= safeOut) {
+			to.setInt32(o, from.getInt32(p, true), true);
+			to.setInt32(o + 4, from.getInt32(p + 4, true), true);
+			if (length > 8) {
+				to.setInt32(o + 8, from.getInt32(p + 8, true), true);
+				to.setInt32(o + 12, from.getInt32(p + 12, true), true);
+			}
+			p += length;
+			o += length;
+			if (p + 2 > end) return p === end ? o : -1;
+			const distance = from.getUint16(p, true);
+			p += 2;
+			const m = o - distance;
+			length = (token & 15) + MIN_MATCH;
+			if (distance === 0 || m < floor) return -1;
+			if (distance >= 8) {
+				to.setInt32(o, to.getInt32(m, true), true);
+				to.setInt32(o + 4, to.getInt32(m + 4, true), true);
+				if (length > 8) {
+					to.setInt32(o + 8, to.getInt32(m + 8, true), true);
+					to.setInt32(o + 12, to.getInt32(m + 12, true), true);
+					if (length > 16) to.setInt16(o + 16, to.getInt16(m + 16, true), true);
+				}
+			} else for (let i = 0; i < length; i++) out[o + i] = out[m + i]!;
+			o += length;
+			continue;
+		}
 		if (length === 15) {
 			let more = 255;
 			while (more === 255) {
