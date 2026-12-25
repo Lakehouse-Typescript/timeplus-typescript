@@ -31,8 +31,9 @@ export function javascriptKernel(host: KernelHost): (request: CodeRequest) => Co
 	const Time = Date;
 	const Text = String;
 	const { getTime } = Date.prototype;
-	const { trunc } = Math;
+	const { floor, trunc } = Math;
 	const Big = BigInt;
+	const Memory = ArrayBuffer;
 	const Counts = Uint32Array;
 	const Bytes = Uint8Array;
 	const ErrorClass = Error;
@@ -181,27 +182,48 @@ export function javascriptKernel(host: KernelHost): (request: CodeRequest) => Co
 	class NumberTarget implements Target {
 		size = 0;
 		#data: { [index: number]: number | bigint; readonly length: number };
+		/** The same memory in halves of 64-bit integers. */
+		#halves: Uint32Array | undefined;
 		readonly #isBig: boolean;
 		readonly #isBool: boolean;
 		readonly #Vector: (typeof vectors)[keyof typeof vectors];
 
 		constructor(as: keyof typeof vectors, capacity: number) {
 			this.#Vector = vectors[as];
-			this.#data = new this.#Vector(capacity);
 			this.#isBig = as === "i64" || as === "u64";
+			this.#data = this.#newData(capacity);
 			this.#isBool = as === "u8";
 		}
 
 		add(value: unknown): void {
 			if (this.size === this.#data.length) this.#resize(this.size * 2 + 8);
-			if (typeof value === "number") this.#data[this.size++] = this.#isBig ? toBig(value) : value;
-			else if (this.#isBool && typeof value === "boolean") this.#data[this.size++] = value ? 1 : 0;
+			if (typeof value === "number") {
+				if (this.#halves) this.#addBig(value, this.#halves);
+				else this.#data[this.size++] = value;
+			} else if (this.#isBool && typeof value === "boolean") this.#data[this.size++] = value ? 1 : 0;
 			else mismatch("Number", value);
 		}
 
+		#addBig(value: number, halves: Uint32Array): void {
+			const place = this.size++;
+			if (value > -(2 ** 53) && value < 2 ** 53) {
+				const whole = trunc(value);
+				halves[place * 2] = whole >>> 0;
+				halves[place * 2 + 1] = floor(whole / 2 ** 32);
+			} else this.#data[place] = toBig(value);
+		}
+
+		#newData(length: number): { [index: number]: number | bigint; readonly length: number } {
+			if (!this.#isBig) return new this.#Vector(length);
+			const memory = new Memory(length * 8);
+			this.#halves = new Counts(memory);
+			return new this.#Vector(memory);
+		}
+
 		#resize(length: number): void {
-			const data: { [index: number]: number | bigint; readonly length: number } = new this.#Vector(length);
-			for (let i = 0; i < this.size; i++) data[i] = this.#data[i]!;
+			const old = this.#data;
+			const data = this.#newData(length);
+			for (let i = 0; i < this.size; i++) data[i] = old[i]!;
 			this.#data = data;
 		}
 

@@ -11,6 +11,7 @@ import { backQuote } from "../parser/index.ts";
 import { backgroundContext } from "../storage/background-context.ts";
 import { type ArrayType, type DataType, type NullableType, type TupleType, types } from "../types/index.ts";
 import { fromJavaScript, isNumber, shapeOf, toJavaScript } from "./javascript/convert.ts";
+import { toNumbers } from "./numbers.ts";
 import type { CodeQuestion, QuestionAnswer, Wire } from "./wire.ts";
 
 const eventTime = "_tp_time";
@@ -143,7 +144,7 @@ function rawWire(column: Column, type: DataType, context: QueryContext): Wire {
 			return toJavaScript(texts, types.string, context);
 		}
 		case "datetime64":
-			return { kind: "date", data: Float64Array.from((column as ColumnVector).data as BigInt64Array, Number) };
+			return { kind: "date", data: toNumbers((column as ColumnVector).data as BigInt64Array) };
 		case "array": {
 			const { offsets, data } = column as ColumnArray;
 			const start = offsets[0]!;

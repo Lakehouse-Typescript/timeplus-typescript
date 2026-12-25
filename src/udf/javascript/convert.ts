@@ -21,6 +21,7 @@ import {
 	type NullableType,
 	type TupleType,
 } from "../../types/index.ts";
+import { toNumbers } from "../numbers.ts";
 import { paddedStrings } from "../strings.ts";
 import type { Shape, Wire } from "../wire.ts";
 
@@ -45,10 +46,7 @@ function fixedStrings({ chars, width, size }: ColumnFixedString): Wire {
 export function toJavaScript(column: Column, type: DataType, context: FunctionContext): Wire {
 	if (isNumber(type)) {
 		const { data } = column as ColumnVector;
-		return {
-			kind: "number",
-			data: data instanceof BigInt64Array || data instanceof BigUint64Array ? Float64Array.from(data, Number) : data,
-		};
+		return { kind: "number", data: data instanceof BigInt64Array || data instanceof BigUint64Array ? toNumbers(data) : data };
 	}
 	switch (type.id) {
 		case "bool":
@@ -64,7 +62,7 @@ export function toJavaScript(column: Column, type: DataType, context: FunctionCo
 		case "date32":
 		case "datetime": {
 			const times = castColumn(column, type, new DateTime64Type(3, getServerTimeZone()), context) as ColumnVector;
-			return { kind: "date", data: Float64Array.from(times.data as BigInt64Array, Number) };
+			return { kind: "date", data: toNumbers(times.data as BigInt64Array) };
 		}
 		case "datetime64": {
 			const { scale } = type as DateTime64Type;
