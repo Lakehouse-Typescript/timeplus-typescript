@@ -95,10 +95,10 @@ registerTableFunctions({
 	allowReadonly: true,
 	async execute(call, context) {
 		const [query] = call.args;
-		if (query?.kind !== "subquery" || call.args.length !== 1) {
+		if (query?.kind !== "union" || call.args.length !== 1) {
 			throw new DbError("BAD_ARGUMENTS", "Function 'view' requires a query argument.");
 		}
-		const select = cloneNode(query.query);
+		const select = cloneNode(query);
 		const { header } = await describeQuery(select, formatNode(select), context);
 		return new ViewTable({ database: "_table_function", name: "view" }, { ...metadataOf(ColumnsDescription.of(header)), select });
 	},

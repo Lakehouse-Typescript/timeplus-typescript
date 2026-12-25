@@ -5,7 +5,7 @@ import { formatNode } from "../parser/index.ts";
 import type { Table, TableId } from "../storage/table.ts";
 import { subcolumnsOf } from "../types/subcolumns.ts";
 import type { QueryContext } from "./context.ts";
-import { findTable, getTable, resolveTableId, runTableFunction } from "./find-table.ts";
+import { findTable, getTable, resolveTableId, tableOfCall } from "./find-table.ts";
 import { describeQuery, type SelectOptions } from "./query.ts";
 import { joinOf } from "./rewrite/index.ts";
 import { TableJoin } from "./table-join.ts";
@@ -81,7 +81,7 @@ export class JoinedTables {
 
 	/** Functions that stand around a query, as in `table((SELECT …))`, only work if the query comes from `WITH` and has a name. */
 	async #runFunction(func: FunctionCall, select?: SelectQuery): Promise<Table> {
-		const table = await runTableFunction(func, this.#context, { select });
+		const table = await tableOfCall(func, this.#context, { select });
 		if (table.id.name === "") throw new DbError("UNKNOWN_STREAM", "Both stram name and UUID are empty");
 		return table;
 	}

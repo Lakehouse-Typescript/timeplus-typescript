@@ -135,6 +135,8 @@ export interface PushDownOptions {
 	resultNames(query: SelectQuery): readonly string[];
 	/** A copy of the query of the view that an argument of a table function names; nothing if it is not a view. */
 	viewQuery?(table: Expression): SelectUnion | undefined;
+	/** The first table is the query of a call, such as `view(SELECT …)` or that of a view with parameters. It stays as it is. */
+	readonly startsWithCall?: boolean;
 }
 
 export interface PushedDown {
@@ -275,7 +277,7 @@ export function pushPredicatesDown(select: SelectQuery, options: PushDownOptions
 	let proxyQuery: SelectUnion | undefined;
 	const pushInto = (table: TableExpression, on: Expression | undefined, position: number): void => {
 		const list = conditions[position]!;
-		if (!list.length) return;
+		if (!list.length || (position === 0 && options.startsWithCall)) return;
 		const down = new PushDown(list, options.tables[position]!, options, context);
 		if (!table.func) {
 			const enter = (node: Expression): Expression => {

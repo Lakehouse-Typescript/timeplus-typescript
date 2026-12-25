@@ -43,26 +43,21 @@ function parameterValues(call: FunctionCall, context: QueryContext): Map<string,
 	return values;
 }
 
-/** Runs a table function, once for all places of a query that call it in the same way. `select` is the query that reads from it. */
+export interface TableFunctionUse extends TableFunctionPlace {
+	/** The query that reads from the function. */
+	readonly select?: SelectQuery | undefined;
+}
+
+/** Runs a table function, once for all places of a query that call it in the same way. */
 export async function runTableFunction(
 	call: FunctionCall,
 	context: QueryContext,
-	{ select, ...place }: TableFunctionPlace & { select?: SelectQuery | undefined } = {},
+	{ select, ...place }: TableFunctionUse = {},
 ): Promise<Table> {
 	const key = formatNode(call);
 	const known = place.isTarget ? undefined : context.tableFunctions.get(key);
 	if (known) return known;
-	const parts = call.name.split(".");
-	const view =
-		parts.length > 2 ? undefined : context.catalog.find({ database: parts.at(-2) ?? context.currentDatabase, name: parts.at(-1)! });
-	if (view?.withParameters) return view.withParameters(parameterValues(call, context), context);
-	let definition: ReturnType<typeof getTableFunction>;
-	try {
-		definition = getTableFunction(call.name);
-	} catch (error) {
-		if (error instanceof DbError && error.codeName === "UNKNOWN_FUNCTION") error.addMessage(" or incorrect parameterized view");
-		throw error;
-	}
+	const definition = getTableFunction(call.name);
 	const checkRights = context.engine.access?.tableFunctionCheck(call.name, definition.allowReadonly ?? false, context);
 	if (checkRights?.comesFirst) checkRights.run();
 	const hints = select && { columns: (readsSomeColumns: boolean) => columnsOfInsert(select, context, readsSomeColumns) };
@@ -70,4 +65,19 @@ export async function runTableFunction(
 	if (checkRights?.comesFirst === false) checkRights.run();
 	if (!place.isTarget) context.tableFunctions.set(key, table);
 	return table;
+}
+
+/** What a call in `FROM` stands for: a view with parameters or a table function. */
+export async function tableOfCall(call: FunctionCall, context: QueryContext, use?: TableFunctionUse): Promise<Table> {
+	const parts = call.compoundName ? call.name.split(".") : [];
+	const [database, name] = parts.length === 2 ? parts : [context.currentDatabase, call.name];
+	const view = context.catalog.find({ database: database!, name: name! });
+	if (view?.withParameters) return view.withParameters(parameterValues(call, context), context);
+	try {
+		getTableFunction(call.name);
+	} catch (error) {
+		if (error instanceof DbError && error.codeName === "UNKNOWN_FUNCTION") error.addMessage(" or incorrect parameterized view");
+		throw error;
+	}
+	return runTableFunction(call, context, use);
 }

@@ -517,10 +517,11 @@ class SelectAnalysis {
 		const isPreparedInput = this.#input.rows !== undefined;
 
 		const inline = table?.inlineQuery;
+		const isCalled = inline !== undefined && this.#tables.left?.func !== undefined;
 		const hideView = inline && showView(select, inline);
 		const resolved = await resolveSelect(
 			select,
-			{ columns: this.#subqueryHeader.map(({ name, type }) => ({ name, type })), table },
+			{ columns: this.#subqueryHeader.map(({ name, type }) => ({ name, type })), table, isCalled },
 			this.#tables.tables,
 			this.#join,
 			{ ...options, required, streaming, changelogInput: input.changelog, changelogOutput: output.changelog },
@@ -630,7 +631,8 @@ export function showView(select: SelectQuery, view: SelectUnion): () => SelectUn
 	const element = select.from?.find((candidate) => candidate.kind === "table");
 	if (!element) return () => view;
 	const named = element.table;
-	const name = named.alias || named.table?.parts.at(-1) || (named.func?.name === "view" ? "__view" : named.func!.name);
+	const { name: called } = named.func ?? {};
+	const name = called === "view" ? "__view" : called || named.alias || named.table!.parts.at(-1)!;
 	const { table: _table, func: _func, ...others } = named;
 	const shown: TableExpression = { ...others, alias: name, subquery: { kind: "subquery", query: cloneNode(view) } };
 	element.table = shown;

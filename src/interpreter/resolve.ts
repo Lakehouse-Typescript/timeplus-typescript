@@ -47,8 +47,8 @@ import {
 import { deltaColumn } from "./rewrite/walk.ts";
 import { replaceScalarSubqueries } from "./scalars.ts";
 import type { TableJoin } from "./table-join.ts";
-import { call } from "./tree.ts";
 import { type Aliases, type TableColumns, tablePrefix } from "./tables.ts";
+import { call } from "./tree.ts";
 
 /** Finds out what the names in a query mean, and which columns have to be read. */
 
@@ -60,6 +60,8 @@ export interface Source {
 	/** Columns of a subquery, or those of the table that are known to be needed. */
 	readonly columns: Header;
 	readonly table: Table | undefined;
+	/** The table is a view that is called: `view(SELECT …)`, or one with parameters. */
+	readonly isCalled?: boolean;
 }
 
 export interface ResolveOptions extends SelectOptions {
@@ -262,7 +264,12 @@ export async function resolveSelect(
 			);
 		}
 	}
-	const pushDownOptions = { tables, resultNames: (query: SelectQuery) => resultNames.get(formatNode(query)) ?? [], viewQuery };
+	const pushDownOptions = {
+		tables,
+		resultNames: (query: SelectQuery) => resultNames.get(formatNode(query)) ?? [],
+		viewQuery,
+		startsWithCall: source.isCalled ?? false,
+	};
 	const pushed = pushPredicatesDown(select, pushDownOptions, rewriteContext);
 	optimizeConditions(select, aliases, rewriteContext);
 	if (!options.ignoreOptimizations) {

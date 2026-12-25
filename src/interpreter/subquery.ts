@@ -2,7 +2,7 @@ import type { Expression, Identifier, SelectQuery, Subquery, TableExpression } f
 import { cloneNode } from "../parser/index.ts";
 import type { QueryContext } from "./context.ts";
 import { isRowSource, setKey } from "./expression.ts";
-import { findTable, getTable, resolveTableId, runTableFunction } from "./find-table.ts";
+import { findTable, getTable, resolveTableId, tableOfCall } from "./find-table.ts";
 import { defaultOptions, interpretQuery, type QueryInterpreter, type SelectOptions, subqueryOptions } from "./query.ts";
 import type { SeekPoint } from "./rewrite/seek.ts";
 import { rewrite } from "./rewrite/walk.ts";
@@ -35,7 +35,7 @@ export async function interpretSubquery(
 	if (seekTo) child.settings.set("seek_to", seekTo.by === "time" ? new Date(Number(seekTo.point)).toISOString() : seekTo.text);
 	const inner = subqueryOptions(options);
 	if (subquery) return interpretQuery(subquery.query, child, { ...inner, removeDuplicates: true }, required);
-	const source = func ? await runTableFunction(func, context) : getTable(resolveTableId(table!, context), context);
+	const source = func ? await tableOfCall(func, context) : getTable(resolveTableId(table!, context), context);
 	const select: SelectQuery = {
 		kind: "select",
 		select: Array.from(source.metadata.columns.ordinary, ({ name }) => identifier(name)),

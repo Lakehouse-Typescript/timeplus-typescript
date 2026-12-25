@@ -1,7 +1,7 @@
 import type { Header, NameAndType } from "../../common/block.ts";
 import { DbError } from "../../common/errors.ts";
 import type { QueryContext } from "../../interpreter/context.ts";
-import { getTable, resolveTableId, runTableFunction } from "../../interpreter/find-table.ts";
+import { getTable, resolveTableId, tableOfCall } from "../../interpreter/find-table.ts";
 import { describeQuery } from "../../interpreter/query.ts";
 import { resolveExpressions } from "../../interpreter/resolve.ts";
 import {
@@ -46,7 +46,7 @@ async function findSource(argument: Expression, context: QueryContext): Promise<
 		return { id: { database: context.currentDatabase, name: argument.cteName ?? "" }, source: argument.query };
 	}
 	if (argument.kind === "function") {
-		const table = await runTableFunction(argument, context);
+		const table = await tableOfCall(argument, context);
 		if (!(table instanceof ProxyTable)) return { id: table.id, source: table };
 		return { id: table.id, source: table.options.source, inner: table, streaming: table.options.streaming };
 	}
