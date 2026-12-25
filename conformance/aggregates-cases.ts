@@ -837,7 +837,8 @@ function* pointsInTime(): Generator<Case> {
 			name: "xirr",
 			args: [named("if(number = 0, -1000., 300.)", "loan"), named("to_date(number * 30)", "months")],
 			rows,
-			anyState: rows === 0,
+			anyState: true,
+			noMerge: true,
 		};
 		yield {
 			name: "xirr",

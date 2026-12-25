@@ -1,5 +1,6 @@
 /** Stores with one value for each group, which take in columns block by block. */
-import { type Column, ColumnVector, type Value } from "../columns/index.ts";
+import { type Column, ColumnFixedString, ColumnString, ColumnVector, type Value } from "../columns/index.ts";
+import { bytesToString, stringToBytes } from "../common/bstr.ts";
 import type { DataType } from "../types/index.ts";
 import { CHUNK, floatsOf } from "./numbers.ts";
 import { grown } from "./support.ts";
@@ -310,6 +311,154 @@ class WordStore implements ValueStore {
 	}
 }
 
+/** The first four bytes as a number, so that most texts are told apart without a look at the rest. */
+function prefixOf(bytes: Uint8Array, start: number, end: number): number {
+	if (end - start >= 4) return ((bytes[start]! << 24) | (bytes[start + 1]! << 16) | (bytes[start + 2]! << 8) | bytes[start + 3]!) >>> 0;
+	let prefix = 0;
+	for (let i = 0; i < 4; i++) prefix = prefix * 256 + (start + i < end ? bytes[start + i]! : 0);
+	return prefix;
+}
+
+/** Texts one after the other in one array. A group gets a new place only when its text outgrows the old one. */
+class TextStore implements ValueStore {
+	readonly #choice: Choice;
+	/** Bytes of a value if all have the same size, or 0. */
+	readonly #width: number;
+	#bytes = new Uint8Array(1024);
+	/** The end of the used bytes; places start at multiples of 8. */
+	#end = 0;
+	/** For each group: start of the place divided by 8, bytes in the place, bytes used, and the first four bytes. */
+	#places = new Uint32Array(64);
+	#has = new Uint8Array(16);
+
+	constructor(type: DataType, choice: Choice) {
+		this.#choice = choice;
+		const column = type.createColumn();
+		this.#width = column instanceof ColumnFixedString ? column.width : 0;
+	}
+
+	ensure(count: number): void {
+		this.#places = grown(this.#places, 4 * count);
+		this.#has = grown(this.#has, count);
+	}
+
+	#put(group: number, chars: Uint8Array, start: number, end: number): void {
+		const places = this.#places;
+		const size = end - start;
+		const at = 4 * group;
+		if (size > places[at + 1]!) {
+			const room = places[at + 1] === 0 ? (size + 7) & ~7 : Math.max((size + 7) & ~7, 2 * places[at + 1]!);
+			this.#bytes = grown(this.#bytes, this.#end + room);
+			places[at] = this.#end / 8;
+			places[at + 1] = room;
+			this.#end += room;
+		}
+		places[at + 2] = size;
+		places[at + 3] = prefixOf(chars, start, end);
+		this.#has[group] = 1;
+		const bytes = this.#bytes;
+		const to = places[at]! * 8;
+		if (size > 32) bytes.set(chars.subarray(start, end), to);
+		else for (let i = 0; i < size; i++) bytes[to + i] = chars[start + i]!;
+	}
+
+	/** Whether a text comes before that of a group: as bytes, and the shorter one first. */
+	#compare(chars: Uint8Array, start: number, end: number, at: number): number {
+		const places = this.#places;
+		const prefix = prefixOf(chars, start, end);
+		if (prefix !== places[at + 3]!) return prefix < places[at + 3]! ? -1 : 1;
+		const bytes = this.#bytes;
+		const from = places[at]! * 8;
+		const size = places[at + 2]!;
+		const common = Math.min(size, end - start);
+		for (let i = 0; i < common; i++) {
+			const difference = chars[start + i]! - bytes[from + i]!;
+			if (difference !== 0) return difference;
+		}
+		return end - start - size;
+	}
+
+	take(groups: Uint32Array, column: Column, start: number, end: number, rows?: Int32Array): void {
+		const choice = this.#choice;
+		const { chars } = column as ColumnString;
+		const { offsets } = column as ColumnString;
+		const width = this.#width;
+		const has = this.#has;
+		const sign = choice === "min" ? 1 : -1;
+		for (let row = start; row < end; row++) {
+			const group = groups[row]!;
+			if (choice === "any" && has[group] !== 0) continue;
+			const from = width > 0 ? row * width : offsets[row]!;
+			const to = width > 0 ? from + width : offsets[row + 1]!;
+			if (has[group] !== 0 && choice !== "any_last" && sign * this.#compare(chars, from, to, 4 * group) >= 0) continue;
+			this.#put(group, chars, from, to);
+			if (rows) rows[group] = row;
+		}
+	}
+
+	takeOne(group: number, column: Column, start: number, end: number, mask?: Uint8Array): number {
+		const choice = this.#choice;
+		if (choice === "any" && this.#has[group] !== 0) return -1;
+		let best = choice === "any_last" ? lastRow(start, end, mask) : firstRow(start, end, mask);
+		if (best < 0) return -1;
+		const { chars } = column as ColumnString;
+		const startOf = (row: number) => (this.#width > 0 ? row * this.#width : (column as ColumnString).offsets[row]!);
+		if (choice === "min" || choice === "max") {
+			const sign = choice === "min" ? 1 : -1;
+			let least = prefixOf(chars, startOf(best), startOf(best + 1));
+			for (let row = best + 1; row < end; row++) {
+				if (mask?.[row - start] === 0) continue;
+				const prefix = prefixOf(chars, startOf(row), startOf(row + 1));
+				if (prefix === least ? sign * column.compare(row, column, best, 1) >= 0 : prefix < least !== sign > 0) continue;
+				best = row;
+				least = prefix;
+			}
+			if (this.#has[group] !== 0 && sign * this.#compare(chars, startOf(best), startOf(best + 1), 4 * group) >= 0) return -1;
+		}
+		this.#put(group, chars, startOf(best), startOf(best + 1));
+		return best;
+	}
+
+	has(group: number): boolean {
+		return this.#has[group] !== 0;
+	}
+
+	get(group: number): Value {
+		const start = this.#places[4 * group]! * 8;
+		return bytesToString(this.#bytes.subarray(start, start + this.#places[4 * group + 2]!));
+	}
+
+	set(group: number, value: Value): void {
+		const bytes = stringToBytes(value as string);
+		this.#put(group, bytes, 0, bytes.length);
+	}
+
+	clear(group: number): void {
+		this.#has[group] = 0;
+	}
+
+	results(groups: Uint32Array): Column {
+		const places = this.#places;
+		const width = this.#width;
+		const offsets = new Uint32Array(groups.length + 1);
+		for (let i = 0; i < groups.length; i++) {
+			const group = groups[i]!;
+			offsets[i + 1] = offsets[i]! + (this.#has[group] === 0 ? width : places[4 * group + 2]!);
+		}
+		const chars = new Uint8Array(offsets[groups.length]!);
+		const bytes = this.#bytes;
+		for (let i = 0; i < groups.length; i++) {
+			if (this.#has[groups[i]!] === 0) continue;
+			const from = places[4 * groups[i]!]! * 8;
+			const to = offsets[i]!;
+			const size = offsets[i + 1]! - to;
+			if (size > 32) chars.set(bytes.subarray(from, from + size), to);
+			else for (let j = 0; j < size; j++) chars[to + j] = bytes[from + j]!;
+		}
+		return width > 0 ? new ColumnFixedString(width, chars) : new ColumnString(offsets, chars);
+	}
+}
+
 /** Values of other types. Rows of a block are compared with each other first, and only the best one becomes a value. */
 class RowStore implements ValueStore {
 	readonly #type: DataType;
@@ -405,7 +554,7 @@ class RowStore implements ValueStore {
 	}
 }
 
-const orderedKinds = /^(string|fixed_string|[iu](128|256))$/;
+const orderedKinds = /^[iu](128|256)$/;
 
 /** The fast store for a type, if there is one. */
 export function valueStore(type: DataType, choice: Choice): ValueStore | undefined {
@@ -414,6 +563,7 @@ export function valueStore(type: DataType, choice: Choice): ValueStore | undefin
 	const { kind } = type.createColumn();
 	if (/^([iu](8|16|32)|f32|f64)$/.test(kind)) return new NumberStore(type, choice);
 	if (kind === "u64" || kind === "i64") return new WordStore(type, choice, kind === "i64");
+	if (kind === "string" || kind === "fixed_string") return new TextStore(type, choice);
 	if (orderedKinds.test(kind) || choice === "any" || choice === "any_last") return new RowStore(type, choice);
 	return undefined;
 }

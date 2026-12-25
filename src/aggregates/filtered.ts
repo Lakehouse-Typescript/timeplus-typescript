@@ -4,6 +4,7 @@ import { DbError, fail } from "../common/errors.ts";
 import { type DataType, NullableType } from "../types/index.ts";
 import type { AggregateFunction, GroupedStates } from "./aggregate-function.ts";
 import { stateKeyOf } from "./state-types.ts";
+import { countOnes } from "./sums.ts";
 import { BoundAggregate, bindAdd, bindNegate, grown, type MaskedStates, nestedGroups, type NullOptions, type RowStep } from "./support.ts";
 
 /** What is known about rows that were not left out: nothing, that there were some, or how many. */
@@ -107,13 +108,13 @@ export class FilteredFunction<S> extends BoundAggregate<S | PresentState<S>> {
 			const last = args[args.length - 1]!;
 			const flags = ((last instanceof ColumnNullable ? last.nested : last) as ColumnVector).data as Uint8Array;
 			mask = new Uint8Array(count);
-			for (let i = 0; i < count; i++) mask[i] = flags[start + i] !== 0 ? 1 : 0;
+			for (let i = 0; i < count; i++) mask[i] = (flags[start + i]! + 255) >> 8;
 		}
 		for (const column of args) {
 			if (!(column instanceof ColumnNullable)) continue;
 			const { nulls } = column;
 			if (!mask) mask = new Uint8Array(count).fill(1);
-			for (let i = 0; i < count; i++) if (nulls[start + i] !== 0) mask[i] = 0;
+			for (let i = 0; i < count; i++) mask[i]! &= (256 - nulls[start + i]!) >> 8;
 		}
 		return mask;
 	}
@@ -218,8 +219,7 @@ class FilteredGroups<S> implements MaskedStates<S | PresentState<S>> {
 		const mask = this.#function.mask(args, start, end);
 		let count = end - start;
 		if (mask) {
-			count = 0;
-			for (let i = 0; i < mask.length; i++) count += mask[i]!;
+			count = countOnes(mask, 0, mask.length);
 			if (count === 0) return;
 		}
 		const inner = this.#function.innerColumns(args);
@@ -228,16 +228,12 @@ class FilteredGroups<S> implements MaskedStates<S | PresentState<S>> {
 			this.#nested.add(groups, inner, start, end, delta);
 			return;
 		}
+		const rows = rowsOf(mask, start, count);
 		const chosen = new Uint32Array(count);
-		const chosenDelta = delta ? new Int8Array(count) : undefined;
-		let n = 0;
-		for (let i = 0; i < mask.length; i++) {
-			if (mask[i] === 0) continue;
-			if (chosenDelta) chosenDelta[n] = delta![start + i]!;
-			chosen[n++] = groups[start + i]!;
-		}
+		for (let i = 0; i < count; i++) chosen[i] = groups[rows[i]!]!;
+		const chosenDelta = delta && chooseDelta(delta, rows);
 		this.#mark(chosen, 0, count, chosenDelta);
-		this.#nested.add(chosen, choose(inner, start, end, mask, count), 0, count, chosenDelta);
+		this.#nested.add(chosen, choose(inner, rows), 0, count, chosenDelta);
 	}
 
 	#mark(groups: Uint32Array, start: number, end: number, delta: Int8Array | undefined): void {
@@ -258,13 +254,12 @@ class FilteredGroups<S> implements MaskedStates<S | PresentState<S>> {
 	addToOneWhere(group: number, args: readonly Column[], start: number, end: number, where: Uint8Array, delta?: Int8Array): void {
 		if (start >= end) return;
 		const mask = this.#function.mask(args, start, end) ?? where;
-		if (mask !== where) for (let i = 0; i < mask.length; i++) mask[i]! &= where[i] !== 0 ? 1 : 0;
+		if (mask !== where) for (let i = 0; i < mask.length; i++) mask[i]! &= where[i]!;
 		this.#addMasked(group, this.#function.innerColumns(args), start, end, mask, delta);
 	}
 
 	#addMasked(group: number, inner: readonly Column[], start: number, end: number, mask: Uint8Array, delta: Int8Array | undefined): void {
-		let count = 0;
-		for (let i = 0; i < mask.length; i++) if (mask[i] !== 0) count++;
+		const count = countOnes(mask, 0, mask.length);
 		if (count === 0) return;
 		const { presence } = this.#function;
 		if (presence === "flag") this.#present[group] = 1;
@@ -273,13 +268,8 @@ class FilteredGroups<S> implements MaskedStates<S | PresentState<S>> {
 		if (count === mask.length && !delta) this.#nested.addToOne(group, inner, start, end);
 		else if (this.#nested.addToOneWhere) this.#nested.addToOneWhere(group, inner, start, end, mask, delta);
 		else {
-			let chosen: Int8Array | undefined;
-			if (delta) {
-				chosen = new Int8Array(count);
-				let n = 0;
-				for (let i = 0; i < mask.length; i++) if (mask[i] !== 0) chosen[n++] = delta[start + i]!;
-			}
-			this.#nested.addToOne(group, choose(inner, start, end, mask, count), 0, count, chosen);
+			const rows = rowsOf(mask, start, count);
+			this.#nested.addToOne(group, choose(inner, rows), 0, count, delta && chooseDelta(delta, rows));
 		}
 	}
 
@@ -328,8 +318,24 @@ class FilteredGroups<S> implements MaskedStates<S | PresentState<S>> {
 	}
 }
 
-function choose(columns: readonly Column[], start: number, end: number, mask: Uint8Array, count: number): Column[] {
-	return columns.map((column) => column.slice(start, end).filter(mask, count));
+/** The numbers of the `count` rows that a mask of ones and zeros lets through; its first place stands for row `start`. */
+function rowsOf(mask: Uint8Array, start: number, count: number): Int32Array {
+	// a place more, because the number after the last one is written too
+	const rows = new Int32Array(count + 1);
+	let found = 0;
+	for (let i = 0; i < mask.length; i++) {
+		rows[found] = start + i;
+		found += mask[i]!;
+	}
+	return rows.subarray(0, count);
+}
+
+const choose = (columns: readonly Column[], rows: Int32Array): Column[] => columns.map((column) => column.gather(rows));
+
+function chooseDelta(delta: Int8Array, rows: Int32Array): Int8Array {
+	const chosen = new Int8Array(rows.length);
+	for (let i = 0; i < rows.length; i++) chosen[i] = delta[rows[i]!]!;
+	return chosen;
 }
 
 /** The combinator for functions that do not know nulls. `types` are those with `nullable`. */

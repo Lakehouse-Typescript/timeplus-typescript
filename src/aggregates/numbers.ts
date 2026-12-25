@@ -124,7 +124,9 @@ export function floatsOf(data: VectorArray, start: number, end: number): Float64
 	return scratch;
 }
 
-/** Copies `count` values; those with a zero in `mask` become 0, and the others are multiplied by their `delta`. */
+const signedWords = new Int32Array(signedScratch.buffer);
+
+/** Copies `count` values; those with a zero in `mask`, which holds only 0 and 1, become 0, and the others are multiplied by their `delta`. */
 export function maskedFloats(
 	values: Float64Array,
 	count: number,
@@ -134,9 +136,16 @@ export function maskedFloats(
 	delta: Int8Array | undefined,
 ): Float64Array {
 	if (!mask && !delta) return values;
-	if (mask && delta) for (let i = 0; i < count; i++) signedScratch[i] = mask[maskStart + i] !== 0 ? values[i]! * delta[start + i]! : 0;
-	else if (mask) for (let i = 0; i < count; i++) signedScratch[i] = mask[maskStart + i] !== 0 ? values[i]! : 0;
-	else for (let i = 0; i < count; i++) signedScratch[i] = values[i]! * delta![start + i]!;
+	if (delta) for (let i = 0; i < count; i++) signedScratch[i] = values[i]! * delta[start + i]!;
+	if (mask) {
+		// bits instead of a condition, which would be hard to foresee for the processor
+		const from = delta ? signedWords : new Int32Array(values.buffer, values.byteOffset, 2 * count);
+		for (let i = 0; i < count; i++) {
+			const bits = -mask[maskStart + i]!;
+			signedWords[2 * i] = from[2 * i]! & bits;
+			signedWords[2 * i + 1] = from[2 * i + 1]! & bits;
+		}
+	}
 	return signedScratch;
 }
 
@@ -237,36 +246,37 @@ export function sumInLanes32(sum: number, data: VectorArray, start: number, end:
  * The value is `low + high * 2^32 + top * 2^64`, where parts may be too large until {@link carry} brings them in order.
  */
 export class IntegerTotals {
-	low: Float64Array = new Float64Array(0);
-	high: Float64Array = new Float64Array(0);
-	top: Float64Array | undefined;
+	/** `low` and `high` of each group. */
+	#parts: Float64Array = new Float64Array(0);
+	#top: Float64Array | undefined;
 	count = 0;
 	/** How many numbers were added at most to one group since the last {@link carry}. */
 	#added = 0;
 
 	constructor(exact: boolean) {
-		if (exact) this.top = new Float64Array(0);
+		if (exact) this.#top = new Float64Array(0);
 	}
 
 	ensure(count: number): void {
 		if (count <= this.count) return;
 		this.count = count;
-		if (count <= this.low.length) return;
-		const length = Math.max(count, this.low.length * 2, 16);
-		this.low = copyInto(new Float64Array(length), this.low);
-		this.high = copyInto(new Float64Array(length), this.high);
-		if (this.top) this.top = copyInto(new Float64Array(length), this.top);
+		if (2 * count <= this.#parts.length) return;
+		const length = Math.max(count, this.#parts.length, 16);
+		this.#parts = copyInto(new Float64Array(2 * length), this.#parts);
+		if (this.#top) this.#top = copyInto(new Float64Array(length), this.#top);
 	}
 
 	carry(): void {
 		if (this.#added === 0) return;
-		const { low, high, top, count } = this;
+		const { count } = this;
+		const parts = this.#parts;
+		const top = this.#top;
 		for (let i = 0; i < count; i++) {
-			const fromLow = Math.floor(low[i]! / TWO_32);
-			low[i]! -= fromLow * TWO_32;
-			const sum = high[i]! + fromLow;
+			const fromLow = Math.floor(parts[2 * i]! / TWO_32);
+			parts[2 * i]! -= fromLow * TWO_32;
+			const sum = parts[2 * i + 1]! + fromLow;
 			const fromHigh = Math.floor(sum / TWO_32);
-			high[i] = sum - fromHigh * TWO_32;
+			parts[2 * i + 1] = sum - fromHigh * TWO_32;
 			if (top) top[i]! += fromHigh;
 		}
 		this.#added = 0;
@@ -289,24 +299,24 @@ export class IntegerTotals {
 	}
 
 	#addSmall(groups: Uint32Array, values: Float64Array, start: number, count: number): void {
-		const { low } = this;
-		for (let i = 0; i < count; i++) low[groups[start + i]!]! += values[i]!;
+		const parts = this.#parts;
+		for (let i = 0; i < count; i++) parts[2 * groups[start + i]!]! += values[i]!;
 	}
 
 	#addWords(groups: Uint32Array, words: Int32Array, start: number, end: number, delta: Int8Array | undefined): void {
-		const { low, high } = this;
+		const parts = this.#parts;
 		if (delta) {
 			for (let i = start; i < end; i++) {
-				const group = groups[i]!;
-				low[group]! += (words[2 * i]! >>> 0) * delta[i]!;
-				high[group]! += words[2 * i + 1]! * delta[i]!;
+				const at = 2 * groups[i]!;
+				parts[at]! += (words[2 * i]! >>> 0) * delta[i]!;
+				parts[at + 1]! += words[2 * i + 1]! * delta[i]!;
 			}
 			return;
 		}
 		for (let i = start; i < end; i++) {
-			const group = groups[i]!;
-			low[group]! += words[2 * i]! >>> 0;
-			high[group]! += words[2 * i + 1]!;
+			const at = 2 * groups[i]!;
+			parts[at]! += words[2 * i]! >>> 0;
+			parts[at + 1]! += words[2 * i + 1]!;
 		}
 	}
 
@@ -322,10 +332,9 @@ export class IntegerTotals {
 				const { words } = column;
 				if (mask || delta) {
 					for (let i = from; i < from + count; i++) {
-						if (mask && mask[i - start] === 0) continue;
-						const sign = delta ? delta[i]! : 1;
-						low += (words[2 * i]! >>> 0) * sign;
-						high += words[2 * i + 1]! * sign;
+						const factor = (mask ? mask[i - start]! : 1) * (delta ? delta[i]! : 1);
+						low += (words[2 * i]! >>> 0) * factor;
+						high += words[2 * i + 1]! * factor;
 					}
 				} else {
 					const stop = 2 * (from + count);
@@ -358,49 +367,51 @@ export class IntegerTotals {
 	#addParts(group: number, low: number, high: number): void {
 		this.#room(1);
 		const fromLow = Math.floor(low / TWO_32);
-		this.low[group]! += low - fromLow * TWO_32;
+		this.#parts[2 * group]! += low - fromLow * TWO_32;
 		const sum = high + fromLow;
 		const fromHigh = Math.floor(sum / TWO_32);
-		this.high[group]! += sum - fromHigh * TWO_32;
-		if (this.top) this.top[group]! += fromHigh;
+		this.#parts[2 * group + 1]! += sum - fromHigh * TWO_32;
+		if (this.#top) this.#top[group]! += fromHigh;
 	}
 
 	addValue(group: number, value: bigint): void {
 		this.#room(1);
-		this.low[group]! += Number(value & 0xffffffffn);
-		this.high[group]! += Number((value >> 32n) & 0xffffffffn);
-		if (this.top) this.top[group]! += Number(value >> 64n);
+		this.#parts[2 * group]! += Number(value & 0xffffffffn);
+		this.#parts[2 * group + 1]! += Number((value >> 32n) & 0xffffffffn);
+		if (this.#top) this.#top[group]! += Number(value >> 64n);
 	}
 
 	/** The sum; modulo 2^64 unless the sums are exact. */
 	get(group: number): bigint {
-		const value = BigInt(this.low[group]!) + (BigInt(this.high[group]!) << 32n) + (BigInt(this.top ? this.top[group]! : 0) << 64n);
-		return this.top ? value : BigInt.asIntN(64, value);
+		const top = this.#top ? this.#top[group]! : 0;
+		const value = BigInt(this.#parts[2 * group]!) + (BigInt(this.#parts[2 * group + 1]!) << 32n) + (BigInt(top) << 64n);
+		return this.#top ? value : BigInt.asIntN(64, value);
 	}
 
 	/** The sum of a group as a float, for averages. Call {@link carry} first. */
 	getFloat(group: number, signed: boolean): number {
-		if (this.top) return wideToNumber(this.get(group), 128);
-		const high = signed ? this.high[group]! | 0 : this.high[group]!;
-		return high * TWO_32 + this.low[group]!;
+		if (this.#top) return wideToNumber(this.get(group), 128);
+		const high = this.#parts[2 * group + 1]!;
+		return (signed ? high | 0 : high) * TWO_32 + this.#parts[2 * group]!;
 	}
 
 	reset(group: number): void {
-		this.low[group] = 0;
-		this.high[group] = 0;
-		if (this.top) this.top[group] = 0;
+		this.#parts[2 * group] = 0;
+		this.#parts[2 * group + 1] = 0;
+		if (this.#top) this.#top[group] = 0;
 	}
 
 	/** Writes the sums of groups as integers of 64 or, if they are exact, 128 bits. */
 	toWords(groups: Uint32Array): BigUint64Array {
 		this.carry();
-		const { low, high, top } = this;
+		const parts = this.#parts;
+		const top = this.#top;
 		const width = top ? 4 : 2;
 		const words = new Int32Array(groups.length * width);
 		for (let i = 0; i < groups.length; i++) {
 			const group = groups[i]!;
-			words[width * i] = low[group]!;
-			words[width * i + 1] = high[group]!;
+			words[width * i] = parts[2 * group]!;
+			words[width * i + 1] = parts[2 * group + 1]!;
 			if (top) {
 				words[width * i + 2] = top[group]!;
 				words[width * i + 3] = Math.floor(top[group]! / TWO_32);

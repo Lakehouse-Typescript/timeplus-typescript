@@ -57,7 +57,7 @@ import { type ValueCodec, valueCodec } from "./value-codec.ts";
 /** Ones in rows `[start, end)`. */
 export function countOnes(mask: Uint8Array, start: number, end: number): number {
 	let count = 0;
-	for (let i = start; i < end; i++) if (mask[i] !== 0) count++;
+	for (let i = start; i < end; i++) count += (mask[i]! + 255) >> 8;
 	return count;
 }
 
@@ -164,6 +164,7 @@ class CountGroups implements MaskedStates<CountState> {
 		const counts = this.#counts;
 		const nulls = this.#nulls(args);
 		if (!nulls && !delta) for (let row = start; row < end; row++) counts[groups[row]!]!++;
+		else if (nulls && !delta) for (let row = start; row < end; row++) counts[groups[row]!]! += (256 - nulls[row]!) >> 8;
 		else for (let row = start; row < end; row++) if (!nulls || nulls[row] === 0) counts[groups[row]!]! += delta ? delta[row]! : 1;
 	}
 
@@ -182,7 +183,7 @@ class CountGroups implements MaskedStates<CountState> {
 		if (delta) {
 			for (let row = start; row < end; row++) if (mask[row - start] !== 0 && (!nulls || nulls[row] === 0)) count += delta[row]!;
 		} else if (!nulls) count = countOnes(mask, 0, end - start);
-		else for (let row = start; row < end; row++) if (nulls[row] === 0 && mask[row - start] !== 0) count++;
+		else for (let row = start; row < end; row++) count += mask[row - start]! & ((256 - nulls[row]!) >> 8);
 		this.#counts[group]! += count;
 	}
 
