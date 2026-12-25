@@ -21,6 +21,7 @@ import type {
 	SettingChange,
 	TtlElement,
 } from "../parser/ast.ts";
+import { backQuoteIfNeeded } from "../parser/index.ts";
 import type { Chunk } from "../processors/chunk.ts";
 import type { AggregateDescription, JoinDescription, SortDescription } from "../processors/descriptions.ts";
 import type { JoinSide } from "../processors/join/join.ts";
@@ -34,6 +35,13 @@ export interface TableId {
 	readonly name: string;
 	readonly uuid?: string | undefined;
 }
+
+/** `database.table` as it stands in messages. */
+export const nameOf = ({ database, name }: TableId): string =>
+	database ? `${backQuoteIfNeeded(database)}.${backQuoteIfNeeded(name)}` : backQuoteIfNeeded(name);
+
+/** `database.table (uuid)`, as some messages have it. */
+export const nameWithUuid = (id: TableId): string => (id.uuid ? `${nameOf(id)} (${id.uuid})` : nameOf(id));
 
 /** How rows of a stream relate to each other. */
 export type StorageSemantic = "append" | "changelog" | "changelog_kv" | "versioned_kv" | "mutable";

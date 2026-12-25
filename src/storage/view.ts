@@ -57,7 +57,8 @@ export class ViewTable extends Table {
 	}
 
 	override async facts(context: QueryContext): Promise<StreamFacts> {
-		const { facts } = await describeQuery(this.inlineQuery, formatNode(this.inlineQuery), context);
+		const parameterizedView = this.withParameters !== undefined;
+		const { facts } = await describeQuery(this.inlineQuery, formatNode(this.inlineQuery), context, { parameterizedView });
 		return facts;
 	}
 

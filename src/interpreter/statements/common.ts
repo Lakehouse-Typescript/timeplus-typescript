@@ -1,8 +1,7 @@
 import type { Block } from "../../common/block.ts";
 import { DbError } from "../../common/errors.ts";
-import { backQuoteIfNeeded } from "../../parser/index.ts";
 import type { Database, DatabaseChanges } from "../../storage/catalog.ts";
-import type { Table, TableId } from "../../storage/table.ts";
+import { nameOf, nameWithUuid, type Table, type TableId } from "../../storage/table.ts";
 import type { QueryContext } from "../context.ts";
 import { type QueryResult, StaticRows } from "../execute.ts";
 
@@ -14,12 +13,7 @@ export function rowsOf(block: Block): Omit<QueryResult, "statement"> {
 	return { header: rows.header, rows };
 }
 
-/** `database.table` as it stands in messages. */
-export const nameOf = ({ database, name }: TableId): string =>
-	database ? `${backQuoteIfNeeded(database)}.${backQuoteIfNeeded(name)}` : backQuoteIfNeeded(name);
-
-/** `database.table (uuid)`, as some messages have it. */
-export const nameWithUuid = (id: TableId): string => (id.uuid ? `${nameOf(id)} (${id.uuid})` : nameOf(id));
+export { nameOf, nameWithUuid };
 
 /** The part of a database that takes changes. */
 export function databaseOf(database: Database): DatabaseChanges {

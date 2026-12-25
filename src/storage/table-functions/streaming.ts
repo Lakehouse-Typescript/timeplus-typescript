@@ -23,7 +23,7 @@ import type { WindowSizes } from "../../streaming/windows.ts";
 import { isDateTime, isDateTime64, types } from "../../types/index.ts";
 import { type ColumnDescription, ColumnsDescription } from "../columns.ts";
 import { type ProxyArguments, type ProxyFunction, type ProxyOptions, ProxyTable } from "../proxy-table.ts";
-import { type StreamFacts, Table, type TableId } from "../table.ts";
+import { nameOf, nameWithUuid, type StreamFacts, Table, type TableId } from "../table.ts";
 import { registerTableFunctions, type TableFunction } from "./registry.ts";
 
 /** `table`, `tumble`, `hop`, `session`, `dedup`, `changelog` and `rowify`, which stand around a stream, a view, a query or each other. */
@@ -203,7 +203,7 @@ const plainTable: TableFunction = {
 		}
 		const found = await findSource(args[0]!, context);
 		const { id, source, inner } = found;
-		const name = `${id.database}.${id.name}`;
+		const name = nameOf(id);
 		const proxy = (columns: ColumnsDescription, semantic: StreamSemantic) =>
 			new ProxyTable(id, { func: "table", source, inner, columns, semantic, streaming: false });
 		if (inner) return proxy(inner.options.columns, inner.facts(context));
@@ -212,7 +212,7 @@ const plainTable: TableFunction = {
 			const isView = source instanceof Table;
 			const { header, facts, hasAggregation } = await describeQuery(query, formatNode(query), context, { removeDuplicates: !isView });
 			if (hasAggregation) {
-				const text = isView ? `view on non-aggregation query '${name}'` : `subquery on non-aggregation query '${name}' `;
+				const text = isView ? `view on non-aggregation query '${nameWithUuid(id)}'` : `subquery on non-aggregation query '${name}' `;
 				throw new DbError("BAD_ARGUMENTS", `table function only can be applied to ${text}`);
 			}
 			return proxy(isView ? source.metadata.columns : ColumnsDescription.of(header), facts);
