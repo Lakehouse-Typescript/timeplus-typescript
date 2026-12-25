@@ -67,22 +67,25 @@ export function givesUnmatched({ kind, strictness }: JoinDescription): boolean {
 
 const withoutNull = (type: DataType): DataType => removeNullable(removeLowCardinality(type));
 
+/** Throws if the rows of the right side cannot be put in order by their last key. */
+export function checkAsofKey(right: Header, { kind, clauses }: JoinDescription): void {
+	if (kind !== "left" && kind !== "inner") {
+		throw new DbError("NOT_IMPLEMENTED", "Wrong ASOF JOIN type. Only ASOF and LEFT ASOF joins are supported");
+	}
+	if (clauses[0]!.rightKeys.length <= 1) throw new DbError("SYNTAX_ERROR", "ASOF join needs at least one equi-join column");
+	const { type } = findColumn(right, clauses[0]!.rightKeys.at(-1)!);
+	const sample = removeNullable(type).createColumn();
+	if (!(sample instanceof ColumnVector || sample instanceof ColumnWide) || /^(uuid|ipv)/.test(removeNullable(type).id)) {
+		const family = sample instanceof ColumnLowCardinality ? "ColumnLowCardinality" : removeNullable(type).id;
+		throw new DbError("BAD_TYPE_OF_FIELD", `ASOF join not supported for type: ${family}`);
+	}
+}
+
 /** Throws if the keys of both sides do not fit together. */
 export function checkJoin(left: Header, right: Header, join: JoinDescription): void {
 	const { kind, strictness, clauses } = join;
 	if (kind === "cross" || kind === "comma") return;
-	if (strictness === "asof") {
-		if (kind !== "left" && kind !== "inner") {
-			throw new DbError("NOT_IMPLEMENTED", "Wrong ASOF JOIN type. Only ASOF and LEFT ASOF joins are supported");
-		}
-		if (clauses[0]!.rightKeys.length <= 1) throw new DbError("SYNTAX_ERROR", "ASOF join needs at least one equi-join column");
-		const { type } = findColumn(right, clauses[0]!.rightKeys.at(-1)!);
-		const sample = removeNullable(type).createColumn();
-		if (!(sample instanceof ColumnVector || sample instanceof ColumnWide) || /^(uuid|ipv)/.test(removeNullable(type).id)) {
-			const family = sample instanceof ColumnLowCardinality ? "ColumnLowCardinality" : removeNullable(type).id;
-			throw new DbError("BAD_TYPE_OF_FIELD", `ASOF join not supported for type: ${family}`);
-		}
-	}
+	if (strictness === "asof") checkAsofKey(right, join);
 	for (const { leftKeys, rightKeys, leftCondition, rightCondition } of clauses) {
 		for (const [i, leftKey] of leftKeys.entries()) {
 			const leftType = withoutNull(findColumn(left, leftKey).type);

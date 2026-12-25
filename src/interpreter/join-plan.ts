@@ -3,7 +3,7 @@ import { DbError } from "../common/errors.ts";
 import type { Settings } from "../common/settings.ts";
 import type { TableExpression } from "../parser/ast.ts";
 import type { JoinDescription } from "../processors/descriptions.ts";
-import type { JoinSide } from "../processors/join/join.ts";
+import { checkAsofKey, type JoinSide } from "../processors/join/join.ts";
 import type { PlanStep } from "../processors/plan.ts";
 import {
 	CreateSetAndFilterOnTheFlyStep,
@@ -14,11 +14,14 @@ import {
 	SortingStep,
 	sortingSettings,
 } from "../processors/steps/index.ts";
+import type { StreamFacts } from "../storage/table.ts";
 import { ActionsDag } from "./actions.ts";
 import type { QueryContext } from "./context.ts";
 import type { SelectOptions } from "./query.ts";
 import { resolveExpressions } from "./resolve.ts";
 import type { RewriteContext } from "./rewrite/index.ts";
+import { semanticOf } from "./rewrite/semantic.ts";
+import { checkStreamJoin } from "./stream-join.ts";
 import { interpretSubquery } from "./subquery.ts";
 import type { JoinAlgorithm, TableJoin } from "./table-join.ts";
 
@@ -56,12 +59,29 @@ function chooseAlgorithm(join: TableJoin): JoinImplementation {
 		const found = byName[name]();
 		if (found) return found;
 	}
-	throw new DbError(
+	throw unsupported(join);
+}
+
+const unsupported = (join: TableJoin): DbError =>
+	new DbError(
 		"NOT_IMPLEMENTED",
 		`Can't execute any of specified join algorithms (${join.algorithms.join(", ")}) for this strictness/kind and right storage type. ` +
 			"If it is direct join, make sure there is an existing primary index or secondary index which can service the direct lookup for the join column",
 	);
+
+/** Rows are only sorted on disk if it is known how many may stay in memory. */
+function checkMergeLimits({ limits }: TableJoin, settings: Settings): void {
+	if (settings.number("join_on_disk_max_files_to_merge") < 2) {
+		throw new DbError("PARAMETER_OUT_OF_BOUND", "max_files_to_merge cannot be less than 2");
+	}
+	if (limits.maxRows > 0 || limits.maxBytes > 0 || settings.number("default_max_bytes_in_join") > 0) return;
+	throw new DbError(
+		"PARAMETER_OUT_OF_BOUND",
+		"No limit for MergeJoin (max_rows_in_join, max_bytes_in_join or default_max_bytes_in_join have to be set)",
+	);
 }
+
+const appendFacts: StreamFacts = { ...semanticOf("append"), aggregates: false };
 
 const plain = (header: Header): Header => header.map(({ name, type }) => ({ name, type }));
 
@@ -129,8 +149,28 @@ export class JoinPlan {
 			throw new DbError("UNSUPPORTED", "LATEST JOINs are only supported in streaming joins");
 		}
 		if (join.keyValueTable && (join.isEnabled("direct") || join.isEnabled("default"))) this.#fill(join.keyValueTable, "DirectKeyValueJoin");
-		if (!this.#filled) this.#algorithm = chooseAlgorithm(join);
+		if (!this.#filled) this.#algorithm = this.#chooseAlgorithm();
 		return converting.left;
+	}
+
+	#chooseAlgorithm(): JoinImplementation {
+		const join = this.#join;
+		const { settings } = this.#context;
+		if (this.joinsStreams) {
+			const usesHash = join.algorithms.some((name) => name === "default" || name === "hash" || name === "parallel_hash");
+			if (!usesHash || join.kind === "cross" || join.kind === "comma") throw unsupported(join);
+			const [left, right] = join.tables;
+			checkStreamJoin(join, left!.facts!, right!.facts!);
+			return "HashJoin";
+		}
+		const algorithm = chooseAlgorithm(join);
+		if (algorithm === "PartialMergeJoin") checkMergeLimits(join, settings);
+		else if (algorithm === "HashJoin" || algorithm === "ConcurrentHashJoin") {
+			const isHybrid = this.#streaming && settings.string("default_hash_join") === "hybrid" && join.clauses.length === 1;
+			if (isHybrid) checkStreamJoin(join, appendFacts, appendFacts);
+			else if (join.strictness === "asof") checkAsofKey(this.#right!.header, join.describe(this.#right!.header, false));
+		}
+		return algorithm;
 	}
 
 	#fill(table: NonNullable<TableJoin["joinTable"]>, algorithm: JoinImplementation): void {
