@@ -14,6 +14,8 @@ export interface Table {
 	readonly engine: string;
 	readonly partitionKey: string;
 	readonly sortingKey: string;
+	/** What stands behind `ENGINE = `. */
+	readonly engineArguments: string;
 	readonly columns: readonly TableColumn[];
 	readonly indexes: readonly string[];
 }
@@ -111,7 +113,15 @@ export class StatementMaker {
 	#table(isWanted: (table: Table) => boolean = () => true): Table {
 		const random = this.#random;
 		const wanted = this.tables.filter(isWanted);
-		const nothing: Table = { name: "t0", engine: "MergeTree", partitionKey: "", sortingKey: "", columns: [], indexes: [] };
+		const nothing: Table = {
+			name: "t0",
+			engine: "MergeTree",
+			partitionKey: "",
+			sortingKey: "",
+			engineArguments: "",
+			columns: [],
+			indexes: [],
+		};
 		if (random.once(60)) return nothing;
 		if (wanted.length > 0 && !random.once(12)) return random.pick(wanted);
 		return this.tables.length > 0 ? random.pick(this.tables) : nothing;
@@ -183,6 +193,16 @@ export class StatementMaker {
 		return `${time} + INTERVAL ${random.pick(["50 YEAR", "80 YEAR", "1 DAY", "20000 DAY"])}`;
 	}
 
+	/** What happens to rows at the end of their time; mostly they go away. */
+	#ttlAction(sorting: readonly string[], columns: readonly TableColumn[]): string {
+		const random = this.#random;
+		if (random.once(4)) return ` DELETE WHERE ${this.#condition(columns)}`;
+		if (random.once(6)) return " RECOMPRESS CODEC(ZSTD(5))";
+		if (!random.once(6)) return "";
+		const other = random.pick(columns);
+		return ` GROUP BY ${sorting[0]}${sorting.includes(quoted(other.name)) ? "" : ` SET ${quoted(other.name)} = max(${quoted(other.name)})`}`;
+	}
+
 	#index(columns: readonly TableColumn[]): string {
 		const random = this.#random;
 		const kind = random.pick([
@@ -251,9 +271,14 @@ export class StatementMaker {
 				"MergeTree",
 				number ? `ReplacingMergeTree(${number.name})` : "ReplacingMergeTree",
 				"CollapsingMergeTree(sign)",
+				`VersionedCollapsingMergeTree(sign, ${number?.name ?? "sign"})`,
 				"Memory",
 				"Null",
-				"Log",
+				"Set",
+				`Join(any, left, ${quoted(columns[0]!.name)})`,
+				...(this.tables.length > 0
+					? [`Buffer(${DATABASE}, ${random.pick(this.tables).name}, 1, 1000, 1000, 10000, 10000, 10000000, 10000000)`]
+					: []),
 			]);
 			text += ` ENGINE = ${name}`;
 			if (!name.includes("MergeTree")) return text;
@@ -262,7 +287,7 @@ export class StatementMaker {
 			if (random.once(6)) text += ` PRIMARY KEY ${sorting[0]}`;
 			text += random.once(12) ? " ORDER BY tuple_cast()" : ` ORDER BY ${sorting.length === 1 ? sorting[0] : `(${sorting.join(", ")})`}`;
 			if (random.once(20)) text += ` SAMPLE BY ${sorting[0]}`;
-			if (random.once(6)) text += ` TTL ${this.#ttl(columns)}${random.once(4) ? ` DELETE WHERE ${this.#condition(columns)}` : ""}`;
+			if (random.once(6)) text += ` TTL ${this.#ttl(columns)}${this.#ttlAction(sorting, columns)}`;
 		}
 		if (random.once(5)) settings.push(`index_granularity = ${random.pick([1, 3, 100])}`);
 		if (random.once(10)) settings.push("min_bytes_for_wide_part = 0");
@@ -286,7 +311,7 @@ export class StatementMaker {
 		}
 		const { text, columns } = this.#body();
 		const engine = this.#engine(columns);
-		return `${start} ${name} ${engine.includes("(sign)") ? text.replace("(", "(sign int8 DEFAULT 1, ") : text}${engine}`;
+		return `${start} ${name} ${engine.includes("(sign") ? text.replace("(", "(sign int8 DEFAULT 1, ") : text}${engine}`;
 	}
 
 	#insert(): string {
@@ -297,12 +322,22 @@ export class StatementMaker {
 		if (chosen.length === 0) return `INSERT INTO ${name} VALUES (1)`;
 		const names = chosen.map((column) => quoted(column.name)).join(", ");
 		const from = random.below(100);
-		const cell = (type: string, n: string): string => `(${values[type]?.(n) ?? n})::${type}`;
+		// The rows of Collapsing engines have 1 or -1 in this column.
+		const cell = ({ name, type }: TableColumn, n: string): string =>
+			name === "sign" ? `(1 - ${n} % 2 * 2)::int8` : `(${values[type]?.(n) ?? n})::${type}`;
 		if (random.once(5)) {
-			const row = (n: number): string => `(${chosen.map(({ type }) => cell(type, String(n))).join(", ")})`;
+			const row = (n: number): string => `(${chosen.map((column) => cell(column, String(n))).join(", ")})`;
 			return `INSERT INTO ${name} (${names}) VALUES ${Array.from({ length: 1 + random.below(3) }, (_, i) => row(from + i)).join(", ")}`;
 		}
-		const list = chosen.map(({ type }) => cell(type, "number"));
+		if (random.once(5)) {
+			const other = this.#table(({ engine }) => /MergeTree|Memory|Stream/.test(engine));
+			const list = chosen.map((wanted) => {
+				const same = other.columns.filter(({ name, type }) => type === wanted.type && (name === "sign") === (wanted.name === "sign"));
+				return same.length > 0 ? quoted(random.pick(same).name) : cell(wanted, String(random.below(100)));
+			});
+			return `INSERT INTO ${name} (${names}) SELECT ${list.join(", ")} FROM ${other.engine === "Stream" ? `table(${other.name})` : other.name}`;
+		}
+		const list = chosen.map((column) => cell(column, "number"));
 		return `INSERT INTO ${name} (${names}) SELECT ${list.join(", ")} FROM numbers(${from}, ${1 + random.below(20)})`;
 	}
 
@@ -322,11 +357,18 @@ export class StatementMaker {
 		// Proton takes the partition of a stream for an empty one, and replaces the rows with nothing.
 		const withParts = (): string =>
 			random.pick(["t0", ...this.tables.filter(({ engine }) => engine.endsWith("MergeTree")).map(({ name }) => name)]);
+		// Proton refuses to rename a column of the key, but uses the new name in the defaults of other columns from then on.
+		const toRename = (): string => {
+			const hasDefaults = columns.some(({ kind }) => kind);
+			const keys = `sign ${table.sortingKey} ${table.partitionKey} ${table.engineArguments}`;
+			const names = columns.map(({ name }) => name).filter((name) => !hasDefaults || !keys.includes(name));
+			return names.length > 0 ? quoted(random.pick(names)) : "nothing";
+		};
 		const commands: readonly (() => string)[] = [
 			() => `ADD COLUMN ${random.once(6) ? "IF NOT EXISTS " : ""}${this.#name("c")} ${this.#definition(this.#type(), some).text}${place()}`,
 			() => `ADD COLUMN ${random.once(8) ? any() : this.#name("c")} ${this.#definition(this.#type(), some).text}${place()}`,
 			() => `DROP COLUMN ${random.once(6) ? "IF EXISTS " : ""}${any()}`,
-			() => `RENAME COLUMN ${any()} TO ${random.once(10) ? any() : this.#name("c")}`,
+			() => `RENAME COLUMN ${toRename()} TO ${random.once(10) ? any() : this.#name("c")}`,
 			() => `MODIFY COLUMN ${any()} ${this.#type()}${place()}`,
 			() => {
 				const { name, type } = this.#column(table);
@@ -483,9 +525,14 @@ export class StatementMaker {
 		const { name } = table;
 		switch (random.below(11)) {
 			case 0:
-				return `RENAME STREAM ${name} TO ${random.once(5) ? this.#table().name : this.#name("t")}`;
-			case 1:
-				return `RENAME STREAM ${name} TO ${this.#name("t")}, ${this.#table().name} TO ${name}`;
+			case 1: {
+				// Proton crashes with a buffer that is its own destination, and goes on telling the old names of views.
+				const isWanted = ({ engine }: Table): boolean => engine !== "Buffer" && engine !== "View";
+				const [one, other] = [this.#table(isWanted), this.#table(isWanted)];
+				if (!isWanted(one) || !isWanted(other)) return `EXISTS STREAM ${one.name}`;
+				if (random.once(2)) return `RENAME STREAM ${one.name} TO ${random.once(5) ? other.name : this.#name("t")}`;
+				return `RENAME STREAM ${one.name} TO ${this.#name("t")}, ${other.name} TO ${one.name}`;
+			}
 			case 2:
 				return `TRUNCATE STREAM ${random.once(5) ? "IF EXISTS " : ""}${name}`;
 			case 3:

@@ -90,7 +90,7 @@ async function tablesOf(database: string): Promise<Table[]> {
 		return text === "" ? [] : text.split("\n").map((line) => line.split("\t"));
 	};
 	const tables = await lines(
-		"SELECT name, engine, partition_key, sorting_key FROM system.tables WHERE database = '{db}' ORDER BY name FORMAT TSVRaw",
+		"SELECT name, engine, partition_key, sorting_key, extract(engine_full, '^\\s*([^\\n]*)') FROM system.tables WHERE database = '{db}' ORDER BY name FORMAT TSVRaw",
 	);
 	const columns = await lines(
 		"SELECT table, name, type, default_kind FROM system.columns WHERE database = '{db}' ORDER BY table, position FORMAT TSVRaw",
@@ -100,11 +100,12 @@ async function tablesOf(database: string): Promise<Table[]> {
 	);
 	return tables
 		.filter(([name]) => !name!.startsWith("."))
-		.map(([name, engine = "", partitionKey = "", sortingKey = ""]) => ({
+		.map(([name, engine = "", partitionKey = "", sortingKey = "", engineArguments = ""]) => ({
 			name: name!,
 			engine,
 			partitionKey,
 			sortingKey,
+			engineArguments,
 			columns: columns
 				.filter(([table]) => table === name)
 				.map(([, column, type, kind = ""]): TableColumn => ({ name: column!, type: type!, kind })),
@@ -117,7 +118,7 @@ const general: Readonly<Record<string, string>> = {
 	tables:
 		"SELECT name, engine, partition_key, sorting_key, primary_key, sampling_key, comment, " +
 		"replace_regexp_one(create_table_query, '^([A-Z ]+) [^ \\n]+', '\\\\1') AS query, engine_full, as_select, total_rows, " +
-		"array_sort(dependencies_table) AS dependencies, storage_policy FROM system.tables WHERE database = '{db}' AND name NOT LIKE '.%' ORDER BY name FORMAT TSVWithNames",
+		"length(dependencies_table) AS dependencies, storage_policy FROM system.tables WHERE database = '{db}' AND name NOT LIKE '.%' ORDER BY name FORMAT TSVWithNames",
 	columns:
 		"SELECT table, position, name, type, default_kind, default_expression, comment, is_in_partition_key, is_in_sorting_key, is_in_primary_key, " +
 		"is_in_sampling_key, compression_codec, character_octet_length, numeric_precision, numeric_scale, datetime_precision " +
@@ -127,9 +128,10 @@ const general: Readonly<Record<string, string>> = {
 	parts:
 		"SELECT table, partition, partition_id, sum(rows) AS rows FROM system.parts WHERE active AND database = '{db}' AND table NOT LIKE '.%' " +
 		"GROUP BY table, partition, partition_id ORDER BY table, partition, partition_id FORMAT TSVWithNames",
+	// Those of streams get new columns with a merge, and nobody knows when that comes.
 	"columns of parts":
 		"SELECT table, column, type, default_kind, default_expression, sum(rows) AS rows FROM system.parts_columns WHERE active AND database = '{db}' " +
-		"AND table NOT LIKE '.%' GROUP BY table, column, type, default_kind, default_expression ORDER BY table, column, type FORMAT TSVWithNames",
+		"AND table IN (SELECT name FROM system.tables WHERE database = '{db}' AND engine != 'Stream') GROUP BY table, column, type, default_kind, default_expression ORDER BY table, column, type FORMAT TSVWithNames",
 	mutations:
 		"SELECT table, command, is_done, latest_fail_reason != '' AS failed FROM system.mutations WHERE database = '{db}' ORDER BY table, command, is_done FORMAT TSVWithNames",
 	"detached parts":
@@ -366,8 +368,15 @@ process.on("exit", () => {
 	for (const { isRunning, pid } of servers) if (isRunning) process.kill(pid!, "SIGKILL");
 });
 process.on("SIGTERM", () => process.exit(1));
-rmSync(options.folder!, { recursive: true, force: true });
-for (const server of servers) await server.start();
+
+/** Starts both servers without any databases. A server that a table brought down would not come up with it. */
+async function startEmpty(): Promise<void> {
+	for (const server of servers) if (server.isRunning) await server.stop();
+	rmSync(options.folder!, { recursive: true, force: true });
+	for (const server of servers) await server.start();
+}
+
+await startEmpty();
 let open: Run[] = [];
 for (const source of sources()) {
 	const run = new Run(nextDatabase());
@@ -383,7 +392,8 @@ for (const source of sources()) {
 	} catch (error) {
 		if (!(error instanceof ServerGone)) throw error;
 		console.log(`\n-- ${error.message}\n${run.done.join("\n")}`);
-		for (const server of servers) if (!server.isRunning) await server.start();
+		await startEmpty();
+		open = [];
 	}
 	if (open.length >= Number(options.batch)) {
 		await restart(open);
