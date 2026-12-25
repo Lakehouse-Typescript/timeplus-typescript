@@ -196,21 +196,19 @@ console.log(await run(engine, "SELECT to_int32(count()) FROM t"));`,
 	});
 
 	test("that cannot be started are done without", async (t) => {
-		for (const [file, expected] of [
-			[join(folder, "none.mjs"), []],
-			[
-				codeOf("broken", `throw new Error("not here");`),
-				["warning: Merges go on without threads of their own: cannot start one: not here"],
-			],
+		for (const [file, reason] of [
+			[join(folder, "none.mjs"), /^Cannot find module /],
+			[codeOf("broken", `throw new Error("not here");`), /^not here$/],
 		] as const) {
 			const { engine, messages } = await openWith(t, { file });
 			await fill(engine);
 			for (let i = 0; i < 2; i++) await run(engine, "OPTIMIZE STREAM t FINAL");
 			assert.deepEqual(await run(engine, "SELECT level, to_int32(rows) FROM system.parts WHERE active AND table = 't'"), [[2, 3000]]);
-			assert.deepEqual(
-				messages.filter((message) => !message.startsWith("debug")),
-				expected,
-			);
+			const warnings = messages.filter((message) => !message.startsWith("debug"));
+			assert.equal(warnings.length, 1);
+			const [before, after] = warnings[0]!.split("cannot start one: ");
+			assert.equal(before, "warning: Merges go on without threads of their own: ");
+			assert.match(after!, reason);
 		}
 	});
 

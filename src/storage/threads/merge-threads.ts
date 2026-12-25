@@ -1,4 +1,3 @@
-import { existsSync } from "node:fs";
 import { availableParallelism } from "node:os";
 import { fileURLToPath } from "node:url";
 import { getHeapStatistics } from "node:v8";
@@ -209,7 +208,7 @@ export class MergeThreads implements MergeRunner {
 	#schemaCount = 0;
 	#taskCount = 0;
 	#deaths = 0;
-	#isOff: boolean;
+	#isOff = false;
 
 	constructor(options: MergeThreadsOptions = {}) {
 		this.#file = options.file ?? usualFile();
@@ -218,7 +217,6 @@ export class MergeThreads implements MergeRunner {
 		this.#most = options.most ?? Math.max(1, Math.trunc(availableParallelism() / 2));
 		this.#idleTime = options.idleTime ?? 60_000;
 		this.#memory = options.memory ?? Math.ceil(getHeapStatistics().heap_size_limit / 2 ** 20);
-		this.#isOff = this.#file === undefined || !existsSync(this.#file);
 	}
 
 	get memory(): number {
@@ -329,8 +327,9 @@ export class MergeThreads implements MergeRunner {
 
 	#start({ engine }: QueryContext): MergeThread | undefined {
 		try {
+			if (this.#file === undefined) throw new Error("there is no file with its code");
 			const start = { timeZone: engine.timeZone, typeTimeZone: getServerTimeZone() };
-			const thread = new MergeThread(this.#file!, start, this.#memory, (ended, error) => this.#onEnd(ended, error, engine));
+			const thread = new MergeThread(this.#file, start, this.#memory, (ended, error) => this.#onEnd(ended, error, engine));
 			this.#threads.add(thread);
 			return thread;
 		} catch (error) {
