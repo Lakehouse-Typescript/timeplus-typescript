@@ -1,6 +1,7 @@
 import assert from "node:assert/strict";
 import { describe, test } from "node:test";
 import { bytesToString, stringToBytes } from "../../src/common/bstr.ts";
+import type { Host } from "../../src/connectors/host.ts";
 import { LocalEngine } from "../../src/engine.ts";
 import { QueryContext, Session } from "../../src/interpreter/context.ts";
 import { executeQuery } from "../../src/interpreter/execute.ts";
@@ -10,6 +11,8 @@ import { MemoryFiles } from "../../src/storage/files.ts";
 class Bucket {
 	readonly objects = new Map<string, Uint8Array>();
 	readonly read: string[] = [];
+	/** The keys that requests came with. */
+	readonly users = new Set<string | undefined>();
 	isFull = false;
 
 	get size(): number {
@@ -20,6 +23,7 @@ class Bucket {
 		const { pathname, searchParams: query } = new URL(String(address));
 		const key = decodeURIComponent(pathname).slice("/data/".length);
 		const given = new Headers(headers);
+		this.users.add(/Credential=(\w+)/.exec(given.get("authorization") ?? "")?.[1]);
 		const failed = (status: number, code: string): Response =>
 			new Response(`<Error><Code>${code}</Code><Message>${code}</Message></Error>`, { status });
 		if (method === "POST") {
@@ -47,8 +51,8 @@ class Bucket {
 	};
 }
 
-async function open(files: MemoryFiles, bucket: Pick<Bucket, "fetch">): Promise<LocalEngine> {
-	const engine = new LocalEngine({ files, web: { fetch: bucket.fetch, streamsBodies: false } });
+async function open(files: MemoryFiles, bucket: Pick<Bucket, "fetch">, host?: Host): Promise<LocalEngine> {
+	const engine = new LocalEngine({ files, web: { fetch: bucket.fetch, streamsBodies: false }, ...(host && { host }) });
 	await engine.start();
 	return engine;
 }

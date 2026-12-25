@@ -2,7 +2,8 @@ import { bytesToString, stringToBytes } from "../../../common/bstr.ts";
 import { DbError } from "../../../common/errors.ts";
 import { digest, md5 } from "../../../common/hash/digest.ts";
 import { formatReadableSize } from "../../../common/readable.ts";
-import { S3Client, S3Error, type S3Headers } from "../../../connectors/s3/client.ts";
+import { S3Client, S3Error, type S3Headers, type S3Options } from "../../../connectors/s3/client.ts";
+import { awsCredentials } from "../../../connectors/s3/credentials.ts";
 import { parseS3Url } from "../../../connectors/s3/location.ts";
 import type { UploadOptions } from "../../../connectors/s3/upload.ts";
 import type { PlaceConfig } from "../config.ts";
@@ -133,6 +134,15 @@ function checkKeys(name: string, config: PlaceConfig): void {
 	throw fail("Feature 'storage_metadata_write_full_object_key' has to be enabled in order to use setting 'key_template'.");
 }
 
+/** Keys of the configuration, or else those that the environment, the machine or a file of the user has. */
+function readCredentials(config: PlaceConfig, { web, host, log }: DiskPlace): S3Options["credentials"] {
+	if (config.bool("no_sign_request")) return undefined;
+	const [accessKey, secretKey] = [config.string("access_key_id"), config.string("secret_access_key")];
+	if (accessKey !== "" || secretKey !== "") return { accessKey, secretKey };
+	const usesEnvironment = config.bool("use_environment_credentials");
+	return awsCredentials({ fetch: web!.fetch, host, usesEnvironment, log: (message) => log("warning", message) });
+}
+
 export function readS3(name: string, config: PlaceConfig, place: DiskPlace): S3Storage {
 	if (!place.web) throw new DbError("NOT_IMPLEMENTED", `Disk ${name} needs requests to other servers, which are switched off here`);
 	if (!config.has("endpoint")) throw new DbError("POCO_EXCEPTION", `Not found: ${name}.endpoint`);
@@ -143,13 +153,11 @@ export function readS3(name: string, config: PlaceConfig, place: DiskPlace): S3S
 	if (endpoint.includes("s3express") && !config.has("region")) {
 		throw new DbError("NO_ELEMENTS_IN_CONFIG", `Region should be explicitly specified for directory buckets (${name})`);
 	}
-	const accessKey = config.string("access_key_id");
 	const client = new S3Client({
 		fetch: failsFast(place.web.fetch),
 		location,
 		region: config.string("region"),
-		credentials:
-			accessKey === "" || config.bool("no_sign_request") ? undefined : { accessKey, secretKey: config.string("secret_access_key") },
+		credentials: readCredentials(config, place),
 		headers: readHeaders(config),
 		headersForNew: readHeadersForNew(config),
 		retries: config.size("retry_attempts", config.size("s3_retry_attempts", 10)),

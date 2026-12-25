@@ -1,6 +1,7 @@
 import { bytesToString, decodeUtf8, encodeUtf8, stringToBytes } from "../../common/bstr.ts";
 import { DbError, toDbError } from "../../common/errors.ts";
 import { expandMacros } from "../../common/macros.ts";
+import type { Host } from "../../connectors/host.ts";
 import type { CreateDiskQuery, CreateStoragePolicyQuery, FunctionCall } from "../../parser/ast.ts";
 import { backQuote, backQuoteIfNeeded, formatNode, parseStatement, quoteString } from "../../parser/index.ts";
 import type { ConfigNode } from "../../server/config/node.ts";
@@ -37,6 +38,7 @@ export interface DisksOptions extends DiskAccess {
 	readonly files: Files;
 	readonly collections: NamedCollections;
 	readonly web?: WebAccess | undefined;
+	readonly host?: Host | undefined;
 	readonly macros: ReadonlyMap<string, string>;
 	/** Names of the tables that use a policy. */
 	usersOf(policy: string): readonly string[];
@@ -169,7 +171,7 @@ export class Disks {
 	}
 
 	get #place(): DiskPlace {
-		const { files, web, log, macros } = this.#options;
+		const { files, web, host, log, macros } = this.#options;
 		const openAny = this.#options.open;
 		const open = openAny
 			? (path: string) => openAny(decodeUtf8(path))
@@ -179,7 +181,7 @@ export class Disks {
 			if (path.split("/").includes("..")) throw new DbError("BAD_ARGUMENTS", `The cache path ${path} is outside of the data folder`);
 			return new FolderFiles(files, `caches/${path.replace(/\/$/, "")}`);
 		};
-		return { files, disks: this.#disks, web, log, open, openCache, expand: (text) => expandMacros(text, macros) };
+		return { files, disks: this.#disks, web, host, log, open, openCache, expand: (text) => expandMacros(text, macros) };
 	}
 
 	/** The policy of new streams that name none. */

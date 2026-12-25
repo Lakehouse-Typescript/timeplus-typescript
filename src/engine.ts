@@ -213,6 +213,7 @@ export class LocalEngine implements Engine {
 			files: this.files,
 			collections: this.namedCollections,
 			web: this.web,
+			host: this.host,
 			macros: options.facts?.macros ?? new Map(),
 			usersOf: (policy) => tablesOfPolicy(this.catalog, policy),
 			log: (level, message) => this.log(level, "Disks", message),

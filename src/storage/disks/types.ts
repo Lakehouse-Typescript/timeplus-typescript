@@ -1,4 +1,5 @@
 import { DbError } from "../../common/errors.ts";
+import type { Host } from "../../connectors/host.ts";
 import type { Files } from "../files.ts";
 import type { WebAccess } from "../http.ts";
 import type { PlaceConfig } from "./config.ts";
@@ -18,6 +19,8 @@ export interface DiskPlace {
 	expand(text: string): string;
 	/** Lets disks ask other servers. */
 	readonly web?: WebAccess | undefined;
+	/** Where keys for services can be, if nobody has written them down for a disk. */
+	readonly host?: Host | undefined;
 	log(level: "warning" | "information", message: string): void;
 }
 
