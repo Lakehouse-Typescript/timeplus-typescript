@@ -106,7 +106,10 @@ npx timeplus-ts server -- --path=./data --node.tcp.port=9000 --logger.level=warn
 | `node.tcp.port`, `node.http.port`, `node.table_tcp.port`, `node.table_http.port`, `node.postgresql.port`, `prometheus.port` | The ports. 0 leaves one closed. |
 | `users_config` | The file with the users, their passwords, networks and profiles. |
 | `settings.global` | Settings that every query starts with. |
+| `openSSL.server`, `openSSL.client` | Certificates and keys: for ports with `is_tls_port`, and for connections to other servers. |
+| `tmp_path` | The folder for answers that wait for the end of their query and are too large for the memory. It is `tmp` in `path` if you leave it out. |
 | `background_pool_size` | The most threads that merge parts. There are never more than half as many as the machine has cores. |
+| `python_requirements` | `url` names a `requirements.txt` in S3 whose packages the server installs for functions in Python. It looks every `poll_interval_sec` seconds (300, 0 for only once) whether the file has changed. `index_url` and `extra_index_url` say where `pip` looks. |
 | `logger.level` | How much the server tells: from `trace` to `fatal`. |
 
 Without a file, the users are those that Proton comes with: `default` for all,

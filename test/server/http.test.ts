@@ -1,7 +1,10 @@
 import assert from "node:assert/strict";
 import { once } from "node:events";
+import { mkdtempSync, readdirSync, rmSync } from "node:fs";
 import { type IncomingMessage, request } from "node:http";
 import { connect } from "node:net";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import { after, before, describe, it } from "node:test";
 import { gunzipSync, gzipSync } from "node:zlib";
 import { newDecompressor } from "../../src/common/compression/index.ts";
@@ -271,6 +274,33 @@ describe("HTTP interface", () => {
 			parts.at(-1)!,
 			/^Code: 159\. DB::Exception: Timeout exceeded: elapsed 1\.\d+ seconds, maximum: 1: While executing StreamingStoreSource\. \(TIMEOUT_EXCEEDED\)/,
 		);
+	});
+
+	it("keeps a large answer in a file until its query ends", async () => {
+		const folder = mkdtempSync(join(tmpdir(), "large-answers-"));
+		const own = await startServer({ tmp_path: join(folder, "tmp") });
+		const query = "select number, repeat('x', 1000), throw_if(number = {bad:uint64}) from numbers(30000)";
+		const answers = await Promise.all(
+			[30000, 29999].map((bad) =>
+				fetch(`http://localhost:${own.http}/?wait_end_of_query=1&max_block_size=1000&param_bad=${bad}`, {
+					method: "POST",
+					headers: { authorization: `Basic ${btoa("proton:proton@t+")}` },
+					body: query,
+				}),
+			),
+		);
+		const texts = await Promise.all(answers.map((answer) => answer.text()));
+		const left = readdirSync(join(folder, "tmp"));
+		await own.stop();
+		rmSync(folder, { recursive: true });
+		assert.deepEqual(
+			answers.map(({ status }) => status),
+			[200, 500],
+		);
+		const rows = Array.from({ length: 30000 }, (_, i) => `${i}\t${"x".repeat(1000)}\t0\n`).join("");
+		assert.ok(texts[0] === rows, `${texts[0]!.length} bytes`);
+		assert.match(texts[1]!, /^Code: 395\. DB::Exception: /);
+		assert.deepEqual(left, []);
 	});
 
 	it("lets users use their databases only", async () => {

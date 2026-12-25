@@ -1,4 +1,8 @@
+import { tmpdir } from "node:os";
 import type { Timeplus } from "../node.ts";
+import { embeddedConfig } from "./config/embedded.ts";
+import { Configuration } from "./config/node.ts";
+import { parseXml } from "./config/xml.ts";
 import { type PortName, type Ports, Server } from "./server.ts";
 
 /** Lets clients of Proton use a database that a program has open. */
@@ -63,7 +67,8 @@ export class RunningServer implements AsyncDisposable {
 export async function serve(database: Timeplus, { host = "127.0.0.1", ports = usualPorts }: ServeOptions = {}): Promise<RunningServer> {
 	const wanted = Object.entries(ports).filter(([, port]) => port !== undefined);
 	const own: Ports = Object.fromEntries(wanted.map(([name, port]) => [portNames[name as keyof ServerPorts], port]));
-	const server = new Server({ engine: database.engine, ports: own, hosts: [host] });
+	const config = new Configuration(parseXml(embeddedConfig, "embedded.xml"), new Map([["tmp_path", tmpdir()]]));
+	const server = new Server({ config, engine: database.engine, ports: own, hosts: [host] });
 	try {
 		await server.start();
 	} catch (error) {

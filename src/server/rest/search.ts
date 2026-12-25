@@ -70,7 +70,7 @@ export async function search(request: RestRequest): Promise<Answer | undefined> 
 		method: chooseHttpCompressionMethod(accepted),
 		level: settings.number("http_zlib_compression_level"),
 		blocks: undefined,
-		holdBack: 0,
+		hold: undefined,
 	});
 	// Proton sends these numbers before there are any. It compresses for clients that accept it, but does not tell them.
 	response.summary = () => progressText(undefined);

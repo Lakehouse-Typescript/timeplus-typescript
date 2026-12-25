@@ -28,11 +28,14 @@ import { ResultOutput } from "./output.ts";
 import type { HttpRequest } from "./request.ts";
 import { sessionOf } from "./sessions.ts";
 import { statusOfError } from "./status.ts";
+import { temporaryFolder } from "./temporary-file.ts";
 
 /** Answers requests that carry a query. */
 
 /** Everything smaller leaves the server at once, so it makes no sense to ask for less. */
 const USUAL_BUFFER = 1 << 20;
+/** What waits for the end of its query and is larger goes into a file. */
+const MOST_IN_MEMORY = 16 << 20;
 
 /** Parameters that say how to answer and are no settings. */
 export const ownParameters: ReadonlySet<string> = new Set([
@@ -199,7 +202,7 @@ export class HttpQuery {
 	}
 
 	#openOutput(form: Form, settings: Settings): ResultOutput {
-		const { request, response } = this.#exchange;
+		const { request, response, core } = this.#exchange;
 		const accepted = request.headers.first("accept-encoding");
 		const compresses = form.flag("enable_http_compression", settings.bool("enable_http_compression"));
 		const bufferSize = Math.max(form.number("buffer_size", USUAL_BUFFER), USUAL_BUFFER);
@@ -207,7 +210,11 @@ export class HttpQuery {
 			method: compresses && accepted ? chooseHttpCompressionMethod(accepted) : "none",
 			level: form.number("http_zlib_compression_level", settings.number("http_zlib_compression_level")),
 			blocks: form.flag("compress") ? new BlockCompressor() : undefined,
-			holdBack: form.flag("wait_end_of_query") ? Number.POSITIVE_INFINITY : bufferSize > USUAL_BUFFER ? bufferSize : 0,
+			hold: form.flag("wait_end_of_query")
+				? { size: Math.max(bufferSize, MOST_IN_MEMORY), folder: temporaryFolder(core) }
+				: bufferSize > USUAL_BUFFER
+					? { size: bufferSize, folder: undefined }
+					: undefined,
 		});
 	}
 
@@ -360,7 +367,7 @@ export class HttpQuery {
 			response.end(message);
 			return;
 		}
-		this.#output.discard();
+		await this.#output.discard();
 		await this.#output.write(message);
 		await this.#output.end();
 	}
