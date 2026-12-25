@@ -20,8 +20,10 @@ import type { PartSchema } from "./schema.ts";
 import {
 	buildIndexes,
 	checkPartitions,
+	checkReaders,
 	type Indexes,
 	type IndexStep,
+	type LargeReaders,
 	type SelectedPart,
 	type Selection,
 	selectGranules,
@@ -47,6 +49,7 @@ export interface PartSource {
 	readonly renames?: ReadPlan["renames"];
 	/** What errors call the step, if it is not part of a query. */
 	readonly nameInErrors?: string;
+	readonly readers?: LargeReaders | undefined;
 	/** Called once the operators, which look after the parts themselves, are there. */
 	readonly release?: (() => void) | undefined;
 }
@@ -209,6 +212,12 @@ export class ReadFromMergeTree extends FilterableSource {
 		return operator;
 	}
 
+	#checkLimits(context: QueryContext): void {
+		const { schema, readers } = this.source;
+		checkPartitions(this.selection, schema, context.settings);
+		if (readers) checkReaders(readers, sum(this.selection.parts, marksOf), schema, context);
+	}
+
 	#build(context: QueryContext): Operator {
 		const { parts, sample, sampleFactor } = this.selection;
 		const { schema, columns, rules, shard = 0, renames } = this.source;
@@ -218,7 +227,7 @@ export class ReadFromMergeTree extends FilterableSource {
 			sum(parts, ({ ranges }) => ranges.length),
 		);
 		context.counters.add("SelectedMarks", sum(parts, marksOf));
-		checkPartitions(this.selection, schema, context.settings);
+		this.#checkLimits(context);
 		if (parts.length === 0) return new ChunksSource("NullSource", this.#header, []);
 
 		const { columns: names, limit, maxBlockSize } = this.#request;
@@ -323,6 +332,7 @@ export class ReadFromMergeTree extends FilterableSource {
 	}
 
 	override modelPipeline(_inputs: readonly PipelineModel[], context: QueryContext): PipelineModel {
+		this.#checkLimits(context);
 		const { parts, sample, sampleFactor } = this.selection;
 		const { inputOrder } = this;
 		const header = this.#header;
@@ -375,7 +385,8 @@ export class ReadFromMergeTree extends FilterableSource {
 		return projects ? model.simple("ExpressionTransform") : model;
 	}
 
-	estimate(): ReadEstimate {
+	estimate(context: QueryContext): ReadEstimate {
+		this.#checkLimits(context);
 		const { parts } = this.selection;
 		return { parts: parts.length, rows: sum(parts, rowsOf), marks: sum(parts, marksOf) };
 	}

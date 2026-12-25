@@ -351,6 +351,28 @@ export async function selectGranules(indexes: Indexes): Promise<Selection> {
 	return { parts: selected, steps, sample: sampling.filter, sampleFactor: sampling.factor };
 }
 
+/** Queries that read a lot of a table which wants to have only a few of them at once. */
+export interface LargeReaders {
+	/** Of the table, for errors. */
+	readonly name: string;
+	readonly ids: Set<string>;
+}
+
+/** Counts a query among the large readers of a table until it ends. */
+export function checkReaders({ name, ids }: LargeReaders, marks: number, { settings }: PartSchema, context: QueryContext): void {
+	const most = settings.number("max_concurrent_queries");
+	const least = settings.number("min_marks_to_honor_max_concurrent_queries");
+	const { queryId, hasBegun } = context;
+	if (most === 0 || least === 0 || marks < least || !hasBegun || queryId === "" || ids.has(queryId)) return;
+	if (ids.size >= most) {
+		throw new DbError("TOO_MANY_SIMULTANEOUS_QUERIES", `Too many simultaneous queries for table ${name}. Maximum is: ${most}`);
+	}
+	context.hold(() => {
+		ids.add(queryId);
+		return () => ids.delete(queryId);
+	});
+}
+
 /** Throws if a query reads more partitions than it may. */
 export function checkPartitions({ parts }: Selection, { settings: storage }: PartSchema, settings: Settings): void {
 	const name = "max_partitions_to_read";

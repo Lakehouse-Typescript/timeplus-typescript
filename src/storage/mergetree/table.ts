@@ -73,6 +73,8 @@ export class MergeTreeTable extends Table {
 	readonly moves: PartMoves;
 	readonly #shard: number | undefined;
 	readonly #keyed: boolean;
+	/** Ids of queries that read a lot, see {@link LargeReaders}. */
+	readonly #readerIds = new Set<string>();
 	readonly #sizes = new WeakMap<readonly DataPart[], ReadonlyMap<string, ColumnSize>>();
 
 	constructor(id: TableId, { metadata, settings, rules, dateColumn }: MergeTreeDefinition, options: MergeTreeTableOptions) {
@@ -139,7 +141,9 @@ export class MergeTreeTable extends Table {
 		// The files stay from now on, not just from the time when the first of them is opened.
 		const release = parts.active.length > 0 ? request.context.hold(() => parts.hold()) : undefined;
 		const renames = this.mutations.list.length > 0 ? (part: DataPart) => this.mutations.renamesFor(part) : undefined;
-		const source = { name, schema, columns, rules, parts: parts.active, renames, shard: this.#shard, keyed: this.#keyed, release };
+		const { uuid } = this.id;
+		const readers = { name: `${name}.${this.#shard ?? 0}${uuid ? ` (${uuid})` : ""}`, ids: this.#readerIds };
+		const source = { name, schema, columns, rules, parts: parts.active, renames, shard: this.#shard, keyed: this.#keyed, readers, release };
 		return source.parts.length === 0 ? new ReadNoPartsStep(source, request) : new ReadFromMergeTree(source, request);
 	}
 

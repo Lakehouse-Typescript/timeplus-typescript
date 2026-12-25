@@ -95,3 +95,19 @@ test("broken data is read if nobody wants to know of it", async () => {
 	assert.match(await client.run("SELECT s FROM t"), /Checksum doesn't match: corrupted data/);
 	assert.equal(await client.run("SELECT s FROM t SETTINGS checksum_on_read = 0"), "aBc");
 });
+
+test("only so many queries read many marks of a table at once", async () => {
+	const client = new TestClient();
+	const limits = "max_concurrent_queries = 1, min_marks_to_honor_max_concurrent_queries = 3, index_granularity = 2";
+	await client.run(`CREATE STREAM t (a int) ENGINE = MergeTree ORDER BY a SETTINGS ${limits}`);
+	await client.run("INSERT INTO t SELECT number FROM numbers(8)");
+	const large = client.run("SELECT sum(sleep_each_row(0.05)) FROM t");
+	await new Promise((resolve) => setTimeout(resolve, 100));
+	const error = /^Code: 202\. .*Too many simultaneous queries for table default\.t\.0 \([-0-9a-f]{36}\)\. Maximum is: 1\./;
+	for (const query of ["SELECT sum(a) FROM t", "EXPLAIN PIPELINE SELECT a FROM t", "EXPLAIN ESTIMATE SELECT a FROM t"]) {
+		assert.match(await client.run(query), error);
+	}
+	assert.equal(await client.run("SELECT sum(a) FROM t WHERE a = 1"), "1");
+	assert.equal(await large, "0");
+	assert.equal(await client.run("SELECT sum(a) FROM t WHERE a IN (SELECT a FROM t)"), "28");
+});

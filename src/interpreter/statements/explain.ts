@@ -107,7 +107,7 @@ async function explainEstimate(query: SelectUnion, context: QueryContext): Promi
 			const { name } = step.source;
 			const dot = name.indexOf(".");
 			const known = estimates.get(name) ?? { database: name.slice(0, dot), table: name.slice(dot + 1), parts: 0, rows: 0, marks: 0 };
-			const { parts, rows, marks } = step.estimate();
+			const { parts, rows, marks } = step.estimate(context);
 			estimates.set(name, { ...known, parts: known.parts + parts, rows: known.rows + rows, marks: known.marks + marks });
 		}
 		for (const input of step.inputs) visit(input);
