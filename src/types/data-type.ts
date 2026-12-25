@@ -22,6 +22,7 @@ import {
 	type WideKind,
 } from "../columns/index.ts";
 import { DbError } from "../common/errors.ts";
+import { TimeZone } from "../common/time-zone.ts";
 
 /** What a type is, without its parameters. */
 export type TypeId =
@@ -105,7 +106,7 @@ export abstract class DataType {
 		return this.name;
 	}
 
-	/** True if values are the same thing. Custom names do not count. */
+	/** True if columns of both types hold the same thing. Neither custom names nor time zones count. */
 	equals(other: DataType): boolean {
 		return this === other || this.baseName === other.baseName;
 	}
@@ -190,6 +191,10 @@ export class IntegerType extends DataType {
 		return true;
 	}
 
+	override equals(other: DataType): boolean {
+		return other.id === this.id || (other.id === "bool" && this.id === "uint8");
+	}
+
 	createColumn(): Column {
 		return emptyNumbers(this.kind);
 	}
@@ -242,6 +247,10 @@ export class BoolType extends DataType {
 		return true;
 	}
 
+	override equals(other: DataType): boolean {
+		return other.id === "bool" || other.id === "uint8";
+	}
+
 	createColumn(): Column {
 		return emptyNumbers("u8");
 	}
@@ -286,6 +295,10 @@ export class DecimalType extends DataType {
 	/** The widest type with this storage. */
 	static widest(id: DecimalId, scale: number): DecimalType {
 		return new DecimalType(maxDecimalPrecision[id], scale, id);
+	}
+
+	override equals(other: DataType): boolean {
+		return other.id === this.id && (other as DecimalType).scale === this.scale;
 	}
 
 	createColumn(): Column {
@@ -345,6 +358,10 @@ export function quoteName(text: string): string {
 	return `'${text.replace(/[\b\f\n\r\t\0\\']/g, (char) => `\\${nameEscapes[char] ?? char}`)}'`;
 }
 
+function checkTimeZone(name: string | undefined): void {
+	if (name && !TimeZone.exists(name)) throw new DbError("BAD_ARGUMENTS", `Cannot load time zone ${name}`);
+}
+
 /** Seconds since 1970-01-01 00:00:00 UTC, in 32 bits. */
 export class DateTimeType extends DataType {
 	readonly id = "datetime";
@@ -357,6 +374,7 @@ export class DateTimeType extends DataType {
 
 	constructor(timeZone?: string) {
 		super();
+		checkTimeZone(timeZone);
 		this.timeZone = timeZone || serverTimeZone;
 		this.explicitTimeZone = Boolean(timeZone);
 		this.name = timeZone ? `datetime(${quoteName(timeZone)})` : "datetime";
@@ -364,6 +382,10 @@ export class DateTimeType extends DataType {
 
 	override get canBeLowCardinality(): boolean {
 		return true;
+	}
+
+	override equals(other: DataType): boolean {
+		return other.id === "datetime";
 	}
 
 	createColumn(): Column {
@@ -388,10 +410,15 @@ export class DateTime64Type extends DataType {
 		super();
 		if (scale > 9)
 			throw new DbError("ARGUMENT_OUT_OF_BOUND", `Scale ${scale} is too large for datetime64. Maximum is up to nanoseconds (9).`);
+		checkTimeZone(timeZone);
 		this.scale = scale;
 		this.timeZone = timeZone || serverTimeZone;
 		this.explicitTimeZone = Boolean(timeZone);
 		this.name = timeZone ? `datetime64(${scale}, ${quoteName(timeZone)})` : `datetime64(${scale})`;
+	}
+
+	override equals(other: DataType): boolean {
+		return other.id === "datetime64" && (other as DateTime64Type).scale === this.scale;
 	}
 
 	createColumn(): Column {
@@ -427,8 +454,8 @@ export class FixedStringType extends DataType {
 
 	constructor(width: number) {
 		super();
-		if (width === 0) throw new DbError("ARGUMENT_OUT_OF_BOUND", "FixedString size must be positive");
-		if (width > 0xffffff) throw new DbError("ARGUMENT_OUT_OF_BOUND", "FixedString size is too large");
+		if (width === 0) throw new DbError("ARGUMENT_OUT_OF_BOUND", "the fixed_string size must be positive");
+		if (width > 0xffffff) throw new DbError("ARGUMENT_OUT_OF_BOUND", "the fixed_string size is too large");
 		this.width = width;
 		this.name = `fixed_string(${width})`;
 	}
@@ -512,13 +539,9 @@ export class EnumType extends DataType {
 		this.byName = new Map();
 		this.byValue = new Map();
 		for (const [name, value] of this.values) {
-			if (this.byName.has(name) || this.byValue.has(value)) {
-				const other = this.byValue.get(value) ?? name;
-				throw new DbError(
-					"SYNTAX_ERROR",
-					`Duplicate names in enum: ${quoteName(name)} = ${value} and ${quoteName(other)} = ${this.byName.get(other) ?? value}`,
-				);
-			}
+			const start = `in enum: '${name}' = ${value} and`;
+			if (this.byName.has(name)) throw new DbError("SYNTAX_ERROR", `Duplicate names ${start} ${this.byName.get(name)}`);
+			if (this.byValue.has(value)) throw new DbError("SYNTAX_ERROR", `Duplicate values ${start} '${value}'`);
 			this.byName.set(name, value);
 			this.byValue.set(value, name);
 		}
@@ -603,6 +626,10 @@ export class ArrayType extends DataType {
 		this.name = `array(${nested.name})`;
 	}
 
+	override equals(other: DataType): boolean {
+		return other instanceof ArrayType && this.nested.equals(other.nested);
+	}
+
 	override get canBeNullable(): boolean {
 		return false;
 	}
@@ -643,11 +670,22 @@ export class TupleType extends DataType {
 			const seen = new Set<string>();
 			for (const name of names) {
 				if (name === "") throw new DbError("BAD_ARGUMENTS", "Names of tuple elements cannot be empty");
-				if (seen.has(name)) throw new DbError("DUPLICATE_COLUMN", "Tuple names must be unique");
+				if (seen.has(name)) {
+					throw new DbError("DUPLICATE_COLUMN", `Names of tuple elements must be unique. Duplicate name: ${name}`);
+				}
 				seen.add(name);
 			}
 		}
 		this.name = `tuple(${elements.map((element, i) => (this.hasNames ? `${quoteIfNeeded(names![i]!)} ${element.name}` : element.name)).join(", ")})`;
+	}
+
+	/** The names of `other` matter only if this type has names. */
+	override equals(other: DataType): boolean {
+		return (
+			other instanceof TupleType &&
+			this.elements.length === other.elements.length &&
+			this.elements.every((element, i) => (!this.hasNames || this.names[i] === other.names[i]) && element.equals(other.elements[i]!))
+		);
 	}
 
 	override get canBeNullable(): boolean {
@@ -677,22 +715,35 @@ export class TupleType extends DataType {
 	}
 }
 
+const keyTypes = new Set<TypeId>(["bool", "date", "date32", "datetime", "ipv4", "uuid", "enum8", "enum16", "interval", "nothing"]);
+
+/** True for types that can be the key of a map: strings and what is an integer inside. */
+function canBeKey(type: DataType): boolean {
+	const isString = (inner: DataType): boolean => inner.id === "string" || inner.id === "fixed_string";
+	if (type.id === "low_cardinality") return isString((type as LowCardinalityType).nested);
+	return isString(type) || type instanceof IntegerType || keyTypes.has(type.id);
+}
+
 export class MapType extends DataType {
 	readonly id = "map";
 	readonly name: string;
 	readonly key: DataType;
 	readonly value: DataType;
 
+	/** The type that maps are stored as. */
+	readonly nested: ArrayType;
+
 	constructor(key: DataType, value: DataType) {
 		super();
+		if (!canBeKey(key)) throw new DbError("BAD_ARGUMENTS", `Type map cannot have a key of type ${key.name}`);
 		this.key = key;
 		this.value = value;
+		this.nested = new ArrayType(new TupleType([key, value], ["keys", "values"]));
 		this.name = `map(${key.name}, ${value.name})`;
 	}
 
-	/** The type that maps are stored as. */
-	get nested(): ArrayType {
-		return new ArrayType(new TupleType([this.key, this.value], ["keys", "values"]));
+	override equals(other: DataType): boolean {
+		return other instanceof MapType && this.key.equals(other.key) && this.value.equals(other.value);
 	}
 
 	override get canBeNullable(): boolean {
@@ -731,6 +782,10 @@ export class NullableType extends DataType {
 		return this.nested.id === "nothing";
 	}
 
+	override equals(other: DataType): boolean {
+		return other instanceof NullableType && this.nested.equals(other.nested);
+	}
+
 	override get canBeNullable(): boolean {
 		return false;
 	}
@@ -767,11 +822,15 @@ export class LowCardinalityType extends DataType {
 		if (!nested.canBeLowCardinality) {
 			throw new DbError(
 				"ILLEGAL_TYPE_OF_ARGUMENT",
-				`DataTypeLowCardinality is supported only for numbers, strings, date or datetime, but got ${nested.name}`,
+				`Data type low_cardinality is supported only for numbers, strings, Date or DateTime, but got ${nested.name}`,
 			);
 		}
 		this.nested = nested;
 		this.name = `low_cardinality(${nested.name})`;
+	}
+
+	override equals(other: DataType): boolean {
+		return other instanceof LowCardinalityType && this.nested.equals(other.nested);
 	}
 
 	override get canBeNullable(): boolean {
@@ -800,10 +859,28 @@ export class VariantType extends DataType {
 	constructor(variants: Iterable<DataType>) {
 		super();
 		const byName = new Map<string, DataType>();
-		for (const variant of variants) if (variant.id !== "nothing") byName.set(variant.name, variant);
+		for (const variant of variants) {
+			if (variant.id === "nullable" || (variant.id === "low_cardinality" && (variant as LowCardinalityType).nested.id === "nullable")) {
+				throw new DbError("BAD_ARGUMENTS", "nullable/low_cardinality(nullable) types are not allowed inside variant type");
+			}
+			if (variant.id === "variant") throw new DbError("BAD_ARGUMENTS", "Nested Variant types are not allowed");
+			if (variant.id === "dynamic") throw new DbError("BAD_ARGUMENTS", "Dynamic type is not allowed inside Variant type");
+			if (variant.id !== "nothing") byName.set(variant.name, variant);
+		}
 		this.variants = [...byName.values()].sort((a, b) => (a.name < b.name ? -1 : 1));
-		if (this.variants.length > 255) throw new DbError("BAD_ARGUMENTS", "Variant type with more than 255 nested types is not allowed");
+		if (this.variants.length === 0) throw new DbError("BAD_ARGUMENTS", "Type variant should have at least one nested type");
+		if (this.variants.length > 255) throw new DbError("BAD_ARGUMENTS", "Type variant with more than 255 nested types is not allowed");
 		this.name = `variant(${this.variants.map((variant) => variant.name).join(", ")})`;
+	}
+
+	/** Within a variant custom names count, since `bool` and `uint8` can both be there. */
+	override equals(other: DataType): boolean {
+		if (!(other instanceof VariantType) || this.variants.length !== other.variants.length) return false;
+		const isCustom = (type: DataType): boolean => type.id === "bool" || type.name !== type.baseName;
+		return this.variants.every((variant, i) => {
+			const wanted = other.variants[i]!;
+			return variant.equals(wanted) && (variant.name === wanted.name || !(isCustom(variant) || isCustom(wanted)));
+		});
 	}
 
 	override get canBeNullable(): boolean {
