@@ -5,6 +5,7 @@ import type { TableExpression } from "../parser/ast.ts";
 import type { JoinDescription } from "../processors/descriptions.ts";
 import { checkAsofKey, type JoinSide } from "../processors/join/join.ts";
 import type { PlanStep } from "../processors/plan.ts";
+import type { PlanRun } from "../processors/run.ts";
 import {
 	CreateSetAndFilterOnTheFlyStep,
 	ExpressionStep,
@@ -15,6 +16,7 @@ import {
 	sortingSettings,
 } from "../processors/steps/index.ts";
 import type { StreamFacts } from "../storage/table.ts";
+import { DirectCrossStep, TableSnapshot } from "../streaming/join/direct-cross.ts";
 import { StreamingJoinStep } from "../streaming/join/step.ts";
 import { ActionsDag } from "./actions.ts";
 import type { QueryContext } from "./context.ts";
@@ -24,6 +26,7 @@ import { resolveExpressions } from "./resolve.ts";
 import type { RewriteContext } from "./rewrite/index.ts";
 import type { SeekPoint } from "./rewrite/seek.ts";
 import { semanticOf } from "./rewrite/semantic.ts";
+import { startPlan } from "./run-query.ts";
 import { checkStreamJoin } from "./stream-join.ts";
 import { interpretSubquery } from "./subquery.ts";
 import type { JoinAlgorithm, TableJoin } from "./table-join.ts";
@@ -97,6 +100,9 @@ export class JoinPlan {
 	#filled: { side: JoinSide; description: JoinDescription; algorithm: JoinImplementation } | undefined;
 	#algorithm: JoinImplementation = "HashJoin";
 	#columns: readonly string[] = [];
+	#left: Header = [];
+	/** Starts reading all rows that a stream on the right has now. */
+	#snapshot: (() => Promise<PlanRun>) | undefined;
 
 	private constructor(join: TableJoin, context: QueryContext, streaming: boolean) {
 		this.#join = join;
@@ -115,11 +121,35 @@ export class JoinPlan {
 		seekTo: SeekPoint | undefined,
 	): Promise<JoinPlan> {
 		const plan = new JoinPlan(join, context, streaming);
+		const reading = await plan.#readRight(right, context, rewriteContext, options, seekTo);
+		if (!reading) return plan;
+		plan.#right = reading;
+		plan.#snapshot = async () => {
+			const historical = context.child();
+			historical.settings.set("query_mode", "table");
+			historical.settings.set("seek_to", "");
+			let step = (await plan.#readRight(right, historical, rewriteContext, options, undefined))!;
+			const { right: converting } = join.convertingActions(plan.#left, step.header, historical);
+			if (converting) step = new ExpressionStep(step, converting, "Convert joined columns");
+			return startPlan(step, historical);
+		};
+		return plan;
+	}
+
+	/** The plan that reads the right side, unless that is a table with the engine `Join`. */
+	async #readRight(
+		right: TableExpression,
+		context: QueryContext,
+		rewriteContext: RewriteContext,
+		options: SelectOptions,
+		seekTo: SeekPoint | undefined,
+	): Promise<PlanStep | undefined> {
+		const join = this.#join;
 		const computed = await resolveExpressions(join.rightExpressions, join.joinedColumns, context, rewriteContext, { aliases: true });
 		const required = join.requiredColumns(new Set(computed.actions.names), computed.actions.requiredNames);
 		const names = required.map(([name]) => name);
-		plan.#columns = names;
-		if (join.joinTable) return plan;
+		this.#columns = names;
+		if (join.joinTable) return undefined;
 
 		const interpreter = await interpretSubquery(right, context, names, { ...options, withAllColumns: true, ignoreAlias: false }, seekTo);
 		const { facts } = interpreter;
@@ -133,14 +163,14 @@ export class JoinPlan {
 			if (position >= 0) rename.outputs[position] = rename.addAlias(rename.inputs[position]!, alias);
 		}
 		const renamed = new ExpressionStep(source, rename, "Rename joined columns");
-		plan.#right = new ExpressionStep(renamed, computed.actions, "Joined actions");
-		return plan;
+		return new ExpressionStep(renamed, computed.actions, "Joined actions");
 	}
 
 	/** Brings both sides to the same types of keys, and chooses the algorithm. Gives what has to be done on the left side. */
 	convert(left: Header): ActionsDag | undefined {
 		const join = this.#join;
 		const context = this.#context;
+		this.#left = left;
 		if (join.joinTable) {
 			const columns = Array.from(join.joinTable.metadata.columns.physical, ({ name, type }) => ({ name, type }));
 			const { left: converting } = join.convertingActions(left, columns, context);
@@ -165,6 +195,7 @@ export class JoinPlan {
 		const join = this.#join;
 		const { settings } = this.#context;
 		if (this.joinsStreams) {
+			if (join.crossTable) return "DirectCrossJoin";
 			const usesHash = join.algorithms.some((name) => name === "default" || name === "hash" || name === "parallel_hash");
 			if (!usesHash || join.kind === "cross" || join.kind === "comma") throw unsupported(join);
 			const [left, right] = join.tables;
@@ -202,6 +233,10 @@ export class JoinPlan {
 		const { settings } = this.#context;
 		const description = this.#join.describe(this.#right!.header, this.#algorithm === "FullSortingMergeJoin");
 		let right = this.#right!;
+		if (this.#algorithm === "DirectCrossJoin") {
+			const snapshot = new TableSnapshot(this.#join.crossTable!, this.#snapshot!, settings.bool("enable_direct_cross_join_cache"));
+			return new DirectCrossStep(left, right.header, description, snapshot);
+		}
 		let sorted = left;
 		if (this.#algorithm === "FullSortingMergeJoin") {
 			const { leftKeys, rightKeys } = description.clauses[0]!;
