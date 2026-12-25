@@ -475,6 +475,9 @@ export abstract class Table {
 	/** The table that `name(parameter = value)` stands for, if this is a view with parameters. */
 	withParameters?(values: ReadonlyMap<string, string>, context: QueryContext): Promise<Table>;
 
+	/** The table that `name(arguments)` stands for, if this one can be used like a table function. */
+	called?(args: readonly Expression[], context: QueryContext): Table | Promise<Table>;
+
 	/** The values of a table that is made for the right side of `IN`. */
 	get preparedSet(): PreparedSet | undefined {
 		return undefined;

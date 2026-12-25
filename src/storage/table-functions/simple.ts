@@ -34,6 +34,7 @@ async function wholeNumber(node: Expression, context: QueryContext): Promise<big
 const numbers = (name: string, manyThreads: boolean): TableFunction => ({
 	name,
 	allowReadonly: true,
+	readsArgumentsLate: true,
 	async execute(call, context) {
 		const { args } = call;
 		if (args.length !== 1 && args.length !== 2) {
@@ -49,6 +50,7 @@ const numbers = (name: string, manyThreads: boolean): TableFunction => ({
 const zeros = (name: string, manyThreads: boolean): TableFunction => ({
 	name,
 	allowReadonly: true,
+	readsArgumentsLate: true,
 	async execute(call, context) {
 		if (call.args.length !== 1) throw new DbError("NUMBER_OF_ARGUMENTS_DOESNT_MATCH", `Function '${name}' requires 'limit'.`);
 		return new ZerosTable(functionId(call), Number(await wholeNumber(call.args[0]!, context)), manyThreads);
@@ -73,6 +75,7 @@ const values: TableFunction = {
 	name: "values",
 	anyCase: true,
 	allowReadonly: true,
+	readsArgumentsLate: true,
 	async execute(call, context) {
 		const { args } = call;
 		if (args.length === 0) throw new DbError("NUMBER_OF_ARGUMENTS_DOESNT_MATCH", "Function 'values' requires at least 1 argument");

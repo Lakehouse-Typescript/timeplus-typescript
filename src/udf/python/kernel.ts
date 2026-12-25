@@ -7,7 +7,7 @@
  */
 export const pythonKernel = String.raw`
 def serve():
-    import builtins, gc, json, os, signal, struct, sys, threading, types, uuid
+    import builtins, gc, json, os, signal, struct, sys, threading, time, types, uuid
     from array import array
     from datetime import date, datetime, timedelta, timezone
     from itertools import accumulate, chain
@@ -507,6 +507,238 @@ def serve():
                 self.states.pop(state, None)
             return {}
 
+    # Tables
+
+    def listed(iterable):
+        try:
+            return list(iterable)
+        except BaseException as error:
+            raise internal("Failed to convert Python iterable to list: " + explain(error)) from None
+
+    def is_iterable(value):
+        try:
+            return hasattr(value, "__iter__") or hasattr(type(value), "__getitem__")
+        except Exception:
+            return False
+
+    def rows_of(given, width):
+        """A list of rows can also be given as one row, as anything else that has them, and without tuples if there is one column."""
+        if isinstance(given, list):
+            if width != 1 or not given or isinstance(given[0], (list, tuple)):
+                return given
+            return [(value,) for value in given]
+        if isinstance(given, tuple):
+            if width == 1 or not given:
+                return rows_of(list(given), width)
+            return list(given) if isinstance(given[0], (list, tuple)) else [given]
+        if not isinstance(given, (str, bytes, bytearray)) and is_iterable(given):
+            rows = listed(given)
+            return rows_of(rows, width) if width == 1 else rows
+        return [(given,)] if width == 1 else given
+
+    def attempt(owner, name):
+        """Calls a method that need not be there."""
+        method = attribute(owner, name)
+        if method is None:
+            return False
+        try:
+            method()
+            return True
+        except BaseException:
+            return False
+
+    class Table:
+        """A function that gives rows, takes them, or makes others out of them."""
+
+        def __init__(self, request):
+            self.is_open = False
+            self.is_busy = False
+            self.iterator = None
+            self.last = request["last"]
+            self.shape = request["result"]
+            self.wanted = request["wanted"]
+            self.mode = request["mode"]
+            self.module = Module(request)
+            self.is_open = True
+            tables.append(self)
+            try:
+                self.module.run_hook(request.get("hook"))
+                self.function = self.module.function(request["name"])
+            except Failure:
+                self.close()
+                raise
+
+        def finish(self):
+            """Calls the functions for the end, each of them even if one fails. The first error counts."""
+            if not self.is_open:
+                return
+            self.is_open = False
+            iterator, self.iterator, self.function = self.iterator, None, None
+            if iterator is not None:
+                attempt(iterator, "close")
+                del iterator
+            failures = []
+            for name in self.last:
+                try:
+                    run(self.module.function(name))
+                except Failure as failure:
+                    failures.append(failure)
+            self.module.unload()
+            modules.remove(self.module)
+            tables.remove(self)
+            if failures:
+                raise failures[0]
+
+        def close(self):
+            try:
+                self.finish()
+            except Failure:
+                pass
+
+        def carefully(self, step, *args):
+            """Runs code that can be interrupted, and ends everything if it fails."""
+            try:
+                self.is_busy = True
+                try:
+                    return step(*args)
+                finally:
+                    self.is_busy = False
+            except Failure:
+                self.close()
+                raise
+            except KeyboardInterrupt:
+                self.close()
+                raise Failure("QUERY_WAS_CANCELLED", "Query was cancelled") from None
+
+        def gives_step_by_step(self, returned):
+            if type(returned) in (types.CoroutineType, types.AsyncGeneratorType):
+                raise Failure(
+                    "UNSUPPORTED",
+                    "Python external stream does not support coroutine/async generator results. "
+                    "Return a synchronous iterator (implementing __iter__/__next__) or a list.",
+                )
+            is_iterator = hasattr(type(returned), "__next__")
+            if self.mode == "streaming" and not is_iterator:
+                raise Failure("BAD_ARGUMENTS", "Python external stream streaming mode requires generator result")
+            if self.mode == "batch" and is_iterator:
+                raise Failure("BAD_ARGUMENTS", "Python external stream batch mode requires list result")
+            return is_iterator
+
+        def rows(self, given):
+            rows = rows_of(given, len(self.shape["of"]))
+            return rows if isinstance(rows, list) else refuse("list", rows)
+
+        def columns(self, rows):
+            """Makes all columns, and gives those that are wanted."""
+            elements = results(rows, self.shape)["elements"]
+            return {"data": {"kind": "tuple", "size": len(rows), "elements": [elements[i] for i in self.wanted]}}
+
+        def step(self):
+            """What the iterator gives next, or StopIteration."""
+            try:
+                return next(self.iterator)
+            except StopIteration:
+                raise
+            except (KeyboardInterrupt, GeneratorExit):
+                raise Failure("QUERY_WAS_CANCELLED", "Query was cancelled") from None
+            except BaseException as error:
+                raise Failure("UDF_RUNNING_ERROR", "Iterator error: " + explain(error)) from None
+
+        def start(self, request):
+            """Gives all rows at once, or nothing if they have to be asked for one by one."""
+            return self.carefully(self.first)
+
+        def first(self):
+            returned = run(self.function)
+            if self.gives_step_by_step(returned):
+                self.iterator = returned
+                return {}
+            columns = self.columns(self.rows(returned))
+            del returned
+            self.finish()
+            return columns
+
+        def next(self, request):
+            """Gives the rows of the next step, or nothing at the end."""
+            return self.carefully(self.following)
+
+        def following(self):
+            width = len(self.shape["of"])
+            while True:
+                try:
+                    given = self.step()
+                except StopIteration:
+                    break
+                if len(self.wanted) == width:
+                    rows = self.rows(given)
+                    if rows:
+                        return self.columns(rows)
+                    continue
+                rows = rows_of(given, width)
+                if not isinstance(rows, list):
+                    raise Failure(
+                        "UDF_RUNNING_ERROR", f"PythonStreamingSource expected a list of rows from Python generator, got {type(rows)}"
+                    )
+                if rows:
+                    return self.some_columns(rows)
+            self.finish()
+            return {}
+
+        def some_columns(self, rows):
+            shapes = self.shape["of"]
+            for i, row in enumerate(rows):
+                if not isinstance(row, (tuple, list)):
+                    raise Failure("UDF_RUNNING_ERROR", f"PythonStreamingSource expected each row to be tuple/list, got {type(row)}")
+                if len(row) != len(shapes):
+                    message = f"PythonStreamingSource row {i} has wrong arity: expected {len(shapes)}, got {len(row)}"
+                    raise Failure("UDF_RUNNING_ERROR", message)
+            elements = [results([row[i] for row in rows], shapes[i]) for i in self.wanted]
+            return {"data": {"kind": "tuple", "size": len(rows), "elements": elements}}
+
+        def turn(self, request):
+            """Makes rows out of others."""
+            return self.carefully(self.turned, request)
+
+        def turned(self, request):
+            returned = run(self.function, *map(to_list, request["args"]))
+            if not self.gives_step_by_step(returned):
+                return self.columns(self.rows(returned))
+            self.iterator = returned
+            rows = []
+            while True:
+                try:
+                    rows += self.rows(self.step())
+                except StopIteration:
+                    self.iterator = None
+                    return self.columns(rows)
+
+        def take(self, request):
+            run(self.function, *map(to_list, request["args"]))
+            return {}
+
+        def flush(self, request):
+            run(self.module.function(request["name"]))
+            return {}
+
+        def end(self, request):
+            self.finish()
+            return {}
+
+    tables = []
+
+    def interrupt():
+        """Comes from another thread than the code of the user, which may stand still."""
+        for table in list(tables):
+            iterator = table.iterator
+            is_told = attempt(iterator, "cancel")
+            is_told = attempt(iterator, "close") or is_told
+            if not is_told and table.is_busy:
+                signal.pthread_kill(threading.main_thread().ident, signal.SIGINT)
+
+    def on_interrupt(number, frame):
+        if any(table.is_busy for table in tables):
+            raise KeyboardInterrupt
+
     # Messages in and out
 
     requests = os.fdopen(3, "rb", 1 << 16)
@@ -514,19 +746,24 @@ def serve():
     # What the user's code sees as its input is empty.
     life = os.dup(0)
     os.dup2(os.open(os.devnull, os.O_RDONLY), 0)
-    signal.signal(signal.SIGINT, signal.SIG_IGN)
+    signal.signal(signal.SIGINT, on_interrupt)
     sys.argv = [""]
 
-    def end_with_the_engine():
+    def watch_the_engine():
+        """Each byte asks for an interruption. The end of the engine is the end of everything, but tables can say goodbye."""
         while os.read(life, 1):
-            pass
+            interrupt()
+        if tables:
+            interrupt()
+            time.sleep(5)
         os._exit(0)
 
-    threading.Thread(target=end_with_the_engine, daemon=True).start()
+    threading.Thread(target=watch_the_engine, daemon=True).start()
 
     def receive():
         lengths = requests.read(8)
         if len(lengths) < 8:
+            forget()
             os._exit(0)
         head, size = struct.unpack("<II", lengths)
         text = requests.read(head)
@@ -573,11 +810,14 @@ def serve():
         if action == "check":
             return check(request)
         if action == "load":
-            programs[program] = Aggregate(request) if request["isAggregate"] else Scalar(request)
+            kind = Table if "last" in request else Aggregate if request["isAggregate"] else Scalar
+            programs[program] = kind(request)
             return {}
         return getattr(programs[program], action)(request)
 
     def forget():
+        for table in list(tables):
+            table.close()
         for module in modules:
             module.unload()
         modules.clear()
@@ -591,6 +831,8 @@ def serve():
         request = message["request"]
         if request is None:
             forget()
+            if message.get("isAwaited"):
+                send({})
             continue
         if program in broken:
             send(broken[program])

@@ -3,6 +3,7 @@ import type { QueryContext } from "../../interpreter/context.ts";
 import type { Expression } from "../../parser/ast.ts";
 import type { ColumnsDescription } from "../columns.ts";
 import { TableDescriber } from "../describe.ts";
+import "../external/python/stream.ts";
 import "../external/kafka/table.ts";
 import "../external/log.ts";
 import { streamSettings } from "../external/settings.ts";

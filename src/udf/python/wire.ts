@@ -1,4 +1,5 @@
 import type { VectorArray } from "../../columns/index.ts";
+import type { Hook } from "../wire.ts";
 
 /** What stands for an offset if a time does not know how far from UTC it is. */
 export const NO_ZONE = 2 ** 31 - 1;
@@ -47,3 +48,29 @@ export type PythonShape =
 	| { readonly kind: "unknown"; readonly type: string }
 	/** Nobody looks at what the function returns. */
 	| { readonly kind: "none" };
+
+/** Asks something of code that stands behind a table. */
+export type TableRequest =
+	/** Must come first. `result` are all columns together, and `wanted` the places of those that are asked for. */
+	| {
+			readonly do: "load";
+			readonly name: string;
+			readonly source: Uint8Array;
+			readonly isAggregate: false;
+			readonly hook?: Hook | undefined;
+			readonly result: PythonShape;
+			readonly wanted: readonly number[];
+			readonly mode: "auto" | "streaming" | "batch";
+			/** Functions to call at the end. */
+			readonly last: readonly string[];
+	  }
+	/** Calls the function. Without data in the answer, the rows come step by step. */
+	| { readonly do: "start" }
+	/** The rows of the next step. No data in the answer is the end. */
+	| { readonly do: "next" }
+	/** Makes rows out of others. */
+	| { readonly do: "turn"; readonly args: readonly PythonWire[] }
+	/** Gives rows to the function, whatever it does with them. */
+	| { readonly do: "take"; readonly args: readonly PythonWire[] }
+	| { readonly do: "flush"; readonly name: string }
+	| { readonly do: "end" };

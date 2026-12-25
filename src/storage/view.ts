@@ -95,6 +95,7 @@ export class ViewTable extends Table {
 
 registerTableFunctions({
 	name: "view",
+	readsArgumentsLate: true,
 	allowReadonly: true,
 	async execute(call, context) {
 		const [query] = call.args;

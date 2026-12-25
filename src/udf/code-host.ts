@@ -1,9 +1,9 @@
-import type { PythonShape, PythonWire } from "./python/wire.ts";
+import type { PythonShape, PythonWire, TableRequest } from "./python/wire.ts";
 import type { CodeQuestion, CodeRequest, CodeResponse, QuestionAnswer, Shape, Wire } from "./wire.ts";
 
 /** A column in the form of one of the languages. */
 export type AnyWire = Wire | PythonWire;
-export type AnyRequest = CodeRequest<AnyWire, Shape | PythonShape>;
+export type AnyRequest = CodeRequest<AnyWire, Shape | PythonShape> | TableRequest;
 export type AnyResponse = CodeResponse<AnyWire>;
 
 /** What a request gives, sooner or later. */
@@ -36,6 +36,8 @@ export interface CodeHostOptions {
 	readonly maxMemory: number;
 	/** Seconds that one request may take; 0 stands for any time. */
 	readonly longestCall: number;
+	/** The code is told when the query ends in the middle, and has some time to come to an end. */
+	readonly canSayGoodbye?: boolean;
 	/** Answers what the code asks while it runs. Never fails. */
 	readonly answer?: ((question: CodeQuestion) => Promise<QuestionAnswer>) | undefined;
 }

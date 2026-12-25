@@ -2,7 +2,7 @@ import { DbError } from "../common/errors.ts";
 import type { Expression, FunctionCall, Identifier, LiteralValue, SelectQuery } from "../parser/ast.ts";
 import { formatNode } from "../parser/index.ts";
 import type { Table, TableId } from "../storage/table.ts";
-import { getTableFunction, type TableFunctionPlace } from "../storage/table-functions/registry.ts";
+import { findTableFunction, getTableFunction, type TableFunctionPlace } from "../storage/table-functions/registry.ts";
 import { evaluateLiteral } from "./constant.ts";
 import type { QueryContext } from "./context.ts";
 import { columnsOfInsert } from "./insert-hints.ts";
@@ -71,13 +71,16 @@ export async function runTableFunction(
 export async function tableOfCall(call: FunctionCall, context: QueryContext, use?: TableFunctionUse): Promise<Table> {
 	const parts = call.compoundName ? call.name.split(".") : [];
 	const [database, name] = parts.length === 2 ? parts : [context.currentDatabase, call.name];
-	const view = context.catalog.find({ database: database!, name: name! });
-	if (view?.withParameters) return view.withParameters(parameterValues(call, context), context);
+	const table = context.catalog.find({ database: database!, name: name! });
+	if (table?.withParameters) return table.withParameters(parameterValues(call, context), context);
+	if (table?.called && !findTableFunction(call.name)) return table.called(call.args, context);
 	try {
-		getTableFunction(call.name);
+		return await runTableFunction(call, context, use);
 	} catch (error) {
-		if (error instanceof DbError && error.codeName === "UNKNOWN_FUNCTION") error.addMessage(" or incorrect parameterized view");
+		const mayBeView = !findTableFunction(call.name)?.readsArgumentsLate;
+		if (mayBeView && error instanceof DbError && error.codeName === "UNKNOWN_FUNCTION") {
+			error.addMessage(" or incorrect parameterized view");
+		}
 		throw error;
 	}
-	return runTableFunction(call, context, use);
 }

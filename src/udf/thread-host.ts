@@ -119,11 +119,14 @@ export abstract class ThreadHost<Message> implements CodeHost {
 		this.onWork(false);
 	}
 
-	/** Takes no more messages, so that somebody else can use the thread. */
-	protected leave(error: DbError): void {
+	/** Takes no more messages, so that somebody else can use the thread. Gives the number of answers that will still come. */
+	protected leave(error: DbError): number {
 		this.#failure = error;
 		this.#channel.port.off("message", this.#receive);
-		this.#channel.port.unref();
+		this.#rest();
+		const left = this.#pending.splice(0);
+		for (const answer of left) answer.settle(this.#failed);
+		return left.length;
 	}
 
 	/** Ends the thread. All that is asked of it now or later fails. */

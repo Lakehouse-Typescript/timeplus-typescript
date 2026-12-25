@@ -11,6 +11,7 @@ import { inlineHost } from "./javascript/inline.ts";
 import { workerHosts } from "./javascript/worker.ts";
 import { fromPython, pythonShapeOf, toPython } from "./python/convert.ts";
 import { pythonHosts } from "./python/host.ts";
+import { type TableCode, TableProgram, type TableUse } from "./python/table-program.ts";
 import type { PythonWire } from "./python/wire.ts";
 import type { Hook, Wire } from "./wire.ts";
 
@@ -151,6 +152,17 @@ export class UserCode {
 			toWire: isPython ? toPython : (column, type) => toJavaScript(column, type, context),
 			toColumn: (wire) => (isPython ? fromPython(wire as PythonWire, resultType) : fromJavaScript(wire as Wire, resultType)),
 		};
+	}
+
+	/** Runs the code behind a table in a place of its own, since it may take any time to give the next rows. Ends with the query. */
+	openTable(code: TableCode, use: TableUse, { settings, onEnd }: Pick<FunctionContext, "settings" | "onEnd">): TableProgram {
+		const host = this.#factory("python")({
+			maxMemory: DEFAULT_MEMORY,
+			longestCall: use.isEndless || settings.string("timeout_overflow_mode") === "break" ? 0 : settings.number("max_execution_time"),
+			canSayGoodbye: true,
+		});
+		onEnd?.((reason) => host.close(reason));
+		return new TableProgram(host, code, use);
 	}
 
 	/** Passes on what the code has written, and throws its error. */

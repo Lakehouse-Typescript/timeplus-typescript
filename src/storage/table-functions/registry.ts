@@ -25,6 +25,8 @@ export interface TableFunction {
 	/** Can be used with `readonly = 1`. */
 	readonly allowReadonly?: boolean;
 	readonly description?: string;
+	/** Unknown functions in its arguments are not taken for a wrong call of a view. */
+	readonly readsArgumentsLate?: boolean;
 	execute(call: FunctionCall, context: QueryContext, place: TableFunctionPlace): Table | Promise<Table>;
 }
 

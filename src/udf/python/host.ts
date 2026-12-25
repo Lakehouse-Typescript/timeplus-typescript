@@ -5,7 +5,7 @@ import type { AnyRequest, AnyResponse, CodeHostFactory, CodeHostOptions } from "
 import { type Channel, ThreadHost } from "../thread-host.ts";
 import { packFrame, unpackFrame } from "./frames.ts";
 import { pythonKernel } from "./kernel.ts";
-import { type RelayData, type RelayMessage, relay } from "./relay.ts";
+import { interruption, type RelayData, type RelayMessage, relay } from "./relay.ts";
 
 /** Processes of Python for the code of functions. Each belongs to one query at a time. */
 
@@ -13,6 +13,8 @@ type Threads = typeof import("node:worker_threads");
 
 /** Milliseconds that the engine may stand still for an answer. */
 const LONGEST_BLOCK = 60_000;
+/** Milliseconds that code has for its end. */
+const LONGEST_GOODBYE = 5_000;
 /** Processes that wait for the next query. What they have imported stays there. */
 const MOST_IDLE = 4;
 
@@ -56,6 +58,26 @@ class PythonProcess implements Channel {
 		this.port.postMessage(frame, [frame.buffer]);
 	}
 
+	/** Ends what the code still does, and lets it forget everything. Tells whether the process can be used again. */
+	sayGoodbye(answers: number): Promise<boolean> {
+		return new Promise((resolve) => {
+			let left = answers + 1;
+			const alarm = setTimeout(() => done(false), LONGEST_GOODBYE);
+			const done = (isUsable: boolean) => {
+				clearTimeout(alarm);
+				this.port.off("message", receive);
+				this.port.unref();
+				resolve(isUsable);
+			};
+			const receive = (message: RelayMessage) => {
+				if ("end" in message || --left === 0) done(!("end" in message));
+			};
+			this.port.on("message", receive);
+			if (answers > 0) this.port.postMessage(interruption);
+			this.send({ program: 0, request: null, isAwaited: true });
+		});
+	}
+
 	end(): void {
 		const id = Atomics.load(this.signal, 1);
 		// Code that is busy would not notice that its input is closed.
@@ -76,11 +98,13 @@ class PythonHost extends ThreadHost<RelayMessage> {
 	protected override readonly sharesStates = true;
 	readonly #process: PythonProcess;
 	readonly #idle: PythonProcess[];
+	readonly #canSayGoodbye: boolean;
 
 	constructor(process: PythonProcess, idle: PythonProcess[], options: CodeHostOptions) {
 		super(process, "Python", LONGEST_BLOCK, options);
 		this.#process = process;
 		this.#idle = idle;
+		this.#canSayGoodbye = options.canSayGoodbye ?? false;
 	}
 
 	protected override responseIn(message: RelayMessage): AnyResponse | undefined {
@@ -100,6 +124,14 @@ class PythonHost extends ThreadHost<RelayMessage> {
 	override close(reason?: unknown): void {
 		if (this.hasFailed) return;
 		const process = this.#process;
+		if (this.#canSayGoodbye && process.ended === undefined) {
+			const answers = this.leave(reason instanceof DbError ? reason : new DbError("QUERY_WAS_CANCELLED", "Query was cancelled"));
+			void process.sayGoodbye(answers).then((isUsable) => {
+				if (isUsable && this.#idle.length < MOST_IDLE) this.#idle.push(process);
+				else process.end();
+			});
+			return;
+		}
 		if (this.isBusy || process.ended !== undefined || this.#idle.length >= MOST_IDLE) {
 			super.close(reason);
 			return;

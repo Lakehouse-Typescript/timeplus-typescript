@@ -9,6 +9,9 @@ export interface RelayData {
 	readonly args: readonly string[];
 }
 
+/** Asks the process to stop what it does. */
+export const interruption = "interrupt";
+
 /** The two parts of a message, or a reason why there will be no more. */
 export type RelayMessage = { readonly json: Uint8Array; readonly memory: Uint8Array } | { readonly end: string };
 
@@ -41,7 +44,10 @@ export function relay(): void {
 	// The process has gone, and will say so.
 	for (const stream of [input, output, child.stdin!]) stream.on("error", () => {});
 
-	port.on("message", (bytes: Uint8Array) => input.write(bytes));
+	port.on("message", (message: Uint8Array | typeof interruption) => {
+		if (typeof message === "string") child.stdin!.write("!");
+		else input.write(message);
+	});
 
 	/** The part that is being read: the lengths, then the text, then the memory of the arrays. */
 	const parts: Uint8Array<ArrayBuffer>[] = [];
