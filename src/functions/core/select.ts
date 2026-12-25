@@ -16,24 +16,39 @@ import { dataOf } from "./define.ts";
 /** For each row the number of the source. */
 export type Choice = Uint8Array | Uint16Array;
 
+/** Without a branch, because conditions are often hard to foresee. */
 function pick1(choice: Choice, a: Uint8Array, b: Uint8Array, out: Uint8Array): void {
-	for (let row = 0; row < out.length; row++) out[row] = choice[row] === 0 ? a[row]! : b[row]!;
+	for (let row = 0; row < out.length; row++) {
+		const mask = -choice[row]!;
+		out[row] = (a[row]! & ~mask) | (b[row]! & mask);
+	}
 }
 
 function pick2(choice: Choice, a: Uint16Array, b: Uint16Array, out: Uint16Array): void {
-	for (let row = 0; row < out.length; row++) out[row] = choice[row] === 0 ? a[row]! : b[row]!;
+	for (let row = 0; row < out.length; row++) {
+		const mask = -choice[row]!;
+		out[row] = (a[row]! & ~mask) | (b[row]! & mask);
+	}
 }
 
 function pick4(choice: Choice, a: Int32Array, b: Int32Array, out: Int32Array): void {
-	for (let row = 0; row < out.length; row++) out[row] = choice[row] === 0 ? a[row]! : b[row]!;
+	for (let row = 0; row < out.length; row++) {
+		const mask = -choice[row]!;
+		out[row] = (a[row]! & ~mask) | (b[row]! & mask);
+	}
 }
 
-function pick8(choice: Choice, a: BigInt64Array, b: BigInt64Array, out: BigInt64Array): void {
-	for (let row = 0; row < out.length; row++) out[row] = choice[row] === 0 ? a[row]! : b[row]!;
+/** Values of 64 bits as pairs of words. */
+function pick8(choice: Choice, a: Int32Array, b: Int32Array, out: Int32Array): void {
+	for (let row = 0; 2 * row < out.length; row++) {
+		const mask = -choice[row]!;
+		out[2 * row] = (a[2 * row]! & ~mask) | (b[2 * row]! & mask);
+		out[2 * row + 1] = (a[2 * row + 1]! & ~mask) | (b[2 * row + 1]! & mask);
+	}
 }
 
-type View = Uint8Array | Uint16Array | Int32Array | BigInt64Array;
-const views = { 1: Uint8Array, 2: Uint16Array, 4: Int32Array, 8: BigInt64Array } as const;
+type View = Uint8Array | Uint16Array | Int32Array;
+const views = { 1: Uint8Array, 2: Uint16Array, 4: Int32Array, 8: Int32Array } as const;
 
 /** The memory of an array as integers of the same width, repeated if there is only one value. */
 function viewOf(
@@ -43,9 +58,12 @@ function viewOf(
 	rows: number,
 ): View {
 	const View = views[width];
-	const view = new View(data.buffer as ArrayBuffer, data.byteOffset, data.length);
+	const perValue = width === 8 ? 2 : 1;
+	const view = new View(data.buffer as ArrayBuffer, data.byteOffset, data.length * perValue);
 	if (!isConst) return view;
-	return (new View(rows) as BigInt64Array).fill(view[0] as bigint);
+	const values = new View(rows * perValue).fill(view[0]!);
+	if (perValue === 2) for (let row = 0; row < rows; row++) values[2 * row + 1] = view[1]!;
+	return values;
 }
 
 function pickVectors(choice: Choice, sources: readonly Column[], kind: VectorKind, rows: number): Column {

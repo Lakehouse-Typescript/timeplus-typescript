@@ -144,7 +144,12 @@ function toDecimal(value: Value, from: DataType, to: DecimalType): Value {
 }
 
 /** Text is read as generously as possible, also dates that have the month in front of the day. */
-const textSettings = formatSettingsFrom(new Settings([["date_time_input_format", "best_effort_us"]]));
+const textSettings = formatSettingsFrom(
+	new Settings([
+		["date_time_input_format", "best_effort_us"],
+		["precise_float_parsing", "1"],
+	]),
+);
 
 /** Reads a value of a type from all of a text. */
 export function parseValue(text: string, type: DataType): Value {

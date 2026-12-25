@@ -179,6 +179,41 @@ export function runDoubles(loop: DoubleLoop, a: Column, b: Column, kind: VectorK
 	return column;
 }
 
+export type IntLoop = (a: Int32Array, b: Int32Array, out: BigInt64Array, count: number) => void;
+
+const intKinds: readonly string[] = ["i8", "i16", "i32", "u8", "u16"];
+const kindOf = (column: Column) => (column instanceof ColumnConst ? column.data.kind : column.kind);
+
+/** Whether {@link runInts} can read both columns. */
+export const areInts = (a: Column, b: Column) => intKinds.includes(kindOf(a)) && intKinds.includes(kindOf(b));
+
+function intSource(column: Column): (start: number, count: number) => Int32Array {
+	if (column instanceof ColumnConst) {
+		const values = new Int32Array(chunkSize).fill(Number(column.value));
+		return () => values;
+	}
+	const { data } = column as ColumnVector;
+	if (data instanceof Int32Array) return (start, count) => data.subarray(start, start + count);
+	const scratch = new Int32Array(chunkSize);
+	return (start, count) => {
+		scratch.set((data as NumberArray).subarray(start, start + count));
+		return scratch;
+	};
+}
+
+/** Runs a loop that makes 64-bit integers out of smaller ones. */
+export function runInts(loop: IntLoop, a: Column, b: Column, kind: "i64" | "u64", rows: number): ColumnVector {
+	const result = allocateVector(kind, rows);
+	const view = new BigInt64Array(result.buffer);
+	const left = intSource(a);
+	const right = intSource(b);
+	for (let start = 0; start < rows; start += chunkSize) {
+		const count = Math.min(chunkSize, rows - start);
+		loop(left(start, count), right(start, count), view.subarray(start, start + count), count);
+	}
+	return new ColumnVector(kind, result);
+}
+
 function lowWords(source: Int32Array, out: Int32Array, count: number): void {
 	for (let i = 0; i < count; i++) out[i] = source[2 * i]!;
 }

@@ -97,6 +97,7 @@ export const expressions: Readonly<Record<string, readonly string[]>> = {
 		"if(number, 'a', null)",
 		"if(number = 0, 0, int_div(6, number))",
 		"if(null, 1, 2)",
+		"if(if(to_uint8(number), null, null) = 0, 1, 2)",
 		"if(null_if(number, 1) = 0, 'yes', 'no')",
 		"if(number = 1, to_int8(-1), to_uint64(1))",
 		"if(number = 1, 'a', 1)",

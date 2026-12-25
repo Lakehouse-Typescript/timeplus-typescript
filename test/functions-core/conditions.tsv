@@ -2,6 +2,7 @@ if(number = 1, 1, 2.5)	float64	2.5	1	2.5	2.5
 if(number, 'a', null)	43	Illegal type uint64 of first argument (condition) of function if. Must be uint8 or bool
 if(number = 0, 0, int_div(6, number))	uint8	0	6	3	2
 if(null, 1, 2)	uint8	2
+if(if(to_uint8(number), null, null) = 0, 1, 2)	uint8	2
 if(null_if(number, 1) = 0, 'yes', 'no')	string	yes	no	no	no
 if(number = 1, to_int8(-1), to_uint64(1))	386	There is no supertype for types UInt64, Int8 are incompatible, and a function or an expression cannot return those incompatible data types. because some of them are signed integers and some are unsigned integers, but there is no signed integer type, that can exactly represent all required unsigned integer values
 if(number = 1, 'a', 1)	386	There is no supertype for types string, uint8 are incompatible, and a function or an expression cannot return those incompatible data types. because some of them are String/FixedString and some of them are not

@@ -337,10 +337,13 @@ register(
 		},
 		execute([value], to, rows, context) {
 			const { type, column } = value!;
-			const plan = new Converter("cast", context).plan(type, to);
+			const converter = new Converter("cast", context);
+			const { string, bool } = types;
 			// Proton reads the empty string that every dictionary starts with, too, and fails.
-			if (isLowCardinality(type) && type.nested.id === "string") plan(type.defaults(1), 1);
-			return plan(column.full(), rows);
+			if (isLowCardinality(type) && !column.isConst && removeNullable(type.nested).id === "string") {
+				converter.plan(string, bool)(string.defaults(1), 1);
+			}
+			return converter.plan(type, to)(column.full(), rows);
 		},
 	},
 );

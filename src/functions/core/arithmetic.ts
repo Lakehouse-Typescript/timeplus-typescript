@@ -34,10 +34,13 @@ import {
 	divideDoubles,
 	minusBigs,
 	minusDoubles,
+	minusInts,
 	multiplyBigs,
 	multiplyDoubles,
+	multiplyInts,
 	plusBigs,
 	plusDoubles,
+	plusInts,
 	positiveRemainderDoubles,
 	quotientBigs,
 	quotientDoubles,
@@ -51,6 +54,9 @@ import { type DecimalOperation, decimalArithmetic, decimalResult } from "./decim
 import { register } from "./define.ts";
 import { floatToWide } from "./extended.ts";
 import {
+	areInts,
+	type IntLoop,
+	runInts,
 	type BigLoop,
 	bigintReader,
 	convertIntegers,
@@ -218,6 +224,7 @@ export function replaceWhere(column: Column, mask: Uint8Array, value: number): C
 
 interface Loops {
 	readonly doubles: DoubleLoop;
+	readonly ints: IntLoop;
 	readonly bigs: BigLoop;
 	bigints(a: bigint, b: bigint): bigint;
 }
@@ -225,6 +232,7 @@ interface Loops {
 /** Runs an operation that gives the same low bits whatever the size it is computed in. */
 export function runLoops(loops: Loops, { a, b, left, right, result, rows }: Operation, exactBytes = 4): Column {
 	if (result.float) return runDoubles(loops.doubles, a, b, result.kind as VectorKind, rows);
+	if ((result.kind === "i64" || result.kind === "u64") && areInts(a, b)) return runInts(loops.ints, a, b, result.kind, rows);
 	const bytes = Math.max(left.bytes, right.bytes);
 	if (bytes > 8) {
 		const x = bigintReader(a);
@@ -345,9 +353,9 @@ function tupleByNumber(name: "multiply" | "divide") {
 	};
 }
 
-const plusLoops: Loops = { doubles: plusDoubles, bigs: plusBigs, bigints: (a, b) => a + b };
-const minusLoops: Loops = { doubles: minusDoubles, bigs: minusBigs, bigints: (a, b) => a - b };
-const multiplyLoops: Loops = { doubles: multiplyDoubles, bigs: multiplyBigs, bigints: (a, b) => a * b };
+const plusLoops: Loops = { doubles: plusDoubles, ints: plusInts, bigs: plusBigs, bigints: (a, b) => a + b };
+const minusLoops: Loops = { doubles: minusDoubles, ints: minusInts, bigs: minusBigs, bigints: (a, b) => a - b };
+const multiplyLoops: Loops = { doubles: multiplyDoubles, ints: multiplyInts, bigs: multiplyBigs, bigints: (a, b) => a * b };
 
 const plus: BinaryOperator = {
 	name: "plus",

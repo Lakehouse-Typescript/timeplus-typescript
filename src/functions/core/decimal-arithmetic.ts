@@ -17,6 +17,9 @@ export function decimalResult(operation: DecimalOperation, left: DataType, right
 		if (isDivision(operation) && checked && left.scale + right.scale > maxDecimalPrecision[id]) {
 			throw new DbError("DECIMAL_OVERFLOW", "Overflow during decimal division");
 		}
+		if (isDivision(operation) && left.scale < right.scale) {
+			throw new DbError("ARGUMENT_OUT_OF_BOUND", "Decimal result's scale is less than argument's one");
+		}
 		const scale =
 			operation === "multiply" ? left.scale + right.scale : isDivision(operation) ? left.scale : Math.max(left.scale, right.scale);
 		if (scale > maxDecimalPrecision[id]) throw new DbError("ARGUMENT_OUT_OF_BOUND", `Scale ${scale} is out of bounds`);
@@ -125,20 +128,22 @@ export function decimalArithmetic(
 	const [least, most] = integerLimits(kind);
 	const readA = bigintReader(a);
 	const readB = bigintReader(b);
+	// Proton does not notice when a product of 128 or 256 bits is too large.
+	const checksProducts = checked && (kind === "i32" || kind === "i64");
 
 	if (isDivision(operation)) {
 		// Dividing by a decimal of scale s needs s more digits on the left, and 2s if the left side is a whole number.
 		const overflow = () => new DbError("DECIMAL_OVERFLOW", "The decimal math overflow");
 		let factor = right === undefined ? 1n : 10n ** BigInt(right);
 		if (right !== undefined && left === undefined) factor *= factor;
-		if (checked && factor > most && rows > 0) throw overflow();
+		if (checksProducts && factor > most && rows > 0) throw overflow();
 		factor = wrapBigint(factor, kind);
 		return runBigints(
 			(row) => {
 				const divisor = wrapBigint(readB(row), kind);
 				let dividend = wrapBigint(readA(row), kind) * factor;
 				if (dividend < least || dividend > most) {
-					if (checked && right !== undefined) throw overflow();
+					if (checksProducts && right !== undefined) throw overflow();
 					dividend = wrapBigint(dividend, kind);
 				}
 				if (divisor === 0n || (divisor === -1n && dividend === least)) {
@@ -175,9 +180,9 @@ export function decimalArithmetic(
 				y = wrapBigint(y, kind);
 			}
 			const result = step(x, y);
-			if (checked && failed) throw new DbError("DECIMAL_OVERFLOW", "The decimal math overflow");
+			if (checksProducts && failed) throw new DbError("DECIMAL_OVERFLOW", "The decimal math overflow");
 			if (result >= least && result <= most) return result;
-			if (checked && !compares) {
+			if (multiplies ? checksProducts : checked && !compares) {
 				const scaled = factorA !== 1n || factorB !== 1n;
 				throw new DbError("DECIMAL_OVERFLOW", `${scaled ? "The" : "the"} decimal math overflow`);
 			}
@@ -195,11 +200,22 @@ const floatOperations: Record<DecimalOperation, FloatOperation> = {
 	minus: (a, b, _type, rows) => runDoubles(minusDoubles, a, b, "f64", rows),
 	multiply: (a, b, _type, rows) => runDoubles(multiplyDoubles, a, b, "f64", rows),
 	divide: (a, b, _type, rows) => runDoubles(divideDoubles, a, b, "f64", rows),
-	int_div: (a, b, _type, rows) => floatRows(a, b, rows, (x, y) => Math.trunc(x / y)),
-	int_div_or_zero: (a, b, _type, rows) => floatRows(a, b, rows, (x, y) => (y === 0 ? 0 : Math.trunc(x / y))),
+	int_div: (a, b, _type, rows) => floatRows(a, b, rows, divideFinite),
+	int_div_or_zero: (a, b, _type, rows) => floatRows(a, b, rows, (x, y) => (y === 0 ? 0 : divideFinite(x, y))),
 	least: (a, b, _type, rows) => floatRows(a, b, rows, (x, y) => (x < y ? x : y)),
 	greatest: (a, b, _type, rows) => floatRows(a, b, rows, (x, y) => (x > y ? x : y)),
 };
+
+/** `int_div` of a decimal and a float does not round, but refuses what `int_div` of floats refuses. */
+function divideFinite(x: number, y: number): number {
+	const isTooLarge = (value: number) => !(Math.abs(value) < Number.MAX_VALUE);
+	const problem = "Cannot perform integer division";
+	if (isTooLarge(x) || isTooLarge(y)) throw new DbError("ILLEGAL_DIVISION", `${problem} on infinite or too large floating point numbers`);
+	if (y === 0) throw new DbError("ILLEGAL_DIVISION", "Division by zero");
+	const result = x / y;
+	if (isTooLarge(result)) throw new DbError("ILLEGAL_DIVISION", `${problem}, because it will produce infinite or too large number`);
+	return result;
+}
 
 function floatRows(a: Column, b: Column, rows: number, f: (x: number, y: number) => number): Column {
 	const data = new Float64Array(rows);

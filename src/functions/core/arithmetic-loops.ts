@@ -13,6 +13,18 @@ export function multiplyDoubles(a: Float64Array, b: Float64Array, out: Float64Ar
 	for (let i = 0; i < count; i++) out[i] = a[i]! * b[i]!;
 }
 
+export function plusInts(a: Int32Array, b: Int32Array, out: BigInt64Array, count: number): void {
+	for (let i = 0; i < count; i++) out[i] = BigInt.asIntN(64, BigInt(a[i]!) + BigInt(b[i]!));
+}
+
+export function minusInts(a: Int32Array, b: Int32Array, out: BigInt64Array, count: number): void {
+	for (let i = 0; i < count; i++) out[i] = BigInt.asIntN(64, BigInt(a[i]!) - BigInt(b[i]!));
+}
+
+export function multiplyInts(a: Int32Array, b: Int32Array, out: BigInt64Array, count: number): void {
+	for (let i = 0; i < count; i++) out[i] = BigInt.asIntN(64, BigInt(a[i]!) * BigInt(b[i]!));
+}
+
 export function divideDoubles(a: Float64Array, b: Float64Array, out: Float64Array, count: number): void {
 	for (let i = 0; i < count; i++) out[i] = a[i]! / b[i]!;
 }

@@ -165,6 +165,19 @@ export function compareNumbers(comparison: Comparison, a: Column, b: Column, row
 	return bytes(out);
 }
 
+/** Proton compares a negative int128 on the right without its sign, so that every negative int256 is greater than it. */
+function withWideMistake(result: Column, first: Column, second: Column, answer: number): Column {
+	const signs = [first, second].map((column) => {
+		const { data, words } = dataOf(column) as ColumnWide;
+		const step = column.isConst ? 0 : words;
+		return (row: number) => data[row * step + words - 1]! >> 63n !== 0n;
+	});
+	const [isNegative, isOtherNegative] = signs as [(row: number) => boolean, (row: number) => boolean];
+	const out = (result.full() as ColumnVector).data as Uint8Array;
+	for (let row = 0; row < out.length; row++) if (isNegative(row) && isOtherNegative(row)) out[row] = answer;
+	return bytes(out);
+}
+
 function compareWide(comparison: Comparison, a: Column, b: Column, rows: number): Column {
 	const x = dataOf(a);
 	const y = dataOf(b);
@@ -178,7 +191,20 @@ function compareWide(comparison: Comparison, a: Column, b: Column, rows: number)
 	) {
 		return bytes(equalWords(x, a.isConst, y, b.isConst, rows, equal, less));
 	}
-	return testRows(rows, (row) => comparison.test(a.get(row) as bigint, b.get(row) as bigint));
+	const readX = wideSide(a, y);
+	const readY = wideSide(b, x);
+	return testRows(rows, (row) => comparison.test(readX(row), readY(row)));
+}
+
+/** Next to 256 bits Proton takes the exponent of an infinite `float32` for a real one, that of 2^128. */
+function wideSide(column: Column, other: ColumnVector | ColumnWide): (row: number) => number | bigint {
+	const read = (row: number) => column.get(row) as number | bigint;
+	if (dataOf(column).kind !== "f32" || (other.kind !== "i256" && other.kind !== "u256")) return read;
+	return (row) => {
+		const value = read(row);
+		if (value === Number.POSITIVE_INFINITY) return 2 ** 128;
+		return value === Number.NEGATIVE_INFINITY ? -(2 ** 128) : value;
+	};
 }
 
 function equalWords(a: ColumnWide, aConst: boolean, b: ColumnWide, bConst: boolean, rows: number, yes: number, no: number): Uint8Array {
@@ -281,21 +307,18 @@ function compareDecimals(comparison: Comparison, left: Argument, right: Argument
 	const factorB = wrapBigint(10n ** BigInt(Math.max(scaleA - scaleB, 0)), kind);
 	const readA = bigintReader(a);
 	const readB = bigintReader(b);
+	const fits = (x: bigint, y: bigint) => x >= least && x <= most && y >= least && y <= most;
+	// Proton does not notice when a product of 128 or 256 bits is too large.
+	const checksProducts = checked && (kind === "i32" || kind === "i64");
 	return testRows(rows, (row) => {
-		let x = readA(row);
-		let y = readB(row);
-		if (!checked) {
-			x = wrapBigint(wrapBigint(x, kind) * factorA, kind);
-			y = wrapBigint(wrapBigint(y, kind) * factorB, kind);
-		} else {
-			const fits = x >= least && x <= most && y >= least && y <= most;
-			x *= factorA;
-			y *= factorB;
-			if (!fits || x < least || x > most || y < least || y > most) {
-				throw new DbError("DECIMAL_OVERFLOW", "Can't compare decimal number due to overflow");
-			}
+		const x = readA(row);
+		const y = readB(row);
+		const scaledX = x * factorA;
+		const scaledY = y * factorB;
+		if ((checked && !fits(x, y)) || (checksProducts && !fits(scaledX, scaledY))) {
+			throw new DbError("DECIMAL_OVERFLOW", "Can't compare decimal number due to overflow");
 		}
-		return comparison.test(x, y);
+		return comparison.test(wrapBigint(scaledX, kind), wrapBigint(scaledY, kind));
 	});
 }
 
@@ -385,7 +408,12 @@ function compareColumns(comparison: Comparison, args: readonly [Argument, Argume
 	const dates = left.type.id !== right.type.id && isDateOrDateTime(left.type) && isDateOrDateTime(right.type);
 	const leftNumber = hasNumbers(left.type) || left.type.id === "date" || left.type.id === "date32";
 	const rightNumber = hasNumbers(right.type) || right.type.id === "date" || right.type.id === "date32";
-	if (leftNumber && rightNumber && !dates) return compareNumbers(comparison, a, b, rows);
+	if (leftNumber && rightNumber && !dates) {
+		const result = compareNumbers(comparison, a, b, rows);
+		const [first, second] = a.isConst && !b.isConst ? [right, left] : [left, right];
+		if (first.type.id !== "int256" || second.type.id !== "int128") return result;
+		return withWideMistake(result, first.column, second.column, comparison.answers[first === left ? 2 : 0]);
+	}
 	if (isTuple(left.type) && isTuple(right.type)) return compareTuples(comparison, left, right, rows, context);
 	if (isString(left.type) && isString(right.type)) {
 		if (a.isConst && b.isConst) return new ColumnConst(compareStrings(comparison, a.slice(0, 1).full(), b.slice(0, 1).full(), 1), rows);

@@ -2,6 +2,7 @@ import { type Column, ColumnConst, ColumnLowCardinality, ColumnNullable, ColumnV
 import { DbError } from "../../common/errors.ts";
 import { type DataType, getLeastSupertype, isLowCardinality, isNullable, makeNullable, removeNullable, types } from "../../types/index.ts";
 import type { Argument, FunctionDefinition } from "../function.ts";
+import { castColumn } from "./cast.ts";
 import { argument, callFunction, dataOf, register } from "./define.ts";
 import { numberShape } from "./numbers.ts";
 
@@ -137,7 +138,9 @@ const nullIf: FunctionDefinition = {
 	execute(args, resultType, rows, context) {
 		const equal = callFunction("equals", args, rows, context);
 		const nothing = argument(resultType, resultType.constant(null, rows));
-		return callFunction("if", [equal, nothing, args[0]!], rows, context).column;
+		const { type, column } = callFunction("if", [equal, nothing, args[0]!], rows, context);
+		// If the other side is always null, the value comes back as it is.
+		return type.equals(resultType) ? column : castColumn(column, type, resultType, context);
 	},
 };
 

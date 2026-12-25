@@ -106,7 +106,7 @@ function castWholeTexts(column: Column, from: DataType, to: DataType, context: F
 function chooseOrNull(args: readonly Argument[], resultType: DataType, context: FunctionContext): Column | undefined {
 	const [condition, then, otherwise] = args as [Argument, Argument, Argument];
 	const isNull = ({ column }: Argument) => column instanceof ColumnConst && column.value === null;
-	if (condition.column instanceof ColumnConst || isNull(then) === isNull(otherwise) || !isNullable(resultType)) return undefined;
+	if (isNull(then) === isNull(otherwise) || !isNullable(resultType)) return undefined;
 	const value = isNull(then) ? otherwise : then;
 	if (isLazy(value.column)) return undefined;
 	const { nested, nulls } = castColumn(value.column, value.type, resultType, context).full() as ColumnNullable;
@@ -137,7 +137,19 @@ const ifFunction: FunctionDefinition = {
 	},
 	execute(args, resultType, rows, context) {
 		const trims = args[0]!.column instanceof ColumnConst || args.some(({ type }, i) => i > 0 && isNullable(type));
-		return chooseOrNull(args, resultType, context) ?? choose(args, resultType, rows, context, trims ? castColumn : castWholeTexts);
+		const convert = trims ? castColumn : castWholeTexts;
+		const [condition, then, otherwise] = args as [Argument, Argument, Argument];
+		const isPlain = !(condition.column instanceof ColumnConst || onlyNull(condition.type));
+		const result = isPlain && chooseOrNull(args, resultType, context);
+		if (result) return result;
+		if (!isPlain || args.some(({ column }) => isLazy(column))) return choose(args, resultType, rows, context, convert);
+		let choice = conditionMask(condition);
+		if (removeNullable(condition.type).id !== "bool") choice = choice.map((value) => (value === 0 ? 0 : 1));
+		return selectRows(
+			choice,
+			[otherwise, then].map(({ column, type }) => convert(column, type, resultType, context)),
+			rows,
+		);
 	},
 	shortCircuit: { alwaysComputed: (position) => position === 0 },
 };
