@@ -1,9 +1,13 @@
 import type { Header } from "../../common/block.ts";
+import { DbError } from "../../common/errors.ts";
 import { makeNullableSafe } from "../../types/index.ts";
 import { Chunk } from "../chunk.ts";
 import type { JoinDescription } from "../descriptions.ts";
 import { HashJoin } from "../join/hash-join.ts";
-import { type JoinProbe, type JoinSide } from "../join/join.ts";
+import { joinedLeftHeader, mergeSorted, PartialMergeSide } from "../join/merge-join.ts";
+import { RightRows } from "../join/right-rows.ts";
+import type { JoinAlgorithm } from "../steps/join.ts";
+import type { JoinProbe, JoinSide } from "../join/join.ts";
 import { adaptColumn } from "../join/keys.ts";
 import { GeneratorOperator, type Operator } from "../operator.ts";
 
@@ -70,16 +74,50 @@ abstract class JoiningOperator extends GeneratorOperator {
 
 /** Reads the right side first and then joins the left one with it. */
 export class JoinOperator extends JoiningOperator {
-	constructor(left: Operator, right: Operator, header: Header, join: JoinDescription) {
+	readonly #sortsRight: boolean;
+
+	constructor(left: Operator, right: Operator, header: Header, join: JoinDescription, algorithm: JoinAlgorithm) {
 		super(header, [left, right], join);
+		this.#sortsRight = algorithm === "PartialMergeJoin";
 	}
 
 	protected async *run(): AsyncGenerator<Chunk, void> {
 		const [, right] = this.inputs;
-		const side = new HashJoin(this.join, right!.header);
+		const side = new (this.#sortsRight ? PartialMergeSide : HashJoin)(this.join, right!.header);
 		for await (const { columns, rows } of this.chunks(right!)) if (!side.add(columns, rows)) break;
 		side.totals = right!.totals();
 		yield* this.probe(side);
+	}
+}
+
+/** Joins two inputs that are sorted by the keys. */
+export class MergeJoinOperator extends GeneratorOperator {
+	readonly name = "MergeJoinTransform";
+	readonly join: JoinDescription;
+
+	constructor(left: Operator, right: Operator, header: Header, join: JoinDescription) {
+		super(header, [left, right]);
+		const { strictness } = join;
+		if (strictness !== "any" && strictness !== "all") {
+			const name = strictness[0]!.toUpperCase() + strictness.slice(1);
+			throw new DbError("NOT_IMPLEMENTED", `MergeJoinAlgorithm is not implemented for strictness ${name}`);
+		}
+		this.join = join;
+	}
+
+	protected async *run(): AsyncGenerator<Chunk, void> {
+		const [left, right] = this.inputs as [Operator, Operator];
+		const leftHeader = joinedLeftHeader(left.header, this.join);
+		const [leftRows, rightRows] = [new RightRows(leftHeader), new RightRows(right.header)];
+		for await (const { columns, rows } of this.chunks(left)) {
+			const adapted = columns.map((column, i) => adaptColumn(column, left.header[i]!.type, leftHeader[i]!.type));
+			leftRows.add(adapted, rows);
+		}
+		for await (const { columns, rows } of this.chunks(right)) rightRows.add(columns, rows);
+		for (const chunk of mergeSorted(this.join, leftRows, rightRows)) {
+			yield chunk;
+			await this.breathe();
+		}
 	}
 }
 

@@ -1,37 +1,12 @@
 import { type Column, ColumnVector } from "../../columns/index.ts";
 import type { DataType } from "../../types/index.ts";
 import type { AsofInequality } from "../descriptions.ts";
-import { type RadixKeys, radixKeys, radixSort } from "../sort/radix.ts";
+import { type RadixKeys, radixSort } from "../sort/radix.ts";
 import { trySort, unstableSort } from "../sort/unstable.ts";
+import { type Compare, comparableWords, comparison } from "./compare.ts";
 
 /** Longer lists of integers are sorted digit by digit. */
 const LONG_LIST = 256;
-
-/** Compares places of two columns. */
-type Compare = (left: number, right: number) => number;
-
-/** The words to compare a column by. Both zeros are the same. */
-function comparableWords(column: Column): RadixKeys | undefined {
-	if (column instanceof ColumnVector && (column.kind === "f32" || column.kind === "f64")) {
-		return radixKeys(
-			new ColumnVector(
-				column.kind,
-				(column.data as Float64Array).map((value) => value + 0),
-			),
-			1,
-			true,
-		);
-	}
-	return radixKeys(column, 1, true);
-}
-
-function comparison(left: Column, right: Column, a: RadixKeys | undefined, b: RadixKeys | undefined): Compare {
-	if (!a || !b) return (i, j) => left.compare(i, right, j, 1);
-	const { low: aLow, high: aHigh } = a;
-	const { low: bLow, high: bHigh } = b;
-	if (!aHigh || !bHigh) return (i, j) => aLow[i]! - bLow[j]!;
-	return (i, j) => aHigh[i]! - bHigh[j]! || aLow[i]! - bLow[j]!;
-}
 
 /** Finds the nearest row among those with the same key. Lists are sorted when they are first needed. */
 export class AsofIndex {

@@ -2,7 +2,7 @@ import type { Header } from "../../common/block.ts";
 import type { JoinDescription } from "../descriptions.ts";
 import { checkJoin, type JoinSide, joinedHeader } from "../join/join.ts";
 import type { Operator } from "../operator.ts";
-import { FilledJoinTransform, JoinOperator } from "../operators/joining.ts";
+import { FilledJoinTransform, JoinOperator, MergeJoinOperator } from "../operators/joining.ts";
 import type { PipelineModel } from "../pipeline-model.ts";
 import type { JsonMap } from "../json-text.ts";
 import { PlanStep, type PlanOutput } from "../plan.ts";
@@ -85,7 +85,9 @@ export class JoinStep extends PlanStep {
 	}
 
 	build([left, right]: readonly Operator[]): Operator {
-		return new JoinOperator(left!, right!, this.header, this.#join);
+		const { algorithm } = this.options;
+		if (algorithm === "FullSortingMergeJoin") return new MergeJoinOperator(left!, right!, this.header, this.#join);
+		return new JoinOperator(left!, right!, this.header, this.#join, algorithm);
 	}
 
 	override describeActions(): string[] {

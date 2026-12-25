@@ -1,15 +1,16 @@
 import type { Column } from "../../columns/index.ts";
 import type { Header } from "../../common/block.ts";
 import { DbError } from "../../common/errors.ts";
-import { type DataType, makeNullableSafe, removeLowCardinality, removeNullable } from "../../types/index.ts";
+import { type DataType, removeLowCardinality, removeNullable } from "../../types/index.ts";
 import { Chunk } from "../chunk.ts";
 import type { JoinDescription } from "../descriptions.ts";
 import { isJoinNumber, type JoinMethod, joinMethod } from "../hash-table/choose.ts";
 import { NO_GROUP } from "../hash-table/key-table.ts";
 import { checkSize } from "../limits.ts";
 import { AsofIndex } from "./asof.ts";
-import { givesUnmatched, type JoinProbe, type JoinSide, joinedHeader, positionOf } from "./join.ts";
-import { adaptColumn, anyOf, failedRows, joinKeys } from "./keys.ts";
+import { givesUnmatched, type JoinProbe, type JoinSide, positionOf } from "./join.ts";
+import { Joiner, type Pairs } from "./joiner.ts";
+import { anyOf, failedRows, joinKeys } from "./keys.ts";
 import { KeyIndex, NumberList, RightRows } from "./right-rows.ts";
 
 const plainType = (type: DataType): DataType => removeNullable(removeLowCardinality(type));
@@ -30,14 +31,6 @@ function featuresOf({ kind, strictness }: JoinDescription) {
 		/** Rows with a match are left out. */
 		anti: strictness === "anti",
 	};
-}
-
-/** Left and right rows that belong together. */
-interface Pairs {
-	/** Nothing if each row of the left side comes once. */
-	readonly left: Uint32Array | undefined;
-	readonly right: Uint32Array;
-	readonly count: number;
 }
 
 /** The right side of a join in hash tables, one for each alternative of `ON`. */
@@ -152,74 +145,6 @@ export class HashJoin implements JoinSide {
 	}
 }
 
-/** Puts rows of both sides together in the columns of {@link joinedHeader}. */
-class Joiner {
-	readonly side: HashJoin;
-	readonly join: JoinDescription;
-	readonly left: Header;
-	readonly header: Header;
-	/** For each column of the result that comes from the right side, its position there; for keys that come from the left side, the key. */
-	readonly #added: readonly { readonly right: number; readonly left: number }[];
-
-	constructor(side: HashJoin, join: JoinDescription, left: Header) {
-		this.side = side;
-		this.join = join;
-		this.left = left;
-		this.header = joinedHeader(left, join);
-		const sources = new Map(join.addedColumns.map(({ name, source }) => [name, source ?? name]));
-		const keys = new Map(join.rightKeysFromLeft.map(({ name, leftName }) => [name, leftName]));
-		this.#added = this.header.slice(left.length).map(({ name }) => {
-			const leftName = keys.get(name);
-			const right = side.header.findIndex((column) => column.name === (sources.get(name) ?? name));
-			// With several alternatives the keys of a pair can differ.
-			const fromLeft = leftName !== undefined && (join.clauses.length === 1 || right < 0);
-			return { right, left: fromLeft ? positionOf(left, leftName) : -1 };
-		});
-	}
-
-	combine(chunk: Chunk, { left, right, count }: Pairs): Chunk {
-		const { header, side } = this;
-		const stored = side.rows.columns;
-		const none = side.rows.rows;
-		const missing = this.join.strictness !== "anti" && right.includes(none);
-		const columns = this.left.map((source, i) => {
-			const column = left ? chunk.columns[i]!.gather(left) : chunk.columns[i]!;
-			return adaptColumn(column, source.type, header[i]!.type);
-		});
-		for (const [i, { right: position, left: key }] of this.#added.entries()) {
-			const { type } = header[this.left.length + i]!;
-			if (key < 0) {
-				columns.push(adaptColumn(stored[position]!.gather(right), side.header[position]!.type, type));
-				continue;
-			}
-			const source = this.left[key]!.type;
-			const nullable = missing ? makeNullableSafe(source) : source;
-			let column = left ? chunk.columns[key]!.gather(left) : chunk.columns[key]!;
-			if (missing) {
-				const rows = Int32Array.from(right, (row, i) => (row === none ? -1 : i));
-				column = adaptColumn(column, source, nullable).gather(rows);
-			}
-			columns.push(adaptColumn(column, nullable, type));
-		}
-		return chunk.with(columns, count);
-	}
-
-	/** Rows of the right side alone. */
-	alone(rows: Uint32Array): Chunk {
-		const { header, side, join } = this;
-		const stored = side.rows.columns;
-		const take = (position: number, to: number): Column =>
-			adaptColumn(stored[position]!.gather(rows), side.header[position]!.type, header[to]!.type);
-		const keys = new Map(join.leftKeysFromRight?.map(({ leftName, name }) => [leftName, name]));
-		const columns = this.left.map(({ name }, i) => {
-			const key = keys.get(name);
-			return key === undefined ? header[i]!.type.defaults(rows.length) : take(positionOf(side.header, key), i);
-		});
-		for (const [i, { right }] of this.#added.entries()) columns.push(take(right, this.left.length + i));
-		return new Chunk(columns, rows.length);
-	}
-}
-
 class HashProbe implements JoinProbe {
 	readonly #joiner: Joiner;
 	readonly #side: HashJoin;
@@ -235,7 +160,7 @@ class HashProbe implements JoinProbe {
 		}
 		this.#side = side;
 		this.#join = join;
-		this.#joiner = new Joiner(side, join, left);
+		this.#joiner = new Joiner(side.rows, join, left);
 		this.#keys = join.clauses.map(({ leftKeys }) => leftKeys.map((name) => positionOf(left, name)));
 		this.#conditions = join.clauses.map(({ leftCondition }) => (leftCondition ? positionOf(left, leftCondition) : -1));
 		const needsUsed = featuresOf(join).once || join.kind === "right" || join.kind === "full";
@@ -454,12 +379,12 @@ class CrossProbe implements JoinProbe {
 	readonly #limit: number;
 
 	constructor(side: HashJoin, join: JoinDescription, left: Header) {
-		this.#joiner = new Joiner(side, join, left);
+		this.#joiner = new Joiner(side.rows, join, left);
 		this.#limit = join.maxBlockSize;
 	}
 
 	*join(chunk: Chunk): Iterable<Chunk> {
-		const { rows } = this.#joiner.side.rows;
+		const { rows } = this.#joiner.right;
 		const pairs = rows === 0 ? 0 : chunk.rows;
 		const step = rows === 0 ? 1 : Math.floor(this.#limit / rows) + 1;
 		for (let begin = 0; begin < pairs; begin += step) {
