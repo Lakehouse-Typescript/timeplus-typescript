@@ -2,14 +2,15 @@ import { cpus, totalmem } from "node:os";
 import { decodeUtf8, encodeUtf8 } from "../../common/bstr.ts";
 import { DbError, toDbError } from "../../common/errors.ts";
 import { VERSION } from "../../common/version.ts";
-import type { TableExpression } from "../../parser/ast.ts";
-import { walk } from "../../parser/index.ts";
+import { sourcesOf } from "../../interpreter/sources.ts";
+import { latest } from "../../storage/definition-store.ts";
 import type { Files } from "../../storage/files.ts";
 import { MaterializedViewTable } from "../../storage/matview/table.ts";
 import { MergeTreeTable } from "../../storage/mergetree/table.ts";
 import { StreamTable } from "../../storage/stream/table.ts";
 import { fullPath } from "../../storage/system/catalog-items.ts";
 import { nameOf, type Table, type TableId } from "../../storage/table.ts";
+import { taskSources } from "../../tasks/query.ts";
 import { errorText } from "../error-text.ts";
 import { checkSchema, type Json, textOf } from "./json.ts";
 import type { Answer, RestRequest } from "./request.ts";
@@ -160,48 +161,51 @@ export function storageInfo(request: RestRequest): Promise<Answer> {
 
 // ---- Which streams need which others
 
-interface Relation {
-	readonly from: Table | TableId;
-	readonly to: Table | TableId;
-}
+/** A stream, or a task. */
+type Item = Pick<Table, "id" | "engine">;
 
-/** The tables in the query of a view, each as often as it is there. */
-function sourcesOf(table: Table): TableId[] {
-	const { select } = table.metadata;
-	const sources: TableId[] = [];
-	if (!select) return sources;
-	walk(select, (node) => {
-		const [name, database] = node.kind === "table_expression" ? ((node as TableExpression).table?.parts.toReversed() ?? []) : [];
-		if (name !== undefined && database !== undefined) sources.push({ database, name });
-		return undefined;
-	});
-	return sources;
+interface Relation {
+	readonly from: Item | TableId;
+	readonly to: Item | TableId;
 }
 
 export function dependencies(request: RestRequest): Promise<Answer> {
 	const { path, context, id } = request;
 	const [database, stream] = [path.get("database") ?? "", path.get("stream") ?? ""];
-	const nameIn = (item: Table | TableId): string => decodeUtf8(nameOf("id" in item ? item.id : item));
-	const typeOf = (item: Table | TableId): string => ("id" in item ? item : context.catalog.find(item))?.engine ?? "Unknown";
+	const { catalog, engine } = context;
+	const nameIn = (item: Item | TableId): string => decodeUtf8(nameOf("id" in item ? item.id : item));
+	const typeOf = (item: Item | TableId): string => ("id" in item ? item : catalog.find(item))?.engine ?? "Unknown";
 	return guarded(request, () => {
 		const needs: Relation[] = [];
 		const flows: Relation[] = [];
 		const seen = new Set<string>();
-		let tables = [...tablesOf(request, database, "")];
-		while (tables.length > 0) {
-			const next = new Map<string, Table>();
+		let next = new Map<string, Table>();
+		const add = (item: Item, other: TableId, isSource: boolean): void => {
+			needs.push({ from: item, to: other });
+			flows.push(isSource ? { from: other, to: item } : { from: item, to: other });
+			const found = catalog.find(other);
+			if (found && !seen.has(nameIn(other))) next.set(nameIn(other), found);
+		};
+		const addTables = (tables: readonly Table[]): void => {
 			for (const table of tables) seen.add(nameIn(table));
 			for (const table of tables) {
-				const add = (other: TableId, isSource: boolean): void => {
-					needs.push({ from: table, to: other });
-					flows.push(isSource ? { from: other, to: table } : { from: table, to: other });
-					const found = context.catalog.find(other);
-					if (found && !seen.has(nameIn(other))) next.set(nameIn(other), found);
-				};
-				for (const source of sourcesOf(table)) add(source, true);
-				if (table instanceof MaterializedViewTable && !table.hasInner && table.isReady) add(table.target().id, false);
+				const { select } = table.metadata;
+				if (select) for (const source of sourcesOf(select)) add(table, source, true);
+				if (table instanceof MaterializedViewTable && !table.hasInner && table.isReady) add(table, table.target().id, false);
 			}
-			tables = [...next.values()];
+		};
+		addTables([...tablesOf(request, database, "")]);
+		for (const task of engine.tasks.all) {
+			if (database !== "" && task.database !== encodeUtf8(database)) continue;
+			const item = { id: { database: task.database, name: task.name }, engine: "Task" };
+			const { definition } = latest(task);
+			if (definition.into) add(item, definition.into, false);
+			for (const source of taskSources(definition, context)) add(item, source, true);
+		}
+		while (next.size > 0) {
+			const tables = [...next.values()];
+			next = new Map();
+			addTables(tables);
 		}
 		const asked = stream === "" ? undefined : nameIn({ database: encodeUtf8(database), name: encodeUtf8(stream) });
 		const describe = (relations: readonly Relation[]): Json =>

@@ -78,17 +78,6 @@ async function controlView(action: ControlAction, query: SystemQuery, context: Q
 	await executeStatement({ kind: "alter", object: "stream", database, table: name, commands: [command] }, context.child());
 }
 
-/** Tasks cannot be created yet, so there is never one with the name. */
-function noTask(query: SystemQuery, { catalog, currentDatabase }: QueryContext): never {
-	const database = query.database ?? currentDatabase;
-	catalog.getDatabase(database);
-	const error = "error={error_code=674 error_message='NotFound: '}";
-	if (query.command === "EXECUTE TASK") {
-		throw new DbError("UNKNOWN_TASK", `Failed to load task: name=${database}.${query.table}, ${error}`);
-	}
-	throw new DbError("RESOURCE_NOT_FOUND", `Failed to load task ${query.table} in database ${database}, ${error}`);
-}
-
 async function reloadDictionary(query: SystemQuery, context: QueryContext): Promise<void> {
 	const { database, table: name = "" } = query;
 	const dot = name.indexOf(".");
@@ -134,7 +123,7 @@ const noJemalloc: Command = () => {
 /** The engine does not have such a cache. */
 const noCache: Command = () => {};
 
-const commands: Readonly<Record<string, Command>> = {
+const commands: Record<string, Command> = {
 	"DROP MMAP CACHE": noCache,
 	"DROP COMPILED EXPRESSION CACHE": noCache,
 	"DROP FORMAT SCHEMA CACHE": noCache,
@@ -158,13 +147,15 @@ const commands: Readonly<Record<string, Command>> = {
 	"RECOVER MATERIALIZED VIEW": (query, context) => controlView("recover", query, context),
 	"SET LOG LEVEL": setLogLevel,
 	"SHOW LOGGERS": (_, context) => showLoggers(context),
-	"PAUSE TASK": noTask,
-	"RESUME TASK": noTask,
-	"EXECUTE TASK": noTask,
 	"INSTALL PYTHON PACKAGE": noPython,
 	"UNINSTALL PYTHON PACKAGE": noPython,
 	"LIST PYTHON PACKAGES": noPython,
 };
+
+/** Adds a command, named as in the statement but without `SYSTEM`, whose code is in another place. */
+export function registerSystemCommand(name: string, command: Command): void {
+	commands[name] = command;
+}
 
 registerStatement("system", async (query, context) => {
 	const result = await commands[query.command]!(query, context);

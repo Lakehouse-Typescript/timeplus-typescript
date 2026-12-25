@@ -20,6 +20,7 @@ import type { Scripts } from "../storage/scripts.ts";
 import type { Table, TableId } from "../storage/table.ts";
 import type { UserFiles } from "../storage/user-files.ts";
 import type { CheckpointCoordinator } from "../streaming/checkpoints/index.ts";
+import type { Tasks } from "../tasks/tasks.ts";
 import type { UserFunctionStore } from "../udf/store.ts";
 import type { Stage } from "./query.ts";
 import type { TimeRange } from "./time-range.ts";
@@ -42,6 +43,9 @@ export interface Background {
 	/** Calls everything off and waits for what is running. */
 	stop(): Promise<void>;
 }
+
+/** Logs in the database `system` that any part of the engine can add rows to. */
+export type SystemLogName = "mat_view_dlq" | "introspection_state_log" | "stream_metric_log";
 
 /** What one database server, or one embedded database, shares among all of its sessions. */
 export interface Engine {
@@ -89,8 +93,10 @@ export interface Engine {
 	partLog?: ((event: PartEvent) => void) | undefined;
 	/** Writes what the logs have collected into their tables. */
 	flushLogs?(): Promise<void>;
+	/** What `CREATE TASK` has made. */
+	readonly tasks: Tasks;
 	/** Takes a row for a log in the database `system`, by the names of its columns. */
-	addToLog?(name: "mat_view_dlq", row: Readonly<Record<string, Value>>): void;
+	addToLog?(name: SystemLogName, row: Readonly<Record<string, Value>>): void;
 	/** Which messages {@link log} passes on. */
 	readonly loggers?: Loggers;
 	log(level: "error" | "warning" | "information" | "debug" | "trace", source: string, message: string): void;
@@ -154,6 +160,8 @@ export interface QueryOptions {
 	readonly timeRange?: TimeRange | undefined;
 	/** How far a `SELECT` is computed for another server that does the rest; to its end if it is left out. */
 	readonly stage?: Stage;
+	/** Counts for another query too, which runs this one. */
+	readonly progress?: Progress;
 }
 
 let counter = 0;
@@ -224,7 +232,7 @@ export class QueryContext implements FunctionContext {
 		this.queryStart = parent?.queryStart ?? now();
 		this.parameters = options.parameters ?? parent?.parameters ?? session.parameters;
 		this.storage = parent?.storage ?? new Map();
-		this.progress = parent?.progress ?? new Progress();
+		this.progress = options.progress ?? parent?.progress ?? new Progress();
 		this.counters = parent?.counters ?? new EventCounters(session.engine.counters);
 		this.internal = options.internal ?? parent?.internal ?? false;
 		this.abort = parent?.abort ?? new AbortController();

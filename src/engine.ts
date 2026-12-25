@@ -38,6 +38,7 @@ import "./storage/table-functions/simple.ts";
 import "./storage/table-functions/streaming.ts";
 import "./storage/table-functions/url.ts";
 import "./storage/view.ts";
+import "./tasks/index.ts";
 import type { AccessControl } from "./access/access-control.ts";
 import { ErrorCounts, EventCounters } from "./common/counters.ts";
 import { Loggers, type LogLevel } from "./common/loggers.ts";
@@ -48,7 +49,7 @@ import { DictionaryLoader } from "./dictionaries/loader.ts";
 import type { RemoteDatabases } from "./dictionaries/sources/remote.ts";
 import type { FunctionServices } from "./functions/function.ts";
 import type { ServerFacts } from "./functions/misc/server.ts";
-import { type Background, type Engine, QueryContext, Session } from "./interpreter/context.ts";
+import { type Background, type Engine, QueryContext, Session, type SystemLogName } from "./interpreter/context.ts";
 import { loadTables } from "./interpreter/statements/load.ts";
 import { databaseDefinition } from "./storage/catalog.ts";
 import type { Files } from "./storage/files.ts";
@@ -66,6 +67,7 @@ import { schemaViews, storedTables } from "./storage/system/stored.ts";
 import { type LogRow, SystemLog } from "./storage/system/system-log.ts";
 import { defaultUserFiles, type UserFiles, userFileFacts } from "./storage/user-files.ts";
 import { CheckpointCoordinator } from "./streaming/checkpoints/index.ts";
+import { Tasks } from "./tasks/tasks.ts";
 import type { CodeOptions } from "./udf/code.ts";
 import { dictionaryAnswers } from "./udf/dictionaries.ts";
 import { UserFunctionStore } from "./udf/store.ts";
@@ -145,6 +147,7 @@ export class LocalEngine implements Engine {
 	readonly catalog: LocalCatalog;
 	readonly logs: LogStore;
 	readonly checkpoints: CheckpointCoordinator;
+	readonly tasks: Tasks;
 	readonly settings: Settings;
 	readonly background: Background;
 	readonly services: FunctionServices;
@@ -158,8 +161,12 @@ export class LocalEngine implements Engine {
 	readonly loggers: Loggers;
 	readonly log: Engine["log"];
 	readonly #partLog = new PartLog(this);
-	readonly #deadLetters = new SystemLog(this, "mat_view_dlq", 5000);
-	readonly #systemLogs = [this.#partLog, this.#deadLetters];
+	readonly #logs: Readonly<Record<SystemLogName, SystemLog>> = {
+		mat_view_dlq: new SystemLog(this, "mat_view_dlq", 5000),
+		introspection_state_log: new SystemLog(this, "introspection_state_log", 5000),
+		stream_metric_log: new SystemLog(this, "stream_metric_log", 5000),
+	};
+	readonly #systemLogs = [this.#partLog, ...Object.values(this.#logs)];
 
 	constructor(options: EngineOptions = {}) {
 		this.files = options.files ?? new MemoryFiles();
@@ -202,6 +209,7 @@ export class LocalEngine implements Engine {
 			log: (level, message) => this.log(level, "LogStore", message),
 		});
 		this.checkpoints = new CheckpointCoordinator(this);
+		this.tasks = new Tasks(this);
 		this.catalog = new LocalCatalog(this.files, { Dictionary: (definition) => new DictionaryDatabase(definition, this.dictionaries) });
 		this.catalog.load();
 		this.catalog.addBuiltIn(databaseDefinition("system"), [...systemTables, ...storedTables(this)]);
@@ -216,6 +224,7 @@ export class LocalEngine implements Engine {
 		await loadTables(this.catalog, new QueryContext(new Session(this), { internal: true }));
 		this.logs.start(new Set(Array.from(this.catalog.savedTables(), ({ uuid }) => uuid ?? "")));
 		this.checkpoints.start();
+		this.tasks.start();
 	}
 
 	partLog(event: PartEvent): void {
@@ -223,8 +232,8 @@ export class LocalEngine implements Engine {
 		countPart(event, this.counters);
 	}
 
-	addToLog(name: "mat_view_dlq", row: LogRow): void {
-		this.#deadLetters.add(row);
+	addToLog(name: SystemLogName, row: LogRow): void {
+		this.#logs[name].add(row);
 	}
 
 	async flushLogs(): Promise<void> {
@@ -233,6 +242,7 @@ export class LocalEngine implements Engine {
 
 	/** Ends all work and writes down what is only in memory. */
 	async stop(): Promise<void> {
+		this.tasks.stop();
 		await this.checkpoints.stop();
 		if (this.files.root !== undefined && this.#systemLogs.some(({ hasRows }) => hasRows)) await this.flushLogs();
 		await this.catalog.shutdown();
