@@ -387,7 +387,7 @@ export class PartStore {
 			}
 			files.rename(part.path, path);
 			this.temporary.delete(folderOf(part.path));
-			part.path = path;
+			part.relocate(files, path);
 		}
 		this.#hasDeletedRows ||= part.hasDeletedRows;
 		if (part.inMemory && this.#keepsLog) this.#openLog().add(part, rowsOfPart(part, this.backgroundContext()));
@@ -397,16 +397,22 @@ export class PartStore {
 	}
 
 	/** Puts a complete copy of a part on another disk in its place. False if the part has been replaced or removed by now. */
-	swap(part: DataPart, copy: DataPart): boolean {
+	move(part: DataPart, copy: DataPart): boolean {
 		if (part.state !== "active") return false;
 		const path = `${this.folder}/${copy.name}`;
 		if (copy.files.exists(path)) {
 			throw new DbError("DIRECTORY_ALREADY_EXISTS", `Move is not possible: ${fullPath(copy.files, path)} already exists`);
 		}
 		copy.files.rename(copy.path, path);
-		copy.path = path;
-		this.parts.swap(part, copy);
-		this.#dropFromLog([part]);
+		if (part.inMemory) {
+			copy.relocate(copy.files, path);
+			this.parts.exchange(part, copy);
+			this.#dropFromLog([part]);
+		} else {
+			const { files, path: old } = part;
+			part.relocate(copy.files, path);
+			this.removeFolder(files, old);
+		}
 		return true;
 	}
 
@@ -472,14 +478,12 @@ export class PartStore {
 			if (part.rows === 0 && waiting.some((other) => other !== part && part.name.contains(other.name))) return false;
 			return force || part.inMemory || (part.removed <= now && now - part.removed >= lifetime);
 		});
-		unused.push(...this.parts.moved.filter(({ readers }) => readers === 0));
 		if (unused.length === 0) return 0;
 		for (const part of unused) {
-			const wasMoved = part.state === "delete_on_destroy";
 			part.state = "deleting";
 			if (part.inMemory) part.files.remove(part.path);
 			else this.removeFolder(part.files, part.path);
-			if (!wasMoved) this.record({ type: "remove", name: part.name, part });
+			this.record({ type: "remove", name: part.name, part });
 		}
 		this.parts.forget(unused);
 		this.log("debug", `Removed ${unused.length} old parts`);

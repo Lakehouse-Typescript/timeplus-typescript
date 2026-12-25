@@ -4,6 +4,7 @@ import type { Disk, Reservation } from "../disks/disk.ts";
 import { Volume } from "../disks/policy.ts";
 import type { Files } from "../files.ts";
 import { fullPath } from "../full-path.ts";
+import type { Maintenance } from "./maintenance.ts";
 import { flushPart } from "./memory-parts.ts";
 import { type DataPart, loadPart } from "./part.ts";
 import { newProgress } from "./part-log.ts";
@@ -64,21 +65,16 @@ class LargestParts {
 /** Moves parts to other disks: when a `TTL` says so, when a disk gets full, and when somebody asks for it. */
 export class PartMoves {
 	readonly #store: PartStore;
-	/** Whether a merge or a mutation works with a part. */
-	readonly #isBusy: (part: DataPart) => boolean;
-	readonly #moving = new Set<DataPart>();
+	readonly #maintenance: Maintenance;
 	readonly #running = new Set<Promise<void>>();
 	#isRunning = false;
 	#pause = firstPause;
 	#cancelTimer: (() => void) | undefined;
 
-	constructor(store: PartStore, isBusy: (part: DataPart) => boolean) {
+	constructor(store: PartStore, maintenance: Maintenance) {
 		this.#store = store;
-		this.#isBusy = isBusy;
+		this.#maintenance = maintenance;
 	}
-
-	/** Parts that are copied now, with the disk that they go to. */
-	readonly current = new Map<DataPart, Disk>();
 
 	start(): void {
 		for (const { files } of this.#store.places.writable) files.remove(`${this.#store.folder}/${MOVING}`);
@@ -107,8 +103,8 @@ export class PartMoves {
 	}
 
 	async #round(): Promise<void> {
-		const moves = this.#select();
 		try {
+			const moves = this.#select();
 			if (moves.length > 0) {
 				await this.#run(moves);
 				this.#pause = firstPause;
@@ -138,7 +134,7 @@ export class PartMoves {
 		const now = Math.floor(Date.now() / 1000);
 		const moves: Move[] = [];
 		for (const part of parts.active) {
-			if (part.inMemory || this.#isBusy(part) || this.#moving.has(part)) continue;
+			if (part.inMemory || this.#maintenance.isBusy(part)) continue;
 			const disk = places.diskOf(part);
 			const rule = chooseTtl(rules, part.content.ttl.moves, now, true);
 			const place = rule && places.destinationOf(rule);
@@ -175,7 +171,7 @@ export class PartMoves {
 				if (files.exists(path)) {
 					throw new DbError("DIRECTORY_ALREADY_EXISTS", `Move is not possible: ${fullPath(files, path)} already exists`);
 				}
-				if (this.#moving.has(part) || this.#isBusy(part)) {
+				if (this.#maintenance.isBusy(part)) {
 					const message = `Cannot move part '${part.name}' because it's participating in background process`;
 					throw new DbError("PART_IS_TEMPORARILY_LOCKED", message);
 				}
@@ -188,12 +184,10 @@ export class PartMoves {
 	}
 
 	async #run(moves: readonly Move[]): Promise<void> {
-		for (const { part } of moves) this.#moving.add(part);
+		const release = this.#maintenance.hold(moves.map(({ part }) => part));
 		const work = this.#moveAll(moves).finally(() => {
-			for (const { part, reservation } of moves) {
-				this.#moving.delete(part);
-				reservation.release();
-			}
+			release();
+			for (const { reservation } of moves) reservation.release();
 			this.#running.delete(work);
 		});
 		this.#running.add(work);
@@ -206,7 +200,6 @@ export class PartMoves {
 		for (const { part, reservation } of moves) {
 			const started = performance.now();
 			const { disk } = reservation;
-			this.current.set(part, disk);
 			const record = (result: { part?: DataPart; error?: DbError }): void => {
 				const milliseconds = Math.floor(performance.now() - started);
 				store.record({ type: "move", name: part.name, sources: [part], milliseconds, progress: newProgress(), ...result });
@@ -215,17 +208,14 @@ export class PartMoves {
 			try {
 				const copy = await this.#copy(part, disk.files, path);
 				if (!this.#isRunning) throw cancelled();
-				if (!store.swap(part, copy)) disk.files.remove(path);
+				if (!store.move(part, copy)) disk.files.remove(path);
 				record({ part: copy });
 			} catch (error) {
 				disk.files.remove(path);
 				record({ error: toDbError(error) });
 				throw error;
-			} finally {
-				this.current.delete(part);
 			}
 		}
-		store.clearOldParts();
 	}
 
 	/** Copies a part to another disk. Others have their turn between the pieces. */

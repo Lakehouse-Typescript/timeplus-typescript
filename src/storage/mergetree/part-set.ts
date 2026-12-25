@@ -31,7 +31,6 @@ export class PartSet {
 	#outdated: readonly DataPart[] = [];
 	/** The same parts in the order of their names, once somebody has asked for it. */
 	#outdatedByName: DataPart[] | undefined;
-	#moved: readonly DataPart[] = [];
 	#rows = 0;
 	#bytes = 0;
 
@@ -43,11 +42,6 @@ export class PartSet {
 	/** Parts that were replaced and are not removed yet. */
 	get outdated(): readonly DataPart[] {
 		return this.#outdated;
-	}
-
-	/** Parts with a copy on another disk that has taken their place. */
-	get moved(): readonly DataPart[] {
-		return this.#moved;
 	}
 
 	/** The highest level of the outdated parts whose names come between those of two others, or 0. */
@@ -120,13 +114,9 @@ export class PartSet {
 		this.#replace(parts, [], time);
 	}
 
-	/** Puts a copy on another disk in the place of a part. */
-	swap(part: DataPart, copy: DataPart): void {
-		this.#active = this.#active.map((one) => (one === part ? copy : one));
-		copy.state = "active";
-		part.state = "delete_on_destroy";
-		this.#bytes += copy.bytes - part.bytes;
-		this.#moved = [...this.#moved, part];
+	/** Puts a copy in the place of a part. */
+	exchange(part: DataPart, copy: DataPart): void {
+		this.#replace([part], [copy]);
 	}
 
 	#replace(old: readonly DataPart[], added: readonly DataPart[], time = Date.now()): void {
@@ -159,7 +149,6 @@ export class PartSet {
 	forget(parts: readonly DataPart[]): void {
 		const gone = new Set(parts);
 		this.#setOutdated(this.#outdated.filter((part) => !gone.has(part)));
-		this.#moved = this.#moved.filter((part) => !gone.has(part));
 	}
 
 	#setOutdated(parts: readonly DataPart[]): void {

@@ -93,7 +93,7 @@ export class MergeTreeTable extends Table {
 		this.mutations = new MutationQueue(this.store);
 		const { store, mutations } = this;
 		this.maintenance = new Maintenance({ store, mutations, mutate: (...args) => this.#mutatePart(...args), committedSequence });
-		this.moves = new PartMoves(store, this.maintenance.isBusy);
+		this.moves = new PartMoves(store, this.maintenance);
 	}
 
 	override get features(): TableFeatures {

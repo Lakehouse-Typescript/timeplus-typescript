@@ -94,9 +94,8 @@ export function filesOfColumn(
 
 /** Some rows of a table in the order of its key, in files that never change. */
 export class DataPart {
-	readonly files: Files;
-	/** Folder of the part. It changes when the part is renamed. */
-	path: string;
+	#files: Files;
+	#path: string;
 	name: PartName;
 	readonly schema: PartSchema;
 	readonly content: PartContent;
@@ -118,14 +117,32 @@ export class DataPart {
 	#samples: Map<string, Column> | undefined;
 
 	constructor(files: Files, path: string, name: PartName, schema: PartSchema, content: PartContent, parent?: DataPart) {
-		this.files = files;
-		this.path = path;
+		this.#files = files;
+		this.#path = path;
 		this.name = name;
 		this.schema = schema;
 		this.content = content;
 		this.parent = parent;
 		this.#primaryIndex = content.primaryIndex;
 		this.#columns = new Map(content.columns.map((column, i) => [column.name, i]));
+	}
+
+	get files(): Files {
+		return this.#files;
+	}
+
+	/** The folder of the part. */
+	get path(): string {
+		return this.#path;
+	}
+
+	/** Says that the files have another folder now, which may be on another disk. Who reads the part goes on with that. */
+	relocate(files: Files, path: string): void {
+		for (const projection of this.content.projections.values()) {
+			projection.relocate(files, path + projection.path.slice(this.#path.length));
+		}
+		this.#files = files;
+		this.#path = path;
 	}
 
 	get columns(): Header {

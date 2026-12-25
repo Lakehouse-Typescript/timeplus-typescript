@@ -107,6 +107,16 @@ export class Maintenance {
 
 	isBusy = (part: DataPart): boolean => this.#busy.has(part);
 
+	/** Keeps merges and mutations away from parts until the returned function is called. */
+	hold(parts: readonly DataPart[]): () => void {
+		for (const part of parts) this.#busy.add(part);
+		return () => {
+			for (const part of parts) this.#busy.delete(part);
+			this.#notify();
+			this.trigger();
+		};
+	}
+
 	get #pool(): { busy: number; ttlMerges: number } {
 		const { engine } = this.#store;
 		let pool = pools.get(engine);
@@ -411,7 +421,7 @@ export class Maintenance {
 	async merge(order: MergeOrder): Promise<string | undefined> {
 		if (this.#mergeStops > 0) throw new DbError("ABORTED", "Cancelled merging parts");
 		let selected = this.#select(order);
-		while (order.final && order.partition !== undefined && "reason" in selected && this.#works.size > 0) {
+		while (order.final && order.partition !== undefined && "reason" in selected && this.#busy.size > 0) {
 			await this.#change(order.context);
 			selected = this.#select(order);
 		}
