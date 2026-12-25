@@ -3,7 +3,8 @@ import { join } from "node:path";
 import { getCACertificates, type SecureContextOptions } from "node:tls";
 import { DbError, SystemError } from "../../common/errors.ts";
 import { type Host, isOwnMachine, type TlsOptions as OutgoingTls } from "../../connectors/host.ts";
-import { type PatientFetch, patientFetch } from "../../connectors/patient-fetch.ts";
+import { nodeFetch } from "../../connectors/node-host.ts";
+import type { PatientFetch } from "../../connectors/patient-fetch.ts";
 import { Configuration, newNode } from "./node.ts";
 
 /** Reads how connections are encrypted: the elements `openSSL.server` and `openSSL.client` of a configuration. */
@@ -112,7 +113,7 @@ export function configuredFetch(config: Configuration, host: Host): PatientFetch
 	const isLoose = client?.string("verificationMode").toLowerCase() === "none";
 	const accepts = client?.string("invalidCertificateHandler.name") === "AcceptCertificateHandler";
 	if (!client || !(isLoose || accepts || client.has("caConfig") || client.has("certificateFile") || client.has("privateKeyFile")))
-		return patientFetch;
+		return nodeFetch;
 	let own: PatientFetch | undefined;
 	return async (input, init) => {
 		own ??= host.fetchWith(outgoingTls(config));

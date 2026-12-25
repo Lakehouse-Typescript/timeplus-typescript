@@ -1,6 +1,7 @@
 import assert from "node:assert/strict";
 import { createServer, type Server, type Socket } from "node:net";
 import { test } from "node:test";
+import { nodeFetch } from "../../src/connectors/node-host.ts";
 import { type PatientInit, patientFetch } from "../../src/connectors/patient-fetch.ts";
 import { TestClient } from "../system/support.ts";
 
@@ -42,4 +43,9 @@ test("fetch of Node.js with a limit for the connection", async () => {
 	assert.equal(await answer.text(), "hi");
 	for (const socket of sockets) socket.destroy();
 	server.close();
+});
+
+test("ports that fetch refuses are for servers too", async () => {
+	await assert.rejects(fetch("http://127.0.0.1:1/"), ({ cause }: Error) => /bad port/.test(String(cause)));
+	await assert.rejects(nodeFetch("http://127.0.0.1:1/"), ({ cause }: Error) => (cause as { code?: string }).code === "ECONNREFUSED");
 });

@@ -6,7 +6,6 @@ import { resolve } from "node:path";
 import { Readable } from "node:stream";
 import { type ConnectionOptions, connect as connectSecure, type PeerCertificate } from "node:tls";
 import { DiskFiles } from "../storage/disk-files.ts";
-import type { PatientFetch } from "./patient-fetch.ts";
 import {
 	type Address,
 	type Connection,
@@ -16,6 +15,7 @@ import {
 	type Host,
 	type TlsOptions,
 } from "./host.ts";
+import { type PatientFetch, patientFetch } from "./patient-fetch.ts";
 
 /** Connections, files and variables of the machine that Node.js runs on. */
 
@@ -210,6 +210,23 @@ function requestWith(tls: TlsOptions): PatientFetch {
 		});
 	};
 }
+
+/** Ports of other services, which `fetch` refuses for the sake of web pages. */
+const refusedPorts = new Set(
+	(
+		"1 7 9 11 13 15 17 19 20 21 22 23 25 37 42 43 53 69 77 79 87 95 101 102 103 104 109 110 111 113 115 117 119 123 135 137 139 143 161 179 " +
+		"389 427 465 512 513 514 515 526 530 531 532 540 548 554 556 563 587 601 636 989 990 993 995 1719 1720 1723 2049 3659 4045 4190 " +
+		"5060 5061 6000 6566 6665 6666 6667 6668 6669 6679 6697 10080"
+	).split(" "),
+);
+
+const requestAnywhere = requestWith({ verifies: true });
+
+/** `fetch` for servers on any port. */
+export const nodeFetch: PatientFetch = (input, init) => {
+	const { port } = new URL(input instanceof Request ? input.url : input);
+	return refusedPorts.has(port) ? requestAnywhere(input, init) : patientFetch(input, init);
+};
 
 /** The machine as a {@link Host}. */
 export class NodeHost implements Host {
