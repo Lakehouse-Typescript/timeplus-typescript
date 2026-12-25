@@ -86,6 +86,15 @@ describe("library", () => {
 			await assert.rejects(db.query("SELECT 1"), failure("ABORTED", /closed/));
 		}));
 
+	test("a query that waits for rows fails if the database is closed", () =>
+		withDatabase(async (db) => {
+			await db.exec("CREATE STREAM events (id int32)");
+			const rows = db.query("SELECT id FROM events LIMIT 1");
+			await wait(20);
+			await db.close();
+			await assert.rejects(rows, failure("ABORTED", /was closed/));
+		}));
+
 	test("a query that does not end is refused, and one with a LIMIT is not", () =>
 		withDatabase(async (db) => {
 			await db.exec("CREATE STREAM events (id int32)");
@@ -221,7 +230,7 @@ describe("library", () => {
 		const visit = (file: string): void => {
 			if (seen.has(file)) return;
 			seen.add(file);
-			const text = readFileSync(file, "utf8");
+			const text = readFileSync(file, "utf8").replace(/`[^`]*`/g, "");
 			for (const [, isType, name] of text.matchAll(/^(?:import|export)\s+(type\s)?(?:[^"';]*?\sfrom\s+)?"([^"]+)"/gm)) {
 				if (isType) continue;
 				if (name!.startsWith(".")) visit(resolve(dirname(file), name!));

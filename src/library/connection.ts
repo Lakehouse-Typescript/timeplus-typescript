@@ -107,6 +107,16 @@ class RowReader<Row> {
 	}
 }
 
+class ConnectionClosed extends DbError {
+	constructor() {
+		super("ABORTED", "The connection was closed");
+	}
+
+	override addMessage(): this {
+		return this;
+	}
+}
+
 /** One statement that runs. */
 class Running {
 	readonly context: QueryContext;
@@ -127,10 +137,21 @@ class Running {
 		try {
 			if (rows) for await (const chunk of rows) if (chunk.rows > 0) yield chunk;
 			this.signal?.throwIfAborted();
+			// A query that waits when it is cancelled ends without an error.
+			this.context.checkCancelled();
 		} catch (error) {
 			throw publicError(error, this.signal);
 		} finally {
 			this.close();
+		}
+	}
+
+	/** Like {@link chunks}, but if the connection is closed they just end. */
+	async *chunksUntilClosed(): AsyncGenerator<Chunk, void> {
+		try {
+			yield* this.chunks();
+		} catch (error) {
+			if (!(this.context.abort.signal.reason instanceof ConnectionClosed)) throw error;
 		}
 	}
 
@@ -157,7 +178,7 @@ export class RowStream<Row> implements AsyncIterable<Row>, AsyncDisposable {
 
 	/** The rows in the groups in which the query gives them, which is faster than one by one. */
 	async *batches(): AsyncGenerator<Row[], void> {
-		for await (const chunk of this.#running.chunks()) yield this.#reader.read(chunk);
+		for await (const chunk of this.#running.chunksUntilClosed()) yield this.#reader.read(chunk);
 	}
 
 	async *[Symbol.asyncIterator](): AsyncGenerator<Row, void> {
@@ -199,7 +220,7 @@ export class FormattedStream implements AsyncIterable<Uint8Array> {
 				header.map(({ name, type }, i) => ({ name, type, column: columns[i]! })),
 				count,
 			);
-		for await (const chunk of this.#running.chunks()) {
+		for await (const chunk of this.#running.chunksUntilClosed()) {
 			output.write(blockOf(chunk));
 			output.flush();
 			const bytes = output.take();
@@ -491,7 +512,7 @@ export class Connection implements AsyncDisposable {
 	/** Ends all statements of the connection that still run. */
 	async close(): Promise<void> {
 		this.#isOpen = false;
-		for (const context of [...this.#running]) context.abort.abort(new DbError("QUERY_WAS_CANCELLED", "The connection was closed"));
+		for (const context of [...this.#running]) context.abort.abort(new ConnectionClosed());
 	}
 
 	async [Symbol.asyncDispose](): Promise<void> {
