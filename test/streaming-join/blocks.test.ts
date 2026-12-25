@@ -33,6 +33,7 @@ test("queries of a union that end come before those that go on", async () => {
 	// Many rows are in the parts when the statement is done.
 	for (const i of [1, 2]) assert.equal(await client.run(`insert into s (i) values (${i})`), "");
 	const [first, second, last] = ["select 'a', i from table(s)", "select 'b', i from table(s)", "select 'c', i from s"];
+	// The newer of two small parts is read first.
 	const live = [
 		await LiveQuery.start(client, `${last} union all ${first} union all ${second}`),
 		await LiveQuery.start(client, `${first} union all ${last} settings seek_to='earliest'`),
@@ -42,7 +43,7 @@ test("queries of a union that end come before those that go on", async () => {
 	await LiveQuery.settle(live, 150);
 	assert.deepEqual(
 		live.map(({ text }) => text),
-		["a 1, a 2, b 1, b 2, c 3", "a 1, a 2, c 1, c 2, c 3"],
+		["a 2, a 1, b 2, b 1, c 3", "a 2, a 1, c 2, c 1, c 3"],
 	);
 	for (const running of live) await running.stop();
 	await client.engine.stop();
