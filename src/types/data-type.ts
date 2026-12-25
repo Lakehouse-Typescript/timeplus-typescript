@@ -337,8 +337,11 @@ export function setServerTimeZone(name: string): void {
 	serverTimeZone = name;
 }
 
+const nameEscapes: Readonly<Record<string, string>> = { "\b": "b", "\f": "f", "\n": "n", "\r": "r", "\t": "t", "\0": "0" };
+
+/** Text as an SQL literal inside of the name of a type. */
 export function quoteName(text: string): string {
-	return `'${text.replace(/[\\']/g, "\\$&")}'`;
+	return `'${text.replace(/[\b\f\n\r\t\0\\']/g, (char) => `\\${nameEscapes[char] ?? char}`)}'`;
 }
 
 /** Seconds since 1970-01-01 00:00:00 UTC, in 32 bits. */
@@ -533,7 +536,7 @@ export class EnumType extends DataType {
 
 	nameOf(value: number): string {
 		const name = this.byValue.get(value);
-		if (name === undefined) throw new DbError("BAD_ARGUMENTS", `Unexpected value ${value} in enum`);
+		if (name === undefined) throw new DbError("UNKNOWN_ELEMENT_OF_ENUM", `Unexpected value ${value} in enum`);
 		return name;
 	}
 

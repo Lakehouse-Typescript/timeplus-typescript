@@ -236,6 +236,8 @@ export class LowCardinalityBuilder implements ColumnBuilder {
 	readonly #dictionary: ColumnBuilder;
 	readonly #known = new Map<unknown, number>();
 	#indexes: Uint32Array;
+	/** Takes single values that are read from outside. */
+	#value: ColumnBuilder | undefined;
 	size = 0;
 
 	constructor(dictionary: ColumnBuilder, capacity = 16) {
@@ -270,6 +272,18 @@ export class LowCardinalityBuilder implements ColumnBuilder {
 	/** Appends a row of a column of the type of the dictionary. */
 	appendPlain(source: Column, row: number): void {
 		this.append(source.get(row));
+	}
+
+	/** Appends the value that `read` puts into a builder of the type of the dictionary; nothing if it gives false. */
+	appendRead(read: (builder: ColumnBuilder) => boolean): boolean {
+		if (!this.#value) {
+			const values = this.#dictionary.finish();
+			this.#value = values.builder(1);
+			this.#dictionary.appendRange(values, 0, values.size);
+		}
+		if (!read(this.#value)) return false;
+		this.appendPlain(this.#value.finish(), 0);
+		return true;
 	}
 
 	appendFrom(source: Column, row: number): void {

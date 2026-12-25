@@ -172,6 +172,8 @@ export class VectorBuilder implements ColumnBuilder {
 	readonly kind: VectorKind;
 	data: VectorArray;
 	size = 0;
+	/** The words of {@link data} for 64-bit integers, made when they are needed first. */
+	#words: Int32Array | undefined;
 
 	constructor(kind: VectorKind, capacity = 16) {
 		this.kind = kind;
@@ -184,11 +186,27 @@ export class VectorBuilder implements ColumnBuilder {
 		const grown = allocateVector(this.kind, Math.max(needed, this.data.length * 2));
 		(grown as Uint8Array).set(this.data.subarray(0, this.size) as Uint8Array);
 		this.data = grown;
+		this.#words = undefined;
 	}
 
 	append(value: Value): void {
 		if (this.size === this.data.length) this.reserve(1);
 		(this.data as unknown as Value[])[this.size++] = value;
+	}
+
+	/** Appends a 64-bit integer given by its low and high 32 bits. */
+	appendWords(low: number, high: number): void {
+		if (this.size === this.data.length) this.reserve(1);
+		if (!this.#words) this.#words = wordsOf(this.data as BigArray);
+		this.#words[2 * this.size] = low;
+		this.#words[2 * this.size + 1] = high;
+		this.size++;
+	}
+
+	/** Appends a whole number given as a JavaScript number, to columns of 64 bits, too. */
+	appendInteger(value: number): void {
+		if (this.kind === "u64" || this.kind === "i64") this.appendWords(value, Math.floor(value / 4294967296));
+		else this.append(value);
 	}
 
 	appendDefault(): void {
@@ -214,6 +232,7 @@ export class VectorBuilder implements ColumnBuilder {
 	finish(): ColumnVector {
 		const column = new ColumnVector(this.kind, this.data.subarray(0, this.size));
 		this.data = allocateVector(this.kind, 4);
+		this.#words = undefined;
 		this.size = 0;
 		return column;
 	}

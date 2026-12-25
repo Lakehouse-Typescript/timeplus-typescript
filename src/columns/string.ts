@@ -268,6 +268,15 @@ export class FixedStringBuilder implements ColumnBuilder {
 		this.size++;
 	}
 
+	/** Appends bytes `[start, end)` of `source`, which must not be more than fit. */
+	appendBytes(source: Uint8Array, start = 0, end: number = source.length): void {
+		this.#reserve(1);
+		const position = this.size * this.width;
+		for (let i = start; i < end; i++) this.chars[position + i - start] = source[i]!;
+		this.chars.fill(0, position + end - start, position + this.width);
+		this.size++;
+	}
+
 	appendDefault(): void {
 		this.#reserve(1);
 		this.chars.fill(0, this.size * this.width, (this.size + 1) * this.width);
