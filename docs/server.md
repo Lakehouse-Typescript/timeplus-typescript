@@ -100,6 +100,20 @@ The server reads the configuration files of Proton, in YAML or XML:
 npx timeplus-ts server --config-file=/etc/proton-server/config.yaml
 ```
 
+A small one is enough:
+
+```yaml
+path: ./data/
+listen_host: 127.0.0.1
+node:
+  tcp: { port: 8463 }
+  http: { port: 3218 }
+users_config: users.yaml
+```
+
+`users.yaml` has the users with a profile and a quota of the name `default`; the
+[guide for operation](operation.md#users) shows a whole one.
+
 Single values can stand after `--`, by their path in the file:
 
 ```sh
