@@ -60,6 +60,17 @@ test("only what the parts do not have comes from the log again after a crash", a
 	await client.engine.stop();
 });
 
+test("an UPDATE changes each row once, even if the server ends before it is noted as done", async () => {
+	const client = await StreamClient.start();
+	await client.fill("a", "create stream a (id int32, n int32)", "insert into a (id, n) values (1, 0), (2, 0)");
+	const update = "alter stream a update n = n + 1 where id = 1 settings mutations_sync = 2";
+	await client.run(update, update);
+	await client.restart((files) => files.write(`store/${client.stream("a").id.uuid}/0/committed_sn.txt`, stringToBytes("1\n2")));
+	await client.fill("a", "insert into a (id, n) values (1, 0)");
+	assert.equal(await client.run("select id, n from table(a) order by id, n"), "1\t0\n1\t2\n2\t0");
+	await client.engine.stop();
+});
+
 test("a broken definition keeps neither the other tables nor its own log away", async () => {
 	const client = await StreamClient.start();
 	await client.fill("a", "create stream a (id int32)", "insert into a (id) values (1)");

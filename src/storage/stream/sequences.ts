@@ -120,6 +120,31 @@ export class CommittedSequence {
 	}
 }
 
+/**
+ * `command_sn.txt`: the last record that made a mutation, and the last block that was there before. If the server ends before the
+ * record is committed, this tells whether the mutation has begun, so that no row is changed twice.
+ */
+export class BegunCommand {
+	readonly #files: Files;
+	readonly #path: string;
+
+	constructor(files: Files, folder: string) {
+		this.#files = files;
+		this.#path = `${folder}/command_sn.txt`;
+	}
+
+	save(sn: number, lastBlock: number): void {
+		this.#files.write(this.#path, new TextEncoder().encode(`1\n${sn}\n${lastBlock}`), { sync: true });
+	}
+
+	/** The last block before the command of a record; nothing if it has not begun. */
+	lastBlockBefore(sn: number): number | undefined {
+		if (!this.#files.exists(this.#path)) return undefined;
+		const [version, saved, block] = new TextDecoder().decode(this.#files.read(this.#path)).split("\n");
+		return version === "1" && Number(saved) === sn && block !== undefined ? Number(block) : undefined;
+	}
+}
+
 function parse(text: string): number {
 	const [version, sn] = text.split("\n");
 	return version === "1" && /^-?\d+$/.test(sn ?? "") ? Number(sn) : -1;

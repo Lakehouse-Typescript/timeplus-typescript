@@ -2,9 +2,11 @@ import { Block } from "../../common/block.ts";
 import { DbError } from "../../common/errors.ts";
 import type { QueryContext } from "../../interpreter/context.ts";
 import { type AlterCommand, formatNode, parseStatement } from "../../parser/index.ts";
+import { formatCommands } from "../mergetree/mutation-queue.ts";
 import type { MergeTreeTable } from "../mergetree/table.ts";
 import { controlHeaders, encodeRecord, type LogRecord, type Operation, operations } from "../nativelog/record.ts";
 import type { MutationCommand, OptimizeRequest, PartitionCommand, TableId } from "../table.ts";
+import type { BegunCommand } from "./sequences.ts";
 
 /**
  * Statements that change rows go through the log like rows do, so that each shard carries them out after the rows that were there
@@ -62,8 +64,36 @@ function alterOf(text: string): AlterCommand {
 	throw new DbError("SYNTAX_ERROR", "Failed to parse ALTER query or empty command list");
 }
 
+/** A record that is carried out, and what is known if the server ended in the middle of it. */
+interface CommandPlace {
+	readonly sn: number;
+	readonly begun: BegunCommand;
+}
+
+async function mutateOnce(
+	storage: MergeTreeTable,
+	command: MutationCommand,
+	context: QueryContext,
+	{ sn, begun }: CommandPlace,
+): Promise<void> {
+	const { store, mutations, maintenance } = storage;
+	const before = begun.lastBlockBefore(sn);
+	if (before !== undefined) {
+		const text = formatCommands([command]);
+		const found = mutations.list.find(({ version, commands }) => version > before && formatCommands(commands) === text);
+		if (found) return maintenance.waitForMutation(found.version, context);
+	}
+	begun.save(sn, store.lastBlock);
+	await storage.mutate([command], context);
+}
+
 /** Carries out what a record says. It is done when all rows are as they should be. */
-export async function runCommand(storage: MergeTreeTable, { operation, block }: LogRecord, context: QueryContext): Promise<void> {
+export async function runCommand(
+	storage: MergeTreeTable,
+	{ operation, block }: LogRecord,
+	context: QueryContext,
+	place: CommandPlace,
+): Promise<void> {
 	const text = block.columns[2]!.column.get(0) as string;
 	switch (operation) {
 		case operations.truncate:
@@ -74,10 +104,8 @@ export async function runCommand(storage: MergeTreeTable, { operation, block }: 
 			return;
 		case operations.deleteRows:
 		case operations.rebuildIndex:
-		case operations.dropIndex: {
-			await storage.mutate([alterOf(text) as MutationCommand], context);
-			return;
-		}
+		case operations.dropIndex:
+			return mutateOnce(storage, alterOf(text) as MutationCommand, context, place);
 		case operations.optimize: {
 			const statement = text === "" ? undefined : parseStatement(text);
 			const [final, deduplicate, columns] = block.columns.slice(3).map(({ column }) => column.get(0));

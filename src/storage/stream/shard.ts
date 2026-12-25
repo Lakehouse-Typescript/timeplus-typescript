@@ -15,7 +15,7 @@ import { runCommand } from "./commands.ts";
 import type { StreamDefinition } from "./definition.ts";
 import { type RecordBatch, RecordJoiner, sequencesOf } from "./records.ts";
 import type { SchemaHistory } from "./schemas.ts";
-import { CommittedSequence, type MissingRange, missingRanges, newestKeys, SeenKeys } from "./sequences.ts";
+import { BegunCommand, CommittedSequence, type MissingRange, missingRanges, newestKeys, SeenKeys } from "./sequences.ts";
 
 /** Bytes of the log that are read at a time. */
 const readSize = 1 << 20;
@@ -82,6 +82,7 @@ export class StreamShard {
 	readonly storage: MergeTreeTable | undefined;
 	readonly #options: ShardOptions;
 	readonly #committedFile: CommittedSequence | undefined;
+	readonly #begun: BegunCommand | undefined;
 	readonly #context: QueryContext;
 	#log: StreamLog | undefined;
 	#reader: LogReader | undefined;
@@ -117,6 +118,7 @@ export class StreamShard {
 		const folder = `${path}/${shard}`;
 		if (kind !== "memory") {
 			this.#committedFile = new CommittedSequence(files, folder);
+			this.#begun = new BegunCommand(files, folder);
 			const metadata = { ...definition.metadata, version: 0 };
 			const keyed = definition.semantic === "changelog_kv" || definition.semantic === "versioned_kv";
 			this.storage = new MergeTreeTable(
@@ -465,7 +467,7 @@ export class StreamShard {
 		const { sn } = entry;
 		try {
 			const record = this.#read(entry);
-			await runCommand(this.storage!, record, this.#context);
+			await runCommand(this.storage!, record, this.#context, { sn, begun: this.#begun! });
 			if (record.operation === operations.truncate) this.#left = [];
 		} catch (error) {
 			this.#logMessage("error", `Failed to carry out the statement of record ${sn}: ${error}`);
