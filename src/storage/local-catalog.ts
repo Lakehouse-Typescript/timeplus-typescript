@@ -45,6 +45,10 @@ class LocalDatabase implements Database, DatabaseChanges {
 	/** Folder with the definitions of the tables; undefined if they are not kept. */
 	readonly #folder: string | undefined;
 	readonly #tables = new Map<string, Table>();
+	/** Definitions of detached tables, if they are not in files. */
+	readonly #detached = new Map<string, CreateQuery>();
+	/** Detached tables whose definitions Proton keeps for all servers of a cluster. Nobody finds them before the next start. */
+	readonly #hidden = new Set<string>();
 	/** Tables of the engine itself that nobody has asked for yet. */
 	readonly #builtIn = new Map<string, () => Table>();
 
@@ -100,8 +104,10 @@ class LocalDatabase implements Database, DatabaseChanges {
 	savedDefinition(name: string): CreateQuery | undefined {
 		const table = this.table(name);
 		if (table) return table.definition;
+		if (this.#hidden.has(name)) return undefined;
 		const path = this.definitionPath(name);
-		if (!path || !this.#files.exists(path)) return undefined;
+		if (!path) return this.#detached.get(name);
+		if (!this.#files.exists(path)) return undefined;
 		const definition = parseDefinition(this.#files, path);
 		definition.database = this.name;
 		definition.table = name;
@@ -114,7 +120,8 @@ class LocalDatabase implements Database, DatabaseChanges {
 		const names = this.#files.list(this.#folder);
 		for (const file of names) {
 			if (!file.endsWith(".sql") || names.includes(file + DETACHED)) continue;
-			yield this.savedDefinition(unescapeFileName(file.slice(0, -4)))!;
+			const definition = this.savedDefinition(unescapeFileName(file.slice(0, -4)));
+			if (definition) yield definition;
 		}
 	}
 
@@ -127,6 +134,8 @@ class LocalDatabase implements Database, DatabaseChanges {
 	/** Adds a table that has its definition already. */
 	attach(table: Table): void {
 		this.#tables.set(table.id.name, table);
+		this.#detached.delete(table.id.name);
+		this.#hidden.delete(table.id.name);
 	}
 
 	add(table: Table, user?: string): void {
@@ -154,9 +163,12 @@ class LocalDatabase implements Database, DatabaseChanges {
 	}
 
 	detach(name: string, permanently: boolean): void {
+		const table = this.#tables.get(name);
 		this.#tables.delete(name);
 		this.#builtIn.delete(name);
 		const path = this.definitionPath(name);
+		if (!path && table?.definition) this.#detached.set(name, table.definition);
+		if (path && table && sharedEngines.has(table.engine)) this.#hidden.add(name);
 		if (permanently && path) this.#files.write(path + DETACHED, new Uint8Array());
 	}
 
@@ -186,7 +198,7 @@ class LocalDatabase implements Database, DatabaseChanges {
 	checkName(name: string): void {
 		if (this.engine === "Lazy") throw new DbError("UNSUPPORTED_METHOD", "Lazy engine can be used only with *Log tables.");
 		const path = this.definitionPath(name);
-		if (!path || !this.#files.exists(path)) return;
+		if (!path || this.#hidden.has(name) || !this.#files.exists(path)) return;
 		const how = this.#files.exists(path + DETACHED) ? "detached permanently" : "detached";
 		throw new DbError("STREAM_ALREADY_EXISTS", `Metadata ${backQuote(this.name)}.${backQuote(name)} already exists (${how})`);
 	}

@@ -23,7 +23,7 @@ import { addDefaultDatabase } from "../default-database.ts";
 import { registerStatement } from "../execute.ts";
 import { applyWithSubquery, collectRequiredColumns, normalizeFunctionNames } from "../rewrite/index.ts";
 import { QueryRewriteContext } from "../rewrite-context.ts";
-import { databaseOf, nameOf, nothing, rowsOf } from "./common.ts";
+import { databaseOf, isStreaming, nameOf, nothing, rowsOf } from "./common.ts";
 import { declarationsOf } from "./create.ts";
 import { dependenciesOf } from "./dependencies.ts";
 
@@ -69,8 +69,8 @@ const forStreams: ReadonlySet<AlterCommand["kind"]> = new Set([
 	"modify_comment",
 ]);
 
-function checkStreaming({ features, engine }: Table, command: AlterCommand): void {
-	if (!features.streaming) return;
+/** Streams, and views that read from one, allow less than other tables. */
+function checkStreaming({ engine }: Table, command: AlterCommand): void {
 	if (!forStreams.has(command.kind)) {
 		const type = command.kind === "modify_comment" ? "MODIFY_COMMENT" : alterTypeOf(command);
 		throw new DbError("NOT_IMPLEMENTED", `ALTER STREAM command '${type}' is not allowed`);
@@ -421,8 +421,9 @@ registerStatement("alter", async (query, context) => {
 		addDefaultDatabase(command, table.id.database, context);
 	}
 
+	const streaming = await isStreaming(table, context);
 	for (const command of commands) {
-		checkStreaming(table, command);
+		if (streaming) checkStreaming(table, command);
 		if (command.kind !== "materialize_ttl" || table.metadata.ttl?.definition.length || table.metadata.columnTtl?.size) continue;
 		throw new DbError("INCORRECT_QUERY", `Cannot MATERIALIZE TTL as there is no TTL set for stream ${nameOf(table.id)}`);
 	}

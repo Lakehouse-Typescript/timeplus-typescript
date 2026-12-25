@@ -4,7 +4,7 @@ import { backQuoteIfNeeded } from "../../parser/index.ts";
 import type { Table } from "../../storage/table.ts";
 import type { QueryContext } from "../context.ts";
 import { registerStatement } from "../execute.ts";
-import { checkRemoval, databaseOf, dropTable, nameOf, nothing, targetId } from "./common.ts";
+import { checkRemoval, databaseOf, dropTable, isStreaming, nameOf, nothing, targetId } from "./common.ts";
 
 const isAnyView = ({ engine }: Table): boolean =>
 	engine === "View" || engine === "MaterializedView" || engine === "ScheduledMaterializedView";
@@ -46,7 +46,7 @@ function checkRight(table: Table, context: QueryContext, rights = rightToDrop(ta
 const rightToDrop = (table: Table): string => `DROP ${isAnyView(table) ? "VIEW" : isDictionary(table) ? "DICTIONARY" : "TABLE"}`;
 
 async function detach(table: Table, permanently: boolean, context: QueryContext): Promise<void> {
-	if (table.features.streaming) throw new DbError("NOT_IMPLEMENTED", "DETACH STREAM is not supported");
+	if (await isStreaming(table, context)) throw new DbError("NOT_IMPLEMENTED", "DETACH STREAM is not supported");
 	if (isExternalTable(table)) throw new DbError("NOT_IMPLEMENTED", "Cannot DETACH external table");
 	if (isDictionary(table)) throw new DbError("NOT_IMPLEMENTED", "DETACH DICTIONARY");
 	checkRight(table, context);
@@ -61,7 +61,7 @@ async function truncate(table: Table, context: QueryContext): Promise<void> {
 	const fail = (message: string): void => {
 		throw new DbError("SYNTAX_ERROR", message);
 	};
-	if (table.features.streaming && table.engine !== "Stream") fail("TRUNCATE STREAM is not supported");
+	if (table.engine !== "Stream" && (await isStreaming(table, context))) fail("TRUNCATE STREAM is not supported");
 	if (isExternalTable(table)) fail("Cannot TRUNCATE external table");
 	if (isDictionary(table)) fail("Cannot TRUNCATE dictionary");
 	checkRight(table, context, "TRUNCATE");

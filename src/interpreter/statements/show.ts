@@ -7,7 +7,7 @@ import { definitionOfSystemTable } from "../../storage/system/system-table.ts";
 import { type DataType, types } from "../../types/index.ts";
 import type { QueryContext } from "../context.ts";
 import { registerStatement } from "../execute.ts";
-import { rowsOf, runInstead } from "./common.ts";
+import { noDefinition, rowsOf, runInstead } from "./common.ts";
 import { showAccess } from "./show-access.ts";
 import { showObjects, showVersions } from "./show-objects.ts";
 
@@ -25,13 +25,13 @@ function definitionOf({ object, database, table, temporary }: ShowCreateQuery, c
 		return catalog.getDatabase(database ?? currentDatabase).definition;
 	}
 	const isTemporary = temporary || (database === undefined && session.temporaryTables.has(table!));
-	const name = isTemporary ? "" : (database ?? currentDatabase);
-	const found = isTemporary ? session.temporaryTables.get(table!) : catalog.getDatabase(name).table(table!);
-	if (!found) {
-		if (isTemporary) throw new DbError("UNKNOWN_STREAM", `Temporary stream ${backQuote(table!)} doesn't exist`);
-		throw new DbError("CANNOT_GET_CREATE_STREAM_QUERY", `Stream ${backQuote(table!)} doesn't exist`);
+	const home = isTemporary ? undefined : catalog.getDatabase(database ?? currentDatabase);
+	const found = home ? home.table(table!) : session.temporaryTables.get(table!);
+	const saved = found ? found.definition : home?.changes?.savedDefinition(table!);
+	if (!found && !saved) {
+		throw home ? noDefinition(home, table!) : new DbError("UNKNOWN_STREAM", `Temporary stream ${backQuote(table!)} doesn't exist`);
 	}
-	const definition = found.definition ?? (found.id.database === "system" ? definitionOfSystemTable(found) : undefined);
+	const definition = saved ?? (found?.id.database === "system" ? definitionOfSystemTable(found) : undefined);
 	if (!definition) {
 		throw new DbError("THERE_IS_NO_QUERY", `Unable to show the create query of ${table}. Maybe it was created by the system.`);
 	}
@@ -50,7 +50,7 @@ registerStatement("show_create", async (query, context) => {
 		const { database = context.currentDatabase, table: name = "", uuid } = definition;
 		return rowsOf(showVersions(query, { database, name, uuid }, context));
 	}
-	const text = definitionText(definition, settings.bool("show_uuid"), { hidePasswords: true });
+	const text = definitionText({ ...definition, attach: false }, settings.bool("show_uuid"), { hidePasswords: true });
 	if (settings.bool("verbose") && query.object === "stream") {
 		return oneRow(["statement", types.string, text], ["placements", types.string, ""]);
 	}

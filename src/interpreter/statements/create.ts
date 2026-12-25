@@ -2,7 +2,7 @@ import { checkCodec } from "../../common/compression/index.ts";
 import { DbError, toDbError } from "../../common/errors.ts";
 import { randomUuid } from "../../common/uuid.ts";
 import type { ColumnDeclaration, CreateQuery, Expression } from "../../parser/ast.ts";
-import { backQuote, backQuoteIfNeeded, cloneNode, formatNode } from "../../parser/index.ts";
+import { backQuoteIfNeeded, cloneNode, formatNode } from "../../parser/index.ts";
 import type { Database, DatabaseChanges } from "../../storage/catalog.ts";
 import { checkColumnType } from "../../storage/check-types.ts";
 import { ColumnsDescription } from "../../storage/columns.ts";
@@ -19,7 +19,7 @@ import { isParameterizedView } from "../parameters.ts";
 import { describeQuery } from "../query.ts";
 import { applyWithSubquery, normalizeFunctionNames } from "../rewrite/index.ts";
 import { QueryRewriteContext } from "../rewrite-context.ts";
-import { databaseOf, dropTable, nothing } from "./common.ts";
+import { databaseOf, dropTable, noDefinition, nothing } from "./common.ts";
 import { createDatabase } from "./create-database.ts";
 import { dependenciesOf } from "./dependencies.ts";
 import { addExternalEngine, addReservedColumns, addStreamEngine, addStreamKeys, checkStreamSettings } from "./stream-definition.ts";
@@ -297,7 +297,7 @@ function readSavedQuery(query: CreateQuery, context: QueryContext): CreateQuery 
 	const name = query.table!;
 	const saved = databaseOf(database).savedDefinition(name);
 	const place = `${backQuoteIfNeeded(database.name)}.${backQuoteIfNeeded(name)}`;
-	if (!saved) throw new DbError("CANNOT_GET_CREATE_STREAM_QUERY", `Stream ${backQuote(name)} doesn't exist`);
+	if (!saved) throw noDefinition(database, name);
 	if (query.object !== "dictionary" && saved.object === "dictionary") {
 		throw new DbError("INCORRECT_QUERY", `Cannot ATTACH TABLE ${place}, it is a Dictionary`);
 	}

@@ -1,7 +1,7 @@
 import type { Block } from "../../common/block.ts";
 import { DbError } from "../../common/errors.ts";
 import type { Statement } from "../../parser/ast.ts";
-import { parseStatement } from "../../parser/index.ts";
+import { backQuote, parseStatement } from "../../parser/index.ts";
 import type { Database, DatabaseChanges } from "../../storage/catalog.ts";
 import { checkDropSize } from "../../storage/drop-limit.ts";
 import { nameOf, nameWithUuid, type Table, type TableId } from "../../storage/table.ts";
@@ -34,6 +34,18 @@ export function databaseOf(database: Database, query = "CREATE STREAM"): Databas
 		"NOT_IMPLEMENTED",
 		isRename ? `${engine}: renameTable() is not supported` : `There is no ${query} query for Database${engine}`,
 	);
+}
+
+/** The error for a table whose definition nobody has. */
+export function noDefinition({ engine, name: database }: Database, name: string): DbError {
+	return engine === "Memory"
+		? new DbError("UNKNOWN_STREAM", `There is no metadata of stream ${name} in database ${database}`)
+		: new DbError("CANNOT_GET_CREATE_STREAM_QUERY", `Stream ${backQuote(name)} doesn't exist`);
+}
+
+/** Whether a query of the table never ends. For a view that depends on its own query. */
+export async function isStreaming(table: Table, context: QueryContext): Promise<boolean> {
+	return table.engine === "View" ? (await table.facts(context)).streaming : (table.features.streaming ?? false);
 }
 
 /** Finds the table that a statement names. Temporary ones come first if there is no database. */

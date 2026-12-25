@@ -44,8 +44,6 @@ export class NullTable extends Table {
 		return 0;
 	}
 
-	override truncate(): void {}
-
 	override async checkAlter(commands: readonly AlterCommand[], context: QueryContext): Promise<void> {
 		this.allowOnly(commands, ({ kind }) => alterable.has(kind));
 		for (const command of commands) if (command.kind === "drop_column") await checkNoViews(this, alterName(command.name), context);
