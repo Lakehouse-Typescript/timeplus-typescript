@@ -32,6 +32,7 @@ export function writeParts(
 	const parts = partitions.map((rows, index) =>
 		writeNewPart(rows, {
 			files: store.files,
+			choose: (bytes, moves) => store.reserve({ bytes, moves, isInsert: true }).files,
 			memory: store.memory,
 			folder: store.folder,
 			schema,

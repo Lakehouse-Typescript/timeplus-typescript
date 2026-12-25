@@ -25,11 +25,6 @@ function findTable({ database, table }: SystemQuery, { catalog, currentDatabase 
 const targetName = ({ database, table }: SystemQuery, { currentDatabase }: QueryContext) => `${database ?? currentDatabase}.${table}`;
 
 function* mergingTables(kind: MergeKind, query: SystemQuery, context: QueryContext) {
-	const { storagePolicy, volume } = query;
-	if (storagePolicy !== undefined) {
-		if (storagePolicy !== "default") throw new DbError("UNKNOWN_POLICY", `Unknown storage policy ${backQuote(storagePolicy)}`);
-		if (volume !== "default") throw new DbError("UNKNOWN_VOLUME", `No such volume ${backQuote(volume!)} in storage policy \`default\``);
-	}
 	if (query.table !== undefined) {
 		const table = findTable(query, context);
 		if (table) yield* mergeTreesOf(table);
@@ -42,6 +37,16 @@ function* mergingTables(kind: MergeKind, query: SystemQuery, context: QueryConte
 }
 
 function switchMerges(kind: MergeKind, start: boolean, query: SystemQuery, context: QueryContext): void {
+	const { storagePolicy, volume: volumeName = "" } = query;
+	if (storagePolicy !== undefined) {
+		const volume = context.engine.disks.policy(storagePolicy).volume(volumeName);
+		if (!volume) {
+			const message = `No such volume ${backQuote(volumeName)} in storage policy ${backQuote(storagePolicy)}`;
+			throw new DbError("UNKNOWN_VOLUME", message);
+		}
+		volume.mergesAllowed = start;
+		return;
+	}
 	const releases = stopped[kind];
 	for (const table of mergingTables(kind, query, context)) {
 		if (start) {

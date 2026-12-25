@@ -134,7 +134,7 @@ export const runningTables = [
 			source_part_names: ["array(string)", ({ work }) => work.parts.map(({ name }) => name.toString())],
 			result_part_name: ["string", ({ work }) => work.name.toString()],
 			source_part_paths: ["array(string)", ({ work }) => work.parts.map((part) => `${fullPath(part.files, part.path)}/`)],
-			result_part_path: ["string", ({ table, work }) => `${fullPath(table.store.files, `${table.store.folder}/${work.name}`)}/`],
+			result_part_path: ["string", ({ table, work }) => `${fullPath(work.reservation.disk.files, `${table.store.folder}/${work.name}`)}/`],
 			partition_id: ["string", ({ work }) => work.name.partition],
 			is_mutation: ["uint8", ({ work }) => work.isMutation],
 			total_size_bytes_compressed: ["uint64", ({ work }) => sum(work.parts, (part) => part.bytes)],

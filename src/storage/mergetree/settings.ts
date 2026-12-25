@@ -1,5 +1,6 @@
 import { DbError } from "../../common/errors.ts";
 import type { LiteralValue, SettingChange } from "../../parser/ast.ts";
+import { ownDiskName } from "../disks/config.ts";
 import { configurableStreamSettings, mergeTreeSettings, type SettingRow, streamSettings } from "./settings-list.ts";
 
 const known = new Map<string, SettingRow>();
@@ -99,11 +100,11 @@ export class StorageSettings {
 	}
 
 	apply(changes: readonly SettingChange[]): void {
-		for (const { name, value, isDefault } of changes) {
+		for (const { name, value, functionValue, isDefault } of changes) {
 			const row = known.get(name);
 			if (!row) throw new DbError("UNKNOWN_SETTING", `Unknown setting ${name}`);
 			if (isDefault) this.#values.delete(name);
-			else this.#values.set(name, normalize(row[1], value));
+			else this.#values.set(name, functionValue ? ownDiskName(functionValue) : normalize(row[1], value));
 		}
 	}
 

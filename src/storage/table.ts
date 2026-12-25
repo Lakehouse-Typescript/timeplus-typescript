@@ -31,6 +31,7 @@ import type { StreamingWindow } from "../streaming/windows.ts";
 import type { DataType } from "../types/index.ts";
 import type { Activity } from "./activity.ts";
 import type { ColumnsDescription } from "./columns.ts";
+import type { StoragePolicy } from "./disks/policy.ts";
 
 export interface TableId {
 	readonly database: string;
@@ -425,6 +426,11 @@ export abstract class Table {
 
 	/** Folder with its data, if it keeps any in files. */
 	get dataPath(): string | undefined {
+		return undefined;
+	}
+
+	/** The disks for its data, if it can be on several. */
+	get storagePolicy(): StoragePolicy | undefined {
 		return undefined;
 	}
 

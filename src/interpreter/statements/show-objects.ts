@@ -2,10 +2,9 @@ import { Block, type Header } from "../../common/block.ts";
 import { DbError } from "../../common/errors.ts";
 import { requireSchemaFormat } from "../../formats/registry.ts";
 import type { ShowCreateObjectQuery, ShowCreateQuery, ShowQuery } from "../../parser/ast.ts";
-import { backQuoteIfNeeded, formatNode, parseStatement, quoteString } from "../../parser/index.ts";
+import { backQuoteIfNeeded, formatNode, parseStatement } from "../../parser/index.ts";
 import type { DefinitionHistory, DefinitionVersion } from "../../storage/definition-history.ts";
 import { definitionText } from "../../storage/definition-text.ts";
-import { fullPath } from "../../storage/system/catalog-items.ts";
 import { type Cell, cellValue } from "../../storage/system/system-table.ts";
 import type { TableId } from "../../storage/table.ts";
 import { filterBlock } from "../../storage/virtual-filter.ts";
@@ -155,11 +154,7 @@ registerStatement("show_create_object", async (query, context) => {
 		throw new DbError("AMBIGUOUS_FORMAT_SCHEMA", `Multiple format schemas with name \`${name}\` exists, please specify TYPE`);
 	}
 	const [stored] = found;
-	if (!stored) {
-		if (object !== "disk" || name !== "default") throw unknownObject(query, database, allVersions);
-		const path = fullPath(context.engine.files, "");
-		return rowsOf(blockOf(statementHeader, [[`CREATE DISK \`default\`(type = local, path = ${quoteString(path)})`]]));
-	}
+	if (!stored) throw unknownObject(query, database, allVersions);
 	const { history, statement = history?.versions.at(-1)?.statement } = stored;
 	if (!allVersions) return rowsOf(blockOf(statementHeader, [[statement]]));
 	if (!history) {

@@ -8,6 +8,7 @@ import type { AlterCommand, Partition } from "../../parser/index.ts";
 import type { PlanStep } from "../../processors/plan.ts";
 import { mutationsOf } from "../alter-commands.ts";
 import { checkNoViews } from "../dependent-views.ts";
+import type { StoragePolicy } from "../disks/policy.ts";
 import {
 	type CheckResult,
 	type ColumnSize,
@@ -26,7 +27,7 @@ import { checkAlter, isSettingChange } from "./alter.ts";
 import { checkPart } from "./check-part.ts";
 import { checksumsCompression } from "./codecs.ts";
 import { countRowsOfParts } from "./count-rows.ts";
-import type { MergeTreeDefinition } from "./definition.ts";
+import { type MergeTreeDefinition, policyOf } from "./definition.ts";
 import { ReadNoPartsStep } from "./empty-source.ts";
 import { InsertSink } from "./insert-sink.ts";
 import { Maintenance, poolTasks } from "./maintenance.ts";
@@ -35,7 +36,9 @@ import { MutationPlan } from "./mutation-plan.ts";
 import { MutationQueue } from "./mutation-queue.ts";
 import type { DataPart } from "./part.ts";
 import type { PartProgress } from "./part-log.ts";
+import { PartMoves } from "./part-moves.ts";
 import type { PartName } from "./part-name.ts";
+import { PartPlaces } from "./part-places.ts";
 import { PartStore } from "./part-store.ts";
 import { partitionIdOf } from "./partition-commands.ts";
 import { PartitionWork } from "./partitions.ts";
@@ -65,6 +68,7 @@ export class MergeTreeTable extends Table {
 	readonly store: PartStore;
 	readonly mutations: MutationQueue;
 	readonly maintenance: Maintenance;
+	readonly moves: PartMoves;
 	readonly #shard: number | undefined;
 	readonly #keyed: boolean;
 	readonly #sizes = new WeakMap<readonly DataPart[], ReadonlyMap<string, ColumnSize>>();
@@ -77,6 +81,7 @@ export class MergeTreeTable extends Table {
 		this.engine = options.engine;
 		this.store = new PartStore({
 			folder: path,
+			policy: policyOf(settings, context.engine.disks),
 			schema: new PartSchema(metadata, settings),
 			rules,
 			dateColumn,
@@ -88,6 +93,7 @@ export class MergeTreeTable extends Table {
 		this.mutations = new MutationQueue(this.store);
 		const { store, mutations } = this;
 		this.maintenance = new Maintenance({ store, mutations, mutate: (...args) => this.#mutatePart(...args), committedSequence });
+		this.moves = new PartMoves(store, this.maintenance.isBusy);
 	}
 
 	override get features(): TableFeatures {
@@ -108,6 +114,10 @@ export class MergeTreeTable extends Table {
 
 	override get dataPath(): string {
 		return this.store.folder;
+	}
+
+	override get storagePolicy(): StoragePolicy {
+		return this.store.places.policy;
 	}
 
 	override get virtuals(): readonly NameAndType[] {
@@ -226,6 +236,7 @@ export class MergeTreeTable extends Table {
 			engine,
 			metadata,
 			settings: store.schema.settings,
+			policy: store.places.policy,
 			rules: store.rules,
 			isOld: store.dateColumn !== undefined,
 			parts: store.parts.active,
@@ -245,7 +256,10 @@ export class MergeTreeTable extends Table {
 		}
 		const settings = metadata.settings.length > 0 ? old.renew(metadata.settings) : old;
 		settings.check(poolTasks);
+		const policy = policyOf(settings, context.engine.disks);
+		if (policy !== store.places.policy) this.#checkPolicy(policy);
 		await save();
+		if (policy !== store.places.policy) this.#usePolicy(policy);
 		this.metadata = metadata;
 		store.schema = new PartSchema(metadata, settings);
 		if (changes.length > 0) await this.#startMutation(changes, context, context.settings.number("alter_sync") > 0);
@@ -255,6 +269,22 @@ export class MergeTreeTable extends Table {
 			throw new DbError("BAD_ARGUMENTS", "Deduplication for the current engine in old syntax is not supported");
 		}
 		store.deduplication.setWindow(window);
+	}
+
+	/** Throws if the table cannot go on with other disks. */
+	#checkPolicy(policy: StoragePolicy): void {
+		const { places, folder } = this.store;
+		if (policy.disks.some((disk) => !places.disks.includes(disk) && disk.files.exists(folder))) {
+			const message = "New storage policy contain disks which already contain data of a stream with the same name";
+			throw new DbError("LOGICAL_ERROR", message);
+		}
+	}
+
+	#usePolicy(policy: StoragePolicy): void {
+		const { store } = this;
+		store.places = new PartPlaces(policy, store.folder, (message) => store.log("warning", message));
+		for (const { files } of store.places.writable) files.makeFolder(`${store.folder}/detached`);
+		this.moves.trigger();
 	}
 
 	override alterPartitions(commands: readonly PartitionCommand[], context: QueryContext): Promise<readonly PartitionResult[]> {
@@ -277,20 +307,23 @@ export class MergeTreeTable extends Table {
 	}
 
 	override startup(): void {
-		const { store, maintenance } = this;
+		const { store, maintenance, moves } = this;
+		if (store.places.isFixed) return;
 		store.clearOldLogs();
 		store.clearEmptyParts(() => false);
 		store.clearTemporary(0, ["tmp_", "delete_tmp_", "tmp-fetch_"]);
 		maintenance.start();
+		moves.start();
 	}
 
 	override async shutdown(): Promise<void> {
-		await this.maintenance.stop();
+		await Promise.all([this.maintenance.stop(), this.moves.stop()]);
 		this.store.close();
 	}
 
 	override drop(): void {
-		this.store.files.remove(this.store.folder);
+		const { places, folder } = this.store;
+		for (const { files } of places.writable) files.remove(folder);
 	}
 }
 

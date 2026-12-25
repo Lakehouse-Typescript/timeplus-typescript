@@ -13,6 +13,7 @@ usePlatform({
 		const folder = path === undefined ? undefined : resolve(path);
 		return {
 			...(folder !== undefined && { files: DiskFiles.alone(folder), scripts: new NodeScripts(join(folder, "user_scripts")) }),
+			...(folder !== undefined && { disks: { open: (path: string) => new DiskFiles(path), customFolder: join(folder, "disks") } }),
 			userFiles: { files: new DiskFiles("/"), root: "", folder: encodeUtf8(process.cwd()), anywhere: true },
 			web: { fetch, streamsBodies: true },
 			host: new NodeHost(),

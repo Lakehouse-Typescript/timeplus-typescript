@@ -94,6 +94,17 @@ export function ttlOfRows(block: Block, metadata: TableMetadata, timeZone: strin
 	return result;
 }
 
+/** When the rows of a new part are to be on another disk. */
+function moveTimes(block: Block, { ttl }: TableMetadata, timeZone: string): Map<string, TtlTimes> {
+	const result = new Map<string, TtlTimes>();
+	for (const { actions, column } of ttl?.moves ?? []) {
+		const times = new TtlTimes();
+		addTtlTimes(times, runActions(actions, block).find(column)!.column, timeZone);
+		result.set(column, times);
+	}
+	return result;
+}
+
 /** What a projection keeps of some rows, not sorted yet. */
 export function projectRows(block: Block, projection: ProjectionDescription, settings: Settings): Block {
 	const computed = runActions(projection.actions, block);
@@ -118,6 +129,8 @@ export function projectRows(block: Block, projection: ProjectionDescription, set
 
 export interface NewPartOptions {
 	readonly files: Files;
+	/** Chooses a place for the files, by their size in memory and the times of the rows that a `TTL` moves. */
+	readonly choose?: ((bytes: number, moves: ReadonlyMap<string, TtlTimes>) => Files) | undefined;
 	/** Where parts go that are too small for the disk. Without it all parts get files. */
 	readonly memory?: Files | undefined;
 	/** Folder of the table. */
@@ -180,7 +193,8 @@ export function writeNewPart({ block, partition }: PartitionedBlock, options: Ne
 	if (bytes === 0) return undefined;
 
 	const inMemory = memory !== undefined && isMemorySize(settings, bytes, rows.rows);
-	const place = { files: inMemory ? memory : files, path, name, inMemory };
+	const filesOnDisk = () => options.choose?.(bytes, moveTimes(rows, metadata, context.engine.timeZone)) ?? files;
+	const place = { files: inMemory ? memory : filesOnDisk(), path, name, inMemory };
 	return writeRows(rows, { ...place, schema, context, columns, partition, ranges, order, uuid, sequences, codec });
 }
 

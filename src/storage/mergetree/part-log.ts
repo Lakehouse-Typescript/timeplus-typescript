@@ -19,7 +19,7 @@ export type MergeReason = "not_a_merge" | "regular" | "ttl_delete" | "ttl_recomp
 
 /** Something that happened to a part, for `system.part_log`. */
 export interface PartEvent {
-	readonly type: "new" | "merge_start" | "merge" | "mutate_start" | "mutate" | "remove";
+	readonly type: "new" | "merge_start" | "merge" | "mutate_start" | "mutate" | "remove" | "move";
 	readonly id: TableId;
 	/** Name of the part that the event is about, also if it could not be written. */
 	readonly name: PartName;

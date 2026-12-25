@@ -13,6 +13,7 @@ import { types } from "../../types/index.ts";
 import { type Activity, noTraffic, trafficFor } from "../activity.ts";
 import { alterName } from "../alter-commands.ts";
 import { checkNoDependents } from "../dependent-views.ts";
+import type { StoragePolicy } from "../disks/policy.ts";
 import type { StorageSettings } from "../mergetree/settings.ts";
 import type { MergeTreeTable } from "../mergetree/table.ts";
 import { ROW_EXISTS } from "../mergetree/virtuals.ts";
@@ -104,10 +105,9 @@ export class StreamTable extends Table {
 		this.#version = rules.version;
 		this.#path = path;
 		this.#context = context;
-		const { logs, files } = context.engine;
+		const { logs } = context.engine;
 		const { kind } = this;
 		const uuid = id.uuid ?? uuidOf(path);
-		if (kind !== "memory") files.makeFolder(`${path}/detached`);
 		this.shards = Array.from(
 			{ length: sharding.count },
 			(_, shard) => new StreamShard({ id, shard, path, uuid, definition, kind, schemas, logs, context, attach, restore }),
@@ -146,6 +146,10 @@ export class StreamTable extends Table {
 
 	override get dataPath(): string {
 		return this.#path;
+	}
+
+	override get storagePolicy(): StoragePolicy | undefined {
+		return this.#storages[0]?.storagePolicy;
 	}
 
 	override get virtuals(): readonly NameAndType[] {
@@ -359,6 +363,7 @@ export class StreamTable extends Table {
 	override drop(): void {
 		for (const shard of this.shards) shard.drop();
 		this.#context.engine.files.remove(this.#path);
+		for (const { files, isFixed } of this.storagePolicy?.disks ?? []) if (!isFixed) files.remove(this.#path);
 	}
 
 	override check(partition: Partition | undefined, context: QueryContext): CheckResult[] {

@@ -43,8 +43,3 @@ const querySettings =
 export function isFormatSetting(name: string): boolean {
 	return otherFormatSettings.has(name) || (/^(input_|output_)?format_/.test(name) && !querySettings.test(name) && new Settings().has(name));
 }
-
-/** Throws if data is to be kept on a disk that is not there. */
-export function checkDisk(name: string): void {
-	if (name !== "default") throw new DbError("UNKNOWN_DISK", `Unknown disk ${name}`);
-}

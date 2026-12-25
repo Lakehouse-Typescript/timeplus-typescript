@@ -9,6 +9,7 @@ import type { PlanStep } from "../../processors/plan.ts";
 import { viewQueryId } from "../../streaming/checkpoints/index.ts";
 import type { Activity } from "../activity.ts";
 import { ColumnsDescription } from "../columns.ts";
+import type { StoragePolicy } from "../disks/policy.ts";
 import type { StreamTable } from "../stream/table.ts";
 import {
 	alterTypeOf,
@@ -124,6 +125,10 @@ export class MaterializedViewTable extends Table implements PipelineOwner {
 
 	override get dataPath(): string | undefined {
 		return this.inner?.dataPath;
+	}
+
+	override get storagePolicy(): StoragePolicy | undefined {
+		return this.inner?.storagePolicy;
 	}
 
 	override get queryMetadata(): TableMetadata {

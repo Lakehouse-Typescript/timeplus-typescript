@@ -2,8 +2,12 @@ import type { Header } from "../../common/block.ts";
 import { DbError } from "../../common/errors.ts";
 import { formatReadableSize } from "../../common/readable.ts";
 import type { Engine, QueryContext } from "../../interpreter/context.ts";
+import { backQuote } from "../../parser/index.ts";
 import { backgroundContext } from "../background-context.ts";
+import type { Disk } from "../disks/disk.ts";
+import type { StoragePolicy } from "../disks/policy.ts";
 import { type Files, MemoryFiles } from "../files.ts";
+import { fullPath } from "../full-path.ts";
 import type { TableId } from "../table.ts";
 import { partCodec } from "./codecs.ts";
 import { DeduplicationLog } from "./dedup-log.ts";
@@ -13,6 +17,7 @@ import { type DataPart, loadPart } from "./part.ts";
 import type { PartEvent } from "./part-log.ts";
 import { PartName, parseDetachedName } from "./part-name.ts";
 import { PartOutput } from "./part-output.ts";
+import { moveRules, PartPlaces, type PlaceRequest } from "./part-places.ts";
 import { PartSet } from "./part-set.ts";
 import type { PartitionValues } from "./partition.ts";
 import type { PartSchema } from "./schema.ts";
@@ -22,12 +27,13 @@ import { blocksOfLog, isLogName, LOG_FILE, readLog, WriteAheadLog } from "./writ
 export interface PartStoreOptions {
 	/** Folder of the table, without a slash at the end. */
 	readonly folder: string;
+	/** The disks for the parts. */
+	readonly policy: StoragePolicy;
 	readonly schema: PartSchema;
 	readonly rules: MergingRules;
 	/** Parts are named after their first and last day in this column: the old syntax. */
 	readonly dateColumn?: string | undefined;
 	readonly engine: Engine;
-	/** `database.table`, for messages. */
 	/** The table that the parts belong to. */
 	readonly id: () => TableId;
 	/** The table was there before. */
@@ -41,17 +47,27 @@ export const DETACHED = "detached";
 const removableReasons = new Set(["broken", "unexpected", "noquorum", "ignored", "broken-on-start", "deleting", "clone"]);
 
 /** A part found on disk, and those that it has replaced. */
-interface FoundPart {
+interface PartFolder {
 	readonly name: PartName;
 	readonly folder: string;
+	readonly disk: Disk;
+}
+
+/** A folder among the detached parts. */
+export interface DetachedFolder {
+	readonly disk: Disk;
+	readonly name: string;
+}
+
+interface FoundPart extends PartFolder {
 	readonly covered: FoundPart[];
 }
 
 /** Sorts the parts of a table into trees with the ones that cover others at the top. */
-function arrangeParts(found: { name: PartName; folder: string }[]): FoundPart[] {
+function arrangeParts(found: PartFolder[]): FoundPart[] {
 	const top: FoundPart[] = [];
 	found.sort((a, b) => b.name.level - a.name.level || b.name.mutation - a.name.mutation);
-	for (const { name, folder } of found) {
+	for (const { name, folder, disk } of found) {
 		let list = top;
 		for (;;) {
 			const over = list.find((other) => other.name.contains(name));
@@ -60,14 +76,14 @@ function arrangeParts(found: { name: PartName; folder: string }[]): FoundPart[] 
 		}
 		const crossing = list.find((other) => !other.name.isDisjoint(name));
 		if (crossing) throw new DbError("LOGICAL_ERROR", `Part ${folder} intersects part ${crossing.folder}. It is a bug!`);
-		list.push({ name, folder, covered: [] });
+		list.push({ name, folder, disk, covered: [] });
 	}
 	return top;
 }
 
-/** The parts of a table on disk: loads them, puts new ones in the place of old ones, and removes what nobody needs. */
+/** The parts of a table on its disks: loads them, puts new ones in the place of old ones, and removes what nobody needs. */
 export class PartStore {
-	readonly files: Files;
+	places: PartPlaces;
 	/** Files of parts that are too small for the disk, with the paths that they would have there. */
 	readonly memory: Files = new MemoryFiles();
 	readonly folder: string;
@@ -87,15 +103,16 @@ export class PartStore {
 	#hasDeletedRows = false;
 
 	constructor(options: PartStoreOptions) {
-		const { folder, schema, rules, dateColumn, engine, id, attach, restore = false } = options;
-		this.files = engine.files;
+		const { folder, policy, schema, rules, dateColumn, engine, id, attach, restore = false } = options;
 		this.folder = folder;
+		this.places = new PartPlaces(policy, folder, (message) => this.log("warning", message));
 		this.schema = schema;
 		this.rules = rules;
 		this.dateColumn = dateColumn;
 		this.engine = engine;
 		this.#id = id;
-		this.#prepareFolder(attach);
+		this.#prepareFolders(attach);
+		if (policy.name !== "default" && !restore) this.#checkOtherDisks();
 		this.#load(restore);
 		if (!attach && this.parts.active.length > 0) {
 			throw new DbError(
@@ -108,6 +125,11 @@ export class PartStore {
 			throw new DbError("BAD_ARGUMENTS", "Deduplication for the current engine in old syntax is not supported");
 		}
 		this.deduplication = new DeduplicationLog(this.files, folder, window, dateColumn !== undefined);
+	}
+
+	/** Has everything that belongs to the table and not to a part. */
+	get files(): Files {
+		return this.places.main.files;
 	}
 
 	get name(): string {
@@ -134,17 +156,29 @@ export class PartStore {
 		return backgroundContext(this.engine);
 	}
 
-	#prepareFolder(attach: boolean): void {
-		const { files, folder } = this;
-		files.makeFolder(`${folder}/${DETACHED}`);
+	#prepareFolders(attach: boolean): void {
+		const { places, folder } = this;
 		const file = `${folder}/format_version.txt`;
 		const version = this.dateColumn ? 0 : 1;
-		if (!files.exists(file)) {
-			files.write(file, new TextEncoder().encode(String(version)));
+		let found: number | undefined;
+		for (const disk of places.disks) {
+			const { files } = disk;
+			if (!disk.isFixed) files.makeFolder(`${folder}/${DETACHED}`);
+			if (!files.exists(file)) continue;
+			const text = new TextDecoder().decode(files.read(file));
+			if (!/^\d+$/.test(text)) throw new DbError("CORRUPTED_DATA", `Bad version file: ${fullPath(files, file)}`);
+			found ??= Number(text);
+			if (found === Number(text)) continue;
+			throw new DbError(
+				"CORRUPTED_DATA",
+				`Version file on ${fullPath(files, file)} contains version ${text} expected version is ${found}.`,
+			);
+		}
+		if (found === undefined) {
+			if (!places.main.isFixed) places.main.files.write(file, new TextEncoder().encode(String(version)));
 			return;
 		}
-		const found = new TextDecoder().decode(files.read(file)).trim();
-		if (attach && Number(found) === 0 && version === 1) {
+		if (attach && found === 0 && version === 1) {
 			throw new DbError("METADATA_MISMATCH", "MergeTree data format version on disk doesn't support custom partitioning");
 		}
 	}
@@ -153,26 +187,45 @@ export class PartStore {
 		return this.dateColumn !== undefined;
 	}
 
-	#load(restore: boolean): void {
-		const { files, folder, schema, parts } = this;
-		const { settings } = schema;
-		const found: { name: PartName; folder: string }[] = [];
-		for (const entry of files.list(folder)) {
-			if (entry.startsWith("tmp") || entry === "format_version.txt" || entry === DETACHED) continue;
-			const name = PartName.tryParse(entry, this.#withDays);
-			if (!name) continue;
-			found.push({ name, folder: entry });
-			this.#lastBlock = Math.max(this.#lastBlock, name.maxBlock, name.mutation);
+	/** Throws if a disk that is not one of the table's has parts of it. */
+	#checkOtherDisks(): void {
+		const { places, folder } = this;
+		const own = new Set<Files>(places.disks.flatMap(({ files, inner }) => (inner ? [files, inner.files] : [files])));
+		for (const { name, files, isCustom } of this.engine.disks.all) {
+			if (own.has(files) || isCustom) continue;
+			const part = files.list(folder).find((entry) => PartName.tryParse(entry, this.#withDays));
+			if (part === undefined) continue;
+			const [partName, path, disk] = [part, `${folder}/${part}`, name].map(backQuote);
+			const names = places.disks.map((one) => one.name).join(", ");
+			throw new DbError(
+				"UNKNOWN_DISK",
+				`Part ${partName} (${path}) was found on disk ${disk} which is not defined in the storage policy (defined disks: ${names})`,
+			);
 		}
-		const broken: string[] = [];
+	}
+
+	#load(restore: boolean): void {
+		const { places, folder, schema, parts } = this;
+		const { settings } = schema;
+		const found: PartFolder[] = [];
+		for (const disk of places.disks) {
+			for (const entry of disk.files.list(folder)) {
+				if (entry.startsWith("tmp") || entry === "format_version.txt" || entry === DETACHED) continue;
+				const name = PartName.tryParse(entry, this.#withDays);
+				if (!name) continue;
+				found.push({ name, folder: entry, disk });
+				this.#lastBlock = Math.max(this.#lastBlock, name.maxBlock, name.mutation);
+			}
+		}
+		const broken: PartFolder[] = [];
 		const outdated: FoundPart[] = [];
 		const load = (part: FoundPart): void => {
 			try {
-				this.parts.add(loadPart(files, `${folder}/${part.folder}`, part.name, schema));
+				this.parts.add(loadPart(part.disk.files, `${folder}/${part.folder}`, part.name, schema));
 				outdated.push(...part.covered);
 			} catch (error) {
 				this.log("error", `Detaching broken part ${part.folder}: ${error}`);
-				broken.push(part.folder);
+				broken.push(part);
 				for (const one of part.covered) load(one);
 			}
 		};
@@ -183,19 +236,24 @@ export class PartStore {
 			settings.number("max_suspicious_broken_parts"),
 			settings.number("max_suspicious_broken_parts_bytes"),
 		);
-		for (const part of broken) this.detach(`${folder}/${part}`, "broken-on-start");
+		for (const part of places.isFixed ? [] : broken) this.detach(part.disk.files, `${folder}/${part.folder}`, "broken-on-start");
 		for (const part of outdated) this.#loadOutdated(part);
 		if (this.#keepsLog) this.#loadLogs();
 		this.#hasDeletedRows = parts.active.some((part) => part.hasDeletedRows);
 	}
 
-	#loadOutdated({ name, folder, covered }: FoundPart): void {
+	#loadOutdated({ name, folder, disk, covered }: FoundPart): void {
 		for (const part of covered) this.#loadOutdated(part);
+		const { files } = disk;
 		const path = `${this.folder}/${folder}`;
 		try {
-			this.parts.addOutdated(loadPart(this.files, path, name, this.schema));
+			// A part that was being moved when the program ended is on both disks.
+			const same = this.parts.find(String(name));
+			if (!same) this.parts.addOutdated(loadPart(files, path, name, this.schema));
+			else if (hasSameChecksums(same.files, same.path, files, path)) files.remove(path);
+			else this.log("error", `Part ${name} already exists but with different checksums`);
 		} catch {
-			this.files.remove(path);
+			if (!disk.isFixed) files.remove(path);
 		}
 	}
 
@@ -238,9 +296,9 @@ export class PartStore {
 		}
 	}
 
-	#checkBroken(broken: readonly string[], restore: boolean, mostParts: number, mostBytes: number): void {
+	#checkBroken(broken: readonly PartFolder[], restore: boolean, mostParts: number, mostBytes: number): void {
 		if (restore) return;
-		const bytes = broken.reduce((sum, part) => sum + this.folderSize(`${this.folder}/${part}`), 0);
+		const bytes = broken.reduce((sum, part) => sum + this.folderSize(part.disk.files, `${this.folder}/${part.folder}`), 0);
 		if (broken.length > mostParts) {
 			throw new DbError(
 				"TOO_MANY_UNEXPECTED_DATA_PARTS",
@@ -255,27 +313,38 @@ export class PartStore {
 		}
 	}
 
-	folderSize(path: string): number {
-		const { files } = this;
+	folderSize(files: Files, path: string): number {
 		return files.isFolder(path)
-			? files.list(path).reduce((sum, name) => sum + this.folderSize(`${path}/${name}`), 0)
+			? files.list(path).reduce((sum, name) => sum + this.folderSize(files, `${path}/${name}`), 0)
 			: files.exists(path)
 				? files.size(path)
 				: 0;
 	}
 
+	/** Finds a disk with space for a part that is written at once. */
+	reserve(request: PlaceRequest): Disk {
+		const reservation = this.places.reserve({ rules: moveRules(this.schema.metadata), ...request });
+		reservation.release();
+		return reservation.disk;
+	}
+
 	/** Moves a folder to those that do not count. A number is added to the name if there is such a folder. */
-	detach(path: string, reason = ""): string {
+	detach(files: Files, path: string, reason = ""): string {
 		const base = `${reason ? `${reason}_` : ""}${path.slice(path.lastIndexOf("/") + 1)}`;
-		const name = this.freeDetachedName(base);
-		this.files.rename(path, `${this.folder}/${DETACHED}/${name}`);
+		const name = this.freeDetachedName(files, base);
+		files.rename(path, `${this.folder}/${DETACHED}/${name}`);
 		return name;
 	}
 
-	freeDetachedName(base: string): string {
+	freeDetachedName(files: Files, base: string): string {
 		let name = base;
-		for (let i = 1; i < 10 && this.files.exists(`${this.folder}/${DETACHED}/${name}`); i++) name = `${base}_try${i}`;
+		for (let i = 1; i < 10 && files.exists(`${this.folder}/${DETACHED}/${name}`); i++) name = `${base}_try${i}`;
 		return name;
+	}
+
+	/** The folders of all detached parts, and whatever else is beside them. */
+	detachedFolders(): DetachedFolder[] {
+		return this.places.disks.flatMap((disk) => disk.files.list(`${this.folder}/${DETACHED}`).map((name) => ({ disk, name })));
 	}
 
 	/** The next number for a block or a mutation. */
@@ -327,6 +396,20 @@ export class PartStore {
 		return covered;
 	}
 
+	/** Puts a complete copy of a part on another disk in its place. False if the part has been replaced or removed by now. */
+	swap(part: DataPart, copy: DataPart): boolean {
+		if (part.state !== "active") return false;
+		const path = `${this.folder}/${copy.name}`;
+		if (copy.files.exists(path)) {
+			throw new DbError("DIRECTORY_ALREADY_EXISTS", `Move is not possible: ${fullPath(copy.files, path)} already exists`);
+		}
+		copy.files.rename(copy.path, path);
+		copy.path = path;
+		this.parts.swap(part, copy);
+		this.#dropFromLog([part]);
+		return true;
+	}
+
 	/** Takes parts away without anything in their place. */
 	retire(parts: readonly DataPart[], time?: number): void {
 		this.parts.retire(parts, time);
@@ -361,7 +444,7 @@ export class PartStore {
 
 	/** Called when nothing is written any more. Parts in memory get files if no log keeps their rows. */
 	close(): void {
-		if (!this.#keepsLog) {
+		if (!this.#keepsLog && !this.places.isFixed) {
 			const context = this.backgroundContext();
 			for (const part of this.parts.active) {
 				if (part.inMemory && part.rows > 0) flushPart(part, this.files, `${this.folder}/${part.name}`, context);
@@ -389,12 +472,14 @@ export class PartStore {
 			if (part.rows === 0 && waiting.some((other) => other !== part && part.name.contains(other.name))) return false;
 			return force || part.inMemory || (part.removed <= now && now - part.removed >= lifetime);
 		});
+		unused.push(...this.parts.moved.filter(({ readers }) => readers === 0));
 		if (unused.length === 0) return 0;
 		for (const part of unused) {
+			const wasMoved = part.state === "delete_on_destroy";
 			part.state = "deleting";
 			if (part.inMemory) part.files.remove(part.path);
-			else this.removeFolder(part.path);
-			this.record({ type: "remove", name: part.name, part });
+			else this.removeFolder(part.files, part.path);
+			if (!wasMoved) this.record({ type: "remove", name: part.name, part });
 		}
 		this.parts.forget(unused);
 		this.log("debug", `Removed ${unused.length} old parts`);
@@ -402,39 +487,41 @@ export class PartStore {
 	}
 
 	/** Removes a folder in a way that never leaves half of a part behind. */
-	removeFolder(path: string): void {
+	removeFolder(files: Files, path: string): void {
 		const at = path.lastIndexOf("/");
 		const temporary = `${path.slice(0, at)}/delete_tmp_${path.slice(at + 1)}`;
-		this.files.remove(temporary);
-		this.files.rename(path, temporary);
-		this.files.remove(temporary);
+		files.remove(temporary);
+		files.rename(path, temporary);
+		files.remove(temporary);
 	}
 
 	/** Removes folders that were left behind when something failed. */
 	clearTemporary(lifetime: number, prefixes: readonly string[] = ["tmp_", "tmp-fetch_"]): number {
-		const { files, folder } = this;
+		const { places, folder } = this;
 		const deadline = Date.now() - lifetime * 1000;
 		let removed = 0;
-		for (const entry of files.list(folder)) {
-			if (!prefixes.some((prefix) => entry.startsWith(prefix)) || this.temporary.has(entry)) continue;
-			const path = `${folder}/${entry}`;
-			if (!files.isFolder(path) || files.modified(path) > deadline) continue;
-			this.log("warning", `Removing temporary directory ${path}`);
-			files.remove(path);
-			removed++;
+		for (const { files } of places.writable) {
+			for (const entry of files.list(folder)) {
+				if (!prefixes.some((prefix) => entry.startsWith(prefix)) || this.temporary.has(entry)) continue;
+				const path = `${folder}/${entry}`;
+				if (!files.isFolder(path) || files.modified(path) > deadline) continue;
+				this.log("warning", `Removing temporary directory ${path}`);
+				files.remove(path);
+				removed++;
+			}
 		}
 		return removed;
 	}
 
 	/** Removes parts that broke long ago. */
 	clearBrokenDetached(): number {
-		const { files, folder } = this;
 		const lifetime = this.schema.settings.number("merge_tree_clear_old_broken_detached_parts_ttl_timeout_seconds");
 		const deadline = Date.now() - lifetime * 1000;
 		let removed = 0;
-		for (const entry of files.list(`${folder}/${DETACHED}`)) {
+		for (const { disk, name: entry } of this.detachedFolders()) {
+			const { files } = disk;
 			const { reason, name } = parseDetachedName(entry);
-			const path = `${folder}/${DETACHED}/${entry}`;
+			const path = `${this.folder}/${DETACHED}/${entry}`;
 			if (!name || !removableReasons.has(reason) || files.modified(path) >= deadline) continue;
 			files.remove(path);
 			removed++;
@@ -454,8 +541,8 @@ export class PartStore {
 	}
 
 	/** Makes a part without rows that stands for others which are to go. */
-	writeEmptyPart(name: PartName, partition: PartitionValues): DataPart {
-		const { files, folder, schema } = this;
+	writeEmptyPart(files: Files, name: PartName, partition: PartitionValues): DataPart {
+		const { folder, schema } = this;
 		const path = `${folder}/tmp_empty_${name}`;
 		this.temporary.add(folderOf(path));
 		files.remove(path);
@@ -483,7 +570,8 @@ export class PartStore {
 		const started = performance.now();
 		const covers = dropped.map((part) => {
 			const { partition, minBlock, maxBlock, level, mutation, days } = part.name;
-			return this.writeEmptyPart(new PartName(partition, minBlock, maxBlock, level + 1, mutation, days), part.content.partition);
+			const { files } = this.places.diskOf(part);
+			return this.writeEmptyPart(files, new PartName(partition, minBlock, maxBlock, level + 1, mutation, days), part.content.partition);
 		});
 		for (const cover of covers) {
 			for (const part of this.commit(cover)) {
@@ -539,6 +627,12 @@ export class PartStore {
 		this.log("information", `Delaying inserting block by ${delay} ms. because there are ${count} parts`);
 		await new Promise((resolve) => setTimeout(resolve, delay));
 	}
+}
+
+/** Whether two folders have the same part. */
+function hasSameChecksums(files: Files, path: string, otherFiles: Files, otherPath: string): boolean {
+	const [one, other] = [files.read(`${path}/checksums.txt`), otherFiles.read(`${otherPath}/checksums.txt`)];
+	return one.length === other.length && one.every((byte, i) => byte === other[i]);
 }
 
 const folderOf = (path: string): string => path.slice(path.lastIndexOf("/") + 1);

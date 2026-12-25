@@ -109,7 +109,7 @@ function spaceOf(table: Table, { files, checkpoints }: Engine): StreamSpace | un
 	const addParts = (parts: MergeTreeTable | undefined): void => {
 		if (!parts) return;
 		space.historicalBytes += parts.totalBytes();
-		space.historicalPaths.push(`${fullPath(files, parts.dataPath)}/`);
+		for (const disk of parts.storagePolicy.disks) space.historicalPaths.push(`${fullPath(disk.files, parts.dataPath)}/`);
 	};
 	const source = table instanceof MaterializedViewTable ? table.inner : table;
 	if (source instanceof MergeTreeTable) addParts(source);

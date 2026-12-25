@@ -6,6 +6,8 @@ import { type ColumnsDefinition, cloneNode, type Expression, type SettingChange,
 import { isFloat } from "../../types/index.ts";
 import type { ColumnsDescription } from "../columns.ts";
 import { TableDescriber } from "../describe.ts";
+import type { Disks } from "../disks/disks.ts";
+import type { StoragePolicy } from "../disks/policy.ts";
 import type { ConstraintDescription, KeyDescription, TableMetadata, TtlDescription } from "../table.ts";
 import { type MergingMode, type MergingRules, ordinaryMerging } from "./merging-rules.ts";
 import { StorageSettings } from "./settings.ts";
@@ -257,6 +259,20 @@ export function defineMergeTree(input: MergeTreeDefinitionInput): MergeTreeDefin
 /** Names of the columns whose ranges are kept for each part. */
 export function rangeColumns(partitionKey: KeyDescription | undefined): string[] {
 	return partitionKey && partitionKey.names.length > 0 ? partitionKey.actions.requiredNames : [];
+}
+
+/** The disks that a table is kept on, as its settings say. */
+export const policyOf = (settings: StorageSettings, disks: Disks): StoragePolicy =>
+	settings.isChanged("disk") ? disks.policyOfDisk(settings.string("disk")) : disks.policy(settings.string("storage_policy"));
+
+/** Makes something of settings, after the disk that they describe: `disk = disk(…)`. Waits only if there is one. */
+export function withOwnDisk<Result>(
+	settings: readonly SettingChange[] | undefined,
+	disks: Disks,
+	make: () => Result,
+): Result | Promise<Result> {
+	const definition = settings?.find(({ functionValue }) => functionValue)?.functionValue;
+	return definition ? disks.ownDisk(definition).then(make) : make();
 }
 
 /** Takes the settings of a definition, and writes the granularity into it so that a change of the default does no harm. */

@@ -3,6 +3,7 @@ import { formatReadableSize } from "../../common/readable.ts";
 import { randomUuid } from "../../common/uuid.ts";
 import type { QueryContext } from "../../interpreter/context.ts";
 import { nextTurn } from "../../processors/run.ts";
+import type { Disk, Reservation } from "../disks/disk.ts";
 import type { MergeLimits, PartRange } from "./merge-select.ts";
 import { expiredRows, oldCompression, selectExpired, selectParts } from "./merge-select.ts";
 import { mergedName, mergeParts } from "./merge-task.ts";
@@ -10,8 +11,10 @@ import type { MutationQueue } from "./mutation-queue.ts";
 import type { DataPart } from "./part.ts";
 import { type MergeReason, newProgress, type PartEvent, type PartProgress } from "./part-log.ts";
 import type { PartName } from "./part-name.ts";
+import { moveRules } from "./part-places.ts";
 import type { PartStore } from "./part-store.ts";
 import { hasTtl, knowsAllTtl } from "./ttl.ts";
+import { PartTtl } from "./ttl-info.ts";
 
 /** How many merges and mutations of all tables can run at once. */
 export const poolTasks = 32;
@@ -33,6 +36,8 @@ export interface PartWork {
 	readonly started: number;
 	readonly reason: MergeReason;
 	readonly progress: PartProgress;
+	/** Space for the new part. */
+	readonly reservation: Reservation;
 }
 
 interface Selected {
@@ -255,14 +260,14 @@ export class Maintenance {
 		const most = settings.number("max_bytes_to_merge_at_max_space_in_pool");
 		const least = settings.number("max_bytes_to_merge_at_min_space_in_pool");
 		const wanted = busy <= 1 || free >= enough ? most : least * (most / least) ** (free / enough);
-		return Math.min(Math.floor(wanted), Math.floor(this.#store.files.free() / spaceToSelect));
+		return Math.min(Math.floor(wanted), Math.floor(this.#store.places.policy.unreserved / spaceToSelect));
 	}
 
 	#mostBytesToMutate(): number {
 		const { busy } = this.#pool;
 		const isFree =
 			busy <= 1 || poolTasks - busy >= this.#store.schema.settings.number("number_of_free_entries_in_pool_to_execute_mutation");
-		return isFree ? Math.floor(this.#store.files.free() / spaceToReserve) : 0;
+		return isFree ? Math.floor(this.#store.places.policy.unreserved / spaceToReserve) : 0;
 	}
 
 	/** Why two parts next to each other cannot be merged, or why one cannot be merged at all. */
@@ -302,6 +307,20 @@ export class Maintenance {
 		return { ranges, reason };
 	}
 
+	/** Leaves out the parts on volumes where nothing is merged, so that runs end there. */
+	#withoutUntouched(ranges: DataPart[][]): DataPart[][] {
+		const { places } = this.#store;
+		if (!places.policy.volumes.some(({ avoidsMerges }) => avoidsMerges)) return ranges;
+		return ranges.flatMap((range) => {
+			const runs: DataPart[][] = [[]];
+			for (const part of range) {
+				if (places.avoidsMerges(part)) runs.push([]);
+				else runs.at(-1)!.push(part);
+			}
+			return runs.filter(({ length }) => length > 0);
+		});
+	}
+
 	#select(order: MergeOrder): Selected | NothingSelected {
 		return order.partition === undefined ? this.#selectAnywhere(order) : this.#selectPartition(order.partition, order);
 	}
@@ -323,7 +342,7 @@ export class Maintenance {
 			if (expired.parts.length > 0) return expired;
 		}
 		const limits: MergeLimits = { maxBytes, maxParts: settings.number("max_parts_to_merge_at_once"), aggressive, now };
-		const best = selectParts(ranges, limits);
+		const best = selectParts(this.#withoutUntouched(ranges), limits);
 		if (best.length > 0) return { parts: best };
 
 		const oldest = this.#oldestPartition(ranges, now);
@@ -331,18 +350,18 @@ export class Maintenance {
 		return { reason: "There is no need to merge parts according to merge selector algorithm" };
 	}
 
-	#selectExpired(ranges: readonly PartRange[], now: number, maxBytes: number): Selected {
+	#selectExpired(ranges: DataPart[][], now: number, maxBytes: number): Selected {
 		const { settings, metadata } = this.#store.schema;
 		const pause = settings.number("merge_with_ttl_timeout");
 		const toDelete = { now, dueTimes: this.#dueToDelete, pause };
 		const most = settings.number("max_bytes_to_merge_at_max_space_in_pool");
 		let found = selectExpired(ranges, { ...toDelete, ...expiredRows(true), maxBytes: most });
 		if (found.length === 0 && !settings.bool("ttl_only_drop_parts")) {
-			found = selectExpired(ranges, { ...toDelete, ...expiredRows(false), maxBytes });
+			found = selectExpired(this.#withoutUntouched(ranges), { ...toDelete, ...expiredRows(false), maxBytes });
 		}
 		const recompression = metadata.ttl?.recompression ?? [];
 		if (found.length > 0 || recompression.length === 0) return { parts: found, mergeReason: "ttl_delete" };
-		const parts = selectExpired(ranges, {
+		const parts = selectExpired(this.#withoutUntouched(ranges), {
 			now,
 			maxBytes,
 			dueTimes: this.#dueToRecompress,
@@ -367,7 +386,7 @@ export class Maintenance {
 	}
 
 	#selectPartition(partition: string, { final, skipsMerged }: Pick<MergeOrder, "final" | "skipsMerged">): Selected | NothingSelected {
-		const { parts: all, schema, files } = this.#store;
+		const { parts: all, schema, places } = this.#store;
 		const parts = all.inPartition(partition);
 		const [first] = parts;
 		if (!first) return { reason: "There are no parts inside partition" };
@@ -384,7 +403,7 @@ export class Maintenance {
 			if (obstacle) return { reason: obstacle };
 		}
 		const needed = parts.reduce((sum, part) => sum + part.bytes, 0) * spaceToSelect;
-		if (files.free() <= needed) return { reason: `Insufficient available disk space, required ${formatReadableSize(needed)}` };
+		if (places.policy.unreserved <= needed) return { reason: `Insufficient available disk space, required ${formatReadableSize(needed)}` };
 		return { parts };
 	}
 
@@ -438,21 +457,59 @@ export class Maintenance {
 			throw error;
 		} finally {
 			pool.busy--;
+			work.reservation.release();
 			this.#works.delete(work);
 			for (const part of work.parts) this.#busy.delete(part);
 			this.#notify();
 		}
 	}
 
-	#merge({ parts, mergeReason: reason = "regular" }: Selected, { context, deduplicateBy }: MergeOrder): Promise<void> {
+	/** Of the disks in the volume of a merge, the one with the least of the partition's large parts, if the settings ask for that. */
+	#leastFilledDisk(parts: readonly DataPart[], bytes: number, volumeIndex: number): Disk | undefined {
+		const { places, schema, parts: all } = this.#store;
+		const least = schema.settings.number("min_bytes_to_rebalance_partition_over_jbod");
+		if (least === 0 || bytes < least) return undefined;
+		const { partition } = parts[0]!.name;
+		const filled = new Map(places.policy.volumes[volumeIndex]!.disks.map((disk) => [disk, 0]));
+		const add = (disk: Disk, size: number): void => {
+			const sum = filled.get(disk);
+			if (sum !== undefined) filled.set(disk, sum + size);
+		};
+		for (const part of all.active) {
+			const isGoing = parts.includes(part) || this.#busy.has(part);
+			if (part.name.partition === partition && part.bytes >= least && !part.inMemory && !isGoing) add(places.diskOf(part), part.bytes);
+		}
+		for (const { name, reservation } of this.#works) {
+			if (name.partition === partition && reservation.bytes >= least) add(reservation.disk, reservation.bytes);
+		}
+		const smallest = Math.min(...filled.values());
+		const candidates = [...filled].filter(([, sum]) => sum === smallest);
+		return candidates[Math.floor(Math.random() * candidates.length)]?.[0];
+	}
+
+	#reserveForMerge(parts: readonly DataPart[]): Reservation {
+		const { places, schema } = this.#store;
+		const bytes = Math.ceil(parts.reduce((sum, part) => sum + part.bytes, 0) * spaceToReserve);
+		const ttl = new PartTtl();
+		for (const { content } of parts) ttl.merge(content.ttl);
+		const firstVolume = Math.max(0, ...parts.map((part) => places.volumeIndexOf(part)));
+		const preferred = this.#leastFilledDisk(parts, bytes, firstVolume);
+		const reservation = places.tryReserve({ bytes, rules: moveRules(schema.metadata), moves: ttl.moves, preferred, firstVolume });
+		if (!reservation) throw new DbError("NOT_ENOUGH_SPACE", "Not enough space for merging parts");
+		return reservation;
+	}
+
+	async #merge({ parts, mergeReason: reason = "regular" }: Selected, { context, deduplicateBy }: MergeOrder): Promise<void> {
 		const store = this.#store;
-		const { files, folder, schema, rules } = store;
+		const { folder, schema, rules } = store;
+		const reservation = this.#reserveForMerge(parts);
+		const { files } = reservation.disk;
 		const name = mergedName(parts);
 		const temporary = `tmp_merge_${name}`;
 		const pool = this.#pool;
 		const forTtl = reason !== "regular";
 		const progress = newProgress();
-		return this.#work({ name, parts, isMutation: false, started: Date.now(), reason, progress }, async () => {
+		await this.#work({ name, parts, isMutation: false, started: Date.now(), reason, progress, reservation }, async () => {
 			store.temporary.add(temporary);
 			if (forTtl) pool.ttlMerges++;
 			try {
@@ -507,7 +564,11 @@ export class Maintenance {
 		const store = this.#store;
 		const temporary = `tmp_mut_${name}`;
 		const progress = newProgress();
-		await this.#work({ name, parts: [part], isMutation: true, started: Date.now(), reason: "not_a_merge", progress }, async () => {
+		const disk = store.places.diskOf(part);
+		const reservation = disk.reserve(Math.max(1024 * 1024, Math.ceil(part.bytes * spaceToReserve)));
+		if (!reservation) throw new DbError("NOT_ENOUGH_SPACE", `Not enough space for mutating part '${part.name}'`);
+		const work: PartWork = { name, parts: [part], isMutation: true, started: Date.now(), reason: "not_a_merge", progress, reservation };
+		await this.#work(work, async () => {
 			store.temporary.add(temporary);
 			try {
 				const result = await this.#options.mutate(part, name, progress, this.#pause());
@@ -515,7 +576,7 @@ export class Maintenance {
 				this.#mutations.report(part, name.mutation);
 				return result;
 			} catch (error) {
-				store.files.remove(`${store.folder}/${temporary}`);
+				part.files.remove(`${store.folder}/${temporary}`);
 				const failure = toDbError(error);
 				if (failure.codeName !== "ABORTED") this.#mutations.report(part, name.mutation, failure.display());
 				throw error;

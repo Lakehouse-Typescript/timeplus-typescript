@@ -12,8 +12,8 @@ import { ChunksSource } from "../../processors/operators/sources.ts";
 import type { PlanStep } from "../../processors/plan.ts";
 import { makeNullableSafe } from "../../types/index.ts";
 import { BlockFiles } from "../block-files.ts";
+import type { Files } from "../files.ts";
 import { pickColumns, readWithSources } from "../rows-table.ts";
-import { checkDisk } from "../storage-settings.ts";
 import {
 	type JoinSideAnswer,
 	type JoinSideRequest,
@@ -249,7 +249,7 @@ const settingNames = new Set([
 	"any_join_distinct_right_table_keys",
 ]);
 
-function readArguments({ args, storage, columns, context }: EngineArguments): { join: JoinDescription; persistent: boolean } {
+function readArguments({ args, storage, columns, context }: EngineArguments): { join: JoinDescription; files: Files; persistent: boolean } {
 	const settings = context.settings.clone();
 	let persistent = true;
 	let disk = "default";
@@ -259,7 +259,7 @@ function readArguments({ args, storage, columns, context }: EngineArguments): { 
 		else if (name === "persistent") persistent = parseBool(settingText(value));
 		else throw new DbError("BAD_ARGUMENTS", `Unknown setting ${name} for storage Join`);
 	}
-	checkDisk(disk);
+	const { files } = context.engine.disks.get(disk);
 	if (args.length < 3) {
 		throw new DbError(
 			"NUMBER_OF_ARGUMENTS_DOESNT_MATCH",
@@ -299,13 +299,13 @@ function readArguments({ args, storage, columns, context }: EngineArguments): { 
 		maxBlockSize: 0,
 		anyTakesLast: settings.bool("join_any_take_last_row"),
 	};
-	return { join, persistent };
+	return { join, files, persistent };
 }
 
 registerTableEngine("Join", {
 	features: { settings: true, hasSetting: (name) => settingNames.has(name) },
 	create(given) {
-		const { join, persistent } = readArguments(given);
-		return new JoinTable(given.id, plainMetadata(given), join, new BlockFiles(given.context.engine.files, given.path, persistent));
+		const { join, files, persistent } = readArguments(given);
+		return new JoinTable(given.id, plainMetadata(given), join, new BlockFiles(files, given.path, persistent));
 	},
 });

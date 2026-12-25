@@ -13,8 +13,10 @@ import {
 	mutationsOf,
 	needsMutation,
 } from "../alter-commands.ts";
+import type { StoragePolicy } from "../disks/policy.ts";
 import type { KeyDescription, TableMetadata } from "../table.ts";
 import { checkFileNames, checkProperties, checkSampling, checkTtl } from "./check-definition.ts";
+import { policyOf, withOwnDisk } from "./definition.ts";
 import { canBeVersion, type MergingRules } from "./merging-rules.ts";
 import { formatCommands } from "./mutation-queue.ts";
 import type { DataPart } from "./part.ts";
@@ -66,6 +68,7 @@ export interface AlterChecks {
 	readonly engine: string;
 	readonly metadata: TableMetadata;
 	readonly settings: StorageSettings;
+	readonly policy: StoragePolicy;
 	readonly rules: MergingRules;
 	/** The table was made with the syntax that partitions by month. */
 	readonly isOld: boolean;
@@ -77,7 +80,7 @@ export interface AlterChecks {
 
 /** Throws if the definition of a table cannot be changed in this way. */
 export async function checkAlter(commands: readonly AlterCommand[], context: QueryContext, table: AlterChecks): Promise<void> {
-	const { metadata: before, settings, rules, isOld } = table;
+	const { metadata: before, settings, policy, rules, isOld } = table;
 	if (!context.settings.bool("allow_non_metadata_alters")) {
 		const mutations = mutationsOf(commands, before, context);
 		if (mutations.length > 0) {
@@ -163,9 +166,14 @@ export async function checkAlter(commands: readonly AlterCommand[], context: Que
 		}
 	}
 
-	checkFileNames(after.columns, after.settings.length > 0 ? settings.renew(after.settings) : settings);
+	const changed = after.settings.length > 0 ? settings.renew(after.settings) : settings;
+	checkFileNames(after.columns, changed);
 	checkProperties(after, before, rules, { attach: false, allowNullableKey: settings.bool("allow_nullable_key") });
-	checkTtl(after, before);
+	checkTtl(after, before, policy);
+	if (after.settings.length > 0) {
+		const { disks } = context.engine;
+		await withOwnDisk(after.settings, disks, () => policy.checkReplacement(policyOf(changed, disks)));
+	}
 	for (const name of converted) {
 		const [from, to] = [columns.get(name)!.type, after.columns.get(name)!.type];
 		castColumn(from.createColumn(), from, to, context);

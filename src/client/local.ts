@@ -84,6 +84,10 @@ export async function runLocal(args: readonly string[], input: StandardInput = n
 		const level = options.get("logger.level")?.at(-1) ?? options.get("log-level")?.at(-1);
 		engine = new LocalEngine({
 			files: DiskFiles.alone(folder),
+			disks: {
+				open: (path) => new DiskFiles(path),
+				customFolder: config.string("custom_local_disks_base_directory") || join(folder, "disks"),
+			},
 			userFiles: { files: new DiskFiles("/"), root: "", folder: encodeUtf8(process.cwd()), anywhere: true },
 			web: { fetch, streamsBodies: true },
 			remotes: new NativeRemotes(),

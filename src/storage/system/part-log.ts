@@ -16,6 +16,7 @@ const eventTypes: Readonly<Record<PartEvent["type"], number>> = {
 	merge: 2,
 	remove: 4,
 	mutate: 5,
+	move: 6,
 	merge_start: 7,
 	mutate_start: 8,
 };
@@ -48,8 +49,8 @@ function rowOf(
 		partition_id: name.partition,
 		partition: (part ?? sources[0])?.partitionText ?? "",
 		part_type: part?.type ?? "Unknown",
-		disk_name: place ? "default" : "",
-		part_storage_type: place ? "local" : "",
+		disk_name: place ? engine.disks.diskOf(place.files).name : "",
+		part_storage_type: place ? engine.disks.diskOf(place.files).storageType : "",
 		path_on_disk: part && !isGone ? `${fullPath(part.files, part.path)}/` : "",
 		rows: BigInt(progress?.rowsWritten ?? part?.rows ?? 0),
 		size_in_bytes: BigInt(part?.bytes ?? 0),

@@ -4,7 +4,7 @@ import { PreparedSet } from "../../interpreter/set.ts";
 import { settingText } from "../../interpreter/setting-changes.ts";
 import type { SettingChange } from "../../parser/ast.ts";
 import { BlockFiles } from "../block-files.ts";
-import { checkDisk, isFormatSetting } from "../storage-settings.ts";
+import { isFormatSetting } from "../storage-settings.ts";
 import { type Sink, Table, type TableFeatures, type TableId, type TableMetadata } from "../table.ts";
 import { plainMetadata } from "./plain-metadata.ts";
 import { type EngineArguments, registerTableEngine } from "./registry.ts";
@@ -73,15 +73,16 @@ export class SetTable extends Table {
 	}
 }
 
-/** Whether the rows are to survive a restart. */
-function isPersistent(changes: readonly SettingChange[] = []): boolean {
+/** The name of the disk for the rows, and whether they are to survive a restart. */
+function readSettings(changes: readonly SettingChange[] = []): { disk: string; persistent: boolean } {
+	let disk = "default";
 	let persistent = true;
 	for (const { name, value } of changes) {
-		if (name === "disk") checkDisk(settingText(value));
+		if (name === "disk") disk = settingText(value);
 		else if (name === "persistent") persistent = parseBool(settingText(value));
 		else if (!isFormatSetting(name)) throw new DbError("UNKNOWN_SETTING", `Unknown setting ${name}: for storage Set`);
 	}
-	return persistent;
+	return { disk, persistent };
 }
 
 /** The value of a setting that is on or off. */
@@ -97,7 +98,8 @@ registerTableEngine("Set", {
 		if (args.length > 0) {
 			throw new DbError("NUMBER_OF_ARGUMENTS_DOESNT_MATCH", `Engine Set doesn't support any arguments (${args.length} given)`);
 		}
-		const saved = new BlockFiles(context.engine.files, path, isPersistent(storage?.settings));
+		const { disk, persistent } = readSettings(storage?.settings);
+		const saved = new BlockFiles(context.engine.disks.get(disk).files, path, persistent);
 		return new SetTable(id, plainMetadata({ storage, context, ...rest }), saved);
 	},
 });

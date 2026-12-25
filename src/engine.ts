@@ -55,6 +55,8 @@ import type { ServerFacts } from "./functions/misc/server.ts";
 import { type Background, type Engine, QueryContext, Session, type SystemLogName } from "./interpreter/context.ts";
 import { loadTables } from "./interpreter/statements/load.ts";
 import { databaseDefinition } from "./storage/catalog.ts";
+import { type DiskAccess, Disks } from "./storage/disks/disks.ts";
+import { tablesOfPolicy } from "./storage/disks/users.ts";
 import type { Files } from "./storage/files.ts";
 import { MemoryFiles } from "./storage/files.ts";
 import { newFormatServices } from "./storage/format-services.ts";
@@ -111,6 +113,8 @@ class TimerBackground implements Background {
 export interface EngineOptions {
 	/** Where data is kept; in memory if it is left out. */
 	readonly files?: Files;
+	/** Which other disks there are and may be made. */
+	readonly disks?: DiskAccess;
 	/** The files that queries may read and write; the folder `user_files` beside the data if it is left out. */
 	readonly userFiles?: UserFiles;
 	/** Lets queries ask other servers. */
@@ -138,6 +142,7 @@ export interface EngineOptions {
 /** One database with its streams, settings and running queries. */
 export class LocalEngine implements Engine {
 	readonly files: Files;
+	readonly disks: Disks;
 	readonly userFiles: UserFiles;
 	readonly web: WebAccess | undefined;
 	readonly host: Host | undefined;
@@ -181,6 +186,14 @@ export class LocalEngine implements Engine {
 		this.scripts = options.scripts;
 		this.remotes = options.remotes;
 		this.namedCollections = new NamedCollections(this.files);
+		this.disks = new Disks({
+			...options.disks,
+			files: this.files,
+			collections: this.namedCollections,
+			web: this.web,
+			usersOf: (policy) => tablesOfPolicy(this.catalog, policy),
+			log: (level, message) => this.log(level, "Disks", message),
+		});
 		const code: CodeOptions = {
 			python: () => this.scripts?.python,
 			collection: (name) => this.namedCollections.find(name),
@@ -230,6 +243,7 @@ export class LocalEngine implements Engine {
 
 	/** Loads the tables that are in the files. */
 	async start(): Promise<void> {
+		await this.disks.load();
 		await loadTables(this.catalog, new QueryContext(new Session(this), { internal: true }));
 		this.logs.start(new Set(Array.from(this.catalog.savedTables(), ({ uuid }) => uuid ?? "")));
 		this.checkpoints.start();
@@ -261,6 +275,7 @@ export class LocalEngine implements Engine {
 			this.logs.stop();
 			this.dictionaries.stop();
 			await this.background.stop();
+			this.disks.close();
 		} finally {
 			this.files.close?.();
 		}

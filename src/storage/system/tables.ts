@@ -3,6 +3,7 @@ import type { CreateQuery } from "../../parser/ast.ts";
 import { formatNode } from "../../parser/index.ts";
 import type { Database } from "../catalog.ts";
 import { definitionText } from "../definition-text.ts";
+import { policyNameOf } from "../disks/users.ts";
 import type { KeyDescription, Table, TableId } from "../table.ts";
 import { fullPath, maySee } from "./catalog-items.ts";
 import { type Cell, defineTable } from "./system-table.ts";
@@ -71,7 +72,9 @@ function metadataPath({ table, database }: TableItem, { engine: { files } }: Que
 
 function dataPaths(item: TableItem, { engine: { files } }: QueryContext): Cell {
 	const path = item.database && item.table.dataPath;
-	return path === undefined ? [] : [`${fullPath(files, path)}/`];
+	if (path === undefined) return [];
+	const places = item.table.storagePolicy?.disks.map((disk) => disk.files) ?? [files];
+	return places.map((place) => `${fullPath(place, path)}/`);
 }
 
 function* tables(context: QueryContext): Generator<TableItem, void> {
@@ -123,7 +126,7 @@ export const tableTables = [
 				"string",
 				({ table, database }) => (database && table.metadata.samplingKey ? formatNode(table.metadata.samplingKey.definition) : ""),
 			],
-			storage_policy: ["string", ({ table, database }) => (database && hasOwnData(table) ? "default" : "")],
+			storage_policy: ["string", ({ table, database }) => (database && hasOwnData(table) ? policyNameOf(table) : "")],
 			total_rows: ["nullable(uint64)", ({ totalRows }) => totalRows ?? null],
 			total_bytes: [
 				"nullable(uint64)",

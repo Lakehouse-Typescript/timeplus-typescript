@@ -73,6 +73,12 @@ export function openDatabase({ config, configPath, displayName, ports, log, logL
 	try {
 		return new LocalEngine({
 			files,
+			disks: {
+				open: (path) => new DiskFiles(path),
+				configuration: config.section("storage_configuration")?.root,
+				streamPolicy: encodeUtf8(config.string("default_tier_storage_policy_historical")),
+				customFolder: config.string("custom_local_disks_base_directory") || `${join(data, "disks")}/`,
+			},
 			userFiles: { files: new DiskFiles("/"), root: "", folder: userFiles },
 			web: { fetch, streamsBodies: true },
 			remotes: new NativeRemotes(),

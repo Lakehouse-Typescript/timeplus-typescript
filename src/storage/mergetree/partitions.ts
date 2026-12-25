@@ -1,16 +1,27 @@
 import { DbError } from "../../common/errors.ts";
 import type { QueryContext } from "../../interpreter/context.ts";
-import { backQuoteIfNeeded, type Expression, formatNode, type Partition, type PartitionOrPart } from "../../parser/index.ts";
+import {
+	backQuote,
+	backQuoteIfNeeded,
+	type Expression,
+	formatNode,
+	type Partition,
+	type PartitionOrPart,
+	quoteString,
+} from "../../parser/index.ts";
 import { partitionCommandName } from "../alter-commands.ts";
+import { Volume } from "../disks/policy.ts";
 import { checkDropSize } from "../drop-limit.ts";
 import { escapeFileName } from "../file-name.ts";
+import { fullPath } from "../full-path.ts";
 import type { PartitionCommand, PartitionResult, TableId, TableMetadata } from "../table.ts";
 import type { Maintenance } from "./maintenance.ts";
 import { flushPart } from "./memory-parts.ts";
 import type { MutationQueue } from "./mutation-queue.ts";
 import { type DataPart, loadPart } from "./part.ts";
+import type { PartMoves } from "./part-moves.ts";
 import { PartName, parseDetachedName } from "./part-name.ts";
-import { DETACHED, type PartStore } from "./part-store.ts";
+import { DETACHED, type DetachedFolder, type PartStore } from "./part-store.ts";
 import { partitionIdOf } from "./partition-commands.ts";
 
 type CommandOf<Kind extends PartitionCommand["kind"]> = Extract<PartitionCommand, { kind: Kind }>;
@@ -23,6 +34,7 @@ export interface PartOwner {
 	readonly metadata: TableMetadata;
 	readonly store: PartStore;
 	readonly maintenance: Maintenance;
+	readonly moves: PartMoves;
 	readonly mutations: MutationQueue;
 }
 
@@ -45,36 +57,45 @@ function linkPart({ files, path }: DataPart, folder: string): void {
 	link(path, folder);
 }
 
+interface RenamedFolder extends DetachedFolder {
+	/** Where it is now. */
+	readonly path: string;
+}
+
 /** Folders of detached parts that have another name while they are worked on. Those that were not used get their name back. */
 class DetachedFolders {
-	readonly #store: PartStore;
 	readonly #folder: string;
-	readonly #renamed = new Map<string, string>();
+	readonly #renamed = new Set<RenamedFolder>();
 
 	constructor(store: PartStore) {
-		this.#store = store;
 		this.#folder = `${store.folder}/${DETACHED}`;
 	}
 
-	rename(names: readonly string[], prefix: string): void {
-		for (const name of names) {
-			this.#store.files.rename(`${this.#folder}/${name}`, `${this.#folder}/${prefix}${name}`);
-			this.#renamed.set(name, `${this.#folder}/${prefix}${name}`);
+	rename(folders: readonly DetachedFolder[], prefix: string): void {
+		for (const { disk, name } of folders) {
+			const path = `${this.#folder}/${prefix}${name}`;
+			disk.files.rename(`${this.#folder}/${name}`, path);
+			this.#renamed.add({ disk, name, path });
 		}
 	}
 
-	get renamed(): [name: string, path: string][] {
+	get renamed(): RenamedFolder[] {
 		return [...this.#renamed];
 	}
 
-	done(name: string): void {
-		this.#renamed.delete(name);
+	done(folder: RenamedFolder): void {
+		this.#renamed.delete(folder);
 	}
 
 	restore(): void {
-		for (const [name, path] of this.#renamed) this.#store.files.rename(path, `${this.#folder}/${name}`);
+		for (const { disk, name, path } of this.#renamed) disk.files.rename(path, `${this.#folder}/${name}`);
 		this.#renamed.clear();
 	}
+}
+
+function parseDetachedNameOf({ name: folder }: DetachedFolder, withDays: boolean) {
+	const { name: part, reason } = parseDetachedName(folder, withDays);
+	return { part, reason };
 }
 
 function checkDetachedName(name: string): void {
@@ -159,9 +180,10 @@ export class PartitionWork {
 		return this.#store.parts.active.find((part) => String(part.name) === name);
 	}
 
-	/** Puts the files of a part into another folder, too. A part in memory gets files. */
-	#copyFiles(part: DataPart, folder: string): void {
-		if (part.inMemory) flushPart(part, this.#store.files, folder, this.#context);
+	/** Puts the files of a part into another folder of its disk, too. A part in memory gets files. */
+	#copyFiles(part: DataPart, folder: string, { places } = this.#store): void {
+		const { files } = places.diskOf(part);
+		if (part.inMemory) flushPart(part, files, folder, this.#context);
 		else linkPart(part, folder);
 	}
 
@@ -200,7 +222,8 @@ export class PartitionWork {
 			const parts = find();
 			for (const part of detach ? parts : []) {
 				store.log("information", `Detaching ${part.name}`);
-				this.#copyFiles(part, `${store.folder}/${DETACHED}/${store.freeDetachedName(String(part.name))}`);
+				const name = store.freeDetachedName(store.places.diskOf(part).files, String(part.name));
+				this.#copyFiles(part, `${store.folder}/${DETACHED}/${name}`);
 			}
 			store.dropParts(parts);
 		});
@@ -210,34 +233,34 @@ export class PartitionWork {
 		return [];
 	}
 
-	#detachedFolder(name: string): string {
+	#detachedFolder(name: string): DetachedFolder {
 		checkDetachedName(name);
-		if (this.#store.files.exists(`${this.#store.folder}/${DETACHED}/${name}`)) return name;
+		const found = this.#store.detachedFolders().find((folder) => folder.name === name);
+		if (found) return found;
 		throw new DbError("BAD_DATA_PART_NAME", `Detached part "${name}" not found`);
 	}
 
 	#detachedParts(partition: Partition) {
 		const id = this.#idOf(partition);
-		const { files, folder } = this.#store;
-		return files
-			.list(`${folder}/${DETACHED}`)
-			.map((name) => parseDetachedName(name, this.#withDays))
-			.filter(({ name }) => name?.partition === id);
+		return this.#store
+			.detachedFolders()
+			.map((folder) => ({ folder, ...parseDetachedNameOf(folder, this.#withDays) }))
+			.filter(({ part }) => part?.partition === id);
 	}
 
 	#dropDetached(partition: PartitionOrPart): Result[] {
 		const folders = new DetachedFolders(this.#store);
-		const names =
+		const chosen =
 			partition.kind === "part"
 				? [this.#detachedFolder(partition.name)]
 				: this.#detachedParts(partition)
 						.filter(({ reason }) => reason !== "attaching" && reason !== "deleting")
 						.map(({ folder }) => folder);
 		try {
-			folders.rename(names, "deleting_");
-			for (const [name, path] of folders.renamed) {
-				this.#store.files.remove(path);
-				folders.done(name);
+			folders.rename(chosen, "deleting_");
+			for (const folder of folders.renamed) {
+				folder.disk.files.remove(folder.path);
+				folders.done(folder);
 			}
 		} finally {
 			folders.restore();
@@ -246,35 +269,39 @@ export class PartitionWork {
 	}
 
 	/** Detached parts to attach. Those whose rows are in others of them too are marked, so that nobody attaches them later. */
-	#attachable(partition: PartitionOrPart): string[] {
+	#attachable(partition: PartitionOrPart): DetachedFolder[] {
 		if (partition.kind === "part") return [this.#detachedFolder(partition.name)];
-		const { files, folder } = this.#store;
+		const { folder: tableFolder } = this.#store;
 		const parts = this.#detachedParts(partition).filter(({ reason }) => reason === "");
 		return parts
-			.filter((part) => {
-				if (!parts.some((other) => other !== part && other.name!.contains(part.name!))) return true;
-				files.rename(`${folder}/${DETACHED}/${part.folder}`, `${folder}/${DETACHED}/inactive_${part.folder}`);
+			.filter(({ folder, part }) => {
+				if (!parts.some((other) => other.folder !== folder && other.part!.contains(part!))) return true;
+				const path = `${tableFolder}/${DETACHED}`;
+				folder.disk.files.rename(`${path}/${folder.name}`, `${path}/inactive_${folder.name}`);
 				return false;
 			})
-			.map((part) => part.folder);
+			.map(({ folder }) => folder);
 	}
 
 	#attach(partition: PartitionOrPart): Result[] {
 		const store = this.#store;
-		const { files, schema } = store;
+		const { schema } = store;
 		const folders = new DetachedFolders(store);
 		try {
 			folders.rename(this.#attachable(partition), "attaching_");
-			const parts = folders.renamed.map(([name, path]): [string, DataPart] => {
+			const parts = folders.renamed.map((folder): [RenamedFolder, DataPart] => {
+				const { path, name, disk } = folder;
+				const { files } = disk;
 				files.remove(`${path}/txn_version.txt`);
 				files.write(`${path}/metadata_version.txt`, new TextEncoder().encode(String(schema.metadata.version)));
-				return [name, loadPart(files, path, PartName.parse(name, this.#withDays), schema)];
+				return [folder, loadPart(files, path, PartName.parse(name, this.#withDays), schema)];
 			});
-			const results = parts.map(([name, part]): Result => {
+			const results = parts.map(([folder, part]): Result => {
+				const { name } = folder;
 				store.log("information", `Attaching part ${name}`);
 				store.assignBlock(part, part.name.level);
 				store.commit(part);
-				folders.done(name);
+				folders.done(folder);
 				return { partitionId: part.name.partition, part: String(part.name), oldPart: name };
 			});
 			this.#owner.maintenance.trigger();
@@ -311,7 +338,7 @@ export class PartitionWork {
 
 	/** Copies parts into another table, where nobody sees them yet. */
 	#copy(parts: readonly DataPart[], { store }: PartOwner, prefix: string, fail: (part: DataPart) => DbError): DataPart[] {
-		const { files, folder, schema } = store;
+		const { folder, schema, places } = store;
 		const { settings } = schema;
 		const adaptive = settings.number("index_granularity_bytes") !== 0;
 		return parts.map((part) => {
@@ -323,8 +350,15 @@ export class PartitionWork {
 			const temporary = `${prefix}${copyName}`;
 			store.temporary.add(temporary);
 			const path = `${folder}/${temporary}`;
+			// A part in memory gets its files on the first disk.
+			const { files } = part.inMemory ? places.main : part;
+			if (!places.disks.some((disk) => disk.files === files)) {
+				const place = `${fullPath(files, part.path)}/`;
+				const message = `Could not clone and load part ${quoteString(place)} because disk does not belong to storage policy`;
+				throw new DbError("BAD_ARGUMENTS", message);
+			}
 			files.remove(path);
-			this.#copyFiles(part, path);
+			this.#copyFiles(part, path, store);
 			return loadPart(files, path, copyName, schema);
 		});
 	}
@@ -386,21 +420,31 @@ export class PartitionWork {
 				"Moving parts between shards is experimental and work in progress, see part_moves_between_shards_enable setting",
 			);
 		}
-		this.#moveToSpace(partition, to.type, to.name);
+		await this.#moveToPlace(partition, to.type, to.name);
 		return [];
 	}
 
-	/** All data is in one place, so there is nowhere to move it. */
-	#moveToSpace(partition: PartitionOrPart, type: "disk" | "volume", name: string): never {
+	async #moveToPlace(partition: PartitionOrPart, type: "disk" | "volume", name: string): Promise<void> {
+		const { places } = this.#store;
+		const { policy } = places;
 		const isPart = partition.kind === "part";
 		const id = isPart ? partition.name : this.#idOf(partition);
-		const isThere = isPart ? this.#active(id) !== undefined : this.#partsOf(id).length > 0;
-		if (isPart && !isThere) throw new DbError("NO_SUCH_DATA_PART", `Part ${id} is not exists or not active`);
-		if (name !== "default") {
-			throw new DbError(type === "disk" ? "UNKNOWN_DISK" : "UNKNOWN_VOLUME", `No such ${type} \`${name}\` in storage policy \`default\``);
+		const part = isPart ? this.#active(id) : undefined;
+		if (isPart && !part) throw new DbError("NO_SUCH_DATA_PART", `Part ${id} is not exists or not active`);
+		const parts = part ? [part] : this.#partsOf(id);
+		const place = type === "disk" ? policy.disk(name) : policy.volume(name);
+		if (!place) {
+			const kind = type === "disk" ? "UNKNOWN_DISK" : "UNKNOWN_VOLUME";
+			throw new DbError(kind, `No such ${type} ${backQuote(name)} in storage policy ${backQuote(policy.name)}`);
 		}
-		if (type === "volume" && !isThere) {
+		if (type === "volume" && parts.length === 0) {
 			throw new DbError("NO_SUCH_DATA_PART", "Nothing to move (check that the partition exists).");
+		}
+		const disks = new Set(place instanceof Volume ? place.disks : [place]);
+		const others = parts.filter((one) => !disks.has(places.diskOf(one)));
+		if (others.length > 0) {
+			await this.#owner.moves.move(others, place);
+			return;
 		}
 		const what = isPart ? `Part '${id}' is` : `All parts of partition '${id}' are`;
 		throw new DbError("UNKNOWN_DISK", `${what} already on ${type} '${name}'`);
@@ -413,6 +457,14 @@ export class PartitionWork {
 			id,
 			(other) => `Cannot move partition from table ${nameOf(owner.id)} to table ${nameOf(other.id)} with storage ${other.engine}`,
 		);
+		const [policy, other] = [store.places.policy, target.store.places.policy];
+		if (policy !== other) {
+			const [mine, theirs] = [nameOf(owner.id), nameOf(target.id)];
+			throw new DbError(
+				"UNKNOWN_POLICY",
+				`Destination stream ${theirs} should have the same storage policy of source table ${mine}. ${mine}: ${policy.name}, ${theirs}: ${other.name}`,
+			);
+		}
 		const started = performance.now();
 		await this.#withoutMerges(() => {
 			this.#checkSame(target, owner);
@@ -443,7 +495,7 @@ export class PartitionWork {
 
 	/** Backups without a name are numbered. */
 	#nextBackup(): string {
-		const { files } = this.#store;
+		const { files } = this.#store.engine;
 		const path = "shadow/increment.txt";
 		const last = files.exists(path) ? Number(new TextDecoder().decode(files.read(path))) : 0;
 		files.makeFolder("shadow");
@@ -452,7 +504,7 @@ export class PartitionWork {
 	}
 
 	#freeze({ partition, name }: CommandOf<"freeze">): Result[] {
-		const { files, folder, parts } = this.#store;
+		const { places, folder, parts } = this.#store;
 		const next = this.#nextBackup();
 		const backupName = name ? escapeFileName(name) : next;
 		const backup = `shadow/${backupName}/${folder}`;
@@ -462,21 +514,24 @@ export class PartitionWork {
 			.map((part) => {
 				this.#copyFiles(part, `${backup}/${part.name}`);
 				part.frozen = true;
-				return backupResult(part.name.partition, String(part.name), backupName, `${files.root ?? ""}/${backup}/`);
+				const path = `${places.diskOf(part).files.root ?? ""}/${backup}/`;
+				return backupResult(part.name.partition, String(part.name), backupName, path);
 			});
 	}
 
 	#unfreeze({ partition, name }: CommandOf<"unfreeze">): Result[] {
-		const { files, folder } = this.#store;
+		const { places, folder } = this.#store;
 		const backup = `shadow/${escapeFileName(name)}/${folder}`;
 		const matches = this.#matcher(partition);
-		return files
-			.list(backup)
-			.filter((part) => part.includes("_") && matches(part.slice(0, part.indexOf("_"))))
-			.map((part) => {
-				files.remove(`${backup}/${part}`);
-				return backupResult(part.slice(0, part.indexOf("_")), part, name, `${files.root ?? ""}/${backup}/`);
-			});
+		return places.disks.flatMap(({ files }) =>
+			files
+				.list(backup)
+				.filter((part) => part.includes("_") && matches(part.slice(0, part.indexOf("_"))))
+				.map((part) => {
+					files.remove(`${backup}/${part}`);
+					return backupResult(part.slice(0, part.indexOf("_")), part, name, `${files.root ?? ""}/${backup}/`);
+				}),
+		);
 	}
 }
 

@@ -12,6 +12,7 @@ import type { RemoteDatabases } from "../dictionaries/sources/remote.ts";
 import type { FunctionContext, FunctionServices } from "../functions/function.ts";
 import type { QueryOrigin } from "../functions/misc/server.ts";
 import type { Catalog } from "../storage/catalog.ts";
+import type { Disks } from "../storage/disks/disks.ts";
 import type { Files } from "../storage/files.ts";
 import type { WebAccess } from "../storage/http.ts";
 import type { PartEvent } from "../storage/mergetree/part-log.ts";
@@ -51,6 +52,8 @@ export type SystemLogName = "mat_view_dlq" | "introspection_state_log" | "stream
 /** What one database server, or one embedded database, shares among all of its sessions. */
 export interface Engine {
 	readonly files: Files;
+	/** The disks and policies for the data of tables. */
+	readonly disks: Disks;
 	/** What the engine `File` and the function `file` may use. */
 	readonly userFiles: UserFiles;
 	/** What the engine `URL` and the function `url` may use. Absent if queries must not ask other servers. */

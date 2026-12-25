@@ -5,6 +5,7 @@ import { backQuote, backQuoteIfNeeded } from "../../parser/index.ts";
 import { getSerialization } from "../../serialization/index.ts";
 import { type ArrayType, type DataType, isArray, isLowCardinality, isMap, isNullable, isTuple } from "../../types/index.ts";
 import type { ColumnsDescription } from "../columns.ts";
+import type { StoragePolicy } from "../disks/policy.ts";
 import type { KeyDescription, TableMetadata } from "../table.ts";
 import { rangeColumns } from "./definition.ts";
 import { validateSkipIndex } from "./indexes/index.ts";
@@ -185,14 +186,14 @@ function collectNested(columns: Header): Map<string, NameAndType[]> {
 }
 
 /** `before` has the keys that columns with a `TTL` must not be in. */
-export function checkTtl({ columnTtl, ttl }: TableMetadata, { partitionKey, sortingKey }: TableMetadata): void {
+export function checkTtl({ columnTtl, ttl }: TableMetadata, { partitionKey, sortingKey }: TableMetadata, policy: StoragePolicy): void {
 	const forbidden = new Set([...rangeColumns(partitionKey), ...(sortingKey?.actions.requiredNames ?? [])]);
 	for (const name of columnTtl?.keys() ?? []) {
 		if (forbidden.has(name)) throw new DbError("ILLEGAL_COLUMN", `Trying to set TTL for key column ${name}`);
 	}
 	for (const { destination } of ttl?.moves ?? []) {
-		// There is one disk, and it makes up the only volume.
-		if (!destination || destination.ifExists || destination.name === "default") continue;
+		if (!destination || destination.ifExists) continue;
+		if (destination.type === "disk" ? policy.disk(destination.name) : policy.volume(destination.name)) continue;
 		throw new DbError("BAD_TTL_EXPRESSION", `No such ${destination.type} ${backQuote(destination.name)} for given storage policy`);
 	}
 }
@@ -202,8 +203,19 @@ export interface DefinitionChecks {
 	readonly allowNullableKey: boolean;
 }
 
+interface TableChecks {
+	readonly attach: boolean;
+	/** The disks that `TTL` may name. */
+	readonly policy: StoragePolicy;
+}
+
 /** All checks of a new table. */
-export function checkDefinition(metadata: TableMetadata, settings: StorageSettings, rules: MergingRules, attach: boolean): void {
+export function checkDefinition(
+	metadata: TableMetadata,
+	settings: StorageSettings,
+	rules: MergingRules,
+	{ attach, policy }: TableChecks,
+): void {
 	const allowNullableKey = attach || settings.bool("allow_nullable_key");
 	const { partitionKey } = metadata;
 	if (partitionKey && partitionKey.names.length > 0) checkKey(partitionKey, "Partition", allowNullableKey);
@@ -211,5 +223,5 @@ export function checkDefinition(metadata: TableMetadata, settings: StorageSettin
 	checkMergingRules(rules, metadata.columns);
 	checkSampling(metadata, settings, attach);
 	if (!attach) checkFileNames(metadata.columns, settings);
-	checkTtl(metadata, metadata);
+	checkTtl(metadata, metadata, policy);
 }
