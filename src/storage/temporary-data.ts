@@ -301,6 +301,18 @@ export class TemporaryStorage {
 		this.#usage = new Usage(options.limit ?? 0);
 		this.log = log;
 		this.#volume = volumeOf(options.files);
+		this.#clear();
+	}
+
+	/** Removes files that still had their names when a program ended all of a sudden. */
+	#clear(): void {
+		for (const { files } of this.#volume.disks) {
+			for (const name of files.list("")) {
+				if (!/^tmp[0-9a-f]{32}$/.test(name) || files.isFolder(name)) continue;
+				this.log("debug", "Context", `Removing old temporary file ${pathOf(files, name)}`);
+				files.remove(name);
+			}
+		}
 	}
 
 	/** Takes the disks that the configuration names. They must have been loaded. */
@@ -319,6 +331,7 @@ export class TemporaryStorage {
 				throw new DbError("NO_ELEMENTS_IN_CONFIG", `Disk '${name}' (${kind.type}) is not local and can't be used for temporary files`);
 			}
 			this.#volume = volumes[0]!;
+			this.#clear();
 		} else if (cache) {
 			const disk = disks.find(cache);
 			if (!disk) throw new DbError("NO_ELEMENTS_IN_CONFIG", `Disk '${cache}' is not found`);
@@ -345,7 +358,7 @@ export class TemporaryStorage {
 		const metric = `TemporaryFiles${purpose}`;
 		this.#count(metric, 1);
 		return {
-			path: `${files.root?.replace(/\/*$/, "/") ?? ""}${name}`,
+			path: pathOf(files, name),
 			append: (bytes) => file.append(bytes),
 			read: (offset, length) => file.read(offset, length),
 			close: () => {
@@ -381,6 +394,8 @@ export class TemporaryStorage {
 		return user;
 	}
 }
+
+const pathOf = ({ root }: Files, name: string): string => `${root?.replace(/\/*$/, "/") ?? ""}${name}`;
 
 /** The place for a server that names no policy. */
 function volumeOf(files: Files): Volume {

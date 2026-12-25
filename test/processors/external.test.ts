@@ -124,3 +124,11 @@ test("sets of keys and too many groups with groups on disk", async () => {
 	assert.equal(await run(sql, { ...limited, max_block_size: "80", group_by_overflow_mode: "any" }), "80\t80");
 	assert.equal(await run(sql, { ...limited, max_block_size: "80", group_by_overflow_mode: "break" }), "80\t80");
 });
+
+test("files that a program left behind are removed at the next start", () => {
+	const files = new MemoryFiles();
+	const left = "tmp0123456789abcdef0123456789abcdef";
+	for (const name of [left, "tmp.txt", "other"]) files.write(name, new Uint8Array(3));
+	engineWithUsers({ temporary: { files } });
+	assert.deepEqual(files.list(""), ["other", "tmp.txt"]);
+});
