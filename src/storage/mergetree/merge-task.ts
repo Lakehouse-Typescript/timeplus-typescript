@@ -7,7 +7,7 @@ import { types } from "../../types/index.ts";
 import type { Files } from "../files.ts";
 import { addComputed, filterRows } from "./blocks.ts";
 import { type PartCodec, partCodec, readPartCodec } from "./codecs.ts";
-import { type MergeOptions, mergeSorted } from "./merge-rows.ts";
+import { type MergeOptions, mergeSorted, WrongSign } from "./merge-rows.ts";
 import { MinMaxIndex } from "./minmax.ts";
 import { type DataPart, projectionPartName } from "./part.ts";
 import { newProgress, type PartProgress } from "./part-log.ts";
@@ -274,6 +274,9 @@ async function* mergedRows(request: MergeRequest, columns: Header, vertical: boo
 		}
 		const finder = deduplicateBy && new KeyFinder(header, deduplicateBy);
 		for await (const block of mergeSorted(inputs, options)) yield finder ? distinctRows(block, finder) : block;
+	} catch (error) {
+		if (error instanceof WrongSign) error.addMessage("While executing CollapsingSortedTransform: CollapsingMergeTree");
+		throw error;
 	} finally {
 		for (const stream of streams) stream.close();
 		for (const part of parts) part.readers--;

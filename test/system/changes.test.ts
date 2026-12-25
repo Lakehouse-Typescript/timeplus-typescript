@@ -158,6 +158,40 @@ test("ALTER finds types that do not fit before the mutation starts", async () =>
 	]);
 });
 
+test("UPDATE names the key column that comes first in a hash table", async () => {
+	const forbidden = (name: string) => `Code: 420. DB::Exception: Cannot UPDATE key column \`${name}\`. (CANNOT_UPDATE_COLUMN)`;
+	await follow([
+		["CREATE STREAM k (a1 int, b22 int, c6 int, d int) ENGINE = MergeTree ORDER BY (a1, b22, c6, d)"],
+		["ALTER STREAM k UPDATE a1 = 1, b22 = 1 WHERE 1", forbidden("b22")],
+		["ALTER STREAM k UPDATE a1 = 1 WHERE 1, UPDATE c6 = 1 WHERE 1", forbidden("c6")],
+		["ALTER STREAM k UPDATE b22 = 1, d = 1 WHERE 1", forbidden("d")],
+	]);
+});
+
+test("a wrong sign stops FINAL and OPTIMIZE", async () => {
+	const wrong = (step: string) =>
+		`Code: 117. DB::Exception: Incorrect data: Sign = 48 (must be 1 or -1).: While executing CollapsingSortedTransform${step}. (INCORRECT_DATA)`;
+	await follow([
+		["CREATE STREAM c (a int, sign int8) ENGINE = CollapsingMergeTree(sign) ORDER BY a"],
+		["INSERT INTO c (a, sign) VALUES (1, 48), (2, 1)"],
+		["INSERT INTO c (a, sign) VALUES (3, 1)"],
+		["SELECT a FROM c FINAL", wrong("")],
+		["OPTIMIZE STREAM c FINAL", wrong(": CollapsingMergeTree")],
+		["SELECT a FROM c ORDER BY a", "1\n2\n3"],
+	]);
+});
+
+test("OPTIMIZE names the first key column that DEDUPLICATE BY leaves out, in the order of the table", async () => {
+	const missing = (name: string, given: string) =>
+		"Code: 8. DB::Exception: DEDUPLICATE BY expression must include all columns used in table's ORDER BY, PRIMARY KEY, or PARTITION BY " +
+		`but '${name}' is missing. Expanded DEDUPLICATE BY columns expression: [${given}]. (THERE_IS_NO_COLUMN)`;
+	await follow([
+		["CREATE STREAM d (a int, b string, c float32, e int) ENGINE = MergeTree PARTITION BY length(b) ORDER BY (c, length(b), a)"],
+		["OPTIMIZE STREAM d FINAL DEDUPLICATE BY e", missing("a", "'e'")],
+		["OPTIMIZE STREAM d FINAL DEDUPLICATE BY e, a, c", missing("b", "'e', 'a', 'c'")],
+	]);
+});
+
 test("OPTIMIZE lists the subcolumns of each column from the last to the first", async () => {
 	await follow([
 		["CREATE STREAM m (a int, c tuple(x tuple(y int, z int), w int), d array(nullable(string))) ENGINE = MergeTree ORDER BY a"],
@@ -301,6 +335,12 @@ test("defaults that need a nested column as a whole", async () => {
 			"CREATE STREAM s (a int, c array(tuple(x int8, y string)), d int DEFAULT length(c))",
 			"Code: 47. DB::Exception: Failed to create stream 'default.s', error=Failed to create stream: {ns=default name=s id=<uuid>}. (UNKNOWN_IDENTIFIER)",
 		],
+		["CREATE STREAM s (a int)"],
+		[
+			"ALTER STREAM s ADD COLUMN c array(tuple(x int8, y string)) DEFAULT [(1, 'q')]",
+			"Code: 43. DB::Exception: Failed to update s, error=error_code=43 error_message='Failed to update stream: stream={ns=default name=s id=<uuid>}'. (ILLEGAL_TYPE_OF_ARGUMENT)",
+		],
+		["SELECT name FROM system.columns WHERE table = 's' AND name NOT LIKE '\\_tp%'", "a"],
 	]);
 });
 

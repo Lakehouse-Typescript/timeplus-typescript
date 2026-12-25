@@ -310,7 +310,7 @@ export class MutationPlan {
 		const keys = new Set([...(partitionKey?.actions.requiredNames ?? []), ...(sortingKey?.actions.requiredNames ?? [])]);
 		for (const name of [rules.sign, rules.version]) if (name) keys.add(name);
 		const forbidden = (message: string): DbError => new DbError("CANNOT_UPDATE_COLUMN", message);
-		for (const name of updated) {
+		for (const name of inHashOrder(updated)) {
 			const kind = name === ROW_EXISTS ? undefined : columns.get(name)?.defaultKind;
 			if (kind === "materialized") throw forbidden(`Cannot UPDATE materialized column ${backQuote(name)}`);
 			if (keys.has(name)) throw forbidden(`Cannot UPDATE key column ${backQuote(name)}`);

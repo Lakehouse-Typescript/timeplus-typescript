@@ -1,14 +1,13 @@
 import { Block } from "../../common/block.ts";
 import { DbError } from "../../common/errors.ts";
 import type { Expression } from "../../parser/ast.ts";
-import { backQuote, cloneNode } from "../../parser/index.ts";
+import { backQuote } from "../../parser/index.ts";
 import { nameWithUuid, type Table } from "../../storage/table.ts";
 import { types } from "../../types/index.ts";
 import { resolveSubcolumn, subcolumnsOf } from "../../types/subcolumns.ts";
 import type { QueryContext } from "../context.ts";
 import { executeStatement, registerStatement } from "../execute.ts";
 import { getTable } from "../find-table.ts";
-import { collectRequiredColumns } from "../rewrite/index.ts";
 import { columnNames } from "../table-writer.ts";
 import { checkWritable, nameOf, nothing, rowsOf, targetId } from "./common.ts";
 
@@ -45,18 +44,12 @@ function deduplicationColumns(table: Table, list: readonly Expression[] | undefi
 	const names = columnNames(table, list);
 	checkStored(table, names);
 	const { sortingKey, partitionKey } = table.metadata;
-	for (const key of [sortingKey, partitionKey]) {
-		for (const expression of key?.expressions ?? []) {
-			for (const name of collectRequiredColumns(cloneNode(expression)).names) {
-				if (names.includes(name)) continue;
-				throw new DbError(
-					"THERE_IS_NO_COLUMN",
-					`DEDUPLICATE BY expression must include all columns used in table's ORDER BY, PRIMARY KEY, or PARTITION BY but '${name}' is missing. Expanded DEDUPLICATE BY columns expression: ['${names.join("', '")}']`,
-				);
-			}
-		}
-	}
-	return names;
+	const needed = [sortingKey, partitionKey].flatMap((key) => key?.actions.requiredNames ?? []);
+	const missing = needed.find((name) => !names.includes(name));
+	if (missing === undefined) return names;
+	const rule = "must include all columns used in table's ORDER BY, PRIMARY KEY, or PARTITION BY";
+	const expanded = `Expanded DEDUPLICATE BY columns expression: ['${names.join("', '")}']`;
+	throw new DbError("THERE_IS_NO_COLUMN", `DEDUPLICATE BY expression ${rule} but '${missing}' is missing. ${expanded}`);
 }
 
 registerStatement("optimize", async (query, context) => {

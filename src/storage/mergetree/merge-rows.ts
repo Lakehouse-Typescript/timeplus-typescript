@@ -336,8 +336,11 @@ function signs(block: Block, column: number): Int8Array {
 	return (block.columns[column]!.column.full() as unknown as { data: Int8Array }).data;
 }
 
-function checkSign(sign: number): void {
-	if (sign !== 1 && sign !== -1) throw new DbError("INCORRECT_DATA", `Incorrect data: Sign = ${sign} (must be 1 or -1).`);
+/** A row that neither adds something nor takes it back. */
+export class WrongSign extends DbError {
+	constructor(sign: number) {
+		super("INCORRECT_DATA", `Incorrect data: Sign = ${sign} (must be 1 or -1).`);
+	}
 }
 
 /** Keeps the first row that takes one back and the last one that comes, unless they are about each other. */
@@ -388,7 +391,7 @@ class CollapsingMerger extends RowMerger {
 				if (block) return { block };
 			}
 			const sign = signs(top.block, this.#sign)[top.row]!;
-			checkSign(sign);
+			if (sign !== 1 && sign !== -1) throw new WrongSign(sign);
 			if (sign === 1) {
 				this.#positive++;
 				this.#endsPositive = true;

@@ -14,6 +14,7 @@ import { type Activity, noTraffic, trafficFor } from "../activity.ts";
 import { alterName } from "../alter-commands.ts";
 import { checkNoDependents } from "../dependent-views.ts";
 import type { StoragePolicy } from "../disks/policy.ts";
+import { checkFlatDefaults } from "../make-columns.ts";
 import { checkPartitionCommands } from "../mergetree/partition-commands.ts";
 import type { StorageSettings } from "../mergetree/settings.ts";
 import type { MergeTreeTable } from "../mergetree/table.ts";
@@ -334,18 +335,25 @@ export class StreamTable extends Table {
 
 	override async alter({ commands, metadata, save }: TableChange, context: QueryContext): Promise<void> {
 		if (commands.some(({ kind }) => kind !== "clear_index")) {
-			const failed = ({ code }: DbError): DbError => {
+			const failed = (error: unknown): unknown => {
+				if (!(error instanceof DbError)) return error;
+				const { code } = error;
 				const { database, name, uuid } = this.id;
 				const what = `Failed to update stream: stream={ns=${database} name=${name} id=${uuid}}`;
 				return new DbError(code, `Failed to update ${name}, error=error_code=${code} error_message='${what}'`);
 			};
+			try {
+				await checkFlatDefaults(metadata.columns, context);
+			} catch (error) {
+				throw failed(error);
+			}
 			await this.#changeAll(async () => {
 				let saves = save;
 				for (const storage of this.#storages) {
 					try {
 						await storage.alter({ commands, metadata: { ...metadata, version: 0 }, save: saves }, context);
 					} catch (error) {
-						throw error instanceof DbError ? failed(error) : error;
+						throw failed(error);
 					}
 					saves = () => {};
 				}

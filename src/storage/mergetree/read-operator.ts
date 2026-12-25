@@ -3,7 +3,7 @@ import { Chunk } from "../../processors/chunk.ts";
 import { constantCondition, rowFilter } from "../../processors/filter.ts";
 import { GeneratorOperator, type Next, Operator } from "../../processors/operator.ts";
 import { addComputed, concatBlocks, filterRows, pickColumns, reversedRows, runActions } from "./blocks.ts";
-import { mergeSorted } from "./merge-rows.ts";
+import { mergeSorted, WrongSign } from "./merge-rows.ts";
 import type { MergingRules } from "./merging-rules.ts";
 import { PartStream, type ReadFilter, type ReadPlan } from "./part-stream.ts";
 import type { SelectedPart } from "./select.ts";
@@ -146,7 +146,7 @@ export interface MergeReadOptions extends ReadOptions {
 
 /** Reads parts at the same time and gives their rows in the order of the sorting key. */
 export class MergePartsOperator extends GeneratorOperator {
-	readonly name: string;
+	name: string;
 	override readonly countsItself = true;
 	readonly #options: MergeReadOptions;
 	readonly #files: OpenParts;
@@ -200,12 +200,18 @@ export class MergePartsOperator extends GeneratorOperator {
 	protected async *run(): AsyncGenerator<Chunk, void> {
 		const { groups, turnsAround } = this.#options;
 		const blocks: Block[] = [];
-		for (const group of groups) {
-			for await (const block of this.#rows(group)) {
-				await this.breathe();
-				if (turnsAround) blocks.push(block);
-				else yield finish(block, this.#options);
+		try {
+			for (const group of groups) {
+				for await (const block of this.#rows(group)) {
+					await this.breathe();
+					if (turnsAround) blocks.push(block);
+					else yield finish(block, this.#options);
+				}
 			}
+		} catch (error) {
+			// Proton merges in a step of its own.
+			if (error instanceof WrongSign) this.name = "CollapsingSortedTransform";
+			throw error;
 		}
 		if (blocks.length > 0) yield finish(reversedRows(concatBlocks(blocks)), this.#options);
 	}

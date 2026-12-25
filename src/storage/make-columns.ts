@@ -9,6 +9,7 @@ import type { ColumnDeclaration } from "../parser/ast.ts";
 import { cloneNode, type Expression, parseColumns } from "../parser/index.ts";
 import { ArrayType, type DataType, isArray, isNullable, isTuple, makeNullable, makeType, types } from "../types/index.ts";
 import { type ColumnDescription, ColumnsDescription } from "./columns.ts";
+import { nestedName } from "./mergetree/streams.ts";
 
 export interface MakeColumnsOptions {
 	/** The table was there before, so its columns are fine. */
@@ -71,6 +72,16 @@ export async function checkDefaults(defaults: readonly ColumnDefault[], source: 
 		failure.addMessage("default expression and column type are incompatible.");
 		throw failure;
 	}
+}
+
+/** Streams are made once more from their final columns, where defaults no longer find a nested column as a whole. */
+export async function checkFlatDefaults(columns: ColumnsDescription, context: QueryContext): Promise<void> {
+	const all = [...columns];
+	if (!all.some(({ name }) => nestedName(name) !== name)) return;
+	const defaults = all.flatMap(({ name, type, defaultExpression }) =>
+		defaultExpression ? [{ name, type, expression: defaultExpression }] : [],
+	);
+	await checkDefaults(defaults, all, context);
 }
 
 /** Makes the columns of a table from what stands in the brackets of `CREATE STREAM`. */
