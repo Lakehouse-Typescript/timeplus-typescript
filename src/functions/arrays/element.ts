@@ -1,4 +1,4 @@
-import { type Column, ColumnConst, type ColumnMap, type RowIndexes, vectorWidth } from "../../columns/index.ts";
+import { type Column, ColumnConst, type ColumnMap, type RowIndexes, type vectorWidth } from "../../columns/index.ts";
 import { DbError } from "../../common/errors.ts";
 import { ArrayType, type DataType, isInteger, type MapType, types } from "../../types/index.ts";
 import { callFunction, register } from "../core/define.ts";
