@@ -90,16 +90,20 @@ const blockOf = (header: Header, { columns, rows }: Chunk): Block =>
 async function writeRows({ rows, header, format }: QueryResult, context: QueryContext, write: (bytes: Uint8Array) => void): Promise<void> {
 	if (!rows || header.length === 0) return;
 	const output = createOutput(format ?? "TabSeparated", header, formatSettingsFrom(context.settings));
-	for await (const chunk of rows) {
-		output.write(blockOf(header, chunk));
+	try {
+		for await (const chunk of rows) {
+			output.write(blockOf(header, chunk));
+			write(output.take());
+		}
+		const [totals, extremes] = [rows.totals(), rows.extremes()];
+		if (totals) output.totals(blockOf(header, totals));
+		if (extremes) output.extremes(blockOf(header, extremes));
+		if (rows.rowsBeforeLimit !== undefined) output.setRowsBeforeLimit(rows.rowsBeforeLimit);
+	} finally {
+		// The client has the header already when an error comes, and ends the document.
+		output.finish();
 		write(output.take());
 	}
-	const [totals, extremes] = [rows.totals(), rows.extremes()];
-	if (totals) output.totals(blockOf(header, totals));
-	if (extremes) output.extremes(blockOf(header, extremes));
-	if (rows.rowsBeforeLimit !== undefined) output.setRowsBeforeLimit(rows.rowsBeforeLimit);
-	output.finish();
-	write(output.take());
 }
 
 export interface ScriptFailure {
