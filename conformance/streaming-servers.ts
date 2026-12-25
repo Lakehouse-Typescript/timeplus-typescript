@@ -92,7 +92,7 @@ export class RealServer implements StreamingServer {
 		const text = await response.text();
 		const code = response.headers.get("x-timeplus-exception-code");
 		if (code) this.failures.push(`${text.trim()} <- ${sql}`);
-		return code ? errorLine(code) : text.trimEnd();
+		return code ? errorLine(code) : text.replace(/\n$/, "");
 	}
 
 	start(sql: string, queryId?: string): LiveQuery {
