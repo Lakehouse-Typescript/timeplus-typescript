@@ -149,7 +149,7 @@ set default role none to acl_n
 set default role acl_role to acl_n
 kill query where query_id = 'x'
 kill mutation where 1
-kill query where user = 'proton'
+kill query where query_id = 'nosuch'
 system flush logs
 system drop mark cache
 system drop dns cache
