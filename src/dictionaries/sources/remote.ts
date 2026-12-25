@@ -1,6 +1,7 @@
 import type { Block, Header } from "../../common/block.ts";
 import { DbError } from "../../common/errors.ts";
 import type { Settings } from "../../common/settings.ts";
+import type { Stage } from "../../interpreter/query.ts";
 
 export type RemoteKind = "timeplus" | "clickhouse" | "mysql" | "postgresql";
 
@@ -23,10 +24,33 @@ export interface RemoteDatabase {
 	readonly settings: Settings;
 }
 
+export interface RemoteQueryOptions {
+	/** How far the query is computed there; to its end if it is left out. Only for servers of the kind `timeplus`. */
+	readonly stage?: Stage | undefined;
+	/** Which of several servers this is, counted from 1. */
+	readonly shard?: { readonly number: number; readonly count: number };
+	/** Gets the row of `WITH TOTALS`. */
+	onTotals?(block: Block): void;
+	/** Gets the rows with the least and the greatest values. */
+	onExtremes?(block: Block): void;
+}
+
+/** An `INSERT` that waits for its rows. */
+export interface RemoteInsert {
+	/** Columns that blocks must have. */
+	readonly header: Header;
+	write(block: Block): Promise<void>;
+	finish(): Promise<void>;
+	/** Called instead of {@link finish} if there will be no more rows. */
+	abort(error: unknown): void;
+}
+
 /** Asks other databases. */
 export interface RemoteDatabases {
 	/** Runs a query there. The rows come in the columns of the header, or in those of the result if there is none. */
-	query(database: RemoteDatabase, query: string, header?: Header): AsyncIterable<Block>;
+	query(database: RemoteDatabase, query: string, header?: Header, options?: RemoteQueryOptions): AsyncIterable<Block>;
+	/** Starts `INSERT … FORMAT Native` there. */
+	insert?(database: RemoteDatabase, query: string): Promise<RemoteInsert>;
 }
 
 /** Throws if queries must not ask other databases. */

@@ -124,7 +124,13 @@ export const otherTables = [
 			loading_start_time: ["datetime", ({ loadingStart }) => loadingStart],
 			last_successful_update_time: ["datetime", ({ lastSuccess }) => lastSuccess],
 			loading_duration: ["float32", ({ loadingDuration }) => loadingDuration / 1000],
-			last_exception: ["string", ({ error }) => error && `${error.display()} (version ${VERSION})`],
+			last_exception: [
+				"string",
+				(entry) => {
+					const error = entry.error ?? entry.dictionary?.lastError;
+					return error && `${error.display()} (version ${VERSION})`;
+				},
+			],
 			comment: ["string", ({ table }) => table.metadata.comment],
 		},
 		virtuals: { key: ["string", ({ config }) => config.structure.keyDescription] },

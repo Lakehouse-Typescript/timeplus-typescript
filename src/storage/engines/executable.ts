@@ -15,7 +15,7 @@ import { formatSettingsFrom } from "../../serialization/index.ts";
 import type { ColumnsDescription } from "../columns.ts";
 import { FormatSink } from "../formatted-rows.ts";
 import { pickColumns, readFromStorage } from "../rows-table.ts";
-import { cannotStart, Pool, type ScriptInput, type ScriptProcess, withinTime } from "../scripts.ts";
+import { cannotStart, Pool, type ScriptInput, type ScriptProcess, withinPipeTime } from "../scripts.ts";
 import { EngineSettings } from "../storage-settings.ts";
 import { type ReadRequest, Table, type TableId, type TableMetadata } from "../table.ts";
 import { normalPath } from "../user-files.ts";
@@ -129,7 +129,7 @@ export class ExecutableTable extends Table {
 		const interpreter = await interpretQuery(query, context.child());
 		const plan = await interpreter.plan();
 		const timeout = settings.get("command_write_timeout");
-		const write = (bytes: Uint8Array): Promise<void> => withinTime(input.write(bytes), timeout, "write");
+		const write = (bytes: Uint8Array): Promise<void> => withinPipeTime(input.write(bytes), timeout, "write");
 		const formatSettings = formatSettingsFrom(context.settings);
 		const out = { write, finish() {}, abort() {} };
 		const sink = new FormatSink(interpreter.header, format, formatSettings, out, { compression: "none" });
@@ -165,7 +165,7 @@ export class ExecutableTable extends Table {
 
 	#output(process: ScriptProcess): () => Promise<Uint8Array | undefined> {
 		const timeout = this.#call.settings.get("command_read_timeout");
-		return () => withinTime(process.read(), timeout, "read");
+		return () => withinPipeTime(process.read(), timeout, "read");
 	}
 
 	/** All that a process writes until it ends. */

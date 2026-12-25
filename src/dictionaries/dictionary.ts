@@ -24,10 +24,10 @@ export interface DictionaryArguments {
 
 /** Where the values for some keys are. */
 export interface Found {
-	/** By key the row of {@link columns}, or -1 for keys that are not there. */
+	/** By key the row of the columns, or -1 for keys that are not there. */
 	readonly places: Int32Array;
-	/** The attributes, in the order of the structure. */
-	readonly columns: readonly Column[];
+	/** An attribute by its place in the structure. */
+	column(attribute: number): Column;
 }
 
 function countFound(places: Int32Array): number {
@@ -72,6 +72,9 @@ export abstract class Dictionary {
 	/** Reads the rows, if the layout keeps all of them. */
 	abstract load(): void | Promise<void>;
 
+	/** Called when it is not needed any more. */
+	close(): void {}
+
 	/** Looks up keys, whose columns have the types of the key; the point in the ranges comes behind them if there are any. Throws `NotReady` if the values have to be asked for. */
 	abstract find(keys: readonly Column[], context: QueryContext): Found;
 
@@ -83,6 +86,11 @@ export abstract class Dictionary {
 
 	get loadFactor(): number {
 		return 0;
+	}
+
+	/** Why the source could not be asked the last time, if the dictionary does that while it is in use. */
+	get lastError(): DbError | undefined {
+		return undefined;
 	}
 
 	get hierarchicalIndexBytes(): number {
@@ -142,18 +150,24 @@ export abstract class Dictionary {
 		this.foundCount += found;
 	}
 
+	/** Counts a lookup of keys, whatever was wanted of them. */
+	protected countKeys({ places }: Found): void {
+		this.count(places.length, countFound(places));
+	}
+
 	/** 1 for keys that are there. */
 	hasKeys(keys: readonly Column[], context: QueryContext): Uint8Array {
-		const { places } = this.find(keys, context);
-		this.count(places.length, countFound(places));
+		const found = this.find(keys, context);
+		const { places } = found;
+		this.countKeys(found);
 		const mask = new Uint8Array(places.length);
 		for (let i = 0; i < mask.length; i++) mask[i] = places[i]! < 0 ? 0 : 1;
 		return mask;
 	}
 
 	/** The values of an attribute for what was found, with nothing in particular where there is no key. */
-	protected columnOf(name: string, { columns }: Found): Column {
-		return columns[this.structure.indexOf(name)]!;
+	protected columnOf(name: string, found: Found): Column {
+		return found.column(this.structure.indexOf(name));
 	}
 
 	/** Counts a lookup of some attributes. `isLazy` is true if the values for missing keys are worked out later. */

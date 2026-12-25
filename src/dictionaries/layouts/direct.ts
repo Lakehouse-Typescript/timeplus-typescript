@@ -3,12 +3,15 @@ import type { Block } from "../../common/block.ts";
 import { DbError } from "../../common/errors.ts";
 import type { QueryContext } from "../../interpreter/context.ts";
 import type { DictionaryArguments, Found } from "../dictionary.ts";
+import { Fetches } from "../fetches.ts";
 import { refuseRange } from "./checks.ts";
-import { FetchingDictionary } from "./fetching.ts";
+import { distinctKeys, type FetchedRows, FetchingDictionary, rowsOf } from "./fetching.ts";
 import { registerLayouts } from "./registry.ts";
 
 /** Keeps nothing, and asks the source for each block. */
 class DirectDictionary extends FetchingDictionary {
+	readonly #fetches = new Fetches<FetchedRows>();
+
 	constructor(args: DictionaryArguments) {
 		super(args);
 		if (!args.source.canLoadKeys) {
@@ -22,14 +25,10 @@ class DirectDictionary extends FetchingDictionary {
 
 	load(): void {}
 
-	/** Of several rows with the same key the last one counts. */
 	find(keys: readonly Column[], context: QueryContext): Found {
-		const { rows, index, numbers, columns } = this.fetched(keys, context);
-		const last = new Int32Array(index.size);
-		for (let row = 0; row < rows; row++) last[numbers[row]!] = row;
-		const places = index.find(keys, keys[0]!.size);
-		for (let i = 0; i < places.length; i++) if (places[i]! >= 0) places[i] = last[places[i]!]!;
-		return { places, columns };
+		const distinct = distinctKeys(keys, this.isSimple);
+		const fetched = this.#fetches.get(distinct, context, `Rows of dictionary ${this.fullName}`, () => this.fetch(distinct));
+		return { places: rowsOf(fetched, keys), column: (attribute) => fetched.columns[attribute]! };
 	}
 
 	/** Several attributes are looked up at once, but what is found counts for each. */

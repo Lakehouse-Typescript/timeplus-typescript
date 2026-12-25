@@ -1,9 +1,11 @@
+import "./layouts/cache.ts";
 import "./layouts/direct.ts";
 import "./layouts/flat.ts";
 import "./layouts/hashed.ts";
 import "./layouts/hashed-array.ts";
 import "./layouts/ip-trie.ts";
 import "./layouts/range-hashed.ts";
+import "./layouts/ssd-cache.ts";
 import "./sources/databases.ts";
 import "./sources/formatted.ts";
 import "./sources/null.ts";

@@ -97,7 +97,7 @@ class IpTrieDictionary extends Dictionary {
 			places[row] = prefix === undefined ? subnets.find(words, 4 * row) : subnets.findSame(words, 4 * row, prefix);
 		}
 		for (let row = 0; row < places.length; row++) if (places[row]! >= 0) places[row] = subnets.rows[places[row]!]!;
-		return { places, columns: this.#columns };
+		return { places, column: (attribute) => this.#columns[attribute]! };
 	}
 
 	/** Whether there is any subnet with an address, no matter what the prefix is. */
@@ -105,8 +105,8 @@ class IpTrieDictionary extends Dictionary {
 		return super.hasKeys([addresses!], context);
 	}
 
-	protected override columnOf(name: string, { columns }: Found): Column {
-		return columns[this.#attributes.findIndex((attribute) => attribute.name === name)]!;
+	protected override columnOf(name: string, found: Found): Column {
+		return found.column(this.#attributes.findIndex((attribute) => attribute.name === name));
 	}
 
 	*read(names: readonly string[], maxBlockSize: number): Iterable<Block> {

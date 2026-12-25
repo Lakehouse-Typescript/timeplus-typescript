@@ -119,7 +119,7 @@ export abstract class RowsDictionary extends Dictionary {
 
 	/** Attributes of what was found by number. */
 	protected foundRows(places: Int32Array): Found {
-		return { places, columns: this.columns };
+		return { places, column: (attribute) => this.columns[attribute]! };
 	}
 
 	#treeOfAll(): HierarchyTree {

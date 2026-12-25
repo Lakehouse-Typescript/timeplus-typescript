@@ -1,4 +1,5 @@
 import { DbError, SystemError } from "../common/errors.ts";
+import { withinTime } from "../common/time-limit.ts";
 
 /** Programs of the user, for the engines `Executable` and `ExecutablePool`. */
 
@@ -28,17 +29,9 @@ export interface Scripts {
 }
 
 /** Waits for a pipe, but not for ever. */
-export async function withinTime<Value>(run: Promise<Value>, milliseconds: number, action: "read" | "write"): Promise<Value> {
-	let timer: ReturnType<typeof setTimeout> | undefined;
-	const timeout = new Promise<never>((_, reject) => {
-		const expire = (): void => reject(new DbError("TIMEOUT_EXCEEDED", `Pipe ${action} timeout exceeded ${milliseconds} milliseconds`));
-		timer = setTimeout(expire, milliseconds);
-	});
-	try {
-		return await Promise.race([run, timeout]);
-	} finally {
-		clearTimeout(timer);
-	}
+export function withinPipeTime<Value>(run: Promise<Value>, milliseconds: number, action: "read" | "write"): Promise<Value> {
+	const message = `Pipe ${action} timeout exceeded ${milliseconds} milliseconds`;
+	return withinTime(run, milliseconds, () => new DbError("TIMEOUT_EXCEEDED", message));
 }
 
 export function cannotStart(path: string, error: Error): DbError {

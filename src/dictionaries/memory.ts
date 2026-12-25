@@ -28,6 +28,35 @@ export class ArenaSize {
 	}
 }
 
+/** Largest string that lies in a {@link PoolSize}. */
+const LARGEST_POOLED = 65536;
+
+/** Strings whose places are used again when they go. Each takes a power of two. */
+export class PoolSize {
+	readonly #arena = new ArenaSize();
+	/** Free places by the logarithm of their size. */
+	readonly #free = new Int32Array(17);
+
+	static #degreeOf(length: number): number {
+		return length <= 8 ? 3 : 32 - Math.clz32(length - 1);
+	}
+
+	get bytes(): number {
+		return this.#arena.bytes;
+	}
+
+	add(length: number): void {
+		if (length > LARGEST_POOLED) return;
+		const degree = PoolSize.#degreeOf(length);
+		if (this.#free[degree]! > 0) this.#free[degree]!--;
+		else this.#arena.add(1 << degree);
+	}
+
+	remove(length: number): void {
+		if (length <= LARGEST_POOLED) this.#free[PoolSize.#degreeOf(length)]!++;
+	}
+}
+
 /** Adds the strings of some columns, one row after the other. Nulls take no place. `tables` says for each row which of the arenas it is. */
 export function addStrings(
 	arenas: readonly ArenaSize[],

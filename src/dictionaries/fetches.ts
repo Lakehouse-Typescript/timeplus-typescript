@@ -31,8 +31,16 @@ export class Fetches<Result> {
 	/** By the map that all contexts of a query share. */
 	readonly #outcomes = new WeakMap<QueryContext["storage"], Map<string, Outcome<Result>>>();
 
-	/** What `fetch` gives for some keys. Throws `NotReady` when it is not there yet. */
-	get(keys: readonly Column[], context: QueryContext, what: string, fetch: () => Promise<Result>): Result {
+	/** What was fetched for some keys, if somebody has asked for them. */
+	known(keys: readonly Column[], context: QueryContext): Result | undefined {
+		const known = this.#outcomes.get(context.storage);
+		const outcome = known && known.size > 0 ? known.get(fingerprint(keys)) : undefined;
+		if (outcome?.error) throw copyOf(outcome.error);
+		return outcome?.result;
+	}
+
+	/** What `fetch` gives for some keys. Throws `NotReady` when it is not there yet. It is kept until the block is done, or until `forget` is called. */
+	get(keys: readonly Column[], context: QueryContext, what: string, fetch: (forget: () => void) => Promise<Result>): Result {
 		let known = this.#outcomes.get(context.storage);
 		if (!known) {
 			known = new Map();
@@ -41,7 +49,15 @@ export class Fetches<Result> {
 		const name = fingerprint(keys);
 		let outcome = known.get(name);
 		if (!outcome) {
-			outcome = { ready: this.#run(fetch, (done) => Object.assign(outcome!, done)) };
+			const forget = (): void => {
+				known.delete(name);
+			};
+			outcome = {
+				ready: this.#run(
+					() => fetch(forget),
+					(done) => Object.assign(outcome!, done),
+				),
+			};
 			known.set(name, outcome);
 		}
 		if (outcome.error) throw copyOf(outcome.error);

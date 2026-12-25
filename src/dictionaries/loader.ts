@@ -7,6 +7,7 @@ import type { DictionaryConfig } from "./definition.ts";
 import type { Dictionary } from "./dictionary.ts";
 import { copyOf } from "./fetches.ts";
 import { findLayout } from "./layouts/registry.ts";
+import { randomBetween, waitAfterErrors } from "./pauses.ts";
 import { makeSource } from "./sources/registry.ts";
 import type { DictionaryStructure } from "./structure.ts";
 
@@ -16,11 +17,6 @@ export type LoadStatus = "NOT_LOADED" | "LOADED" | "FAILED" | "LOADING" | "FAILE
 const CHECK_PERIOD = 5000;
 
 const never = Number.POSITIVE_INFINITY;
-
-const randomBetween = (min: number, max: number): number => min + Math.floor(Math.random() * (max - min + 1));
-
-/** Seconds until the next try after so many errors in a row. */
-const waitAfterErrors = (errors: number): number => Math.min(600, 5 + randomBetween(0, 2 ** (Math.min(Math.max(errors, 1), 11) - 1)));
 
 /** The table that a dictionary belongs to. */
 type Owner = Pick<Table, "id" | "metadata">;
@@ -85,6 +81,7 @@ export class DictionaryEntry {
 			const next = findLayout(config.layout).make({ table: this.table, config, source, engine, previous });
 			await next.load();
 			this.dictionary = next;
+			previous?.close();
 			this.error = undefined;
 			this.#errors = 0;
 			this.lastSuccess = Date.now();
@@ -171,6 +168,7 @@ export class DictionaryLoader {
 	}
 
 	remove(table: Owner): void {
+		this.#entries.get(table)?.dictionary?.close();
 		this.#entries.delete(table);
 	}
 

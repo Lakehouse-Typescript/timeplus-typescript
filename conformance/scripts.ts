@@ -1,7 +1,8 @@
 /**
  * Runs scripts of statements here and on a server, statement by statement, and shows where the answers differ:
  * `node conformance/scripts.ts [--all] [--disk=folder] [--scripts=folder] file.sql …`. Statements end with a semicolon at the end of a line. A comment `-- any order`
- * before one sorts the lines of its answer, and `-- only here` or `-- only there` skips the other side.
+ * before one sorts the lines of its answer, and `-- only here` or `-- only there` skips the other side. `{user_files}` is the folder with the
+ * files of the users, for the server from PROTON_USER_FILES.
  */
 import { readFileSync } from "node:fs";
 import { bytesToString, encodeUtf8 } from "../src/common/bstr.ts";
@@ -52,14 +53,16 @@ for (const file of args.filter((arg) => !arg.startsWith("--"))) {
 		let ours = "(not run)";
 		let code = 0;
 		if (!text.includes("-- only there")) {
-			const failure = await runScript(`${encodeUtf8(text)}\n;`, session, { write: (bytes) => parts.push(bytesToString(bytes)) });
+			const own = text.replaceAll("{user_files}", engine.userFiles.folder);
+			const failure = await runScript(`${encodeUtf8(own)}\n;`, session, { write: (bytes) => parts.push(bytesToString(bytes)) });
 			code = failure?.code ?? 0;
 			ours = failure ? `Code ${code}. ${failure.message}` : parts.join("");
 		}
 		let theirs = ours;
 		let theirCode = code;
 		if (!text.includes("-- only here")) {
-			const answer = await reference(text, "TabSeparated", { session_id: id, session_timeout: "600" });
+			const other = text.replaceAll("{user_files}", process.env.PROTON_USER_FILES ?? "");
+			const answer = await reference(other, "TabSeparated", { session_id: id, session_timeout: "600" });
 			theirs = bytesToString(answer.bytes);
 			theirCode = answer.code;
 		}
