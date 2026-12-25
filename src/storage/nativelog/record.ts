@@ -40,11 +40,11 @@ export interface LogRecord {
 	/** Version of the definition that the stream had. */
 	readonly schemaVersion: number;
 	readonly block: Block;
+	/** Positions of the columns of the block in the definition, if it does not have all of them. */
+	readonly positions?: readonly number[] | undefined;
 }
 
 export interface NewRecord extends LogRecord {
-	/** Positions of the columns of the block in the definition, if it does not have all of them. */
-	readonly positions?: readonly number[] | undefined;
 	readonly codec?: CompressionCodec | undefined;
 }
 
@@ -202,21 +202,29 @@ export class RecordReader {
 
 	/** The record of an entry of the log. */
 	readEntry({ data, record }: LogEntry): LogRecord {
-		return record ? { ...record, block: this.#adapt(record) } : this.read(data);
+		return record ? { ...record, block: this.#adapt(record), positions: undefined } : this.read(data);
 	}
 
 	/** Gives a block that was not written and read the columns that {@link read} would give it. */
-	#adapt({ schemaVersion, block }: LogRecord): Block {
+	#adapt({ schemaVersion, block, positions }: LogRecord): Block {
 		if (schemaVersion === 0) return this.#pick(block);
 		const schema = this.#schemaOf(schemaVersion);
-		this.#targetsOf(schemaVersion, schema);
+		const targets = this.#targetsOf(schemaVersion, schema);
+		const found = new Array<Column | undefined>((this.#wanted ?? schema).length);
+		// Not by name, as a column can have got another one since.
+		for (const [i, { column }] of block.columns.entries()) {
+			const target = targets[positions?.[i] ?? i];
+			if (target !== undefined) found[target] = column;
+		}
+		return this.#blockOf(schema, found, block.rows);
+	}
+
+	/** Puts together a block, with fillers for columns that are not there. */
+	#blockOf(schema: Header, found: readonly (Column | undefined)[], rows: number): Block {
+		const header = this.#wanted ?? schema;
 		return new Block(
-			(this.#wanted ?? schema).map(({ name, type }) => ({
-				name,
-				type,
-				column: block.find(name)?.column ?? type.fillers(block.rows),
-			})),
-			block.rows,
+			header.map(({ name, type }, i): NamedColumn => ({ name, type, column: found[i] ?? type.fillers(rows) })),
+			rows,
 		);
 	}
 
@@ -267,7 +275,6 @@ export class RecordReader {
 	#readColumns(input: ByteReader, version: number, isPartial: boolean): Block {
 		const schema = this.#schemaOf(version);
 		const targets = this.#targetsOf(version, schema);
-		const header = this.#wanted ?? schema;
 		const count = input.u16();
 		const rows = input.u32();
 		const positions = Array.from({ length: count }, (_, i) => (isPartial ? input.u16() : i));
@@ -275,7 +282,7 @@ export class RecordReader {
 			const message = `Schema mismatch, a record has ${count} columns, but version(${version}) has: ${structureOf(schema)}`;
 			throw new DbError("INCOMPATIBLE_SCHEMA", message);
 		}
-		const found = new Array<Column | undefined>(header.length);
+		const found = new Array<Column | undefined>((this.#wanted ?? schema).length);
 		let missing = positions.filter((position) => targets[position] !== undefined).length;
 		for (const position of positions) {
 			if (missing === 0) break;
@@ -285,10 +292,7 @@ export class RecordReader {
 			found[target] = column;
 			missing--;
 		}
-		return new Block(
-			header.map(({ name, type }, i): NamedColumn => ({ name, type, column: found[i] ?? type.fillers(rows) })),
-			rows,
-		);
+		return this.#blockOf(schema, found, rows);
 	}
 }
 

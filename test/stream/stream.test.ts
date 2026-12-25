@@ -228,3 +228,22 @@ test("DETACH PARTITION of a stream drops the rows", async () => {
 	assert.equal(await client.run("select count() from system.detached_parts"), "0");
 	await client.engine.stop();
 });
+
+test("rows that are only in the log keep their values when columns get other names", async () => {
+	const client = await StreamClient.start();
+	const sums = "select sum(a), sum(b), max(c)";
+	await client.run("create stream s (a int32, b int32, c string)");
+	await client.run("insert into s (c, a, b) select 'x', number, 2 from numbers(100)");
+	const live = client.run(`${sums} from (select a, b, c from s limit 300 settings ${fromLog}) settings ${fromLog}`);
+	await new Promise((resolve) => setTimeout(resolve, 20));
+	await client.run("alter stream s rename column a to d", "alter stream s rename column b to a", "alter stream s rename column d to b");
+	assert.equal(await client.run(`select a, b, c from s limit 2 settings ${fromLog}`), lines("2\t0\tx", "2\t1\tx"));
+	await client.run(
+		"insert into s (a, c) select number, 'y' from numbers(100)",
+		"insert into s (c, b, a) select 'z', 4, 5 from numbers(100)",
+	);
+	await client.stream("s").flush();
+	assert.equal(await client.run(`${sums} from table(s) group by c order by c`), lines("200\t4950\tx", "4950\t0\ty", "500\t400\tz"));
+	assert.equal(await live, "5350\t5650\tz");
+	await client.engine.stop();
+});

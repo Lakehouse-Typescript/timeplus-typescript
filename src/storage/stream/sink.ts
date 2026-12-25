@@ -93,8 +93,9 @@ export class StreamSink implements Sink {
 				idempotentKey: this.#key && `${this.#key}-${chunk}-${count}`,
 				schemaVersion: version,
 				block: piece.block,
+				positions: this.#positions,
 			};
-			const data = encodeRecord({ ...record, positions: this.#positions, codec });
+			const data = encodeRecord({ ...record, codec });
 			try {
 				shards[piece.shard]!.append(data, piece.block.rows, mayBeKept(piece.block, data.length) ? record : undefined);
 			} catch (error) {
