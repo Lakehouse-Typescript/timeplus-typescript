@@ -4,6 +4,7 @@ import { DbError, toDbError } from "../../common/errors.ts";
 import { VERSION } from "../../common/version.ts";
 import type { Engine } from "../../interpreter/context.ts";
 import { sourcesOf } from "../../interpreter/sources.ts";
+import { pipelineCounts } from "../../processors/pipeline-counts.ts";
 import { latest } from "../../storage/definition-store.ts";
 import type { Files } from "../../storage/files.ts";
 import { MaterializedViewTable } from "../../storage/matview/table.ts";
@@ -11,6 +12,7 @@ import { MergeTreeTable } from "../../storage/mergetree/table.ts";
 import { StreamTable } from "../../storage/stream/table.ts";
 import { fullPath } from "../../storage/system/catalog-items.ts";
 import { nameOf, type Table, type TableId } from "../../storage/table.ts";
+import { isViewQuery } from "../../streaming/checkpoints/index.ts";
 import { taskSources } from "../../tasks/query.ts";
 import { errorText } from "../error-text.ts";
 import { checkSchema, type Json, textOf } from "./json.ts";
@@ -50,13 +52,17 @@ export const apiDescriptions = (request: RestRequest): Answer =>
 		404,
 	);
 
-/** Our queries have no numbers for each of their processors. */
 export async function pipelineMetrics(request: RestRequest): Promise<Answer> {
 	const payload = await request.payload();
-	return (
-		request.refuseIf(checkSchema({ required: { query_id: "string" } }, payload)) ??
-		request.refuse("BAD_REQUEST_PARAMETER", "Query Not Found", 404, textOf(payload.query_id))
-	);
+	const refusal = request.refuseIf(checkSchema({ required: { query_id: "string" } }, payload));
+	if (refusal) return refusal;
+	const { engine, session } = request.context;
+	const id = textOf(payload.query_id);
+	const query = engine.queries.get(encodeUtf8(id));
+	// Those of others are a secret, but views belong to nobody.
+	const isOpen = query && (query.session.user === session.user || isViewQuery(query.queryId));
+	const counts = isOpen ? pipelineCounts(query) : undefined;
+	return counts ? sameText({ ...counts }) : request.refuse("BAD_REQUEST_PARAMETER", "Query Not Found", 404, id);
 }
 
 /** Answers with the text of an error that something ends with. */

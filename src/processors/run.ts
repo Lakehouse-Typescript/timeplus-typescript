@@ -12,6 +12,7 @@ import type { Next, Operator, Pace } from "./operator.ts";
 import { LimitTransform } from "./operators/limit.ts";
 import { SortingTransform } from "./operators/sorting.ts";
 import { StreamingUnion } from "./operators/streaming-union.ts";
+import { countPipeline, type PipelineCounts, setPipelineCounts } from "./pipeline-counts.ts";
 import { buildPlan, type PlanStep } from "./plan.ts";
 import { StreamingSource, streamingSourcesOf } from "./streaming-source.ts";
 
@@ -142,7 +143,14 @@ function prepare(
 		}
 		throw error;
 	};
+	const { given } = operator;
+	let askedAt = 0;
 	const counted = (chunk: Chunk | undefined): Chunk | undefined => {
+		given.time += performance.now() - askedAt;
+		if (chunk && chunk.rows > 0) {
+			given.rows += chunk.rows;
+			given.bytes += chunk.byteSize;
+		}
 		const tooMuch = chunk && memory?.check(operator, chunk);
 		if (tooMuch) blame(tooMuch.error, tooMuch.operator);
 		if (chunk && isSource && !operator.countsItself) pace.count(chunk);
@@ -153,9 +161,10 @@ function prepare(
 	operator.pace = pace;
 	operator.next = (): Next => {
 		if (stopped) return undefined;
+		askedAt = performance.now();
 		try {
 			const chunk = next();
-			if (chunk instanceof Promise) return (isSource || memory ? chunk.then(counted) : chunk).catch((error) => blame(error));
+			if (chunk instanceof Promise) return chunk.then(counted).catch((error) => blame(error));
 			return counted(chunk);
 		} catch (error) {
 			return blame(error);
@@ -211,6 +220,7 @@ export class PlanRun implements AsyncIterable<Chunk> {
 	/** With `limitResult` the limits for the result of a whole query count. */
 	constructor(step: PlanStep, context: QueryContext, limitResult = false) {
 		if (limitResult) {
+			setPipelineCounts(context, () => this.counts);
 			this.#limits = sizeLimits(context.settings, "max_result_rows", "max_result_bytes", "result_overflow_mode");
 			this.#quota = context.root.quota;
 		}
@@ -227,6 +237,11 @@ export class PlanRun implements AsyncIterable<Chunk> {
 		for (const operator of this.#operators) prepare(operator, this.#pace, memory, blamed, fail);
 		// Only these get a number, so that a query keeps its states when other parts of it change.
 		for (const [i, operator] of this.#stateful.entries()) operator.node = i;
+	}
+
+	/** What the operators have done so far. */
+	get counts(): PipelineCounts {
+		return countPipeline(this.#operators, this.#open);
 	}
 
 	get #stateful(): readonly Operator[] {

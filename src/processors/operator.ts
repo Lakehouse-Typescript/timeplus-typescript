@@ -2,6 +2,7 @@ import type { Header } from "../common/block.ts";
 import { whenReady } from "../functions/not-ready.ts";
 import type { CheckpointStates } from "./checkpoint.ts";
 import type { Chunk } from "./chunk.ts";
+import { noCounts, type OperatorCounts } from "./operator-counts.ts";
 
 /** A chunk, or a promise of one if it has to be waited for. `undefined` is the end. */
 export type Next = Chunk | undefined | Promise<Chunk | undefined>;
@@ -31,6 +32,8 @@ export abstract class Operator {
 	node = -1;
 	/** Given when the query starts. */
 	pace: Pace | undefined;
+	/** What it has given since the start of the query. */
+	readonly given: OperatorCounts = noCounts();
 	/** For sources that add what they read to the progress of the query themselves. */
 	readonly countsItself: boolean = false;
 

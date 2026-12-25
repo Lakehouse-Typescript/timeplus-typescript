@@ -11,6 +11,7 @@ import { changeSettings } from "../../interpreter/setting-changes.ts";
 import { TableWriter } from "../../interpreter/table-writer.ts";
 import type { SelectUnion, SettingChange } from "../../parser/ast.ts";
 import { cloneNode, formatNode } from "../../parser/index.ts";
+import { setPipelineCounts } from "../../processors/pipeline-counts.ts";
 import type { PlanRun } from "../../processors/run.ts";
 import type { SequenceRange, SourceFacts } from "../../processors/streaming-source.ts";
 import { type CheckpointFacts, type QueryCheckpoints, viewQueryId } from "../../streaming/checkpoints/index.ts";
@@ -342,6 +343,7 @@ export class ViewPipeline {
 		context.insertTable = { id: target.id, columns: header.map(({ name }) => name) };
 		const run = await startPlan(await interpreter.plan(), context);
 		attempt.run = run;
+		setPipelineCounts(context, () => run.counts);
 		const writer = await TableWriter.open(target, header, context, { streaming: true });
 		attempt.writer = writer;
 		return { run, writer, header, positions };

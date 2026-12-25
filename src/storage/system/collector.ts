@@ -1,6 +1,7 @@
 import { toDbError } from "../../common/errors.ts";
 import type { DictionaryEntry } from "../../dictionaries/loader.ts";
 import type { Engine } from "../../interpreter/context.ts";
+import { pipelineCounts, pipelineText } from "../../processors/pipeline-counts.ts";
 import type { SourceFacts } from "../../processors/streaming-source.ts";
 import { viewQueryId } from "../../streaming/checkpoints/index.ts";
 import { noTraffic, type Traffic } from "../activity.ts";
@@ -39,7 +40,7 @@ function* statesOfSource({ description: dimension, processed, processedTime, sav
 	if (saved >= 0) yield { dimension, name: "ckpt_sn", value: saved };
 }
 
-function* statesOfView({ id, pipeline }: MaterializedViewTable, { checkpoints }: Engine): Iterable<ObjectState> {
+function* statesOfView({ id, pipeline }: MaterializedViewTable, { checkpoints, queries }: Engine): Iterable<ObjectState> {
 	const dimension = "materialized_view";
 	const { status, error, errorTime, retries, checkpoint, sources } = pipeline.facts;
 	yield { dimension, name: "status", text: status };
@@ -50,6 +51,9 @@ function* statesOfView({ id, pipeline }: MaterializedViewTable, { checkpoints }:
 		yield { dimension, name: "last_checkpoint_bytes", value: checkpoint.size };
 		yield { dimension, name: "last_checkpoint_elapsed_ms", value: checkpoint.duration };
 	}
+	const query = queries.get(viewQueryId(id));
+	const counts = query && pipelineCounts(query);
+	if (counts) yield { dimension, name: "pipeline", text: pipelineText(counts) };
 	for (const source of sources) yield* statesOfSource(source);
 }
 

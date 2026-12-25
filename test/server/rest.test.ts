@@ -106,6 +106,24 @@ describe("REST interface", () => {
 		);
 	});
 
+	it("counts what each part of a running query does", async () => {
+		assert.match((await ask("POST", "v1/pipeline_metrics", { query_id: "none" })).text, /"error_msg":"Query Not Found"/);
+		await ask("POST", "v1/ddl/streams", { name: "counted", columns: [{ name: "a", type: "int32" }] });
+		await ask("POST", "v1/ingest/streams/counted?mode=sync", { columns: ["a"], data: [[1], [2], [3]] });
+		const stop = new AbortController();
+		const answer = await fetch(`http://127.0.0.1:${server.http}/?query_id=counting`, {
+			method: "POST",
+			headers: { Authorization: auth },
+			body: "select a from counted where a > 1 settings seek_to = 'earliest'",
+			signal: stop.signal,
+		});
+		await answer.body!.getReader().read();
+		const { nodes, edges } = JSON.parse((await ask("POST", "v1/pipeline_metrics", { query_id: "counting" })).text);
+		stop.abort();
+		assert.deepEqual([nodes[0].name, nodes[0].status, nodes[0].metric.processed_rows], ["StreamingStoreSource", "Ready", 3]);
+		assert.equal(edges.length, nodes.length - 1);
+	});
+
 	it("finds the fields of a payload without reading them", () => {
 		const read = (text: string) =>
 			Object.fromEntries([...new JsonFields(Buffer.from(text)).read()].map(([name, value]) => [name, Buffer.from(value).toString()]));
