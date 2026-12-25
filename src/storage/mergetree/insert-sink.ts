@@ -68,8 +68,8 @@ export class InsertSink implements Sink {
 		this.header = store.physicalHeader;
 	}
 
-	write({ columns, rows }: Chunk): void {
-		if (rows === 0) return;
+	write({ columns, rows }: Chunk): void | Promise<void> {
+		if (rows === 0) return undefined;
 		const block = new Block(
 			this.header.map(({ name, type }, i) => ({ name, type, column: columns[i]!.full() })),
 			rows,
@@ -81,14 +81,30 @@ export class InsertSink implements Sink {
 			started,
 			token: token ? `${token}_${this.#blocks++}` : "",
 		}));
-		this.#commit();
-		this.#waiting = written;
+		// What was written before comes first. If that fails, these rows are of no use either.
+		const before = this.#waiting;
+		this.#waiting = [...before, ...written];
+		return this.#commit(before.length);
 	}
 
-	#commit(): void {
+	/** Lets queries read the first of the parts that wait. Gives nothing if there is no need to wait for a disk. */
+	#commit(count: number): void | Promise<void> {
+		const parts = this.#waiting.slice(0, count).map(({ part }) => part);
+		const safe = this.#store.settled(parts);
+		if (!safe) {
+			this.#add(count);
+			return undefined;
+		}
+		return safe.then(() => {
+			this.#add(count);
+			return this.#store.settled(parts);
+		});
+	}
+
+	#add(count: number): void {
 		const store = this.#store;
 		const added: DataPart[] = [];
-		for (const { part, started, token } of this.#waiting) {
+		for (const { part, started, token } of this.#waiting.splice(0, count)) {
 			store.assignBlock(part);
 			const known = store.deduplication.isOn ? store.deduplication.add(blockIdOf(part, token), part.name) : undefined;
 			if (known) {
@@ -100,16 +116,15 @@ export class InsertSink implements Sink {
 			store.recordNew([part], started, this.#context.queryId);
 			added.push(part);
 		}
-		this.#waiting = [];
 		if (added.length > 0) this.#added(added);
 	}
 
-	flush(): void {
-		this.#commit();
+	flush(): void | Promise<void> {
+		return this.#commit(this.#waiting.length);
 	}
 
-	finish(): void {
-		this.#commit();
+	finish(): void | Promise<void> {
+		return this.#commit(this.#waiting.length);
 	}
 
 	abort(): void {

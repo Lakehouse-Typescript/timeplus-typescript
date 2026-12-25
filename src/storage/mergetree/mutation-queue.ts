@@ -2,6 +2,7 @@ import { bytesToString, stringToBytes } from "../../common/bstr.ts";
 import { DbError } from "../../common/errors.ts";
 import { TimeZone } from "../../common/time-zone.ts";
 import { type AlterCommand, formatNode, parseStatement } from "../../parser/index.ts";
+import { settled } from "../remote-files.ts";
 import type { DataPart } from "./part.ts";
 import type { PartStore } from "./part-store.ts";
 
@@ -103,8 +104,8 @@ export class MutationQueue {
 		return { version, created, commands: parseCommands(unescape(found[7]!)), failure: undefined };
 	}
 
-	/** Writes a mutation down and gives it the next number. */
-	add(commands: readonly AlterCommand[]): Mutation {
+	/** Writes a mutation down and gives it the next number. It counts at once, but the file is only safe when this is done. */
+	async add(commands: readonly AlterCommand[]): Promise<Mutation> {
 		const { files, folder } = this.#store;
 		const created = Math.floor(Date.now() / 1000);
 		const local = new Date((created + this.#zone.offsetAt(created)) * 1000).toISOString().slice(0, 19).replace("T", " ");
@@ -116,6 +117,7 @@ export class MutationQueue {
 		const mutation: Mutation = { version, created, commands, failure: undefined };
 		this.#list = [...this.#list, mutation];
 		this.#store.log("information", `Added mutation: ${fileOf(version)}`);
+		await settled([{ files, path: temporary }]);
 		return mutation;
 	}
 

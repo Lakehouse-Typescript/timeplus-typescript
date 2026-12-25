@@ -3,6 +3,7 @@ import { ByteReader, ByteWriter } from "../common/bytes.ts";
 import { BlockCompressor, BlockDecompressor } from "../common/compression/index.ts";
 import { NativeReader, NativeWriter } from "../formats/native.ts";
 import type { Files, OpenFile } from "./files.ts";
+import { settled } from "./remote-files.ts";
 import type { Sink } from "./table.ts";
 
 /** The rows of one `INSERT` on their way to disk. */
@@ -91,7 +92,10 @@ export class BlockFiles {
 				take(block);
 				file?.write(block);
 			},
-			finish: () => file?.finish(),
+			finish: () => {
+				file?.finish();
+				return this.settled();
+			},
 			abort: () => file?.abort(),
 		};
 	}
@@ -104,6 +108,11 @@ export class BlockFiles {
 		for (const block of blocks) file.write(block);
 		for (const name of this.#names()) this.#files.remove(`${this.#path}/${name}`);
 		file.finish();
+	}
+
+	/** Waits until all that was written is safe. Gives nothing if there is no need to wait. */
+	settled(): Promise<void> | undefined {
+		return settled([{ files: this.#files, path: this.#path }]);
 	}
 
 	clear(): void {

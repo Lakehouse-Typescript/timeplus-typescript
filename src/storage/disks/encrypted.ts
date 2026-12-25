@@ -90,6 +90,7 @@ registerDiskType("encrypted", (name, config, { disks }) => {
 	const folder = path.slice(0, -1);
 	const files = new EncryptedFiles(folder === "" ? inner.files : new FolderFiles(inner.files, folder), keys);
 	const disk = new Disk({ name, files, path: `${inner.path}${path}`, kind: { ...inner.kind, encrypted: true }, inner });
-	if (!config.bool("skip_access_check") && !disk.kind.readOnly) checkDisk(disk);
-	return disk;
+	if (config.bool("skip_access_check") || disk.kind.readOnly) return disk;
+	const checked = checkDisk(disk);
+	return checked ? checked.then(() => disk) : disk;
 });

@@ -1,4 +1,5 @@
 import { DbError, toDbError } from "../../common/errors.ts";
+import { whenReady } from "../../functions/not-ready.ts";
 import { nextTurn } from "../../processors/run.ts";
 import type { Disk, Reservation } from "../disks/disk.ts";
 import { Volume } from "../disks/policy.ts";
@@ -207,8 +208,10 @@ export class PartMoves {
 			const path = `${store.folder}/${MOVING}/${part.name}`;
 			try {
 				const copy = await this.#copy(part, disk.files, path);
+				await store.settled([copy]);
 				if (!this.#isRunning) throw cancelled();
 				if (!store.move(part, copy)) disk.files.remove(path);
+				await store.settled([part]);
 				record({ part: copy });
 			} catch (error) {
 				disk.files.remove(path);
@@ -227,6 +230,7 @@ export class PartMoves {
 		try {
 			await copyFolder(part.files, part.path, files, path, async () => {
 				await nextTurn();
+				await files.room?.();
 				if (!this.#isRunning) throw cancelled();
 			});
 		} finally {
@@ -246,13 +250,17 @@ async function copyFolder(source: Files, from: string, target: Files, to: string
 			continue;
 		}
 		const size = source.size(old);
-		if (size <= pieceSize) target.write(copy, source.read(old));
-		else {
+		if (size <= pieceSize) {
+			const bytes = whenReady(() => source.read(old));
+			target.write(copy, bytes instanceof Promise ? await bytes : bytes);
+			await target.room?.();
+		} else {
 			const input = source.open(old, "read");
 			const output = target.open(copy, "write");
 			try {
 				for (let at = 0; at < size; at += pieceSize) {
-					output.append(input.read(at, pieceSize));
+					const bytes = whenReady(() => input.read(at, pieceSize));
+					output.append(bytes instanceof Promise ? await bytes : bytes);
 					await pause();
 				}
 			} finally {

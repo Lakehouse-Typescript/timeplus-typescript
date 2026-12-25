@@ -270,9 +270,10 @@ export function withOwnDisk<Result>(
 	settings: readonly SettingChange[] | undefined,
 	disks: Disks,
 	make: () => Result,
-): Result | Promise<Result> {
+): Result | Promise<Awaited<Result>> {
 	const definition = settings?.find(({ functionValue }) => functionValue)?.functionValue;
-	return definition ? disks.ownDisk(definition).then(make) : make();
+	if (!definition) return make();
+	return disks.ownDisk(definition).then(async (): Promise<Awaited<Result>> => await make());
 }
 
 /** Takes the settings of a definition, and writes the granularity into it so that a change of the default does no harm. */

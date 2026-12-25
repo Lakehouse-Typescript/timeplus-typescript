@@ -3,6 +3,7 @@ import { Block, type Header, type NameAndType } from "../../common/block.ts";
 import { ByteReader } from "../../common/bytes.ts";
 import { blockSize, checkedContentSize, decompressBlockInto } from "../../common/compression/index.ts";
 import { DbError } from "../../common/errors.ts";
+import { allReady } from "../../functions/not-ready.ts";
 import { castColumn } from "../../interpreter/cast.ts";
 import type { QueryContext } from "../../interpreter/context.ts";
 import { collectRequiredColumns } from "../../interpreter/rewrite/index.ts";
@@ -373,7 +374,7 @@ export class PartReader {
 	/** Rows of the granules `[begin, end)`. */
 	read(begin: number, end: number): Block {
 		const rows = this.part.granularity.rowsIn(begin, end);
-		const read = (list: readonly PlannedColumn[]) => list.map((planned) => this.#read(planned, begin, end, rows));
+		const read = (list: readonly PlannedColumn[]) => allReady(list, (planned) => this.#read(planned, begin, end, rows));
 		const found = read(this.#planned);
 		if (found.every((column) => column !== undefined)) {
 			return new Block(

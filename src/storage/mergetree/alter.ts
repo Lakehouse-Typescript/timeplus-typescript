@@ -90,6 +90,8 @@ export async function checkAlter(commands: readonly AlterCommand[], context: Que
 		}
 	}
 	const after = applyCommands(before, commands, context);
+	const immutable = policy.disks.find(({ hasLinks }) => !hasLinks);
+	if (immutable) throw new DbError("SUPPORT_IS_DISABLED", `ALTER TABLE is not supported for immutable disk '${immutable.name}'`);
 	const { partitionKey, sortingKey, columns, indexes = [] } = before;
 	const fixed = new Set([...columnsInExpressions(partitionKey), ...columnsInExpressions(sortingKey)]);
 	if (rules.sign) fixed.add(rules.sign);

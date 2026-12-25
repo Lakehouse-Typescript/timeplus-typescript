@@ -9,6 +9,7 @@ import type { PlanStep } from "../../processors/plan.ts";
 import { mutationsOf } from "../alter-commands.ts";
 import { checkNoViews } from "../dependent-views.ts";
 import type { StoragePolicy } from "../disks/policy.ts";
+import { finishLater } from "../remote-files.ts";
 import {
 	type CheckResult,
 	type ColumnSize,
@@ -139,7 +140,13 @@ export class MergeTreeTable extends Table {
 		return source.parts.length === 0 ? new ReadNoPartsStep(source, request) : new ReadFromMergeTree(source, request);
 	}
 
+	#checkWritable(): void {
+		if (!this.store.places.isFixed) return;
+		throw new DbError("STREAM_IS_READ_ONLY", "Table is in readonly mode due to static storage");
+	}
+
 	override async write(context: QueryContext): Promise<Sink> {
+		this.#checkWritable();
 		await this.store.checkPartCount(context);
 		return new InsertSink(this.store, context, () => this.maintenance.trigger());
 	}
@@ -160,7 +167,7 @@ export class MergeTreeTable extends Table {
 		const { store, maintenance } = this;
 		const release = await maintenance.stopMergesAndWait();
 		try {
-			store.dropParts(store.parts.active);
+			await store.dropParts(store.parts.active);
 		} finally {
 			release();
 		}
@@ -170,6 +177,7 @@ export class MergeTreeTable extends Table {
 	}
 
 	override async optimize(request: OptimizeRequest, context: QueryContext): Promise<boolean> {
+		this.#checkWritable();
 		const { partition, final, deduplicate, deduplicateBy } = request;
 		const { store, maintenance } = this;
 		const { settings } = context;
@@ -219,7 +227,11 @@ export class MergeTreeTable extends Table {
 	/** Throws if rows cannot be changed in this way. */
 	async checkMutation(commands: readonly MutationCommand[], context: QueryContext): Promise<void> {
 		const { id, store } = this;
-		const { schema, rules } = store;
+		const { schema, rules, places } = store;
+		const immutable = places.disks.find(({ hasLinks }) => !hasLinks);
+		if (immutable) {
+			throw new DbError("SUPPORT_IS_DISABLED", `Mutations are not supported for immutable disk '${immutable.name}'`);
+		}
 		const partitionId = (partition: Partition): string => partitionIdOf(partition, store, context);
 		const forRows = commands.filter(({ kind }) => kind !== "clear_column" && kind !== "clear_index");
 		if (forRows.length > 0) await MutationPlan.create(forRows, { id, schema, rules, context, partitionId });
@@ -294,14 +306,16 @@ export class MergeTreeTable extends Table {
 		}).run(commands);
 	}
 
-	override check(partition: Partition | undefined, context: QueryContext): CheckResult[] {
+	override async check(partition: Partition | undefined, context: QueryContext): Promise<CheckResult[]> {
 		const { parts } = this.store;
 		const id = partition && partitionIdOf(partition, this.store, context);
-		return parts.active.filter(({ name }) => id === undefined || name.partition === id).map(checkOne);
+		const results: CheckResult[] = [];
+		for (const part of parts.active) if (id === undefined || part.name.partition === id) results.push(await checkOne(part));
+		return results;
 	}
 
 	async #startMutation(commands: readonly AlterCommand[], context: QueryContext, waits: boolean): Promise<void> {
-		const { version } = this.mutations.add(commands);
+		const { version } = await this.mutations.add(commands);
 		this.maintenance.trigger();
 		if (waits) await this.maintenance.waitForMutation(version, context);
 	}
@@ -328,14 +342,15 @@ export class MergeTreeTable extends Table {
 }
 
 /** Checks a part against `checksums.txt`, which is written if it is gone. */
-function checkOne(part: DataPart): CheckResult {
+async function checkOne(part: DataPart): Promise<CheckResult> {
 	const path = String(part.name);
 	if (part.inMemory) return { path, passed: true, message: "" };
 	const file = `${part.path}/checksums.txt`;
 	const isThere = part.files.exists(file);
 	try {
 		if (!isThere) part.files.write(file, part.content.checksums.write(checksumsCompression));
-		checkPart(part);
+		part.readers++;
+		await finishLater(checkPart(part)).finally(() => part.readers--);
 		return { path, passed: true, message: isThere ? "" : "Checksums recounted and written to disk." };
 	} catch (error) {
 		if (!isThere) part.files.remove(file);

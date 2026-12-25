@@ -12,6 +12,10 @@ export interface DiskPlace {
 	readonly disks: ReadonlyMap<string, Disk>;
 	/** Opens a folder anywhere on the machine. */
 	open(path: string): Files;
+	/** Opens a folder for copies of what is far away. One that is not named with its whole path is in the data folder. */
+	openCache(path: string): Files;
+	/** Puts the macros of the server in a text. */
+	expand(text: string): string;
 	/** Lets disks ask other servers. */
 	readonly web?: WebAccess | undefined;
 	log(level: "warning" | "information", message: string): void;
@@ -19,15 +23,24 @@ export interface DiskPlace {
 
 export type DiskMaker = (name: string, config: PlaceConfig, place: DiskPlace) => Disk | Promise<Disk>;
 
+/** The types that statements can name. */
+export const statementTypes: ReadonlySet<string> = new Set([
+	"local",
+	"encrypted",
+	"cache",
+	"s3",
+	"s3_plain",
+	"s3_plain_rewritable",
+	"web",
+	"azure_blob_storage",
+	"local_blob_storage",
+]);
+
 const makers = new Map<string, DiskMaker>();
 
 /** Adds a type of disks: what `type = …` can say. */
 export function registerDiskType(type: string, make: DiskMaker): void {
 	makers.set(type, make);
-}
-
-export function findDiskType(type: string): DiskMaker | undefined {
-	return makers.get(type);
 }
 
 /** Makes a disk as its configuration describes it. */

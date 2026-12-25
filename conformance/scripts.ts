@@ -3,7 +3,8 @@
  * `node conformance/scripts.ts [--all] [--messages] [--disk=folder] [--scripts=folder] file.sql …`. Statements end with a semicolon at the end of
  * a line. A comment `-- any order` before one sorts the lines of its answer, and `-- only here` or `-- only there` skips the other side. With
  * `--messages` the texts of errors have to be the same, too. `{user_files}` is the folder with the files of the users, for the server from
- * PROTON_USER_FILES, and `{disks}` the folder where disks may be made, from PROTON_DISKS.
+ * PROTON_USER_FILES, and `{disks}` the folder where disks may be made, from PROTON_DISKS. `{side}` stands for another word on each side, for
+ * names in places that both can reach.
  */
 import { mkdtempSync, readFileSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
@@ -64,17 +65,20 @@ for (const file of args.filter((arg) => !arg.startsWith("--"))) {
 		let ours = "(not run)";
 		let code = 0;
 		if (!text.includes("-- only there")) {
-			const own = text.replaceAll("{user_files}", engine.userFiles.folder).replaceAll("{disks}", disks);
+			const own = text.replaceAll("{user_files}", engine.userFiles.folder).replaceAll("{disks}", disks).replaceAll("{side}", "side_here");
 			const failure = await runScript(`${encodeUtf8(own)}\n;`, session, { write: (bytes) => parts.push(bytesToString(bytes)) });
 			code = failure?.code ?? 0;
-			ours = (failure ? `Code ${code}. ${failure.message}` : parts.join("")).replaceAll(disks, "{disks}");
+			ours = (failure ? `Code ${code}. ${failure.message}` : parts.join("")).replaceAll(disks, "{disks}").replaceAll("side_here", "{side}");
 		}
 		let theirs = ours;
 		let theirCode = code;
 		if (!text.includes("-- only here")) {
-			const other = text.replaceAll("{user_files}", process.env.PROTON_USER_FILES ?? "").replaceAll("{disks}", theirDisks);
+			const other = text
+				.replaceAll("{user_files}", process.env.PROTON_USER_FILES ?? "")
+				.replaceAll("{disks}", theirDisks)
+				.replaceAll("{side}", "side_there");
 			const answer = await reference(other, "TabSeparated", { session_id: id, session_timeout: "600" });
-			theirs = bytesToString(answer.bytes);
+			theirs = bytesToString(answer.bytes).replaceAll("side_there", "{side}");
 			if (theirDisks) theirs = theirs.replaceAll(theirDisks, "{disks}");
 			theirCode = answer.code;
 		}

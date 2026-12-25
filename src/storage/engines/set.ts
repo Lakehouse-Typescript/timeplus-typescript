@@ -4,6 +4,7 @@ import { PreparedSet } from "../../interpreter/set.ts";
 import { settingText } from "../../interpreter/setting-changes.ts";
 import type { SettingChange } from "../../parser/ast.ts";
 import { BlockFiles } from "../block-files.ts";
+import { withFolder } from "../remote-files.ts";
 import { isFormatSetting } from "../storage-settings.ts";
 import { type Sink, Table, type TableFeatures, type TableId, type TableMetadata } from "../table.ts";
 import { plainMetadata } from "./plain-metadata.ts";
@@ -63,9 +64,10 @@ export class SetTable extends Table {
 		return this.#set.byteSize;
 	}
 
-	override truncate(): void {
+	override truncate(): void | Promise<void> {
 		this.#saved.clear();
 		this.#set = this.#newSet();
+		return this.#saved.settled();
 	}
 
 	override drop(): void {
@@ -99,7 +101,8 @@ registerTableEngine("Set", {
 			throw new DbError("NUMBER_OF_ARGUMENTS_DOESNT_MATCH", `Engine Set doesn't support any arguments (${args.length} given)`);
 		}
 		const { disk, persistent } = readSettings(storage?.settings);
-		const saved = new BlockFiles(context.engine.disks.get(disk).files, path, persistent);
-		return new SetTable(id, plainMetadata({ storage, context, ...rest }), saved);
+		const place = context.engine.disks.get(disk);
+		const saved = new BlockFiles(place.files, path, persistent);
+		return withFolder([place], path, () => new SetTable(id, plainMetadata({ storage, context, ...rest }), saved), true);
 	},
 });

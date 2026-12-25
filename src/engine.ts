@@ -195,6 +195,7 @@ export class LocalEngine implements Engine {
 			files: this.files,
 			collections: this.namedCollections,
 			web: this.web,
+			macros: options.facts?.macros ?? new Map(),
 			usersOf: (policy) => tablesOfPolicy(this.catalog, policy),
 			log: (level, message) => this.log(level, "Disks", message),
 		});
@@ -279,6 +280,7 @@ export class LocalEngine implements Engine {
 			this.logs.stop();
 			this.dictionaries.stop();
 			await this.background.stop();
+			await this.disks.settle();
 			this.disks.close();
 		} finally {
 			this.files.close?.();

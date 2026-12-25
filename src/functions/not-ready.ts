@@ -65,6 +65,27 @@ export function whenReady<T>(run: () => T): T | Promise<Awaited<T>> {
 	}
 }
 
+/** Does something with each of some items. If several have to wait, they wait at the same time. */
+export function allReady<Item, Result>(items: readonly Item[], run: (item: Item) => Result): Result[] {
+	const waiting: NotReady[] = [];
+	const results: Result[] = [];
+	for (const item of items) {
+		try {
+			results.push(run(item));
+		} catch (error) {
+			if (!(error instanceof NotReady)) throw error;
+			waiting.push(error);
+		}
+	}
+	const [first] = waiting;
+	if (!first) return results;
+	if (waiting.length === 1) throw first;
+	const release = (): void => {
+		for (const one of waiting) one.release();
+	};
+	throw new NotReady(first.message, Promise.all(waiting.map(({ ready }) => ready)), release);
+}
+
 /** The same for work that waits for other things too. What was fetched for constants stays for the rest of the query. */
 export async function untilReady<T>(run: () => Promise<T>): Promise<T> {
 	for (;;) {

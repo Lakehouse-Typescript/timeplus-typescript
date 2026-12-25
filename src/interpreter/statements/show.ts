@@ -151,8 +151,10 @@ registerStatement("show", async (query, context) => {
 	switch (query.what) {
 		case "access":
 			return showAccess(context);
-		case "filesystem_caches":
-			return rowsOf(Block.empty([{ name: "Caches", type: types.string }]));
+		case "filesystem_caches": {
+			const names = context.engine.disks.caches.map(({ name }) => name);
+			return rowsOf(new Block([{ name: "Caches", type: types.string, column: types.string.columnOf(names) }], names.length));
+		}
 		case "functions":
 			return rowsOf(await showObjects("function", query, context));
 		case "format_schemas":
@@ -165,6 +167,22 @@ registerStatement("show", async (query, context) => {
 	return runInstead(rewrite(query, context), context);
 });
 
-registerStatement("describe_cache", async ({ name }) => {
-	throw new DbError("BAD_ARGUMENTS", `There is no cache by name: ${name}`);
+registerStatement("describe_cache", async ({ name }, context) => {
+	const cache = context.engine.disks.caches.find((one) => one.name === name);
+	if (!cache) throw new DbError("BAD_ARGUMENTS", `There is no cache by name: ${name}`);
+	const { maxSize, maxElements, maxSegmentSize, keepsWritten, hitsThreshold, path } = cache.settings;
+	const numbers = {
+		max_size: maxSize,
+		max_elements: maxElements,
+		max_file_segment_size: maxSegmentSize,
+		cache_on_write_operations: Number(keepsWritten),
+		cache_hits_threshold: hitsThreshold,
+		current_size: cache.size,
+		current_elements: cache.count,
+	};
+	const columns = Object.entries(numbers).map(([column, value]) => {
+		const type = column.startsWith("cache_") ? types.uint8 : types.uint64;
+		return { name: column, type, column: type.columnOf([type === types.uint8 ? value : BigInt(value)]) };
+	});
+	return rowsOf(new Block([...columns, { name: "path", type: types.string, column: types.string.columnOf([path]) }], 1));
 });

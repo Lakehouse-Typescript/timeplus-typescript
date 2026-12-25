@@ -1,5 +1,6 @@
 import { bytesToString, decodeUtf8, encodeUtf8, stringToBytes } from "../../common/bstr.ts";
 import { DbError, toDbError } from "../../common/errors.ts";
+import { expandMacros } from "../../common/macros.ts";
 import type { CreateDiskQuery, CreateStoragePolicyQuery, FunctionCall } from "../../parser/ast.ts";
 import { backQuote, backQuoteIfNeeded, formatNode, parseStatement, quoteString } from "../../parser/index.ts";
 import type { ConfigNode } from "../../server/config/node.ts";
@@ -14,8 +15,10 @@ import { FolderFiles } from "./folder-files.ts";
 import { defaultDisk } from "./local.ts";
 import { DEFAULT, StoragePolicy, Volume } from "./policy.ts";
 import { makePolicy, readPolicy } from "./policy-config.ts";
-import { type DiskPlace, findDiskType, makeDisk } from "./types.ts";
+import { type DiskPlace, makeDisk, statementTypes } from "./types.ts";
 import "./encrypted.ts";
+import type { FileCache } from "./objects/cache.ts";
+import { ObjectDisk } from "./objects/register.ts";
 
 /** What the disks of an engine may use. */
 export interface DiskAccess {
@@ -34,6 +37,7 @@ export interface DisksOptions extends DiskAccess {
 	readonly files: Files;
 	readonly collections: NamedCollections;
 	readonly web?: WebAccess | undefined;
+	readonly macros: ReadonlyMap<string, string>;
 	/** Names of the tables that use a policy. */
 	usersOf(policy: string): readonly string[];
 	log(level: "error" | "warning" | "information", message: string): void;
@@ -165,9 +169,17 @@ export class Disks {
 	}
 
 	get #place(): DiskPlace {
-		const { files, open, web, log } = this.#options;
-		const openHere = (path: string): Files => new FolderFiles(files, `storage/local${path.replace(/\/$/, "")}`);
-		return { files, disks: this.#disks, web, log, open: open ? (path) => open(decodeUtf8(path)) : openHere };
+		const { files, web, log, macros } = this.#options;
+		const openAny = this.#options.open;
+		const open = openAny
+			? (path: string) => openAny(decodeUtf8(path))
+			: (path: string) => new FolderFiles(files, `storage/local${path.replace(/\/$/, "")}`);
+		const openCache = (path: string): Files => {
+			if (path.startsWith("/")) return open(path);
+			if (path.split("/").includes("..")) throw new DbError("BAD_ARGUMENTS", `The cache path ${path} is outside of the data folder`);
+			return new FolderFiles(files, `caches/${path.replace(/\/$/, "")}`);
+		};
+		return { files, disks: this.#disks, web, log, open, openCache, expand: (text) => expandMacros(text, macros) };
 	}
 
 	/** The policy of new streams that name none. */
@@ -187,6 +199,11 @@ export class Disks {
 	/** All policies, sorted by name. */
 	get policies(): readonly StoragePolicy[] {
 		return sorted(this.#policies);
+	}
+
+	/** Those that keep copies of what is far away. */
+	get caches(): readonly FileCache[] {
+		return this.all.flatMap((disk) => (disk instanceof ObjectDisk && disk.fileCache ? disk.fileCache : []));
 	}
 
 	find(name: string): Disk | undefined {
@@ -282,7 +299,7 @@ export class Disks {
 		if (!isWord(name)) throw this.#wrongName(name);
 		const type = config.string("type");
 		if (type === "") throw new DbError("BAD_ARGUMENTS", "Missing 'type' when create disk");
-		if (!findDiskType(type)) throw new DbError("BAD_ARGUMENTS", `Disk type '${type}' is not supported.`);
+		if (!statementTypes.has(type)) throw new DbError("BAD_ARGUMENTS", `Disk type '${type}' is not supported.`);
 		const old = this.#disks.get(name);
 		const others = new Map(this.#disks);
 		others.delete(name);
@@ -334,6 +351,13 @@ export class Disks {
 		const stored = this.#storedPolicies.get(name);
 		if (stored) this.#options.files.remove(stored.path);
 		this.#storedPolicies.delete(name);
+	}
+
+	/** Waits until all that was written is safe. */
+	async settle(): Promise<void> {
+		for (const disk of this.#disks.values()) {
+			await disk.files.settle?.("").catch((error) => this.#options.log("error", `Disk ${disk.name}: ${toDbError(error).display()}`));
+		}
 	}
 
 	close(): void {

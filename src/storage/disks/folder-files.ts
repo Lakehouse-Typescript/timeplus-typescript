@@ -5,16 +5,24 @@ export class FolderFiles implements Files {
 	readonly root: string | undefined;
 	readonly #files: Files;
 	readonly #folder: string;
+	/** These are only there if the files behind have them, since callers look whether they have to wait. */
+	readonly prepare?: NonNullable<Files["prepare"]>;
+	readonly settle?: NonNullable<Files["settle"]>;
+	readonly room?: NonNullable<Files["room"]>;
 
 	constructor(files: Files, folder: string) {
 		this.#files = files;
 		this.#folder = folder;
 		this.root = files.root === undefined ? undefined : `${files.root.replace(/\/$/, "")}/${folder}`;
 		files.makeFolder(folder);
+		const { prepare, settle, room } = files;
+		if (prepare) this.prepare = (path, all) => prepare.call(files, this.#path(path), all);
+		if (settle) this.settle = (path) => settle.call(files, this.#path(path));
+		if (room) this.room = () => room.call(files);
 	}
 
 	#path(path: string): string {
-		return `${this.#folder}/${path}`;
+		return path === "" ? this.#folder : `${this.#folder}/${path}`;
 	}
 
 	exists(path: string): boolean {

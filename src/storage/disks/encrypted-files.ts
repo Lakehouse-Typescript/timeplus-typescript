@@ -182,11 +182,18 @@ export class EncryptedFiles implements Files {
 	readonly root: string | undefined;
 	readonly #files: Files;
 	readonly #keys: EncryptionKeys;
+	/** These are only there if the files behind have them, since callers look whether they have to wait. */
+	readonly prepare?: NonNullable<Files["prepare"]>;
+	readonly settle?: NonNullable<Files["settle"]>;
+	readonly room?: NonNullable<Files["room"]>;
 
 	constructor(files: Files, keys: EncryptionKeys) {
 		this.root = files.root;
 		this.#files = files;
 		this.#keys = keys;
+		if (files.prepare) this.prepare = files.prepare.bind(files);
+		if (files.settle) this.settle = files.settle.bind(files);
+		if (files.room) this.room = files.room.bind(files);
 	}
 
 	exists(path: string): boolean {

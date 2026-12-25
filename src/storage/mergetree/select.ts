@@ -1,6 +1,7 @@
 import type { NameAndType } from "../../common/block.ts";
 import { DbError } from "../../common/errors.ts";
 import type { Settings } from "../../common/settings.ts";
+import { allReady, whenReady } from "../../functions/not-ready.ts";
 import { ActionsDag } from "../../interpreter/actions.ts";
 import type { QueryContext } from "../../interpreter/context.ts";
 import type { SelectQuery } from "../../parser/ast.ts";
@@ -168,12 +169,12 @@ function checkForcedIndexes(useful: readonly UsefulIndex[], settings: Settings):
 }
 
 /** Leaves the granules that an index cannot rule out. */
-function filterRanges(
+async function filterRanges(
 	{ indexes, check }: UsefulIndex,
 	part: DataPart,
 	ranges: readonly MarkRange[],
 	settings: Settings,
-): readonly MarkRange[] {
+): Promise<readonly MarkRange[]> {
 	const readers: IndexReader[] = [];
 	try {
 		for (const index of indexes) {
@@ -188,7 +189,13 @@ function filterRanges(
 		for (const range of ranges) {
 			for (let mark = Math.floor(range.begin / granularity); mark * granularity < range.end; mark++) {
 				// A granule of the index can be about the end of one range and the start of the next.
-				granules.push(places.at(-1)?.mark === mark ? granules.at(-1)! : readers.map((reader) => reader.read(mark)));
+				let granule: unknown[];
+				if (places.at(-1)?.mark === mark) granule = granules.at(-1)!;
+				else {
+					const read = whenReady(() => allReady(readers, (reader) => reader.read(mark)));
+					granule = read instanceof Promise ? await read : read;
+				}
+				granules.push(granule);
 				places.push({ range, mark });
 			}
 		}
@@ -297,16 +304,17 @@ export async function selectGranules(parts: readonly DataPart[], options: Select
 	const afterKey = new Counter();
 	const afterIndexes = useful.map(() => new Counter());
 	const selected: SelectedPart[] = [];
-	left.forEach((part, index) => {
+	const choose = async (part: DataPart, index: number): Promise<void> => {
 		let ranges: readonly MarkRange[] = new KeySearch(part, key, offsets).ranges(settings);
 		if (ranges.length > 0) afterKey.add(countMarks(ranges));
 		for (const [i, one] of useful.entries()) {
 			if (ranges.length === 0) return;
-			ranges = filterRanges(one, part, ranges, settings);
+			ranges = await filterRanges(one, part, ranges, settings);
 			if (ranges.length > 0) afterIndexes[i]!.add(countMarks(ranges));
 		}
 		if (ranges.length > 0) selected.push({ part, index, ranges });
-	});
+	};
+	for (const [index, part] of left.entries()) await choose(part, index);
 	if (names.length > 0) steps.push({ type: "PrimaryKey", ...key.describe(), ...afterKey });
 	for (const [i, { name, description }] of useful.entries()) steps.push({ type: "Skip", name, description, ...afterIndexes[i]! });
 	return { parts: selected, steps, sample: sampling.filter, sampleFactor: sampling.factor };

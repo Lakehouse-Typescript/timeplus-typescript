@@ -366,8 +366,10 @@ export class StreamTable extends Table {
 		for (const { files, isFixed } of this.storagePolicy?.disks ?? []) if (!isFixed) files.remove(this.#path);
 	}
 
-	override check(partition: Partition | undefined, context: QueryContext): CheckResult[] {
-		return this.#storages.flatMap((storage) => storage.check(partition, context));
+	override async check(partition: Partition | undefined, context: QueryContext): Promise<CheckResult[]> {
+		const results: CheckResult[] = [];
+		for (const storage of this.#storages) results.push(...(await storage.check(partition, context)));
+		return results;
 	}
 
 	override rename(id: TableId): void {

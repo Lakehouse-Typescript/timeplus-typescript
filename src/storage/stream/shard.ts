@@ -412,7 +412,9 @@ export class StreamShard {
 				const block = this.#complete(blocks, version);
 				const sequences = (index: number, parts: number): Uint8Array =>
 					stringToBytes(formatSequenceInfo({ ranges: [{ start: first, end: last, index, parts }], keys }));
-				for (const part of writeParts(store, block, this.#context, sequences)) {
+				const written = writeParts(store, block, this.#context, sequences);
+				await store.settled(written);
+				for (const part of written) {
 					const { index, parts } = parseSequenceInfo(bytesToString(part.content.sequences!)).ranges[0]!;
 					const isThere = range?.parts?.count === parts && !range.parts.missing.includes(index);
 					if (isThere || done.has(index)) {

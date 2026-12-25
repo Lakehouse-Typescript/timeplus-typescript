@@ -139,8 +139,11 @@ export class PartStream implements SortedInput {
 	readonly #dropsFlags: boolean;
 	readonly #bytesPerRow: number;
 	#granules: number;
-	/** The granules of a block that could not be made at the first attempt, because a function has to wait. */
+	/** The granules of a block that could not be made at the first attempt, because something has to wait. */
 	#pending: MarkRange | undefined;
+	/** What was read for the block that is being made. */
+	#rows = 0;
+	#bytes = 0;
 
 	constructor(selected: SelectedPart, plan: ReadPlan) {
 		const { part, ranges } = selected;
@@ -212,7 +215,7 @@ export class PartStream implements SortedInput {
 				if (i === before) break;
 			}
 			const block = rest.read(from, mark);
-			this.#plan.onRead(0, bytesOf(block));
+			this.#bytes += bytesOf(block);
 			const count = i - firstRow;
 			blocks.push(
 				count === block.rows
@@ -228,14 +231,11 @@ export class PartStream implements SortedInput {
 
 	/** Gives nothing if no row is left. */
 	#read({ begin, end }: MarkRange): Block | undefined {
-		const { filters, keep, onRead } = this.#plan;
-		if (!this.#first) {
-			const block = this.#rest!.read(begin, end);
-			onRead(block.rows, bytesOf(block));
-			return block;
-		}
-		let block = this.#first.read(begin, end);
-		onRead(block.rows, bytesOf(block));
+		const { filters, keep } = this.#plan;
+		let block = (this.#first ?? this.#rest!).read(begin, end);
+		this.#rows = block.rows;
+		this.#bytes = bytesOf(block);
+		if (!this.#first) return block;
 		let rows: Int32Array | undefined;
 		if (this.#skipsDeleted) {
 			const { mask, count } = rowFilter(block.find(ROW_EXISTS)!.column);
@@ -259,7 +259,7 @@ export class PartStream implements SortedInput {
 		if (!this.#rest) return block;
 		if (rows) return new Block([...block.columns, ...this.#readRest(begin, end, rows).columns], block.rows);
 		const rest = this.#rest.read(begin, end);
-		onRead(0, bytesOf(rest));
+		this.#bytes += bytesOf(rest);
 		return new Block([...block.columns, ...rest.columns], block.rows);
 	}
 
@@ -274,6 +274,7 @@ export class PartStream implements SortedInput {
 		this.#pending = range;
 		const block = this.#read(range) ?? new Block([], 0);
 		this.#pending = undefined;
+		this.#plan.onRead(this.#rows, this.#bytes);
 		return this.#plan.reversed && block.rows > 1 ? reversedRows(block) : block;
 	}
 

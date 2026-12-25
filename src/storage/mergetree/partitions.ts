@@ -14,6 +14,7 @@ import { Volume } from "../disks/policy.ts";
 import { checkDropSize } from "../drop-limit.ts";
 import { escapeFileName } from "../file-name.ts";
 import { fullPath } from "../full-path.ts";
+import { type Place, settled } from "../remote-files.ts";
 import type { PartitionCommand, PartitionResult, TableId, TableMetadata } from "../table.ts";
 import type { Maintenance } from "./maintenance.ts";
 import { flushPart } from "./memory-parts.ts";
@@ -124,6 +125,10 @@ export class PartitionWork {
 	}
 
 	async run(commands: readonly PartitionCommand[]): Promise<PartitionResult[]> {
+		const fixed = this.#store.places.disks.find(({ hasLinks }) => !hasLinks);
+		if (fixed) {
+			throw new DbError("SUPPORT_IS_DISABLED", `ALTER TABLE PARTITION is not supported for immutable disk '${fixed.name}'`);
+		}
 		for (const command of commands) this.#check(command);
 		const results: PartitionResult[] = [];
 		for (const command of commands) {
@@ -188,10 +193,10 @@ export class PartitionWork {
 	}
 
 	/** Runs something while no merge is running. */
-	async #withoutMerges(work: () => void, { maintenance } = this.#owner): Promise<void> {
+	async #withoutMerges(work: () => void | Promise<void>, { maintenance } = this.#owner): Promise<void> {
 		const release = await maintenance.stopMergesAndWait();
 		try {
-			work();
+			await work();
 		} finally {
 			release();
 		}
@@ -214,14 +219,18 @@ export class PartitionWork {
 			find = () => this.#partsOf(partitionId);
 		}
 		this.#checkSize(find());
-		await this.#withoutMerges(() => {
+		await this.#withoutMerges(async () => {
 			const parts = find();
+			const detached: Place[] = [];
 			for (const part of detach ? parts : []) {
 				store.log("information", `Detaching ${part.name}`);
 				const name = store.freeDetachedName(store.places.diskOf(part).files, String(part.name));
-				this.#copyFiles(part, `${store.folder}/${DETACHED}/${name}`);
+				const path = `${store.folder}/${DETACHED}/${name}`;
+				this.#copyFiles(part, path);
+				detached.push({ files: store.places.diskOf(part).files, path });
 			}
-			store.dropParts(parts);
+			await settled(detached);
+			await store.dropParts(parts);
 		});
 		mutations.clearDone(0);
 		store.clearOldParts();
@@ -279,7 +288,7 @@ export class PartitionWork {
 			.map(({ folder }) => folder);
 	}
 
-	#attach(partition: PartitionOrPart): Result[] {
+	async #attach(partition: PartitionOrPart): Promise<Result[]> {
 		const store = this.#store;
 		const { schema } = store;
 		const folders = new DetachedFolders(store);
@@ -300,6 +309,7 @@ export class PartitionWork {
 				folders.done(folder);
 				return { partitionId: part.name.partition, part: String(part.name), oldPart: name };
 			});
+			await store.settled(parts.map(([, part]) => part));
 			this.#owner.maintenance.trigger();
 			return results;
 		} finally {
@@ -359,11 +369,13 @@ export class PartitionWork {
 		});
 	}
 
-	#commit(parts: readonly DataPart[], { store, maintenance }: PartOwner, started: number): void {
+	async #commit(parts: readonly DataPart[], { store, maintenance }: PartOwner, started: number): Promise<void> {
+		await store.settled(parts);
 		for (const part of parts) {
 			store.assignBlock(part, part.name.level);
 			store.commit(part);
 		}
+		await store.settled(parts);
 		store.recordNew(parts, started);
 		maintenance.trigger();
 	}
@@ -384,7 +396,7 @@ export class PartitionWork {
 			(other) => `Cannot replace partition from table ${nameOf(other.id)} with storage ${other.engine} to table ${nameOf(owner.id)}`,
 		);
 		const started = performance.now();
-		await this.#withoutMerges(() => {
+		await this.#withoutMerges(async () => {
 			this.#checkSame(owner, source);
 			const partitionId = this.#idOf(partition);
 			const old = replace ? this.#partsOf(partitionId) : [];
@@ -397,7 +409,7 @@ export class PartitionWork {
 				// Numbers of old parts that may still come are lower than those of the new ones.
 				store.nextBlock();
 			}
-			this.#commit(added, owner, started);
+			await this.#commit(added, owner, started);
 			store.retire(old);
 		});
 		return [];
@@ -464,7 +476,7 @@ export class PartitionWork {
 			);
 		}
 		const started = performance.now();
-		await this.#withoutMerges(() => {
+		await this.#withoutMerges(async () => {
 			this.#checkSame(target, owner);
 			const partitionId = this.#idOf(partition);
 			const parts = this.#partsOf(partitionId);
@@ -473,7 +485,7 @@ export class PartitionWork {
 				return new DbError("LOGICAL_ERROR", message);
 			});
 			if (added.length === 0) return;
-			this.#commit(added, target, started);
+			await this.#commit(added, target, started);
 			store.retire(parts, 0);
 		});
 		store.clearOldParts();

@@ -4,6 +4,7 @@ import { randomUuid } from "../../common/uuid.ts";
 import type { QueryContext } from "../../interpreter/context.ts";
 import { nextTurn } from "../../processors/run.ts";
 import type { Disk, Reservation } from "../disks/disk.ts";
+import type { Files } from "../files.ts";
 import type { MergeLimits, PartRange } from "./merge-select.ts";
 import { expiredRows, oldCompression, selectExpired, selectParts } from "./merge-select.ts";
 import { mergedName, mergeParts } from "./merge-task.ts";
@@ -434,12 +435,15 @@ export class Maintenance {
 	}
 
 	/** Checks that work may go on, and lets others work now and then. */
-	#pause(): () => void | Promise<void> {
+	/** What work on parts does between two blocks: it lets others have their turn, and waits for the files that it writes. */
+	#pause(files: Files): () => void | Promise<void> {
 		let start = performance.now();
 		return () => {
 			if (this.#mergeStops > 0) throw new DbError("ABORTED", "Cancelled merging parts");
-			if (performance.now() - start < turn) return undefined;
-			return nextTurn().then(() => {
+			const isLong = performance.now() - start >= turn;
+			if (!isLong) return files.room?.();
+			return nextTurn().then(async () => {
+				await files.room?.();
 				start = performance.now();
 				if (this.#mergeStops > 0) throw new DbError("ABORTED", "Cancelled merging parts");
 			});
@@ -538,9 +542,11 @@ export class Maintenance {
 					uuid: schema.settings.bool("assign_part_uuids") ? randomUuid() : undefined,
 					committedSequence: this.#options.committedSequence?.(),
 					progress,
-					pause: this.#pause(),
+					pause: this.#pause(files),
 				});
+				await store.settled([part]);
 				store.commit(part);
+				await store.settled([part]);
 				store.log("debug", `Merged ${parts.length} parts into ${name}`);
 				return part;
 			} catch (error) {
@@ -581,8 +587,10 @@ export class Maintenance {
 		await this.#work(work, async () => {
 			store.temporary.add(temporary);
 			try {
-				const result = await this.#options.mutate(part, name, progress, this.#pause());
+				const result = await this.#options.mutate(part, name, progress, this.#pause(disk.files));
+				await store.settled([result]);
 				store.commit(result);
+				await store.settled([result]);
 				this.#mutations.report(part, name.mutation);
 				return result;
 			} catch (error) {

@@ -42,6 +42,15 @@ export interface Files {
 	free(): number;
 	/** Bytes in all. */
 	capacity(): number;
+	/**
+	 * Fetches what has to be known of a folder before it can be used, where files are far away. Those with values are fetched when they are
+	 * read, see `NotReady`, or now too if `all` is wanted.
+	 */
+	prepare?(path: string, all?: boolean): Promise<void>;
+	/** Waits until all that was written in a folder is safe, where that goes on in the background. Throws what went wrong. */
+	settle?(path: string): Promise<void>;
+	/** Waits while too much is on its way to the files. */
+	room?(): Promise<void>;
 	/** Called once when the engine has ended. */
 	close?(): void;
 }

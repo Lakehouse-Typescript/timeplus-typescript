@@ -1,6 +1,7 @@
 import type { Header } from "../../common/block.ts";
 import { DbError } from "../../common/errors.ts";
 import { formatReadableSize } from "../../common/readable.ts";
+import { NotReady } from "../../functions/not-ready.ts";
 import type { Engine, QueryContext } from "../../interpreter/context.ts";
 import { backQuote } from "../../parser/index.ts";
 import { backgroundContext } from "../background-context.ts";
@@ -8,6 +9,7 @@ import type { Disk } from "../disks/disk.ts";
 import type { StoragePolicy } from "../disks/policy.ts";
 import { type Files, MemoryFiles } from "../files.ts";
 import { fullPath } from "../full-path.ts";
+import { removeWhenUnread, settled } from "../remote-files.ts";
 import type { TableId } from "../table.ts";
 import { partCodec } from "./codecs.ts";
 import { DeduplicationLog } from "./dedup-log.ts";
@@ -224,6 +226,7 @@ export class PartStore {
 				this.parts.add(loadPart(part.disk.files, `${folder}/${part.folder}`, part.name, schema));
 				outdated.push(...part.covered);
 			} catch (error) {
+				if (error instanceof NotReady) throw new DbError("CANNOT_READ_ALL_DATA", `Files of part ${part.folder} are missing on its disk`);
 				this.log("error", `Detaching broken part ${part.folder}: ${error}`);
 				broken.push(part);
 				for (const one of part.covered) load(one);
@@ -376,6 +379,11 @@ export class PartStore {
 		part.name = new PartName(part.name.partition, block, block, level, 0, part.name.days);
 	}
 
+	/** Waits until parts are safe on their disks. Gives nothing if there is no need to wait. */
+	settled(parts: readonly DataPart[]): Promise<void> | undefined {
+		return settled(parts);
+	}
+
 	/** Moves a part that was written to the folder of its final name, and puts it in the place of those that it covers. */
 	commit(part: DataPart): readonly DataPart[] {
 		const { folder, parts } = this;
@@ -411,7 +419,9 @@ export class PartStore {
 		} else {
 			const { files, path: old } = part;
 			part.relocate(copy.files, path);
-			this.removeFolder(files, old);
+			// Files that are open can still be read here, but not on other machines.
+			if (files.settle && part.readers > 0) void removeWhenUnread({ files, path: old }, () => part.readers > 0);
+			else this.removeFolder(files, old);
 		}
 		return true;
 	}
@@ -570,19 +580,21 @@ export class PartStore {
 	}
 
 	/** Removes all rows of some parts at once. They stay on disk until no query reads them. */
-	dropParts(dropped: readonly DataPart[]): void {
+	async dropParts(dropped: readonly DataPart[]): Promise<void> {
 		const started = performance.now();
 		const covers = dropped.map((part) => {
 			const { partition, minBlock, maxBlock, level, mutation, days } = part.name;
 			const { files } = this.places.diskOf(part);
 			return this.writeEmptyPart(files, new PartName(partition, minBlock, maxBlock, level + 1, mutation, days), part.content.partition);
 		});
+		await settled(covers);
 		for (const cover of covers) {
 			for (const part of this.commit(cover)) {
 				part.removed = 0;
 				this.deduplication.drop(part.name);
 			}
 		}
+		await settled(covers);
 		this.recordNew(covers, started);
 	}
 

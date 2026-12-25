@@ -73,6 +73,11 @@ export class Disk {
 		return this.kind.readOnly === true || this.kind.writeOnce === true;
 	}
 
+	/** A file can have several names, so that parts can be made of the files of others. */
+	get hasLinks(): boolean {
+		return !this.kind.metadata?.startsWith("Plain") && !this.isFixed;
+	}
+
 	/** Name of the kind of storage that `system.part_log` has. */
 	get storageType(): string {
 		const { type, storage } = this.kind;
@@ -82,11 +87,11 @@ export class Disk {
 
 	/** Bytes that can still be written, whether somebody has reserved them or not. */
 	get free(): number {
-		return this.kind.readOnly ? 0 : Math.max(0, this.files.free() - this.keepFree);
+		return Math.max(0, this.files.free() - this.keepFree);
 	}
 
 	get total(): number {
-		return this.kind.readOnly ? 0 : Math.max(0, this.files.capacity() - this.keepFree);
+		return Math.max(0, this.files.capacity() - this.keepFree);
 	}
 
 	/** Bytes that nobody has reserved. */
@@ -105,7 +110,7 @@ export class Disk {
 			const inner = this.inner.reserve(bytes);
 			return inner && new Reservation(this, bytes, () => inner.release());
 		}
-		if (bytes > 0 && this.unreserved < bytes) return undefined;
+		if (this.kind.readOnly || (bytes > 0 && this.unreserved < bytes)) return undefined;
 		this.#reserved += bytes;
 		return new Reservation(this, bytes, () => {
 			this.#reserved -= bytes;

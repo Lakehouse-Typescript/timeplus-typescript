@@ -12,7 +12,8 @@ import { ChunksSource } from "../../processors/operators/sources.ts";
 import type { PlanStep } from "../../processors/plan.ts";
 import { makeNullableSafe } from "../../types/index.ts";
 import { BlockFiles } from "../block-files.ts";
-import type { Files } from "../files.ts";
+import type { Disk } from "../disks/disk.ts";
+import { withFolder } from "../remote-files.ts";
 import { pickColumns, readWithSources } from "../rows-table.ts";
 import {
 	type JoinSideAnswer,
@@ -203,6 +204,7 @@ export class JoinTable extends Table {
 		await this.#mutation;
 		this.#saved.clear();
 		this.#side = this.#newSide();
+		await this.#saved.settled();
 	}
 
 	override drop(): void {
@@ -228,6 +230,7 @@ export class JoinTable extends Table {
 			for (const block of blocks) this.#insert(side, block);
 			this.#saved.replace(blocks);
 			this.#side = side;
+			await this.#saved.settled();
 		})();
 		this.#mutation = work.catch(() => {});
 		await work;
@@ -249,7 +252,7 @@ const settingNames = new Set([
 	"any_join_distinct_right_table_keys",
 ]);
 
-function readArguments({ args, storage, columns, context }: EngineArguments): { join: JoinDescription; files: Files; persistent: boolean } {
+function readArguments({ args, storage, columns, context }: EngineArguments): { join: JoinDescription; place: Disk; persistent: boolean } {
 	const settings = context.settings.clone();
 	let persistent = true;
 	let disk = "default";
@@ -259,7 +262,7 @@ function readArguments({ args, storage, columns, context }: EngineArguments): { 
 		else if (name === "persistent") persistent = parseBool(settingText(value));
 		else throw new DbError("BAD_ARGUMENTS", `Unknown setting ${name} for storage Join`);
 	}
-	const { files } = context.engine.disks.get(disk);
+	const place = context.engine.disks.get(disk);
 	if (args.length < 3) {
 		throw new DbError(
 			"NUMBER_OF_ARGUMENTS_DOESNT_MATCH",
@@ -299,13 +302,15 @@ function readArguments({ args, storage, columns, context }: EngineArguments): { 
 		maxBlockSize: 0,
 		anyTakesLast: settings.bool("join_any_take_last_row"),
 	};
-	return { join, files, persistent };
+	return { join, place, persistent };
 }
 
 registerTableEngine("Join", {
 	features: { settings: true, hasSetting: (name) => settingNames.has(name) },
 	create(given) {
-		const { join, files, persistent } = readArguments(given);
-		return new JoinTable(given.id, plainMetadata(given), join, new BlockFiles(files, given.path, persistent));
+		const { join, place, persistent } = readArguments(given);
+		const { id, path } = given;
+		const saved = new BlockFiles(place.files, path, persistent);
+		return withFolder([place], path, () => new JoinTable(id, plainMetadata(given), join, saved), true);
 	},
 });

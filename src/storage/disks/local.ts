@@ -1,19 +1,38 @@
-import { DbError } from "../../common/errors.ts";
+import { DbError, toDbError } from "../../common/errors.ts";
 import { randomUuid } from "../../common/uuid.ts";
+import { untilReady } from "../../functions/not-ready.ts";
 import { fullPath } from "../full-path.ts";
 import type { PlaceConfig } from "./config.ts";
 import { Disk } from "./disk.ts";
 import { type DiskPlace, registerDiskType } from "./types.ts";
 
-/** Checks with a small file that a disk can be written and read. */
-export function checkDisk({ name, files }: Pick<Disk, "name" | "files">): void {
+/** Checks with a small file that a disk can be written and read. Waits only for disks that are far away. */
+export function checkDisk({ name, files }: Pick<Disk, "name" | "files">): void | Promise<void> {
 	const path = `timeplus_access_check_${randomUuid()}`;
 	const text = new TextEncoder().encode("test");
-	files.write(path, text);
-	const found = files.read(path);
-	files.remove(path);
-	if (found.length === text.length && found.every((byte, i) => byte === text[i])) return;
-	throw new DbError("CANNOT_READ_ALL_DATA", `Content of ${name}::${path} does not matches after read`);
+	const compare = (found: Uint8Array): void => {
+		if (found.length === text.length && found.every((byte, i) => byte === text[i])) return;
+		throw new DbError("CANNOT_READ_ALL_DATA", `Content of ${name}::${path} does not matches after read`);
+	};
+	const settle = files.settle?.bind(files);
+	if (!settle) {
+		files.write(path, text);
+		const found = files.read(path);
+		files.remove(path);
+		compare(found);
+		return undefined;
+	}
+	const check = async (): Promise<void> => {
+		files.write(path, text);
+		await settle(path);
+		compare(await untilReady(async () => files.read(path)));
+		files.remove(path);
+		await settle("");
+	};
+	return check().catch((error) => {
+		const { codeName, message } = toDbError(error);
+		throw new DbError(codeName, `${message}: While checking access for disk ${name}`, { cause: error });
+	});
 }
 
 const wrong = (message: string): DbError => new DbError("UNKNOWN_ELEMENT_IN_CONFIG", message);
@@ -42,11 +61,18 @@ export function defaultDisk(files: DiskPlace["files"], config?: PlaceConfig): Di
 	return new Disk({ name: "default", files, path: fullPath(files, ""), kind: { type }, keepFree });
 }
 
-registerDiskType("local", (name, config, { files: data, disks, open }) => {
+/** The folder of a disk on this machine. */
+export function readLocalPath(name: string, config: PlaceConfig, { files }: Pick<DiskPlace, "files">): string {
 	const path = config.string("path");
 	if (path === "") throw wrong(`Disk path can not be empty. Disk ${name}`);
 	if (!path.endsWith("/")) throw wrong(`Disk path must end with /. Disk ${name}`);
-	if (path === fullPath(data, "")) throw wrong(`Disk path ('${path}') cannot be equal to <path>. Use <default> disk instead.`);
+	if (path === fullPath(files, "")) throw wrong(`Disk path ('${path}') cannot be equal to <path>. Use <default> disk instead.`);
+	return path;
+}
+
+registerDiskType("local", (name, config, place) => {
+	const { disks, open } = place;
+	const path = readLocalPath(name, config, place);
 	const { bytes, ratio } = readKeepFree(config);
 	for (const other of disks.values()) {
 		if (other.path !== path) continue;
@@ -56,6 +82,6 @@ registerDiskType("local", (name, config, { files: data, disks, open }) => {
 	const files = open(path);
 	const keepFree = ratio > 0 ? Math.floor(files.capacity() * ratio) : bytes;
 	const disk = new Disk({ name, files, path, kind: { type: "Local" }, keepFree });
-	if (!skipsCheck) checkDisk(disk);
+	if (!skipsCheck) void checkDisk(disk);
 	return disk;
 });

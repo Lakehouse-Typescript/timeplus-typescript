@@ -1,4 +1,7 @@
 import type { Disk } from "../disks/disk.ts";
+import type { FileCache, Segment } from "../disks/objects/cache.ts";
+import { ObjectDisk } from "../disks/objects/register.ts";
+import type { StoredObject } from "../disks/objects/storage.ts";
 import type { StoragePolicy, Volume } from "../disks/policy.ts";
 import { tablesOfPolicy } from "../disks/users.ts";
 import { type DetachedPart, parseDetachedName } from "../mergetree/part-name.ts";
@@ -20,14 +23,28 @@ interface DetachedItem {
 	readonly disk: Disk;
 }
 
+interface SegmentItem {
+	readonly cache: FileCache;
+	readonly segment: Segment;
+}
+
+interface ObjectItem {
+	readonly disk: ObjectDisk;
+	readonly path: string;
+	readonly object: StoredObject;
+}
+
+/** Numbers of bytes; what has no end is the largest number. */
+const bytes = (count: number): number | bigint => (count === Number.POSITIVE_INFINITY ? 2n ** 64n - 1n : count);
+
 export const diskTables = [
 	defineTable<Disk>({
 		name: "disks",
 		columns: {
 			name: ["string", ({ name }) => name],
 			path: ["string", ({ path }) => path],
-			free_space: ["uint64", (disk) => disk.free],
-			total_space: ["uint64", (disk) => disk.total],
+			free_space: ["uint64", (disk) => bytes(disk.free)],
+			total_space: ["uint64", (disk) => bytes(disk.total)],
 			keep_free_space: ["uint64", (disk) => disk.keepFree],
 			type: ["string", ({ kind }) => kind.type],
 			object_storage_type: ["string", ({ kind }) => kind.storage ?? "None"],
@@ -75,6 +92,51 @@ export const diskTables = [
 		*items(context) {
 			for (const table of mergeTrees(context)) {
 				for (const { disk, name } of table.store.detachedFolders()) yield { table, disk, part: parseDetachedName(name) };
+			}
+		},
+	}),
+	defineTable<SegmentItem>({
+		name: "filesystem_cache",
+		columns: {
+			cache_name: ["string", ({ cache }) => cache.name],
+			cache_base_path: ["string", ({ cache }) => cache.settings.path],
+			cache_path: ["string", ({ cache, segment }) => cache.pathOf(segment)],
+			key: ["string", ({ segment }) => segment.key],
+			file_segment_range_begin: ["uint64", ({ segment }) => segment.offset],
+			file_segment_range_end: ["uint64", ({ segment }) => segment.offset + segment.size - 1],
+			size: ["uint64", ({ segment }) => segment.size],
+			state: ["string", () => "DOWNLOADED"],
+			cache_hits: ["uint64", ({ segment }) => segment.hits],
+			references: ["uint64", () => 1],
+			downloaded_size: ["uint64", ({ segment }) => segment.size],
+			kind: ["string", () => "Regular"],
+			unbound: ["uint8", () => 0],
+		},
+		*items({ engine }) {
+			for (const cache of engine.disks.caches) for (const segment of cache.segments) yield { cache, segment };
+		},
+	}),
+	defineTable<ObjectItem>({
+		name: "remote_data_paths",
+		columns: {
+			disk_name: ["string", ({ disk }) => disk.name],
+			path: ["string", ({ disk }) => disk.path],
+			cache_base_path: ["string", ({ disk }) => disk.fileCache?.settings.path],
+			local_path: ["string", ({ path }) => path],
+			remote_path: ["string", ({ object }) => object.key],
+			size: ["uint64", ({ object }) => object.size],
+			common_prefix_for_blobs: ["string"],
+			cache_paths: [
+				"array(string)",
+				({ disk: { fileCache }, object }) => fileCache?.segmentsOf(object.key).map((one) => fileCache.pathOf(one)),
+			],
+		},
+		*items({ engine }) {
+			for (const disk of engine.disks.all) {
+				if (!(disk instanceof ObjectDisk)) continue;
+				for (const path of ["store", "data"].flatMap((folder) => disk.files.filesIn(folder))) {
+					for (const object of disk.files.objectsOf(path)) yield { disk, path, object };
+				}
 			}
 		},
 	}),
