@@ -14,7 +14,7 @@ import { type DatabaseLink, linkClickHouse, linkMySql, linkPostgres } from "./ex
 import { QueryDictionarySource, runHere } from "./queries.ts";
 import { registerSource } from "./registry.ts";
 import { type RemoteAddress, type RemoteDatabase, requireRemote } from "./remote.ts";
-import { type SourceArguments, whileExecuting } from "./source.ts";
+import { type SourceArguments, useSettings, whileExecuting } from "./source.ts";
 
 const words = (text: string): string[] => text.split(" ");
 
@@ -239,7 +239,7 @@ function isHere({ host, port }: RemoteAddress, { engine, config }: SourceArgumen
 /** Runs queries as a user of this server. */
 async function linkHere({ user, password }: RemoteAddress, { engine, config }: SourceArguments): Promise<DatabaseLink> {
 	const session = (await engine.logIn?.(user, password)) ?? new Session(engine, user, { interface: "background" });
-	for (const [name, value] of config.sourceSettings) session.settings.set(name, value);
+	useSettings(session.settings, config);
 	session.settings.set("query_mode", "table");
 	return { run: runHere(() => new QueryContext(session).child()) };
 }
@@ -248,7 +248,7 @@ async function linkHere({ user, password }: RemoteAddress, { engine, config }: S
 function linkRemote(address: RemoteAddress, database: string, isSecure: boolean, quotaKey: string, args: SourceArguments): DatabaseLink {
 	const { engine, config } = args;
 	const settings = engine.settings.clone();
-	for (const [name, value] of config.sourceSettings) settings.set(name, value);
+	useSettings(settings, config);
 	const remote: RemoteDatabase = { kind: "timeplus", addresses: [address], database, isSecure, quotaKey, settings };
 	return {
 		run: (query, header) => whileExecuting("Remote", requireRemote(engine.remotes, remote).query(remote, query, header)),
@@ -259,12 +259,12 @@ async function openDatabase(kind: KindName, args: SourceArguments): Promise<Quer
 	const { config, structure, engine } = args;
 	const { sourceOptions, database: ownDatabase } = config;
 	const { label, table: tableOption, database: databaseOptions, defaults, style, collection }: DatabaseKind = kinds[kind];
-	const isNamed = sourceOptions.text("name", "") !== "";
+	const isNamed = !config.isTrusted && sourceOptions.text("name", "") !== "";
 	const isCollection = isNamed && collection !== undefined;
 	const options = isCollection ? inCollection(sourceOptions, collection, engine) : sourceOptions;
-	if (!isCollection) checkNames(options, kinds[kind]);
+	if (!isCollection && !config.isTrusted) checkNames(options, kinds[kind]);
 	const isSecure = options.flag("secure", false);
-	const connection = new Connection(options, engine.namedCollections, defaults !== undefined);
+	const connection = new Connection(options, engine.namedCollections, defaults !== undefined && !config.isTrusted);
 	const main: RemoteAddress = {
 		host: connection.text("host", defaults?.host),
 		port: connection.number("port", (defaults && (isSecure ? SECURE_PORT : defaults.port)) ?? 0),

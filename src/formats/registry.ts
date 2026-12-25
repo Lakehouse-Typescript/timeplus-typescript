@@ -15,8 +15,11 @@ export interface Format {
 	/** False if nothing can be written behind a finished output, for example because it is one document. */
 	readonly canAppend?: (settings: FormatSettings) => boolean;
 	readonly createInput?: (header: Header, settings: FormatSettings, params: InputParams) => InputFormat;
-	/** Finds the end of the last whole row in the first `end` bytes, or 0 if there is none. Formats without it are read as a whole. */
-	readonly findRowsEnd?: (bytes: Uint8Array, end: number, settings: FormatSettings, isFirst: boolean) => number;
+	/**
+	 * Finds the end of the last whole row in the first `end` bytes, or 0 if there is none. Formats without it are read as a whole.
+	 * If more bytes may never come `isLive` is true. Otherwise it may ask for more than it needs.
+	 */
+	readonly findRowsEnd?: (bytes: Uint8Array, end: number, settings: FormatSettings, isFirst: boolean, isLive?: boolean) => number;
 	readonly createSchemaReader?: (settings: FormatSettings) => SchemaReader;
 	/** The columns do not depend on the data. */
 	readonly hasFixedColumns?: boolean;

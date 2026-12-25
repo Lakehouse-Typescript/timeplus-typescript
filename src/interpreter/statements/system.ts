@@ -87,10 +87,12 @@ async function reloadDictionary(query: SystemQuery, context: QueryContext): Prom
 	const { database, table: name = "" } = query;
 	const dot = name.indexOf(".");
 	const target = database === undefined && dot > 0 ? { ...query, database: name.slice(0, dot), table: name.slice(dot + 1) } : query;
-	const { catalog, currentDatabase } = context;
+	const { catalog, currentDatabase, engine } = context;
+	const shown = database === undefined ? name : `${database}.${name}`;
+	engine.dictionaries.readFiles();
+	if (engine.dictionaries.isInFile(shown)) return engine.dictionaries.require(shown, currentDatabase).reload();
 	const table = catalog.database(target.database ?? currentDatabase)?.table(target.table!);
 	if (table?.engine === "Dictionary" && table.control) return table.control("reload", query, context);
-	const shown = database === undefined ? name : `${database}.${name}`;
 	throw new DbError("BAD_ARGUMENTS", `Dictionary (${backQuote(shown)}) not found`);
 }
 

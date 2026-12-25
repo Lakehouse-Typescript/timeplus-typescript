@@ -39,13 +39,17 @@ const closeBrace = 125;
 const isOrdinary = new Uint8Array(256).fill(1);
 for (const byte of [quote, backslash, openBracket, closeBracket, openBrace, closeBrace]) isOrdinary[byte] = 0;
 
-/** Finds the start of the last row in brackets, so that the rows before it can be read. Gives 0 if there are fewer than `least` before it. */
-function lastRowStart(bytes: Uint8Array, end: number, isArray: boolean, least: number): number {
+/**
+ * Finds the start of the last row in brackets, so that the rows before it can be read, or the end of the last whole row if `isLive`.
+ * Gives 0 if there are fewer than `least` before it.
+ */
+function lastRowStart(bytes: Uint8Array, end: number, isArray: boolean, least: number, isLive: boolean): number {
 	const open = isArray ? openBracket : openBrace;
 	const close = isArray ? closeBracket : closeBrace;
 	let balance = 0;
 	let rows = 0;
 	let start = 0;
+	let whole = 0;
 	for (let at = 0; at < end; at++) {
 		if (isOrdinary[bytes[at]!] === 1) continue;
 		const byte = bytes[at]!;
@@ -58,19 +62,21 @@ function lastRowStart(bytes: Uint8Array, end: number, isArray: boolean, least: n
 				start = at;
 			}
 			balance++;
-		} else if (byte === close) balance--;
-		else if (byte === backslash) at++;
+		} else if (byte === close) {
+			if (--balance === 0) whole = at + 1;
+		} else if (byte === backslash) at++;
 	}
+	if (isLive) return rows >= least ? whole : 0;
 	return rows > least ? start : 0;
 }
 
-export function findObjectsEnd(bytes: Uint8Array, end: number): number {
-	return lastRowStart(bytes, end, false, 1);
+export function findObjectsEnd(bytes: Uint8Array, end: number, _settings: FormatSettings, _isFirst: boolean, isLive = false): number {
+	return lastRowStart(bytes, end, false, 1, isLive);
 }
 
 /** The first rows can have names and types, and are read together. */
-export function findArraysEnd(bytes: Uint8Array, end: number, _settings: FormatSettings, isFirst: boolean): number {
-	return lastRowStart(bytes, end, true, isFirst ? 3 : 1);
+export function findArraysEnd(bytes: Uint8Array, end: number, _settings: FormatSettings, least: number, isLive = false): number {
+	return lastRowStart(bytes, end, true, Math.max(least, 1), isLive);
 }
 
 /** Reads one value of an object or array; gives false if the cell counts as missing. */

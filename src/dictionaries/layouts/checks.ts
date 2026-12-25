@@ -7,6 +7,17 @@ export function layoutError(code: ErrorCodeName, { table: { id }, config }: Dict
 	return new DbError(code, `${id.uuid ?? config.name}: ${message}`);
 }
 
+/**
+ * Throws if the key is not of the kind that the layout is for, which can happen with definitions in files. `what` is the layout as the
+ * message has it.
+ */
+export function checkKind({ config: { layout, structure } }: DictionaryArguments, what?: string): void {
+	const isComplex = layout.startsWith("complex_key_");
+	if (isComplex === (structure.id === undefined)) return;
+	const place = what ? `${isComplex ? "complex" : "simple"} key ${what} dictionary` : `dictionary of layout '${layout}'`;
+	throw new DbError("UNSUPPORTED_METHOD", `'${isComplex ? "id" : "key"}' is not supported for ${place}`);
+}
+
 /** Only one layout has ranges. */
 export function refuseRange(args: DictionaryArguments): void {
 	if (!args.config.structure.range) return;

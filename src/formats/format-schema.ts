@@ -1,5 +1,5 @@
 import type { ByteString } from "../common/bstr.ts";
-import { DbError } from "../common/errors.ts";
+import { DbError, NoFileError } from "../common/errors.ts";
 import type { FormatServices } from "../common/format-services.ts";
 import type { FormatSettings } from "../serialization/index.ts";
 
@@ -81,14 +81,9 @@ export function schemaPlace(schema: ByteString, format: string, needsMessage: bo
 }
 
 /** The error for a file that is not there. */
-export class NoSchemaFile extends DbError {
+export class NoSchemaFile extends NoFileError {
 	constructor({ schemaFolder }: FormatServices, path: string) {
-		const reason = "errno: 2, strerror: No such file or directory";
-		super("FILE_DOESNT_EXIST", `Cannot open file ${path.startsWith("/") ? path : schemaFolder + path}, ${reason}: , ${reason}`);
-	}
-
-	override display(): string {
-		return super.display().replace("DB::Exception", "DB::ErrnoException");
+		super(path.startsWith("/") ? path : schemaFolder + path);
 	}
 }
 

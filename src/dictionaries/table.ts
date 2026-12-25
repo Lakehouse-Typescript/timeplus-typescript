@@ -34,6 +34,8 @@ import type { DictionaryStructure } from "./structure.ts";
 /** Reads all rows of a dictionary. */
 class DictionaryReader extends GeneratorOperator {
 	readonly name: string;
+	/** Errors that come before there can be rows do not name it. */
+	override isNamedInErrors = false;
 	readonly #dictionary: Dictionary;
 	readonly #maxBlockSize: number;
 	readonly #context: QueryContext;
@@ -48,7 +50,9 @@ class DictionaryReader extends GeneratorOperator {
 
 	protected async *run(): AsyncGenerator<Chunk, void> {
 		const names = this.header.map(({ name }) => name);
-		for await (const { columns, rows } of this.#dictionary.read(names, this.#maxBlockSize, this.#context)) {
+		const blocks = await this.#dictionary.read(names, this.#maxBlockSize, this.#context);
+		this.isNamedInErrors = true;
+		for await (const { columns, rows } of blocks) {
 			const picked = names.map((name) => columns.find((column) => column.name === name)!.column);
 			yield new Chunk(picked, rows);
 			await this.breathe();
@@ -131,12 +135,17 @@ export class DictionaryTable extends DictionaryView {
 	}
 
 	override get features(): TableFeatures {
-		return { keyValue: !this.#entry.config.structure.range };
+		return { keyValue: !this.#entry.structure.range };
 	}
 
 	override control(action: ControlAction): Promise<void> {
 		if (action !== "reload") throw new DbError("NOT_IMPLEMENTED", `Dictionaries cannot be told to ${action}`);
 		return this.#entry.reload();
+	}
+
+	/** Loads it, and throws if that is not possible. */
+	async load(): Promise<void> {
+		await untilReady(async () => this.#entry.get());
 	}
 
 	override shutdown(): void {
@@ -191,12 +200,23 @@ async function createAlias({ id, args, columns, query, context, attach }: Engine
 
 registerTableEngine("Dictionary", {
 	features: {},
-	create(args) {
-		const { query, id, context } = args;
+	async create(args) {
+		const { query, id, context, attach } = args;
 		if (query.object !== "dictionary") return createAlias(args);
+		const { dictionaries } = context.engine;
+		const name = `${id.database}.${id.name}`;
+		if (dictionaries.isInFile(name)) throw new DbError("DICTIONARY_ALREADY_EXISTS", `Dictionary ${name} already exists.`);
 		const config = readDefinition(query, id, context);
 		const metadata = { ...metadataOf(ColumnsDescription.of(config.structure.tableHeader)), comment: query.comment ?? "" };
-		return new DictionaryTable(id, metadata, config, context);
+		const table = new DictionaryTable(id, metadata, config, context);
+		if (attach || !dictionaries.loadsAtOnce) return table;
+		try {
+			await table.load();
+			return table;
+		} catch (error) {
+			table.shutdown();
+			throw error;
+		}
 	},
 });
 
@@ -206,7 +226,7 @@ registerTableFunctions({
 		const { args } = call;
 		if (args.length !== 1) throw new DbError("NUMBER_OF_ARGUMENTS_DOESNT_MATCH", "Function ('dictionary') requires 1 arguments");
 		const name = await stringArgument(args[0]!, "dictionary_name", context);
-		const { structure } = context.engine.dictionaries.require(name, context.currentDatabase).config;
+		const { structure } = context.engine.dictionaries.require(name, context.currentDatabase);
 		return new DictionaryAlias(functionId(call), metadataOf(ColumnsDescription.of(structure.tableHeader)), name);
 	},
 });

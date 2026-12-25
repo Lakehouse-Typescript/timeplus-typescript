@@ -1,5 +1,7 @@
+import { decodeUtf8, encodeUtf8 } from "../common/bstr.ts";
 import { DbError, SystemError } from "../common/errors.ts";
 import { withinTime } from "../common/time-limit.ts";
+import { normalPath } from "./user-files.ts";
 
 /** Programs of the user, for the engines `Executable` and `ExecutablePool`. */
 
@@ -26,6 +28,8 @@ export interface Scripts {
 	/** `path` starts from the folder. */
 	exists(path: string): boolean;
 	start(path: string, args: readonly string[], inputs: number): ScriptProcess;
+	/** Runs a line as a shell does, which can use any program. */
+	shell?(command: string): ScriptProcess;
 	/** The interpreter of Python on this machine. */
 	readonly python?: string | undefined;
 }
@@ -34,6 +38,27 @@ export interface Scripts {
 export function withinPipeTime<Value>(run: Promise<Value>, milliseconds: number, action: "read" | "write"): Promise<Value> {
 	const message = `Pipe ${action} timeout exceeded ${milliseconds} milliseconds`;
 	return withinTime(run, milliseconds, () => new DbError("TIMEOUT_EXCEEDED", message));
+}
+
+/** Finds the program with a name. Throws if there is none, or if it is not one of those in the folder. */
+export function requireScript(scripts: Scripts | undefined, name: string): Scripts {
+	const folder = scripts?.folder ?? "/user_scripts";
+	const invalid = (problem: string): DbError =>
+		new DbError("UNSUPPORTED_METHOD", `Executable file ${name} ${problem} user scripts folder ${encodeUtf8(folder)}/`);
+	if (!`${normalPath(`${folder}/${decodeUtf8(name)}`)}/`.startsWith(`${folder}/`)) throw invalid("must be inside");
+	if (!scripts?.exists(decodeUtf8(name))) throw invalid("does not exist inside");
+	return scripts;
+}
+
+/** Gives one piece after the other of what a process writes. */
+export function nextOutput(process: ScriptProcess, timeout: number): () => Promise<Uint8Array | undefined> {
+	return () => withinPipeTime(process.read(), timeout, "read");
+}
+
+/** All that a process writes until it ends. */
+export async function* outputOf(process: ScriptProcess, timeout: number): AsyncGenerator<Uint8Array, void> {
+	const read = nextOutput(process, timeout);
+	for (let piece = await read(); piece; piece = await read()) yield piece;
 }
 
 export function cannotStart(path: string, error: Error): DbError {

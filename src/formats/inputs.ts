@@ -34,7 +34,8 @@ import { findEscapedLinesEnd, findLinesEnd, findTsvEnd, TabSeparatedInput, TsvRe
 import { findValuesEnd, ValuesInput } from "./values-input.ts";
 
 type Creator = (header: Header, settings: FormatSettings, params: InputParams) => InputFormat;
-type FindEnd = NonNullable<Format["findRowsEnd"]>;
+/** Finds the end of the last row if there are at least so many lines. */
+type FindLinesEnd = (bytes: Uint8Array, end: number, settings: FormatSettings, least: number, isLive?: boolean) => number;
 type Schema = (settings: FormatSettings) => SchemaReader;
 
 const always = (): boolean => true;
@@ -48,7 +49,7 @@ function add(names: string | readonly string[], createInput: Creator, more: Omit
 function addWithLines(
 	names: readonly string[],
 	create: (header: Header, settings: FormatSettings, params: InputParams, lines: HeaderOptions) => InputFormat,
-	findRowsEnd: (lines: HeaderOptions) => FindEnd | undefined,
+	findEnd: FindLinesEnd | undefined,
 	schema: (settings: FormatSettings, lines: HeaderOptions) => SchemaReader,
 ): void {
 	for (const [ending, lines] of [
@@ -56,12 +57,16 @@ function addWithLines(
 		["WithNames", { names: true, types: false }],
 		["WithNamesAndTypes", { names: true, types: true }],
 	] as const) {
-		const findEnd = findRowsEnd(lines);
+		// Any line of the first piece may turn out to be one with names or types.
+		const header = Number(lines.names) + Number(lines.types);
+		const findRowsEnd: Format["findRowsEnd"] =
+			findEnd &&
+			((bytes, end, settings, isFirst, isLive) => findEnd(bytes, end, settings, isFirst ? (isLive ? header : 2) + 1 : 0, isLive));
 		add(
 			names.map((name) => name + ending),
 			(header, settings, params) => create(header, settings, params, lines),
 			{
-				...(findEnd && { findRowsEnd: findEnd }),
+				...(findRowsEnd && { findRowsEnd }),
 				createSchemaReader: (settings) => schema(settings, lines),
 				canReadSomeColumns: lines.names ? (settings) => settings.withNamesUseHeader : never,
 			},
@@ -73,7 +78,7 @@ for (const isRaw of [false, true]) {
 	addWithLines(
 		isRaw ? ["TSVRaw", "TabSeparatedRaw"] : ["TSV", "TabSeparated"],
 		(header, settings, params, lines) => new TabSeparatedInput(header, settings, params, lines, isRaw),
-		() => (isRaw ? findLinesEnd : findTsvEnd),
+		isRaw ? findLinesEnd : findTsvEnd,
 		(settings, lines) =>
 			new FieldSchemaReader(settings, new TsvReader(settings, isRaw), isRaw ? "Raw" : "Escaped", {
 				...lines,
@@ -84,7 +89,7 @@ for (const isRaw of [false, true]) {
 addWithLines(
 	["CSV"],
 	(header, settings, params, lines) => new CsvInput(header, settings, params, lines),
-	() => findCsvEnd,
+	findCsvEnd,
 	(settings, lines) => new FieldSchemaReader(settings, new CsvReader(settings), "CSV", { ...lines, detect: settings.csv.detectHeader }),
 );
 
@@ -96,7 +101,7 @@ for (const inStrings of [false, true]) {
 	addWithLines(
 		[inStrings ? "JSONCompactStringsEachRow" : "JSONCompactEachRow"],
 		(header, settings, params, lines) => new JsonCompactEachRowInput(header, settings, params, lines, inStrings),
-		() => findArraysEnd,
+		findArraysEnd,
 		(settings, lines) => new JsonCompactSchemaReader(settings, lines, inStrings),
 	);
 }
@@ -150,7 +155,7 @@ for (const ignoresSpaces of [false, true]) {
 	addWithLines(
 		[ignoresSpaces ? "CustomSeparatedIgnoreSpaces" : "CustomSeparated"],
 		(header, settings, params, lines) => new CustomSeparatedInput(header, settings, params, lines, ignoresSpaces),
-		() => undefined,
+		undefined,
 		(settings, lines) => new CustomSchemaReader(settings, lines, ignoresSpaces),
 	);
 	add(
@@ -160,7 +165,7 @@ for (const ignoresSpaces of [false, true]) {
 	);
 }
 add("Regexp", (header, settings, params) => new RegexpInput(header, settings, params), {
-	findRowsEnd: findLinesEnd,
+	findRowsEnd: (bytes, end, settings) => findLinesEnd(bytes, end, settings, 0),
 	createSchemaReader: (settings) => new RegexpSchemaReader(settings),
 });
 

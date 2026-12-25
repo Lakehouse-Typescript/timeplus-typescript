@@ -11,5 +11,6 @@ import "./layouts/ssd-cache.ts";
 import "./sources/databases.ts";
 import "./sources/formatted.ts";
 import "./sources/null.ts";
+import "./sources/programs.ts";
 import "./functions.ts";
 import "./table.ts";

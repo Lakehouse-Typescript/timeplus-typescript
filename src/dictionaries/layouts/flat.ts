@@ -5,7 +5,7 @@ import { numberWords } from "../../processors/hash-table/packing.ts";
 import type { DictionaryArguments, Found } from "../dictionary.ts";
 import { makeKeyIndex } from "../key-index.ts";
 import { ArenaSize, addStrings, arraySize } from "../memory.ts";
-import { refuseRange } from "./checks.ts";
+import { checkKind, refuseRange } from "./checks.ts";
 import { registerSimpleLayout } from "./registry.ts";
 import { RowsDictionary } from "./rows.ts";
 
@@ -140,6 +140,7 @@ class FlatDictionary extends RowsDictionary {
 registerSimpleLayout(
 	"flat",
 	(args) => {
+		checkKind(args);
 		refuseRange(args);
 		return new FlatDictionary(args);
 	},

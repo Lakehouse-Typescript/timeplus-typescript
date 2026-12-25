@@ -108,12 +108,12 @@ export const otherTables = [
 			name: ["string", ({ id }) => id.name],
 			uuid: ["uuid", ({ id }) => id.uuid],
 			status: [loadStatus, ({ status }) => status],
-			origin: ["string", ({ id }) => id.uuid ?? `${id.database}.${id.name}`],
+			origin: ["string", ({ file, id }) => file ?? id.uuid ?? `${id.database}.${id.name}`],
 			type: ["string", ({ dictionary }) => dictionary?.typeName],
-			"key.names": ["array(string)", ({ config }) => config.structure.keyNames],
-			"key.types": ["array(string)", ({ config }) => config.structure.keyTypes.map(({ name }) => name)],
-			"attribute.names": ["array(string)", ({ config }) => config.structure.attributes.map(({ name }) => name)],
-			"attribute.types": ["array(string)", ({ config }) => config.structure.attributes.map(({ type }) => type.name)],
+			"key.names": ["array(string)", ({ structure }) => structure.keyNames],
+			"key.types": ["array(string)", ({ structure }) => structure.keyTypes.map(({ name }) => name)],
+			"attribute.names": ["array(string)", ({ structure }) => structure.attributes.map(({ name }) => name)],
+			"attribute.types": ["array(string)", ({ structure }) => structure.attributes.map(({ type }) => type.name)],
 			bytes_allocated: ["uint64", ({ dictionary }) => dictionary?.bytesAllocated],
 			hierarchical_index_bytes_allocated: ["uint64", ({ dictionary }) => dictionary?.hierarchicalIndexBytes],
 			query_count: ["uint64", ({ dictionary }) => dictionary?.queries],
@@ -136,7 +136,7 @@ export const otherTables = [
 			],
 			comment: ["string", ({ table }) => table.metadata.comment],
 		},
-		virtuals: { key: ["string", ({ config }) => config.structure.keyDescription] },
+		virtuals: { key: ["string", ({ structure }) => structure.keyDescription] },
 		items(context) {
 			if (!maySee(context, "SHOW DICTIONARIES")) return [];
 			return [...context.engine.dictionaries.entries].filter(({ id: { database, name } }) =>

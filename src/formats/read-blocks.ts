@@ -46,7 +46,7 @@ const classNames: Readonly<Record<string, string>> = {
 };
 
 /** What messages say about who has read the rows. */
-function readerName(format: string, isInPieces: boolean): string {
+export function readerName(format: string, isInPieces: boolean): string {
 	// These are read by one thread in any case.
 	if (isInPieces && format !== "Values" && format !== "Native") return "ParallelParsingBlockInputFormat";
 	const name = format

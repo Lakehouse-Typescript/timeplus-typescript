@@ -3,7 +3,7 @@ import type { Block } from "../../common/block.ts";
 import type { DictionaryArguments, Found } from "../dictionary.ts";
 import { type KeyIndex, makeKeyIndex } from "../key-index.ts";
 import { ArenaSize, addStrings, arraySize, sumOf } from "../memory.ts";
-import { readShards, refuseRange } from "./checks.ts";
+import { checkKind, readShards, refuseRange } from "./checks.ts";
 import { registerLayouts } from "./registry.ts";
 import { RowsDictionary } from "./rows.ts";
 
@@ -95,6 +95,7 @@ class HashedArrayDictionary extends RowsDictionary {
 }
 
 registerLayouts("hashed_array", (args) => {
+	checkKind(args, "hashed array");
 	refuseRange(args);
 	return new HashedArrayDictionary(args);
 });

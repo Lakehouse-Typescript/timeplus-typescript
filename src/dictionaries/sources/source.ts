@@ -1,6 +1,7 @@
 import type { Column } from "../../columns/index.ts";
 import type { Block, Header } from "../../common/block.ts";
 import { DbError, toDbError } from "../../common/errors.ts";
+import { type Settings, settingInfo } from "../../common/settings.ts";
 import type { Engine, QueryContext } from "../../interpreter/context.ts";
 import { backgroundContext } from "../../storage/background-context.ts";
 import type { DictionaryConfig } from "../definition.ts";
@@ -12,9 +13,9 @@ export type Blocks = AsyncIterable<Block>;
 export type Loading = Blocks | Promise<Blocks>;
 
 /** Adds to errors which part of a query they come from. */
-export async function* whileExecuting(what: string, blocks: Blocks): Blocks {
+export async function* whileExecuting<Item>(what: string, items: AsyncIterable<Item>): AsyncGenerator<Item, void> {
 	try {
-		yield* blocks;
+		yield* items;
 	} catch (error) {
 		throw toDbError(error).addMessage(`While executing ${what}`);
 	}
@@ -69,10 +70,15 @@ export interface SourceArguments {
 	readonly engine: Engine;
 }
 
+/** Adds the settings of the dictionary. Those that do not exist make no difference, as in Proton. */
+export function useSettings(settings: Settings, { sourceSettings }: DictionaryConfig): void {
+	for (const [name, value] of sourceSettings) if (settingInfo(name)) settings.set(name, value);
+}
+
 /** A new context for a query of the source, with the settings of the dictionary. */
 export function sourceContext({ config, engine }: SourceArguments): QueryContext {
 	const context = backgroundContext(engine);
-	for (const [name, value] of config.sourceSettings) context.settings.set(name, value);
+	useSettings(context.settings, config);
 	return context;
 }
 

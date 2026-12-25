@@ -9,7 +9,7 @@ import type { DictionaryArguments, Found } from "../dictionary.ts";
 import { IntervalTrees } from "../interval-trees.ts";
 import { type KeyIndex, makeKeyIndex } from "../key-index.ts";
 import { ArenaSize, addStrings } from "../memory.ts";
-import { layoutError } from "./checks.ts";
+import { checkKind, layoutError } from "./checks.ts";
 import { registerLayouts } from "./registry.ts";
 import { RowsDictionary } from "./rows.ts";
 
@@ -209,9 +209,9 @@ class RangeHashedDictionary extends RowsDictionary {
 }
 
 registerLayouts("range_hashed", (args) => {
+	checkKind(args);
 	if (!args.config.structure.range) {
-		const layout = args.config.structure.id ? "range_hashed" : "complex_key_range_hashed";
-		const message = `dictionary of layout '${layout}' requires .structure.range_min and .structure.range_max`;
+		const message = `dictionary of layout '${args.config.layout}' requires .structure.range_min and .structure.range_max`;
 		throw layoutError("BAD_ARGUMENTS", args, message);
 	}
 	return new RangeHashedDictionary(args);

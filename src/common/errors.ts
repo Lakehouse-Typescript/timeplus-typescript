@@ -92,6 +92,18 @@ export class SystemError extends ForeignError {
 	}
 }
 
+/** A file that is not there. */
+export class NoFileError extends DbError {
+	constructor(path: string) {
+		const reason = "errno: 2, strerror: No such file or directory";
+		super("FILE_DOESNT_EXIST", `Cannot open file ${path}, ${reason}: , ${reason}`);
+	}
+
+	override display(): string {
+		return super.display().replace("DB::Exception", "DB::ErrnoException");
+	}
+}
+
 let nameByCode: Map<number, ErrorCodeName> | undefined;
 
 /** The name of an error number, if there is one. */

@@ -2,7 +2,7 @@ import type { Column } from "../../columns/index.ts";
 import { Block, type Header } from "../../common/block.ts";
 import { decodeUtf8, encodeUtf8 } from "../../common/bstr.ts";
 import { type ByteSource, chooseCompressionMethod, decompressStream } from "../../common/compression/index.ts";
-import { DbError } from "../../common/errors.ts";
+import { DbError, NoFileError } from "../../common/errors.ts";
 import { readBlocks } from "../../formats/read-blocks.ts";
 import { createOutput, findFormat } from "../../formats/registry.ts";
 import type { QueryContext } from "../../interpreter/context.ts";
@@ -33,7 +33,7 @@ async function* readFormat(format: string, header: Header, bytes: ByteSource, so
 	for await (const { block } of readBlocks(format, header, bytes, settings, { ...inputParams(context), maxRows, source })) yield block;
 }
 
-/** A file in the folder for files of the users. */
+/** A file, for queries only one in the folder for files of the users. */
 class FileSource extends DictionarySource {
 	readonly description: string;
 	readonly #path: string;
@@ -51,7 +51,7 @@ class FileSource extends DictionarySource {
 		this.#args = args;
 		this.description = `File: ${path}, ${this.#format}`;
 		const folder = `${engine.userFiles.folder}/`;
-		if (this.#path.startsWith(folder) && !this.#path.split("/").includes("..")) return;
+		if (config.isTrusted || (this.#path.startsWith(folder) && !this.#path.split("/").includes(".."))) return;
 		throw new DbError("PATH_ACCESS_DENIED", `File path ${path} is not inside ${encodeUtf8(folder)}`);
 	}
 
@@ -65,8 +65,7 @@ class FileSource extends DictionarySource {
 		const { userFiles } = this.#args.engine;
 		const path = relativePath(userFiles, this.#path);
 		if (userFiles.files.exists(path)) return userFiles.files.modified(path);
-		const reason = "errno: 2, strerror: No such file or directory";
-		throw new DbError("FILE_DOESNT_EXIST", `Cannot open file ${encodeUtf8(this.#path)}, ${reason}: , ${reason}`);
+		throw new NoFileError(encodeUtf8(this.#path));
 	}
 
 	async *loadAll(): Blocks {
@@ -87,12 +86,11 @@ interface HttpPlace {
 	readonly headers: HttpHeaders;
 }
 
-function readHttpPlace(options: Options, { engine: { namedCollections } }: SourceArguments): HttpPlace {
-	const name = options.text("name", "");
+function readHttpPlace(options: Options, { config: { isTrusted }, engine: { namedCollections } }: SourceArguments): HttpPlace {
+	const name = isTrusted ? "" : options.text("name", "");
 	const collection = name ? namedCollections.get(name) : undefined;
 	const text = (key: string): string => options.text(key, collection?.get(key) ?? "");
 	const [credentials] = options.inner("credentials");
-	const [headers] = options.inner("headers");
 	const user = credentials?.text("user", "") ?? "";
 	let url = text("url");
 	const endpoint = text("endpoint");
@@ -103,7 +101,10 @@ function readHttpPlace(options: Options, { engine: { namedCollections } }: Sourc
 	return {
 		url,
 		format: text("format"),
-		headers: (headers?.inner("header") ?? []).map((one) => [one.text("name", ""), one.text("value", "")] as const),
+		headers: options
+			.part("headers")
+			.groups()
+			.map((one) => [one.text("name", ""), one.text("value", "")] as const),
 	};
 }
 
@@ -128,7 +129,7 @@ class HttpSource extends DictionarySource {
 		this.#updateField = sourceOptions.text("update_field", "");
 		this.#updateLag = sourceOptions.number("update_lag", 1);
 		const { url } = urlParts(this.#place.url);
-		checkUrl(engine.web, url);
+		if (!config.isTrusted) checkUrl(engine.web, url);
 		this.description = encodeUtf8(url);
 	}
 
@@ -181,16 +182,5 @@ class HttpSource extends DictionarySource {
 	}
 }
 
-/** Programs are only for dictionaries in the configuration of a server, which there are none of. */
-function refuseProgram(name: string): (args: SourceArguments) => never {
-	return ({ structure }) => {
-		refuseExpressions(structure, name);
-		const what = `Dictionaries with ${name.replace("_", " ")} dictionary source`;
-		throw new DbError("DICTIONARY_ACCESS_DENIED", `${what} are not allowed to be created from DDL query`);
-	};
-}
-
 registerSource("file", (args) => new FileSource(args));
 registerSource("http", (args) => new HttpSource(args));
-registerSource("executable", refuseProgram("executable"));
-registerSource("executable_pool", refuseProgram("executable_pool"));

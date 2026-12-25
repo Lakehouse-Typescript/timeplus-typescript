@@ -18,6 +18,7 @@ import { NodeScripts } from "../storage/node-scripts.ts";
 import { MergeThreads } from "../storage/threads/merge-threads.ts";
 import type { CheckpointLimits } from "../streaming/checkpoints/index.ts";
 import { setServerTimeZone } from "../types/index.ts";
+import { ConfiguredDictionaries } from "./config/dictionaries.ts";
 import type { LiveConfig } from "./config/live.ts";
 import { loadConfig } from "./config/load.ts";
 import { Configuration } from "./config/node.ts";
@@ -146,6 +147,10 @@ export function openDatabase({ config, live, configPath, displayName, ports, log
 			userFunctions: {
 				enabled: { javascript: config.bool("enable_javascript_udf", true), python: config.bool("enable_python_udf", true) },
 				pythonFolder: resolve(data, "python"),
+			},
+			dictionaries: {
+				files: new ConfiguredDictionaries(config),
+				loadsAtOnce: () => !config.bool("dictionaries_lazy_load", true),
 			},
 			streamLogs: readStreamLogs(config),
 			checkpointLimits: readCheckpointLimits(config),

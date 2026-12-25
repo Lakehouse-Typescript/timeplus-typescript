@@ -1,5 +1,7 @@
+import { encodeUtf8 } from "../common/bstr.ts";
 import { DbError, SystemError } from "../common/errors.ts";
 import type { Expression, KeyValuePair } from "../parser/ast.ts";
+import type { ConfigNode } from "../server/config/node.ts";
 import type { NamedCollection } from "../storage/named-collections.ts";
 
 const trueTexts = new Set(["true", "yes", "on"]);
@@ -28,6 +30,26 @@ export class Options {
 		);
 	}
 
+	/** Takes the elements in an element of a file. */
+	static ofNode(path: string, { children }: ConfigNode): Options {
+		const counts = new Map<string, number>();
+		return new Options(
+			path,
+			children.map((child) => {
+				const name = encodeUtf8(child.name);
+				const count = counts.get(name) ?? 0;
+				counts.set(name, count + 1);
+				const place = `${path}.${name}${count > 0 ? `[${count}]` : ""}`;
+				return [name, child.children.length > 0 ? Options.ofNode(place, child) : encodeUtf8(child.text)];
+			}),
+		);
+	}
+
+	/** How messages call it. */
+	get path(): string {
+		return this.#path;
+	}
+
 	get names(): readonly string[] {
 		return this.#entries.map(([name]) => name);
 	}
@@ -41,10 +63,27 @@ export class Options {
 		return this.#entries.flatMap(([known, value]) => (known === name && value instanceof Options ? [value] : []));
 	}
 
+	/** What is inside of all values whose names begin with `start`. */
+	groups(start = ""): Options[] {
+		return this.#entries
+			.filter(([name]) => name.startsWith(start))
+			.map(([name, value]) => (value instanceof Options ? value : new Options(`${this.#path}.${name}`)));
+	}
+
+	/** What is inside of a value; nothing if it is not there. */
+	part(name: string): Options {
+		return this.inner(name)[0] ?? new Options(`${this.#path}.${name}`);
+	}
+
+	/** All texts inside in a row. */
+	get #allText(): string {
+		return this.#entries.map(([, value]) => (value instanceof Options ? value.#allText : value)).join("");
+	}
+
 	/** The first value of the name wins. */
 	#find(name: string): string | undefined {
 		const found = this.#entries.find(([known]) => known === name)?.[1];
-		return found instanceof Options ? "" : found;
+		return found instanceof Options ? found.#allText : found;
 	}
 
 	/** Throws if there is no value and no `other` one is given. */
@@ -59,10 +98,10 @@ export class Options {
 	number(name: string, other?: number): number {
 		const text = this.#find(name);
 		if (text === undefined && other !== undefined) return other;
-		const trimmed = this.text(name).trim();
-		if (/^\+?\d+$/.test(trimmed)) return Number(trimmed);
-		if (/^0x[\da-f]+$/i.test(trimmed)) return Number.parseInt(trimmed, 16);
-		return syntaxError(`Not a valid unsigned integer: ${trimmed}`);
+		const digits = this.text(name);
+		if (/^\+?\d+$/.test(digits)) return Number(digits);
+		if (/^0x[\da-f]+$/i.test(digits)) return Number.parseInt(digits, 16);
+		return syntaxError(`Not a valid unsigned integer: ${digits}`);
 	}
 
 	float(name: string, other: number): number {

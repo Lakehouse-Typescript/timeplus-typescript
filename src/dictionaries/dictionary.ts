@@ -80,6 +80,13 @@ export abstract class Dictionary {
 	/** Reads the rows, if the layout keeps all of them. */
 	abstract load(): void | Promise<void>;
 
+	/** Throws if there has to be something and there is nothing. */
+	protected checkRows(): void {
+		if (!this.config.needsRows || this.elementCount > 0) return;
+		const message = `${this.fullName}: dictionary source is empty and 'require_nonempty' property is set.`;
+		throw new DbError("DICTIONARY_IS_EMPTY", message);
+	}
+
 	/** Called when it is not needed any more. */
 	close(): void {}
 
@@ -87,7 +94,11 @@ export abstract class Dictionary {
 	abstract find(keys: readonly Column[], context: QueryContext): Found;
 
 	/** All rows, in blocks with at least the columns that are asked for. */
-	abstract read(names: readonly string[], maxBlockSize: number, context: QueryContext): AsyncIterable<Block> | Iterable<Block>;
+	abstract read(
+		names: readonly string[],
+		maxBlockSize: number,
+		context: QueryContext,
+	): AsyncIterable<Block> | Iterable<Block> | Promise<AsyncIterable<Block>>;
 
 	abstract get elementCount(): number;
 	abstract get bytesAllocated(): number;

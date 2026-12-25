@@ -112,6 +112,7 @@ export abstract class RowsDictionary extends Dictionary {
 		this.keys = columns.slice(0, keyCount);
 		this.columns = columns.slice(keyCount);
 		this.finish();
+		this.checkRows();
 	}
 
 	/** Called once all rows are there. */

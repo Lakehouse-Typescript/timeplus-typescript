@@ -5,7 +5,7 @@ import type { DictionaryArguments, Found } from "../dictionary.ts";
 import { type KeyIndex, type KeyTable, makeKeyIndex } from "../key-index.ts";
 import { ArenaSize, addStrings, sumOf } from "../memory.ts";
 import { SparseKeys } from "../sparse-keys.ts";
-import { layoutError, readShards, refuseRange } from "./checks.ts";
+import { checkKind, layoutError, readShards, refuseRange } from "./checks.ts";
 import { registerLayouts } from "./registry.ts";
 import { type LoadedBlock, RowsDictionary } from "./rows.ts";
 
@@ -210,6 +210,7 @@ for (const [name, isSparse] of [
 	["sparse_hashed", true],
 ] as const) {
 	registerLayouts(name, (args) => {
+		checkKind(args, "hashed");
 		refuseRange(args);
 		return new HashedDictionary(args, isSparse);
 	});

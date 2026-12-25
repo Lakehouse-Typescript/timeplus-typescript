@@ -50,7 +50,7 @@ import { Loggers, type LogLevel } from "./common/loggers.ts";
 import { Settings } from "./common/settings.ts";
 import type { Host } from "./connectors/host.ts";
 import { DictionaryDatabase } from "./dictionaries/database.ts";
-import { DictionaryLoader } from "./dictionaries/loader.ts";
+import { DictionaryLoader, type DictionaryOptions } from "./dictionaries/loader.ts";
 import type { RemoteDatabases } from "./dictionaries/sources/remote.ts";
 import type { FunctionServices } from "./functions/function.ts";
 import type { ServerFacts } from "./functions/misc/server.ts";
@@ -134,6 +134,8 @@ export interface EngineOptions {
 	readonly scripts?: Scripts;
 	/** Which languages functions may be written in. */
 	readonly userFunctions?: Pick<CodeOptions, "enabled" | "python" | "pythonFolder">;
+	/** Dictionaries that no query made, and when dictionaries are loaded. */
+	readonly dictionaries?: DictionaryOptions;
 	/** Lets dictionaries read from other databases. */
 	readonly remotes?: RemoteDatabases;
 	/** How large and old the logs of streams get, where a stream does not say it itself. */
@@ -174,7 +176,7 @@ export class LocalEngine implements Engine {
 	readonly scripts: Scripts | undefined;
 	readonly remotes: RemoteDatabases | undefined;
 	readonly logIn: Engine["logIn"];
-	readonly dictionaries = new DictionaryLoader(this);
+	readonly dictionaries: DictionaryLoader;
 	readonly namedCollections: NamedCollections;
 	readonly userFunctions: UserFunctionStore;
 	readonly catalog: LocalCatalog;
@@ -214,6 +216,7 @@ export class LocalEngine implements Engine {
 		this.scripts = options.scripts;
 		this.remotes = options.remotes;
 		this.namedCollections = new NamedCollections(this.files);
+		this.dictionaries = new DictionaryLoader(this, options.dictionaries);
 		this.disks = new Disks({
 			...options.disks,
 			files: this.files,
@@ -284,11 +287,13 @@ export class LocalEngine implements Engine {
 	/** Loads the tables that are in the files. */
 	async start(): Promise<void> {
 		await this.disks.load();
+		this.dictionaries.readFiles();
 		const context = new QueryContext(new Session(this), { internal: true });
 		for (const database of this.catalog.remote.values()) {
 			await database.open?.(context, false).catch((error) => this.log("error", database.name, String(error)));
 		}
 		this.logs.start(await loadTables(this.catalog, context));
+		this.dictionaries.start();
 		this.checkpoints.start();
 		this.alerts.start();
 		this.tasks.start();

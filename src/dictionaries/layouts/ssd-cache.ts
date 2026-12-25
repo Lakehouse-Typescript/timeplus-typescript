@@ -420,7 +420,7 @@ function readOptions(args: DictionaryArguments): SsdOptions {
 	const bufferBlocks = blocks("write_buffer_size", 4096);
 	const path = layoutOptions.text("path");
 	if (path === "") throw settingError(args, "BAD_ARGUMENTS", "path", "must be specified");
-	if (!normalPath(path).startsWith(`${files.folder}/`)) {
+	if (!args.config.isTrusted && !normalPath(path).startsWith(`${files.folder}/`)) {
 		throw new DbError("PATH_ACCESS_DENIED", `File path ${path} is not inside ${files.folder}/`);
 	}
 	return { files, path: `${normalPath(path)}.bin`, maxPartitions, blockSize, fileBlocks, bufferBlocks };

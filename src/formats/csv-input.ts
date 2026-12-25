@@ -189,9 +189,9 @@ function kindsOfBytes(delimiter: number): Uint8Array {
 	return kinds;
 }
 
-/** Finds the end of the last line; line ends in quotes do not count. The first piece needs lines for names, types and a row. */
-export function findCsvEnd(bytes: Uint8Array, end: number, { csv }: FormatSettings, isFirst: boolean): number {
-	const least = isFirst ? csv.skipFirstLines + 3 : 1;
+/** Finds the end of the last line; line ends in quotes do not count. Gives 0 if there are fewer than `least`. */
+export function findCsvEnd(bytes: Uint8Array, end: number, { csv }: FormatSettings, least: number, isLive = false): number {
+	const wanted = least && least + csv.skipFirstLines;
 	const kinds = kindsOfBytes(csv.delimiter);
 	let lines = 0;
 	let last = 0;
@@ -214,12 +214,12 @@ export function findCsvEnd(bytes: Uint8Array, end: number, { csv }: FormatSettin
 		} else if (kind === isLineEnd) {
 			atFieldStart = true;
 			// The other half of the line end may be in the next piece.
-			if (at + 1 === end) break;
+			if (at + 1 === end && !(isLive && byte === lineFeed)) break;
 			if (bytes[at + 1] === (byte === lineFeed ? carriageReturn : lineFeed)) at++;
 			else if (byte === carriageReturn && !csv.allowCr) continue;
 			lines++;
 			last = at + 1;
 		}
 	}
-	return lines >= least ? last : 0;
+	return lines >= wanted ? last : 0;
 }

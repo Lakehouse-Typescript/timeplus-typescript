@@ -1,7 +1,9 @@
-import { bytesToString, decodeUtf8, encodeUtf8, stringToBytes } from "../../common/bstr.ts";
+import type { Block, Header } from "../../common/block.ts";
+import { bytesToString, decodeUtf8, stringToBytes } from "../../common/bstr.ts";
 import { DbError } from "../../common/errors.ts";
 import { readBlocks } from "../../formats/read-blocks.ts";
 import { findFormat } from "../../formats/registry.ts";
+import { RowStream } from "../../formats/row-stream.ts";
 import type { QueryContext } from "../../interpreter/context.ts";
 import { interpretQuery } from "../../interpreter/query.ts";
 import type { Expression, SelectUnion } from "../../parser/ast.ts";
@@ -15,10 +17,18 @@ import { formatSettingsFrom } from "../../serialization/index.ts";
 import type { ColumnsDescription } from "../columns.ts";
 import { FormatSink } from "../formatted-rows.ts";
 import { pickColumns, readFromStorage } from "../rows-table.ts";
-import { cannotStart, Pool, type ScriptInput, type ScriptProcess, withinPipeTime } from "../scripts.ts";
+import {
+	cannotStart,
+	nextOutput,
+	outputOf,
+	Pool,
+	requireScript,
+	type ScriptInput,
+	type ScriptProcess,
+	withinPipeTime,
+} from "../scripts.ts";
 import { EngineSettings } from "../storage-settings.ts";
 import { type ReadRequest, Table, type TableId, type TableMetadata } from "../table.ts";
-import { normalPath } from "../user-files.ts";
 import { textArgument } from "./file.ts";
 import { plainMetadata } from "./plain-metadata.ts";
 import { type EngineArguments, registerTableEngine } from "./registry.ts";
@@ -69,12 +79,7 @@ export class ExecutableTable extends Table {
 
 	override read({ columns, context, maxBlockSize }: ReadRequest): PlanStep {
 		const { name, format } = this.#call;
-		const { scripts } = context.engine;
-		const folder = scripts?.folder ?? "/user_scripts";
-		const invalid = (problem: string): DbError =>
-			new DbError("UNSUPPORTED_METHOD", `Executable file ${name} ${problem} user scripts folder ${encodeUtf8(folder)}/`);
-		if (!`${normalPath(`${folder}/${decodeUtf8(name)}`)}/`.startsWith(`${folder}/`)) throw invalid("must be inside");
-		if (!scripts?.exists(decodeUtf8(name))) throw invalid("does not exist inside");
+		requireScript(context.engine.scripts, name);
 		findFormat(format);
 		const header = pickColumns(this, columns);
 		return readFromStorage(this.engine, header, (inner) => new ScriptSource(header, () => this.#rows(columns, inner, maxBlockSize)), {
@@ -163,65 +168,46 @@ export class ExecutableTable extends Table {
 		if (!isPool) input.close();
 	}
 
-	#output(process: ScriptProcess): () => Promise<Uint8Array | undefined> {
-		const timeout = this.#call.settings.get("command_read_timeout");
-		return () => withinPipeTime(process.read(), timeout, "read");
+	get #header(): Header {
+		return this.metadata.columns.physical.map(({ name, type }) => ({ name, type }));
 	}
 
 	/** All that a process writes until it ends. */
 	async *#all(process: ScriptProcess, context: QueryContext, maxRows: number): AsyncGenerator<Chunk, void> {
-		const read = this.#output(process);
-		const bytes = async function* (): AsyncGenerator<Uint8Array, void> {
-			for (let piece = await read(); piece; piece = await read()) yield piece;
-		};
-		yield* this.#parsed(bytes(), context, maxRows);
+		const { format, settings } = this.#call;
+		const output = outputOf(process, settings.get("command_read_timeout"));
+		for await (const { block } of readBlocks(format, this.#header, output, formatSettingsFrom(context.settings), { maxRows })) {
+			yield chunkOf(block);
+		}
 	}
 
 	/** The rows of a process that writes their number first, and then waits for the next query. */
 	async *#counted(process: ScriptProcess, context: QueryContext): AsyncGenerator<Chunk, void> {
-		const read = this.#output(process);
+		const { format, settings } = this.#call;
+		const next = nextOutput(process, settings.get("command_read_timeout"));
 		let text = "";
 		while (!/^\d+\D/.test(text)) {
-			const piece = await read();
+			const piece = await next();
 			if (!piece || /^\D/.test((text += bytesToString(piece)))) {
 				throw new DbError("CANNOT_PARSE_NUMBER", `Cannot read the number of rows that a program gives: '${text}'`);
 			}
 		}
 		const [digits] = /^\d+/.exec(text)!;
-		const count = Number(digits);
-		if (count === 0) return;
 		const rest = stringToBytes(text.slice(digits.length + 1));
-		const bytes = async function* (): AsyncGenerator<Uint8Array, void> {
-			yield rest;
-			for (let piece = await read(); piece; piece = await read()) yield piece;
-		};
-		let rows = 0;
-		for await (const chunk of this.#parsed(bytes(), context, count, 1)) {
-			yield chunk;
-			rows += chunk.rows;
-			if (rows >= count) return;
-		}
-	}
-
-	async *#parsed(
-		bytes: AsyncIterable<Uint8Array>,
-		context: QueryContext,
-		maxRows: number,
-		pieceSize?: number,
-	): AsyncGenerator<Chunk, void> {
-		const header = this.metadata.columns.physical.map(({ name, type }) => ({ name, type }));
-		const options = { maxRows, ...(pieceSize && { pieceSize }) };
-		for await (const { block } of readBlocks(this.#call.format, header, bytes, formatSettingsFrom(context.settings), options)) {
-			yield new Chunk(
-				block.columns.map(({ column }) => column),
-				block.rows,
-			);
-		}
+		const rows = new RowStream(format, this.#header, formatSettingsFrom(context.settings), next, rest);
+		for await (const { block } of rows.take(Number(digits))) yield chunkOf(block);
 	}
 
 	override async shutdown(): Promise<void> {
 		for (const process of this.#pool?.clear() ?? []) process.stop(this.#call.settings.get("command_termination_timeout"));
 	}
+}
+
+function chunkOf({ columns, rows }: Block): Chunk {
+	return new Chunk(
+		columns.map(({ column }) => column),
+		rows,
+	);
 }
 
 class ScriptSource extends GeneratorOperator {

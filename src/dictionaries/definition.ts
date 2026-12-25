@@ -31,8 +31,18 @@ export interface DictionaryConfig {
 	readonly settings: ReadonlyMap<string, string>;
 	/** Seconds after which it is loaded again; both are 0 if never. */
 	readonly lifetime: { readonly min: number; readonly max: number };
-	/** The statement says something about it. */
+	/** The definition says something about it. */
 	readonly hasLifetime: boolean;
+	/** Loading fails if the source has no rows. */
+	readonly needsRows?: boolean;
+	/** Somebody who runs the server wrote it, and not a query, so that it may read any file and run programs. */
+	readonly isTrusted?: boolean;
+}
+
+/** A dictionary before it is loaded. What is wrong with one from a file shows only when it is looked at. */
+export interface DictionaryDescription {
+	readonly structure: DictionaryStructure;
+	readonly config: DictionaryConfig;
 }
 
 function incorrect(message: string): never {

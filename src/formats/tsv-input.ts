@@ -168,8 +168,8 @@ export class TabSeparatedInput extends FieldInput {
 	}
 }
 
-/** Finds the end of the last line, in which `isEscaped` line ends do not count. The first piece needs lines for names, types and a row. */
-function lastLineEnd(bytes: Uint8Array, end: number, isFirst: boolean, first: number, isEscaped: boolean): number {
+/** Finds the end of the last line, in which `isEscaped` line ends do not count. Gives 0 if there are fewer than `least`. */
+function lastLineEnd(bytes: Uint8Array, end: number, least: number, isEscaped: boolean): number {
 	let last = bytes.lastIndexOf(lineFeed, end - 1);
 	while (isEscaped && last > 0 && bytes[last - 1] === backslash) {
 		let count = 1;
@@ -177,24 +177,23 @@ function lastLineEnd(bytes: Uint8Array, end: number, isFirst: boolean, first: nu
 		if (count % 2 === 0) break;
 		last = bytes.lastIndexOf(lineFeed, last - 1);
 	}
-	if (last < 0 || !isFirst) return last + 1;
 	let at = -1;
-	for (let i = 0; i < first; i++) {
+	for (let i = 0; i < least; i++) {
 		at = bytes.indexOf(lineFeed, at + 1);
 		if (at < 0 || at > last) return 0;
 	}
 	return last + 1;
 }
 
-export function findTsvEnd(bytes: Uint8Array, end: number, settings: FormatSettings, isFirst: boolean): number {
-	return lastLineEnd(bytes, end, isFirst, settings.tsv.skipFirstLines + 3, true);
+export function findTsvEnd(bytes: Uint8Array, end: number, settings: FormatSettings, least: number): number {
+	return lastLineEnd(bytes, end, least && least + settings.tsv.skipFirstLines, true);
 }
 
 /** The same for lines that have no header. */
 export function findEscapedLinesEnd(bytes: Uint8Array, end: number): number {
-	return lastLineEnd(bytes, end, false, 0, true);
+	return lastLineEnd(bytes, end, 0, true);
 }
 
-export function findLinesEnd(bytes: Uint8Array, end: number, settings: FormatSettings, isFirst: boolean): number {
-	return lastLineEnd(bytes, end, isFirst, settings.tsv.skipFirstLines + 3, false);
+export function findLinesEnd(bytes: Uint8Array, end: number, settings: FormatSettings, least: number): number {
+	return lastLineEnd(bytes, end, least && least + settings.tsv.skipFirstLines, false);
 }

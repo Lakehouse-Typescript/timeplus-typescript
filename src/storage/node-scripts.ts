@@ -98,6 +98,10 @@ export class NodeScripts implements Scripts {
 		return new NodeProcess(join(this.folder, path), args, inputs);
 	}
 
+	shell(command: string): ScriptProcess {
+		return new NodeProcess("/bin/sh", ["-c", command], 1);
+	}
+
 	get python(): string | undefined {
 		return programPath("python3");
 	}

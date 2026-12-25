@@ -230,13 +230,15 @@ class CacheDictionary extends FetchingDictionary {
 
 /** Checks what the layouts with a cache have in common. */
 export function checkCache(args: DictionaryArguments, isComplex: boolean): void {
-	const { layout, structure } = args.config;
+	const { layout, structure, needsRows } = args.config;
 	const what = `dictionary of layout '${layout}'`;
 	if (!isComplex && !structure.id) throw layoutError("UNSUPPORTED_METHOD", args, `${what} 'key' is not supported`);
 	if (isComplex && structure.id) throw layoutError("UNSUPPORTED_METHOD", args, `${what} 'id' is not supported`);
-	if (!structure.range) return;
-	const message = `${what} elements .structure.range_min and .structure.range_max must be defined only for a dictionary of layout 'range_hashed'`;
-	throw layoutError("BAD_ARGUMENTS", args, message);
+	if (structure.range) {
+		const message = `${what} elements .structure.range_min and .structure.range_max must be defined only for a dictionary of layout 'range_hashed'`;
+		throw layoutError("BAD_ARGUMENTS", args, message);
+	}
+	if (needsRows) throw layoutError("BAD_ARGUMENTS", args, `cache ${what} cannot have 'require_nonempty' attribute set`);
 }
 
 export function settingError(

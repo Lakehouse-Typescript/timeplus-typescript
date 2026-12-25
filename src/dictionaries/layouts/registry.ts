@@ -38,5 +38,7 @@ export function findLayout(name: string): Layout {
 	throw new DbError("UNKNOWN_ELEMENT_IN_CONFIG", `Unknown dictionary layout type: ${name}`);
 }
 
+export const hasLayout = (name: string): boolean => layouts.has(name);
+
 /** Name of the layout for complex keys that belongs to a simple one, if there is one. */
 export const complexNameOf = (name: string): string | undefined => (findLayout(name).hasComplex ? complexName(name) : undefined);

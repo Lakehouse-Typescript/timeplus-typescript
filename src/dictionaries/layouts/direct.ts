@@ -6,7 +6,7 @@ import type { KeyValueMatches } from "../../processors/join/key-value-join.ts";
 import type { DictionaryArguments, Found } from "../dictionary.ts";
 import { Fetches } from "../fetches.ts";
 import { type Blocks, whileExecuting } from "../sources/source.ts";
-import { refuseRange } from "./checks.ts";
+import { checkKind, refuseRange } from "./checks.ts";
 import { distinctKeys, type FetchedRows, FetchingDictionary, rowsOf } from "./fetching.ts";
 import { registerLayouts } from "./registry.ts";
 
@@ -75,8 +75,8 @@ class DirectDictionary extends FetchingDictionary {
 		});
 	}
 
-	async *read(): AsyncIterable<Block> {
-		yield* await this.source.loadAll();
+	async read(): Promise<AsyncIterable<Block>> {
+		return this.source.loadAll();
 	}
 
 	get elementCount(): number {
@@ -89,6 +89,7 @@ class DirectDictionary extends FetchingDictionary {
 }
 
 registerLayouts("direct", (args) => {
+	checkKind(args);
 	refuseRange(args);
 	const { layout, hasLifetime } = args.config;
 	if (hasLifetime) throw new DbError("BAD_ARGUMENTS", `'lifetime' parameter is redundant for the dictionary' of layout '${layout}'`);

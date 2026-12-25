@@ -73,6 +73,7 @@ class IpTrieDictionary extends Dictionary {
 			}
 			return parts.length === 0 ? type.createColumn() : concatColumns(parts.map((part) => part[i]!));
 		});
+		this.checkRows();
 	}
 
 	/** Keys stay as they are: an address, which can have the length of a prefix behind it. */
