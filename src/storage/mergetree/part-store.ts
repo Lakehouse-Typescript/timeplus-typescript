@@ -536,6 +536,24 @@ export class PartStore {
 		return removed;
 	}
 
+	/**
+	 * Detached parts have another name while they are attached or removed, and keep it if the program ends then. At the start, those get their
+	 * name back, so that `ATTACH` finds them again, and these are removed. Not where files are far away, as nobody knows them before they are read.
+	 */
+	restoreDetached(): void {
+		const folder = `${this.folder}/${DETACHED}`;
+		for (const { files } of this.places.writable) {
+			if (files.prepare) continue;
+			for (const entry of files.list(folder)) {
+				const path = `${folder}/${entry}`;
+				if (entry.startsWith("deleting_")) files.remove(path);
+				if (!entry.startsWith("attaching_")) continue;
+				const name = `${folder}/${entry.slice("attaching_".length)}`;
+				if (!files.exists(name)) files.rename(path, name);
+			}
+		}
+	}
+
 	#isInUse(entry: string): boolean {
 		for (const start of this.temporary) if (entry.startsWith(start)) return true;
 		return false;

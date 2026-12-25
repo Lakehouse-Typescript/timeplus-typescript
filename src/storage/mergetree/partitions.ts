@@ -207,21 +207,43 @@ export class PartitionWork {
 		this.#checkSize(find());
 		await this.#withoutMerges(async () => {
 			const parts = find();
-			const detached: Place[] = [];
-			for (const part of detach ? parts : []) {
-				store.log("information", `Detaching ${part.name}`);
-				const name = store.freeDetachedName(store.places.diskOf(part).files, String(part.name));
-				const path = `${store.folder}/${DETACHED}/${name}`;
-				this.#copyFiles(part, path);
-				detached.push({ files: store.places.diskOf(part).files, path });
-			}
-			await settled(detached);
+			if (detach) await this.#copyToDetached(parts);
 			await store.dropParts(parts);
 		});
 		mutations.clearDone(0);
 		store.clearOldParts();
 		store.clearEmptyParts(maintenance.isBusy);
 		return [];
+	}
+
+	/** Copies parts into the folder of those that do not count. They get their names there when they are whole, as nobody can tell later. */
+	async #copyToDetached(parts: readonly DataPart[]): Promise<void> {
+		const store = this.#store;
+		const made = parts.map((part) => {
+			const { files } = store.places.diskOf(part);
+			const temporary = `tmp_detach_${++copies}_${part.name}`;
+			store.temporary.add(temporary);
+			return { part, files, temporary, path: `${store.folder}/${temporary}` };
+		});
+		try {
+			for (const { part, path } of made) {
+				store.log("information", `Detaching ${part.name}`);
+				this.#copyFiles(part, path);
+			}
+			await settled(made);
+			const detached = made.map(({ files, path, part }): Place => {
+				const name = store.freeDetachedName(files, String(part.name));
+				const place = { files, path: `${store.folder}/${DETACHED}/${name}` };
+				files.rename(path, place.path);
+				return place;
+			});
+			await settled(detached);
+		} finally {
+			for (const { files, path, temporary } of made) {
+				files.remove(path);
+				store.temporary.delete(temporary);
+			}
+		}
 	}
 
 	#detachedFolder(name: string): DetachedFolder {

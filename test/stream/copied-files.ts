@@ -34,4 +34,9 @@ export class CopiedFiles extends MemoryFiles {
 		if (this.#isMoment(to)) this.copies.push(copyOf(this));
 		super.rename(from, to);
 	}
+
+	override link(from: string, to: string): void {
+		if (this.#isMoment(to)) this.copies.push(copyOf(this));
+		super.link(from, to);
+	}
 }

@@ -365,6 +365,7 @@ export class MergeTreeTable extends Table {
 		store.clearOldLogs();
 		store.clearEmptyParts(() => false);
 		store.clearTemporary(0, ["tmp_", "delete_tmp_", "tmp-fetch_"]);
+		store.restoreDetached();
 		maintenance.start();
 		moves.start();
 	}
