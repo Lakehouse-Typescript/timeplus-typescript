@@ -11,6 +11,7 @@ import { changeSettings } from "../interpreter/setting-changes.ts";
 import { type AnyNode, formatNode, type InsertQuery, parseQueryPipe, type Statement, walk } from "../parser/index.ts";
 import { parseNextStatement, parseStatement } from "../parser/parse.ts";
 import type { ColumnDescription } from "../storage/columns.ts";
+import { colourQuery } from "./coloured-query.ts";
 import { describeSyntaxError, errorDisplay, type RemoteError, RemoteFailure } from "./errors.ts";
 import { type ExternalTable, rowsOfExternalTable } from "./external-tables.ts";
 import { inlineEnd, insertRows } from "./insert-data.ts";
@@ -112,7 +113,7 @@ export class QueryRunner {
 		const { isInteractive, ignoresErrors } = this.options;
 		try {
 			const parsed = parse();
-			if (isInteractive) print(`\n${formatNode(parsed.statement, { multiline: true })}\n\n`);
+			if (isInteractive) print(`\n${colourQuery(formatNode(parsed.statement, { multiline: true }))}\n\n`);
 			return parsed;
 		} catch (error) {
 			if (!isInteractive && !ignoresErrors) throw error;

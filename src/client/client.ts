@@ -219,6 +219,7 @@ export function terminalOptions(
 		prompt: encodeUtf8(prompt.replace(/\{(\w+)\}/g, (text, name: string) => String(names[name] ?? text)).replaceAll("\\e", "\x1b")),
 		historyFile,
 		isMultiline: options.has("multiline"),
+		isColoured: boolOf(lastOption(options, "highlight") ?? config.string("highlight", "1")),
 		suggestions: options.has("disable_suggestion") ? undefined : Number(lastOption(options, "suggestion_limit") ?? 10000),
 		openLink,
 		showsWarnings: !options.has("no-warnings"),

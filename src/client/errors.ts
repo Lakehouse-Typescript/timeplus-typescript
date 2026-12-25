@@ -56,16 +56,18 @@ export class SystemFailure extends DbError {
 	}
 }
 
+/** How much of a query a message shows from the wrong place on. */
+const SHOWN_CHARACTERS = 160;
+
 /** A syntax error for people who read: the whole query with the wrong place marked, and what could stand there. */
 export function describeSyntaxError(message: string, query: string): string {
-	const found =
-		/^(Syntax error.*?: failed at position (\d+)(?: \([\s\S]*?'\))?(?: \(line \d+, col \d+\))?): [\s\S]*?\. (Expected one of: [\s\S]*)$/.exec(
-			message,
-		);
-	if (!found) return message;
-	const [, start, position, expected] = found;
+	const position = /^Syntax error.*?: failed at position (\d+)/.exec(message)?.[1];
+	if (position === undefined) return message;
 	const at = Number(position) - 1;
-	const isInside = at < query.length;
-	const marked = isInside ? `${query.slice(0, at)}\x1b[41;1m${query[at]}\x1b[0m${query.slice(at + 1)}` : `${query}\x1b[41;1m \x1b[0m`;
-	return `${start}:\n\n${marked}\n\n${expected}`;
+	const excerpt = `: ${query.slice(at, at + SHOWN_CHARACTERS)}. `;
+	const place = message.indexOf(excerpt);
+	if (place < 0) return message;
+	const wrong = /^(?:[\xc0-\xff][\x80-\xbf]*|[\s\S])/.exec(query.slice(at))?.[0] ?? "";
+	const marked = `${query.slice(0, at)}\x1b[41;1m${wrong || " "}\x1b[0m${query.slice(at + wrong.length)}`;
+	return `${message.slice(0, place)}:\n\n${marked}\n\n${message.slice(place + excerpt.length)}`;
 }

@@ -66,6 +66,9 @@ function charWidths(): Uint8Array {
 	return widths;
 }
 
+/** Cells of a terminal for one character. */
+export const characterWidth = (code: number): number => charWidths()[code]!;
+
 /** Classes of bytes and the steps between states of a decoder of UTF-8; see https://bjoern.hoehrmann.de/utf-8/decoder/dfa/ */
 const classes = new Uint8Array(256);
 classes.fill(1, 0x80, 0x90).fill(9, 0x90, 0xa0).fill(7, 0xa0, 0xc0).fill(8, 0xc0, 0xc2).fill(2, 0xc2, 0xe0).fill(3, 0xe0, 0xf0);

@@ -1,22 +1,34 @@
-import { appendFileSync, existsSync, readFileSync, writeFileSync } from "node:fs";
+import { accessSync, constants, readFileSync } from "node:fs";
 import { homedir } from "node:os";
-import { createInterface, type Interface } from "node:readline";
 import { bytesToString, decodeUtf8, encodeUtf8 } from "../common/bstr.ts";
 import { toDbError } from "../common/errors.ts";
 import { Settings } from "../common/settings.ts";
 import { VERSION } from "../common/version.ts";
 import { parseStatement } from "../parser/index.ts";
 import { errorDisplay } from "./errors.ts";
+import { History } from "./history.ts";
 import type { ServerLink } from "./link.ts";
+import { Prompt } from "./prompt.ts";
 import { print, printError } from "./result-output.ts";
 import type { QueryRunner } from "./runner.ts";
+import { Suggestions } from "./suggestions.ts";
 
 /** Reading queries from a terminal, one after the other. */
 
-const keywords =
-	"CREATE DATABASE IF NOT EXISTS TEMPORARY STREAM VIEW ON DEFAULT MATERIALIZED ALIAS ENGINE AS SETTINGS ATTACH DETACH DROP RENAME TO ALTER ADD MODIFY CLEAR COLUMN AFTER PRIMARY KEY CHECK PARTITION PART FREEZE FETCH FROM SHOW INTO OUTFILE FORMAT STREAMS DATABASES LIKE CASE WHEN THEN ELSE END DESCRIBE USE SET OPTIMIZE FINAL INSERT VALUES SELECT DISTINCT SAMPLE ARRAY JOIN GLOBAL ANY ALL INNER LEFT RIGHT FULL OUTER CROSS USING PREWHERE WHERE GROUP BY WITH TOTALS HAVING ORDER LIMIT UNION AND OR ASC IN KILL QUERY SYNC ASYNC BETWEEN TRUNCATE USER ROLE PROFILE QUOTA POLICY ROW GRANT REVOKE EXCEPT REPLACE INTERVAL TTL EMIT".split(
-		" ",
-	);
+/** Where the queries of earlier times are, in the first folder that can be written to. */
+function defaultHistory(): string {
+	const given = process.env.PROTON_HISTORY_FILE;
+	if (given) return given;
+	const folder = [homedir(), "/var/lib/proton", "/tmp"].find((path) => {
+		try {
+			accessSync(path, constants.W_OK);
+			return true;
+		} catch {
+			return false;
+		}
+	});
+	return `${folder ?? "/tmp"}/.proton-client-history`;
+}
 
 const exits: ReadonlySet<string> = new Set([
 	...["exit", "quit", "logout", "учше", "йгше", "дщпщге", "учшеж", "йгшеж", "дщпщгеж"],
@@ -38,6 +50,7 @@ export interface TerminalOptions {
 	readonly historyFile: string | undefined;
 	/** Enter does not end a query, a semicolon does. */
 	readonly isMultiline: boolean;
+	readonly isColoured: boolean;
 	/** How many names of databases, tables and columns are suggested; undefined for no suggestions at all. */
 	readonly suggestions: number | undefined;
 	/** Another link for what goes on beside the queries. */
@@ -64,95 +77,61 @@ async function fetchTexts(link: ServerLink, text: string): Promise<string[]> {
 
 const internal = " SETTINGS _tp_internal_system_open_sesame = true, is_internal = true";
 
+/** Loads the names that can be suggested, at most `limit` of the databases, streams and columns each. */
 async function loadNames(open: () => Promise<ServerLink>, limit: number): Promise<string[]> {
-	const places = ["functions", "table_engines", "formats", "table_functions", "data_type_families", "settings"].map(
-		(name) => `system.${name}`,
-	);
-	const own = limit > 0 ? ["databases", "tables", "columns"].map((name) => `system.${name}`) : [];
+	const names = (place: string, column = "name"): string => `SELECT ${column} AS name FROM system.${place}`;
 	const parts = [
-		...places.map((place) => `SELECT name FROM ${place}`),
-		...own.map((place) => `SELECT name FROM (SELECT DISTINCT name FROM ${place} LIMIT ${limit})`),
+		...["functions", "table_engines", "formats", "table_functions", "data_type_families", "stream_settings", "settings"].map((one) =>
+			names(one),
+		),
+		names("macros", "macro"),
+		names("storage_policies", "policy_name"),
+		"SELECT concat(func.name, comb.name) AS name FROM system.functions AS func CROSS JOIN system.aggregate_function_combinators AS comb WHERE is_aggregate",
+		...(limit > 0 ? ["databases", "tables", "dictionaries", "columns"] : []).map(
+			(place) => `SELECT name FROM (SELECT DISTINCT name FROM system.${place} LIMIT ${limit})`,
+		),
 	];
 	const link = await open();
 	try {
-		return await fetchTexts(link, `SELECT DISTINCT name FROM (${parts.join(" UNION ALL ")})${internal}`);
+		const words = "array_join(extract_all(name, '[\\\\w_]{2,}'))";
+		return await fetchTexts(link, `SELECT DISTINCT ${words} AS word FROM (${parts.join(" UNION ALL ")}) WHERE not_empty(word)${internal}`);
 	} finally {
 		link.close();
 	}
 }
 
-/** Gives the words that can stand at the end of a line. */
-class Suggestions {
-	#names: string[] = [...keywords];
-
-	add(names: readonly string[]): void {
-		this.#names = [...new Set([...this.#names, ...names])].sort();
-	}
-
-	complete(line: string): [string[], string] {
-		const word = /[\w$]*$/.exec(line)![0];
-		if (word === "") return [[], word];
-		const lower = word.toLowerCase();
-		return [this.#names.filter((name) => name.toLowerCase().startsWith(lower)), word];
-	}
-}
-
-const defaultHistory = (): string => process.env.PROTON_HISTORY_FILE ?? `${homedir()}/.proton-client-history`;
-
-function readHistory(path: string): string[] {
-	try {
-		if (!existsSync(path)) writeFileSync(path, "");
-		// Entries of several lines have their time before them, and all lines behind it belong to one.
-		return readFileSync(path, "utf8")
-			.split(/^### .*\n/m)
-			.map((entry) => entry.trimEnd().replaceAll("\n", " "))
-			.filter((entry) => entry !== "")
-			.reverse()
-			.slice(0, 1000);
-	} catch {
-		print(
-			"Note: Command history (optional) is not available. To save your commands, start the client with '--history_file path/to/writable/location'\n",
-		);
-		return [];
-	}
-}
-
-function remember(path: string, query: string): void {
-	const time = new Date().toISOString().replace("T", " ").replace("Z", "");
-	try {
-		appendFileSync(path, `### ${time}\n${query}\n`);
-	} catch {
-		// It was told at the start already.
-	}
-}
-
 /** Asks for lines until a query is whole. Undefined at the end of the input. */
-async function readQuery(terminal: Interface, prompt: string, isMultiline: boolean): Promise<string | undefined> {
-	const ask = (text: string): Promise<string | undefined> =>
-		new Promise((done) => {
-			const end = (): void => done(undefined);
-			terminal.once("close", end);
-			terminal.question(text, (line) => {
-				terminal.off("close", end);
-				done(line);
-			});
-		});
+async function readQuery(prompt: Prompt, first: string, isMultiline: boolean): Promise<string | undefined> {
 	let query = "";
+	let goesOn = false;
 	for (;;) {
-		const line = await ask(query === "" ? prompt : ":-] ");
+		const { line, isAborted } = await prompt.read(goesOn ? ":-] " : first);
+		if (isAborted) {
+			query = "";
+			goesOn = false;
+			continue;
+		}
 		if (line === undefined) return undefined;
-		const trimmed = line.trimEnd();
-		if (query === "" && trimmed === "") continue;
-		const goesOn = trimmed.endsWith("\\") && !trimmed.endsWith("\\G");
-		query += (query === "" ? "" : "\n") + (goesOn ? trimmed.slice(0, -1) : trimmed);
-		const isWhole = /(;|\\G)$/.test(query) || isExit(encodeUtf8(query)) || /^\s*\\/.test(query);
-		if (!goesOn && (isWhole || !isMultiline)) return query;
+		let text = line.trimEnd();
+		if (text === "") {
+			if (query !== "" && !isMultiline && !prompt.hasMore) return query;
+			continue;
+		}
+		const isExtended = text.endsWith("\\");
+		goesOn = isExtended || (isMultiline && !/(;|\\G)$/.test(text)) || prompt.hasMore;
+		if (isExtended) text = text.slice(0, -1).trim();
+		if (text === "") continue;
+		query += (query === "" ? "" : "\n") + text;
+		if (!goesOn) return query;
 	}
 }
 
+/** Not always, so that it is a surprise. */
 const isNewYear = (): boolean => {
-	const [month, day] = [new Date().getMonth(), new Date().getDate()];
-	return (month === 11 && day > 20) || (month === 0 && day <= 5);
+	const now = new Date();
+	if (Math.floor(now.getTime() / 1000) % 3 !== 0) return false;
+	const [month, day] = [now.getMonth(), now.getDate()];
+	return (month === 11 && day >= 20) || (month === 0 && day <= 5);
 };
 
 export function showVersion(name: string): void {
@@ -163,7 +142,6 @@ export function showVersion(name: string): void {
 export async function runInteractive(runner: QueryRunner, options: TerminalOptions): Promise<number> {
 	const { prompt, isMultiline, openLink, runFile } = options;
 	const { link } = runner.options;
-	const history = options.historyFile ?? defaultHistory();
 	const suggestions = new Suggestions();
 	if (openLink && options.suggestions !== undefined) {
 		loadNames(openLink, options.suggestions).then(
@@ -172,25 +150,21 @@ export async function runInteractive(runner: QueryRunner, options: TerminalOptio
 		);
 	}
 	if (openLink && options.showsWarnings) await showWarnings(openLink);
-	const makeTerminal = (): Interface => {
-		const made = createInterface({
-			input: process.stdin,
-			output: process.stdout,
-			terminal: true,
-			historySize: 1000,
-			history: readHistory(history),
-			completer: (line: string) => suggestions.complete(line),
-		});
-		// Ctrl-C while there is no query only empties the line.
-		made.on("SIGINT", () => made.write("", { ctrl: true, name: "u" }));
-		return made;
-	};
+	const history = new History(options.historyFile ?? defaultHistory(), print);
+	const terminal = new Prompt({
+		input: process.stdin,
+		output: process.stdout,
+		history,
+		suggestions,
+		isColoured: options.isColoured,
+		isMultiline,
+	});
 	for (;;) {
-		const terminal = makeTerminal();
+		terminal.open();
 		const line = await readQuery(terminal, decodeUtf8(prompt.replaceAll("{database}", link.database || "default")), isMultiline);
 		terminal.close();
 		if (line === undefined) break;
-		remember(history, line);
+		history.add(line);
 		let query = encodeUtf8(line);
 		const isVertical = query.endsWith("\\G");
 		if (isVertical) query = query.slice(0, -2);
