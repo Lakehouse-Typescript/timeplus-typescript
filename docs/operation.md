@@ -236,6 +236,7 @@ Limits are settings of queries, best in the profiles of the users:
 | `max_memory_usage` | Bytes that one query may take. One that wants more ends with the error 241. |
 | `max_memory_usage_for_user` | Bytes for all queries of a user together. |
 | `max_bytes_before_external_group_by`, `max_bytes_before_external_sort` | From so many bytes on, a `GROUP BY` or `ORDER BY` uses the disk. Memory stays level then, but this is no hard limit. Half of `max_memory_usage` is a good value. |
+| `max_bytes_in_join`, `join_algorithm` | The most bytes of the right side of a join. With `grace_hash`, `partial_merge` or `auto` as algorithm, a larger one goes to the disk; the usual algorithm ends with the error 191. |
 | `max_execution_time` | Seconds that a query may take. Live queries count too, so set it for users without them. |
 
 In the configuration, `max_concurrent_queries` and `max_connections` limit how
