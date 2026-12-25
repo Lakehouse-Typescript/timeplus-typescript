@@ -303,3 +303,24 @@ test("IN among the conditions of ON", async () => {
 		/^Code: 49\. DB::Exception: Not-ready Set is passed as the second argument for function 'in': while executing/,
 	);
 });
+
+test("constants of ON stay constants after the join", async () => {
+	const joined = (columns: string, rest = ""): Promise<string> =>
+		run(`SELECT ${columns} FROM (SELECT number::int32 AS n FROM numbers(3)) AS l
+			RIGHT JOIN (SELECT number::int32 AS k FROM numbers(5)) AS r ON n + 1 = k ${rest}`);
+	assert.equal(await joined("n, k", "WHERE 1 ORDER BY k"), "0\t0\n0\t1\n1\t2\n2\t3\n0\t4");
+	assert.equal(await joined("sum(1), count()"), "5\t5");
+	assert.equal(await joined("1, k", "ORDER BY 1, k"), "1\t0\n1\t1\n1\t2\n1\t3\n1\t4");
+});
+
+test("types and sides of conditions of ON", async () => {
+	const joined = (condition: string): Promise<string> =>
+		run(
+			`SELECT n, k FROM (SELECT number AS n FROM numbers(4)) AS l JOIN (SELECT number AS k FROM numbers(4)) AS r ON n = k AND ${condition}`,
+		);
+	assert.equal(
+		await joined("n = NULL"),
+		"Code: 403. DB::Exception: Expected logical expression in JOIN ON section, got unexpected column 'equals(n, NULL)' of type 'nothing'. (INVALID_JOIN_ON_EXPRESSION)",
+	);
+	assert.equal(await joined("1 IN (SELECT number FROM numbers(2))"), "Code: 457. DB::Exception: Bad range join. (BAD_QUERY_PARAMETER)");
+});

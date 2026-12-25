@@ -102,7 +102,7 @@ export function checkJoin(left: Header, right: Header, join: JoinDescription): v
 		] as const) {
 			if (!name) continue;
 			const type = withoutNull(findColumn(header, name).type);
-			if (type.id === "uint8" || type.id === "bool" || type.id === "nothing") continue;
+			if (type.id === "uint8" || type.id === "bool") continue;
 			const text = `Expected logical expression in JOIN ON section, got unexpected column '${name}' of type '${type.name}'`;
 			throw new DbError("INVALID_JOIN_ON_EXPRESSION", text);
 		}

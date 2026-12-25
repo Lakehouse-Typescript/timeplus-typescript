@@ -4,7 +4,7 @@ import type { Expression, FunctionCall, Identifier, Literal } from "../parser/as
 import { aliasOrColumnName, columnName, formatNode } from "../parser/index.ts";
 import type { AsofInequality } from "../processors/descriptions.ts";
 import { hasColumn } from "./rewrite/names.ts";
-import { treeKey } from "./rewrite/walk.ts";
+import { rewrite, treeKey } from "./rewrite/walk.ts";
 import type { TableJoin } from "./table-join.ts";
 import type { Aliases, TableColumns } from "./tables.ts";
 
@@ -33,7 +33,7 @@ const invalid = (message: string): never => {
 	throw new DbError("INVALID_JOIN_ON_EXPRESSION", message);
 };
 
-const text = (node: Expression): string => formatNode(node);
+const text = (node: Expression): string => formatNode(node, { multiline: true });
 
 /** `to_interval_second(2)` → 2 times the factor of its unit */
 function intervalOf(node: Expression, units: Readonly<Record<string, number>>): number | undefined {
@@ -309,15 +309,16 @@ class KeyCollector {
 	/** The table that all columns of an expression belong to. */
 	#sideOf(node: Expression, throwIfMixed: boolean): Side {
 		const identifiers: Identifier[] = [];
-		const collect = (child: Expression): void => {
+		const collect = (child: Expression): Expression => {
 			if (child.kind === "identifier") {
 				if (!child.isTable) identifiers.push(child);
-			} else if (child.kind === "function") {
-				if (child.name === "array_join") invalid(`Not allowed function in JOIN ON. Unexpected '${text(child)}'`);
-				child.args.forEach(collect);
+			} else if (child.kind === "function" && child.name === "array_join") {
+				invalid(`Not allowed function in JOIN ON. Unexpected '${text(child)}'`);
 			}
+			return child;
 		};
-		collect(node);
+		// Columns inside of subqueries count too, whatever table they are of.
+		rewrite(node, collect, { subqueries: true });
 		if (identifiers.length === 0) return "none";
 		let result: Side = "unknown";
 		let first = identifiers[0]!;

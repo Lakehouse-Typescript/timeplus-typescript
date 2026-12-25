@@ -296,12 +296,16 @@ export class TableJoin {
 		});
 	}
 
-	/** Columns of the left side with the types that they have after the join, and then those that the join adds. */
+	/**
+	 * Columns of the left side with the types that they have after the join, and then those that the join adds. What is constant on
+	 * the left stays so, even if rows of the right side alone have the default value there.
+	 */
 	resultColumns(left: Header, correctNullability: boolean): NameAndType[] {
 		if (this.using) this.#findCommonTypes(left, this.joinedColumns);
-		const columns = left.map(({ name, type }) => {
-			const wanted = (this.using ? this.#leftTypes.get(name) : undefined) ?? type;
-			return { name, type: correctNullability && this.leftBecomesNullable ? makeNullableSafe(wanted) : wanted };
+		const columns = left.map((column): NameAndType => {
+			const wanted = (this.using ? this.#leftTypes.get(column.name) : undefined) ?? column.type;
+			const type = correctNullability && this.leftBecomesNullable ? makeNullableSafe(wanted) : wanted;
+			return type === column.type ? column : { name: column.name, type };
 		});
 		return [...columns, ...this.addedWithTypes()];
 	}
