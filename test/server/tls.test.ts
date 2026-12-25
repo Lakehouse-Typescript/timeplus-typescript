@@ -57,6 +57,10 @@ describe("encrypted connections", () => {
 		assert.equal(await talk(server.http, "GET /proton/ping HTTP/1.1\r\n\r\n"), "");
 	});
 
+	it("sends an alert to a native client that does not encrypt", async () => {
+		assert.equal(await talk(server.tcp, "\0\x0dproton client\x03\0"), "\x15\x03\x03\0\x02\x02\x16");
+	});
+
 	it("knows the ports by other names", async () => {
 		const names = ["tcp_secure", "table_tcp", "https", "table_https"].map((name) => `get_server_port('${name}.port')`);
 		const { tcp, tableTcp, http, tableHttp } = server;
