@@ -171,20 +171,29 @@ export class StringSerialization extends PlainSerialization {
 			offsets[row + 1] = total;
 		}
 		input.position = at;
-		const chars = new Uint8Array(total);
+		// Short values are copied in whole words, so there is room behind the last one for the bytes that are too many.
+		const chars = new Uint8Array(total + 8);
+		const source = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength);
+		const target = new DataView(chars.buffer);
+		const safe = bytes.length - 40;
 		let from = start;
-		for (let i = 0; i < row; i++) {
+		let to = 0;
+		for (let i = 1; i <= row; i++) {
 			while (bytes[from]! > 127) from++;
 			from++;
-			let to = offsets[i]!;
-			const last = offsets[i + 1]!;
-			if (last - to < 40) while (to < last) chars[to++] = bytes[from++]!;
-			else {
-				chars.set(bytes.subarray(from, from + last - to), to);
-				from += last - to;
-			}
+			const last = offsets[i]!;
+			const size = last - to;
+			if (size <= 40 && from <= safe) {
+				for (let k = 0; k < size; k += 8) {
+					target.setInt32(to + k, source.getInt32(from + k, true), true);
+					target.setInt32(to + k + 4, source.getInt32(from + k + 4, true), true);
+				}
+			} else if (size <= 40) for (let k = 0; k < size; k++) chars[to + k] = bytes[from + k]!;
+			else chars.set(bytes.subarray(from, from + size), to);
+			from += size;
+			to = last;
 		}
-		return new ColumnString(offsets.subarray(0, row + 1), chars);
+		return new ColumnString(offsets.subarray(0, row + 1), chars.subarray(0, total));
 	}
 
 	writeBinary(column: Column, row: number, output: ByteWriter, settings: FormatSettings): void {
