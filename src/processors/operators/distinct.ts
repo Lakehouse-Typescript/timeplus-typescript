@@ -1,6 +1,7 @@
 import type { Column } from "../../columns/index.ts";
 import type { Header } from "../../common/block.ts";
 import type { ByteReader, ByteWriter } from "../../common/bytes.ts";
+import { DbError } from "../../common/errors.ts";
 import { loadColumn, saveColumn } from "../../streaming/state-columns.ts";
 import type { Chunk } from "../chunk.ts";
 import type { SizeLimits } from "../descriptions.ts";
@@ -9,6 +10,13 @@ import { KeyColumns, type KeyTable } from "../hash-table/key-table.ts";
 import { checkSize } from "../limits.ts";
 import type { Operator } from "../operator.ts";
 import { StatefulTransform } from "../stateful-transform.ts";
+
+function positionOf(header: Header, name: string): number {
+	const position = header.findIndex((column) => column.name === name);
+	if (position >= 0) return position;
+	const names = header.map((column) => column.name).join(", ");
+	throw new DbError("NOT_FOUND_COLUMN_IN_BLOCK", `Not found column ${name} in block. There are only columns: ${names}`);
+}
 
 /** Finds rows by the values in some of their columns. */
 export class KeyFinder {
@@ -23,7 +31,7 @@ export class KeyFinder {
 	/** Without names all columns are keys. */
 	constructor(header: Header, names?: readonly string[], keepConstants = false) {
 		this.#header = header;
-		const positions = names?.length ? names.map((name) => header.findIndex((column) => column.name === name)) : [...header.keys()];
+		const positions = names?.length ? names.map((name) => positionOf(header, name)) : [...header.keys()];
 		this.#positions = keepConstants ? positions : positions.filter((position) => !header[position]!.constant);
 	}
 

@@ -85,3 +85,11 @@ test("arrays as rows", async () => {
 		"1\t3\n2\t0",
 	);
 });
+
+test("a column that is left out of the inputs of UNION DISTINCT", async () => {
+	const scalar = "(SELECT any(1) FROM numbers(5))";
+	assert.match(
+		await run(`SELECT 1 FROM (SELECT (SELECT max('n') FROM numbers(3)), 1 AS u UNION DISTINCT SELECT 'b', ${scalar}) WHERE u`),
+		/^Code: 10\. DB::Exception: Not found column u in block\. There are only columns: /,
+	);
+});
