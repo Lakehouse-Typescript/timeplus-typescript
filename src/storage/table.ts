@@ -7,10 +7,13 @@ import type { Stage } from "../interpreter/query.ts";
 import type { PreparedSet, PreparedSets } from "../interpreter/set.ts";
 import type { TableJoin } from "../interpreter/table-join.ts";
 import type {
+	AlterCommand,
 	ConstraintDeclaration,
+	CreateQuery,
 	Expression,
 	IndexDeclaration,
 	LiteralValue,
+	Partition,
 	ProjectionDeclaration,
 	SelectQuery,
 	SelectUnion,
@@ -254,12 +257,66 @@ export interface ColumnSize {
 	readonly uncompressed: number;
 }
 
+type CommandOf<Kind extends AlterCommand["kind"]> = Extract<AlterCommand, { kind: Kind }>;
+
+/** Changes the rows of parts that are there already. */
+export type MutationCommand = CommandOf<
+	"delete" | "update" | "materialize_column" | "materialize_index" | "materialize_ttl" | "clear_column" | "clear_index"
+>;
+
+/** Does something with whole partitions or parts. */
+export type PartitionCommand = CommandOf<
+	| "drop_partition"
+	| "drop_detached_partition"
+	| "attach_partition"
+	| "move_partition"
+	| "replace_partition"
+	| "fetch_partition"
+	| "freeze"
+	| "unfreeze"
+>;
+
+/** An `ALTER` that changes the definition of a table. */
+export interface TableChange {
+	readonly commands: readonly AlterCommand[];
+	/** The definition as it will be. */
+	readonly metadata: TableMetadata;
+	/** Writes the new definition down. The table calls it when nothing can fail any more, and before it changes rows. */
+	readonly save: () => void | Promise<void>;
+}
+
+export interface OptimizeRequest {
+	readonly partition?: Partition | undefined;
+	readonly final: boolean;
+	readonly deduplicate: boolean;
+	/** Names of columns; all of them if there are none. */
+	readonly deduplicateBy: readonly string[];
+}
+
+/** A row of `CHECK STREAM`. */
+export interface CheckResult {
+	readonly path: string;
+	readonly passed: boolean;
+	readonly message: string;
+}
+
+/** A row of the result of an `ALTER … PARTITION`. */
+export interface PartitionResult {
+	readonly command: string;
+	readonly partitionId: string;
+	readonly part: string;
+	readonly oldPart?: string;
+	readonly backupName?: string;
+	readonly backupPath?: string;
+	readonly partBackupPath?: string;
+}
+
 /** A stream, table, view, dictionary or external thing that queries can name. */
 export abstract class Table {
 	id: TableId;
 	metadata: TableMetadata;
-	/** `CREATE …` in the form that `SHOW CREATE` prints. */
-	createStatement: string | undefined;
+	/** `CREATE …` as it is kept, and as `SHOW CREATE` prints it. */
+	definition: CreateQuery | undefined;
 
 	constructor(id: TableId, metadata: TableMetadata) {
 		this.id = id;
@@ -372,6 +429,42 @@ export abstract class Table {
 
 	truncate(_context: QueryContext): void | Promise<void> {
 		throw new DbError("NOT_IMPLEMENTED", `Truncate is not supported by storage ${this.engine}`);
+	}
+
+	/** Throws if the definition cannot be changed in this way. */
+	checkAlter(commands: readonly AlterCommand[], _context: QueryContext): void | Promise<void> {
+		const command = commands.find(({ kind }) => kind !== "comment_column" && kind !== "modify_comment");
+		if (!command) return;
+		const type = command.kind.toUpperCase();
+		throw new DbError("NOT_IMPLEMENTED", `Alter of type '${type}' is not supported by storage ${this.engine}`);
+	}
+
+	/** Changes the definition. Comes after {@link checkAlter}. */
+	async alter({ metadata, save }: TableChange, _context: QueryContext): Promise<void> {
+		await save();
+		this.metadata = metadata;
+	}
+
+	/** Changes rows. Waits for the end if `mutations_sync` says so. */
+	mutate(_commands: readonly MutationCommand[], _context: QueryContext): void | Promise<void> {
+		throw new DbError("NOT_IMPLEMENTED", `The current engine ${this.engine} doesn't support mutations`);
+	}
+
+	/** Gives rows for `alter_partition_verbose_result`. */
+	alterPartitions(
+		_commands: readonly PartitionCommand[],
+		_context: QueryContext,
+	): readonly PartitionResult[] | Promise<readonly PartitionResult[]> {
+		throw new DbError("NOT_IMPLEMENTED", `The current engine ${this.engine} doesn't support partitioning`);
+	}
+
+	/** Merges parts, or whatever else makes the rows easier to read. Returns false if there was nothing to do. */
+	optimize(_request: OptimizeRequest, _context: QueryContext): boolean | Promise<boolean> {
+		throw this.#cannot("Method optimize");
+	}
+
+	check(_partition: Partition | undefined, _context: QueryContext): readonly CheckResult[] | Promise<readonly CheckResult[]> {
+		throw new DbError("NOT_IMPLEMENTED", `Check query is not supported for ${this.engine} storage`);
 	}
 
 	/** Called when the table has been made or loaded. */
