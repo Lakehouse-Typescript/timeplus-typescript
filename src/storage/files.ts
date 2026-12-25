@@ -88,32 +88,53 @@ class MemoryFile implements OpenFile {
 	close(): void {}
 }
 
+/** A folder in memory: what is in it by name. */
+type Folder = Map<string, MemoryFile | Folder>;
+
+const partsOf = (path: string): string[] => path.split("/").filter((part) => part !== "" && part !== ".");
+
 /** Files that are gone when the program ends. */
 export class MemoryFiles implements Files {
 	readonly root = undefined;
-	readonly #files = new Map<string, MemoryFile>();
-	readonly #folders = new Set<string>([""]);
+	readonly #top: Folder = new Map();
 
-	#clean(path: string): string {
-		return path
-			.split("/")
-			.filter((part) => part !== "" && part !== ".")
-			.join("/");
+	#find(path: string): MemoryFile | Folder | undefined {
+		let found: MemoryFile | Folder | undefined = this.#top;
+		for (const part of partsOf(path)) {
+			if (!(found instanceof Map)) return undefined;
+			found = found.get(part);
+		}
+		return found;
 	}
 
 	#file(path: string): MemoryFile {
-		const file = this.#files.get(this.#clean(path));
-		if (!file) throw new DbError("FILE_DOESNT_EXIST", `File ${path} doesn't exist`);
+		const file = this.#find(path);
+		if (!(file instanceof MemoryFile)) throw new DbError("FILE_DOESNT_EXIST", `File ${path} doesn't exist`);
 		return file;
 	}
 
+	/** The folder that something is in, which is made if it is not there, and the name in it. */
+	#place(path: string): { folder: Folder; name: string } {
+		const parts = partsOf(path);
+		const name = parts.pop() ?? "";
+		let folder = this.#top;
+		for (const part of parts) {
+			let next = folder.get(part);
+			if (!(next instanceof Map)) {
+				next = new Map();
+				folder.set(part, next);
+			}
+			folder = next;
+		}
+		return { folder, name };
+	}
+
 	exists(path: string): boolean {
-		const clean = this.#clean(path);
-		return this.#files.has(clean) || this.#folders.has(clean);
+		return this.#find(path) !== undefined;
 	}
 
 	isFolder(path: string): boolean {
-		return this.#folders.has(this.#clean(path));
+		return this.#find(path) instanceof Map;
 	}
 
 	size(path: string): number {
@@ -121,8 +142,13 @@ export class MemoryFiles implements Files {
 	}
 
 	modified(path: string): number {
-		if (!this.isFolder(path)) return this.#file(path).modified;
-		return Math.max(0, ...this.list(path).map((name) => this.modified(`${path}/${name}`)));
+		const newest = (entry: MemoryFile | Folder): number => {
+			if (entry instanceof MemoryFile) return entry.modified;
+			let time = 0;
+			for (const inner of entry.values()) time = Math.max(time, newest(inner));
+			return time;
+		};
+		return newest(this.#find(path) ?? this.#file(path));
 	}
 
 	read(path: string): Uint8Array {
@@ -131,80 +157,52 @@ export class MemoryFiles implements Files {
 	}
 
 	write(path: string, bytes: Uint8Array): void {
-		const clean = this.#clean(path);
-		this.#makeParents(clean);
-		this.#files.set(clean, new MemoryFile(clean, bytes.slice()));
-	}
-
-	#makeParents(path: string): void {
-		for (let end = path.lastIndexOf("/"); end > 0; end = path.lastIndexOf("/", end - 1)) this.#folders.add(path.slice(0, end));
+		const { folder, name } = this.#place(path);
+		folder.set(name, new MemoryFile(partsOf(path).join("/"), bytes.slice()));
 	}
 
 	open(path: string, mode: "read" | "write"): OpenFile {
-		const clean = this.#clean(path);
-		let file = this.#files.get(clean);
-		if (!file) {
-			if (mode === "read") return this.#file(path);
-			file = new MemoryFile(clean, new Uint8Array(0));
-			this.#makeParents(clean);
-			this.#files.set(clean, file);
-		}
+		const known = this.#find(path);
+		if (known instanceof MemoryFile || mode === "read") return this.#file(path);
+		const { folder, name } = this.#place(path);
+		const file = new MemoryFile(partsOf(path).join("/"), new Uint8Array(0));
+		folder.set(name, file);
 		return file;
 	}
 
 	list(path: string): string[] {
-		const clean = this.#clean(path);
-		const prefix = clean === "" ? "" : `${clean}/`;
-		const names = new Set<string>();
-		for (const known of [this.#files.keys(), this.#folders.keys()]) {
-			for (const name of known) {
-				if (name !== "" && name.startsWith(prefix) && name.length > prefix.length) names.add(name.slice(prefix.length).split("/")[0]!);
-			}
-		}
-		return [...names].sort();
+		const folder = this.#find(path);
+		return folder instanceof Map ? [...folder.keys()].sort() : [];
 	}
 
 	makeFolder(path: string): void {
-		const clean = this.#clean(path);
-		this.#makeParents(clean);
-		this.#folders.add(clean);
+		if (partsOf(path).length === 0) return;
+		const { folder, name } = this.#place(path);
+		if (!(folder.get(name) instanceof Map)) folder.set(name, new Map());
 	}
 
 	rename(from: string, to: string): void {
-		const source = this.#clean(from);
-		const target = this.#clean(to);
-		if (!this.exists(source)) throw new DbError("FILE_DOESNT_EXIST", `File ${from} doesn't exist`);
-		this.#makeParents(target);
-		const file = this.#files.get(source);
-		if (file) {
-			this.#files.delete(source);
-			this.#files.set(target, file);
-			return;
-		}
-		for (const [name, inner] of [...this.#files]) {
-			if (!name.startsWith(`${source}/`)) continue;
-			this.#files.delete(name);
-			this.#files.set(target + name.slice(source.length), inner);
-		}
-		for (const name of [...this.#folders]) {
-			if (name !== source && !name.startsWith(`${source}/`)) continue;
-			this.#folders.delete(name);
-			this.#folders.add(target + name.slice(source.length));
-		}
+		const moved = this.#find(from);
+		if (!moved) throw new DbError("FILE_DOESNT_EXIST", `File ${from} doesn't exist`);
+		const source = this.#place(from);
+		source.folder.delete(source.name);
+		const target = this.#place(to);
+		const there = target.folder.get(target.name);
+		if (there instanceof Map && moved instanceof Map) for (const [name, inner] of moved) there.set(name, inner);
+		else target.folder.set(target.name, moved);
 	}
 
 	link(from: string, to: string): void {
-		const target = this.#clean(to);
-		this.#makeParents(target);
-		this.#files.set(target, this.#file(from));
+		const file = this.#file(from);
+		const { folder, name } = this.#place(to);
+		folder.set(name, file);
 	}
 
 	remove(path: string): void {
-		const clean = this.#clean(path);
-		if (this.#files.delete(clean)) return;
-		for (const name of [...this.#files.keys()]) if (name.startsWith(`${clean}/`)) this.#files.delete(name);
-		for (const name of [...this.#folders]) if (name === clean || name.startsWith(`${clean}/`)) this.#folders.delete(name);
-		this.#folders.add("");
+		if (!this.exists(path)) return;
+		const { folder, name } = this.#place(path);
+		if (name === "") this.#top.clear();
+		else folder.delete(name);
 	}
 
 	free(): number {
