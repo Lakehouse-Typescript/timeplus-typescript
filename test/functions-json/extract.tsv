@@ -31,5 +31,10 @@ json_extract_keys_and_values_raw(concat('{"a":', to_string(number), ',"b":[1,"x"
 json_extract_keys(concat('{"a":', to_string(number), ',"b":[1,"x",null,2.5],"c":{"d":"y/z","e":true}}'), 'c')	array(string)	['d','e']
 json_extract_array(concat('{"a":', to_string(number), ',"b":[1,"x",null,2.5],"c":{"d":"y/z","e":true}}'), 'b')	array(string)	['1','x','null','2.5']
 json_extract_array_raw(concat('{"a":', to_string(number), ',"b":[1,"x",null,2.5],"c":{"d":"y/z","e":true}}'), 'b')	array(string)	['1','"x"','null','2.5']
+json_has(to_low_cardinality('{"a":1}'), to_low_cardinality('a'))	bool	true
+json_has(to_low_cardinality(to_nullable('{}')), 'a')	43	The first argument of function json_has should be a string containing JSON, illegal type: nullable(string)
+json_extract_keys(to_nullable('{}'))	43	Nested type array(string) cannot be inside Nullable type
+json_extract_raw('[95.670409428997678095, 52.4323595175942175299]')	string	[95.67040942899767,52.432359517594215]
+json_extract(['1', '"1x"', '256', '1.5'][number + 1], 'bool')	bool	true	false	false	true
 is_valid_json(['{}', '{', '[1 2]', ''][number + 1])	bool	true	false	false	false
 is_valid_json(['01', '1.', '"\n"', '"\\ud800"'][number + 1])	bool	false
