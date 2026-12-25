@@ -183,10 +183,10 @@ SELECT x.k FROM vkv AS x LEFT SEMI JOIN vk2 AS y ON x.k = y.k
 SELECT count() FROM st, vkv WHERE st.k = vkv.k
 SELECT x.k, y.v FROM table(st) AS x JOIN vkv AS y ON x.k = y.k
 SELECT x.k, y.v FROM table(st) AS x JOIN table(vkv) AS y ON x.k = y.k
-SELECT x.k, x._tp_time FROM st AS x JOIN s2 AS y ON x.k = y.k AND date_diff_within(5s) WHERE x._tp_time > earliest_ts() AND y._tp_time > earliest_ts()
+SELECT x.k, x._tp_time FROM st AS x JOIN s2 AS y ON x.k = y.k AND date_diff_within(5s) WHERE x._tp_time > earliest_timestamp() AND y._tp_time > earliest_timestamp()
 SELECT k FROM st WHERE _tp_time > '2023-01-01' AND _tp_time < '2024-01-01'
 SELECT k FROM st WHERE _tp_time > 'nonsense'
-SELECT k FROM st WHERE _tp_time < earliest_ts()
+SELECT k FROM st WHERE _tp_time < earliest_timestamp()
 SELECT k FROM st WHERE _tp_time > _tp_time
 SELECT k FROM st WHERE _tp_sn >= 5
 SELECT k FROM st WHERE _tp_sn >= -5
@@ -196,7 +196,7 @@ SELECT k FROM st WHERE i > 1 SETTINGS seek_to = '2023-01-01T00:00:00.5+08:00'
 SELECT k FROM st SETTINGS seek_to = '1,2'
 SELECT k FROM st SETTINGS seek_to = 'abc'
 SELECT k FROM st SETTINGS seek_to = '5,2023-01-01'
-SELECT count() FROM ckv WHERE _tp_time > earliest_ts()
+SELECT count() FROM ckv WHERE _tp_time > earliest_timestamp()
 SELECT group_uniq_array(v), group_array(v) FROM vkv
 SELECT count(DISTINCT v, k) FROM vkv
 SELECT sum(v + 1), sum_if(v + 1, k = 'a') AS s, s * 2 FROM vkv GROUP BY k HAVING s > 1

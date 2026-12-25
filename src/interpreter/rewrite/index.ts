@@ -24,6 +24,7 @@ export {
 	collectRequiredColumns,
 	collectWindowFunctions,
 	markAfterWindow,
+	orderForErrors,
 	type RequiredColumns,
 	removeUnneededColumns,
 	renameDuplicatedColumns,

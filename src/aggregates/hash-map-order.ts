@@ -121,6 +121,14 @@ export class LibcxxMap<V> {
 		return copy;
 	}
 
+	/** What copying the map in C++ gives: its entries are added one after the other, so their order changes. */
+	copy(): LibcxxMap<V> {
+		const copy = new LibcxxMap<V>(this.#hash);
+		copy.#rehash(this.#buckets.length);
+		for (const [key, value] of this.entries()) copy.add(key, value);
+		return copy;
+	}
+
 	*entries(): Generator<[string | number | bigint, V]> {
 		for (let node = this.#head.next; node; node = node.next) yield [node.key, node.value];
 	}

@@ -1,4 +1,6 @@
+import assert from "node:assert/strict";
 import { test } from "node:test";
+import { orderForErrors } from "../../src/interpreter/rewrite/index.ts";
 import { check } from "./support.ts";
 
 test("aggregate functions in the wrong place", () => {
@@ -29,4 +31,17 @@ test("aggregate functions in the wrong place", () => {
 		["select a from t array join arr as x, arr as x", "179: Duplicate alias in ARRAY JOIN: x"],
 		["select x from t array join arr as x where x > 1", "SELECT x FROM t ARRAY JOIN arr AS x WHERE x > 1"],
 	);
+});
+
+test("names of missing columns", () => {
+	const listed = (names: string): string[] => {
+		const { required, missing } = orderForErrors(names.split(" "), (name) => name !== "number");
+		return [required.join(" "), missing.join(" ")];
+	};
+	assert.deepEqual(listed("a b"), ["a b", "b a"]);
+	assert.deepEqual(listed("number x y z xx"), ["number xx x y z", "z y x xx"]);
+	assert.deepEqual(listed("c1 c2 c3 c4 c5 c6 c7 c8 c9 c10 c11 c12 c13"), [
+		"c2 c13 c1 c9 c11 c4 c6 c7 c3 c12 c5 c8 c10",
+		"c10 c8 c5 c12 c3 c7 c6 c4 c11 c9 c1 c13 c2",
+	]);
 });

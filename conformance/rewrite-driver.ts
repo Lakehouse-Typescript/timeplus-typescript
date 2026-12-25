@@ -29,6 +29,7 @@ import {
 	optimizeCounts,
 	optimizeLogicalExpressions,
 	optimizeQuery,
+	orderForErrors,
 	parseSeekTo,
 	pushPredicatesDown,
 	removeUnneededColumns,
@@ -571,9 +572,10 @@ export class QueryRewriter {
 			return !parent || !["json", "object", "dynamic", "variant", "tuple", "map"].includes(parent.type.id);
 		});
 		if (missing.length) {
+			const names = orderForErrors(required.names, (name) => missing.includes(name));
 			throw new DbError(
 				"UNKNOWN_IDENTIFIER",
-				`Missing columns: ${missing.map((name) => `'${name}'`).join(" ")} while processing query: '${formatNode(select, { multiline: true })}'`,
+				`Missing columns: ${names.missing.map((name) => `'${name}'`).join(" ")} while processing query: '${formatNode(select, { multiline: true })}', required columns: ${names.required.map((name) => `'${name}'`).join(" ")}`,
 			);
 		}
 		if (!wanted.size && source) {

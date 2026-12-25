@@ -1,3 +1,4 @@
+import { LibcxxMap } from "../../aggregates/hash-map-order.ts";
 import type { Header } from "../../common/block.ts";
 import { DbError } from "../../common/errors.ts";
 import {
@@ -428,4 +429,16 @@ export function replaceAliasColumns(
 	}
 	visitChildren(query, { expression: visit });
 	return changed;
+}
+
+/** Names of {@link RequiredColumns} in the order in which errors list them, and those of them that are missing, which have another order. */
+export function orderForErrors(names: Iterable<string>, isMissing: (name: string) => boolean): { required: string[]; missing: string[] } {
+	const collect = (list: Iterable<string>): LibcxxMap<true> => {
+		const map = new LibcxxMap<true>();
+		for (const name of list) if (!map.get(name)) map.add(name, true);
+		return map;
+	};
+	const namesOf = (map: LibcxxMap<true>): string[] => Array.from(map.entries(), ([name]) => name as string);
+	const required = collect(namesOf(collect(names)));
+	return { required: namesOf(required), missing: namesOf(required.copy()).filter(isMissing) };
 }
