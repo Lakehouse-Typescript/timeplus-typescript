@@ -4,7 +4,7 @@ import type { ByteReader, ByteWriter } from "../common/bytes.ts";
 import { type DataType, isDecimal } from "../types/index.ts";
 import type { GroupedStates } from "./aggregate-function.ts";
 import { scaledReader } from "./numbers.ts";
-import { BoundAggregate, BoundStates, grown, type MaskedStates, type RowStep } from "./support.ts";
+import { BoundAggregate, checkNoneRemoved, grown, type MaskedStates, type RowStep } from "./support.ts";
 
 /** Which rows to add and where. Row `i` belongs to group `groups[i]`, or all of them to `group`. */
 export interface Rows {
@@ -100,25 +100,18 @@ class SlotGroups implements MaskedStates<Float64Array> {
 	}
 
 	add(groups: Uint32Array, args: readonly Column[], start: number, end: number, delta?: Int8Array): void {
-		if (delta) this.#oneByOne((states) => states.add(groups, args, start, end, delta));
-		else if (start < end) this.#function.addRows(this.#slots, args, { start, end, groups, group: 0 });
+		if (delta) checkNoneRemoved(this.#function.name, delta, start, end);
+		if (start < end) this.#function.addRows(this.#slots, args, { start, end, groups, group: 0 });
 	}
 
 	addToOne(group: number, args: readonly Column[], start: number, end: number, delta?: Int8Array): void {
-		if (delta) this.#oneByOne((states) => states.addToOne(group, args, start, end, delta));
-		else if (start < end) this.#function.addRows(this.#slots, args, { start, end, groups: undefined, group });
+		if (delta) checkNoneRemoved(this.#function.name, delta, start, end);
+		if (start < end) this.#function.addRows(this.#slots, args, { start, end, groups: undefined, group });
 	}
 
 	addToOneWhere(group: number, args: readonly Column[], start: number, end: number, mask: Uint8Array, delta?: Int8Array): void {
-		if (delta) this.#oneByOne((states) => states.addToOne(group, args, start, end, delta));
-		else if (start < end) this.#function.addRows(this.#slots, args, { start, end, groups: undefined, group, mask });
-	}
-
-	/** These functions cannot take rows out; what is common to all functions tells so. */
-	#oneByOne(take: (states: BoundStates<Float64Array>) => void): void {
-		const states = new BoundStates(this.#function);
-		states.ensure(this.#count);
-		take(states);
+		if (delta) checkNoneRemoved(this.#function.name, delta, start, end, mask);
+		if (start < end) this.#function.addRows(this.#slots, args, { start, end, groups: undefined, group, mask });
 	}
 
 	results(groups: Uint32Array): Column {

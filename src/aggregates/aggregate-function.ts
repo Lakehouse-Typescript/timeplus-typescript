@@ -42,6 +42,8 @@ export interface AggregateFunction<S = unknown> {
 	 * For {@link ownEmit}: called after some rows were added. Returns how many results are ready; {@link result} then appends all of them.
 	 */
 	flush?(state: S): number;
+	/** Rows can be taken out again only as a part of a block, and not one by one as for `EMIT PER EVENT`. */
+	readonly negatesOnlyBlocks?: boolean;
 }
 
 /** The states of groups that are numbered from 0. */
@@ -79,7 +81,7 @@ export class ObjectStates<S> implements GroupedStates<S> {
 		const state = this.#states[group]!;
 		if (!delta || delta[row]! >= 0) this.#function.add(state, args, row);
 		else if (this.#function.negate) this.#function.negate(state, args, row);
-		else throw new DbError("NOT_IMPLEMENTED", `Aggregate function ${this.#function.name} does not support changelog`);
+		else throw new DbError("NOT_IMPLEMENTED", `Method negate is not supported for ${this.#function.name}`);
 	}
 
 	add(groups: Uint32Array, args: readonly Column[], start: number, end: number, delta?: Int8Array): void {

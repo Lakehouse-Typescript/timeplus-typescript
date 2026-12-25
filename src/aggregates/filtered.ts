@@ -1,11 +1,22 @@
 import { type Column, type ColumnBuilder, ColumnNullable, type ColumnVector, type NullableBuilder, type Value } from "../columns/index.ts";
 import type { ByteReader, ByteWriter } from "../common/bytes.ts";
-import { DbError, fail } from "../common/errors.ts";
+import { DbError } from "../common/errors.ts";
 import { type DataType, NullableType } from "../types/index.ts";
 import type { AggregateFunction, GroupedStates } from "./aggregate-function.ts";
 import { stateKeyOf } from "./state-types.ts";
 import { countOnes } from "./sums.ts";
-import { BoundAggregate, bindAdd, bindNegate, grown, type MaskedStates, nestedGroups, type NullOptions, type RowStep } from "./support.ts";
+import {
+	BoundAggregate,
+	bindAdd,
+	bindNegate,
+	cannotNegate,
+	checkNoneRemoved,
+	grown,
+	type MaskedStates,
+	type NullOptions,
+	nestedGroups,
+	type RowStep,
+} from "./support.ts";
 
 /** What is known about rows that were not left out: nothing, that there were some, or how many. */
 type Presence = "none" | "flag" | "counter";
@@ -33,10 +44,6 @@ interface PresentState<S> {
 	nested: S;
 }
 
-function cannotNegate(name: string): never {
-	return fail("NOT_IMPLEMENTED", `Method negate is not supported for ${name}`);
-}
-
 /** Hands on only the rows without nulls whose condition is true: the combinators `_if` and `_null`. */
 export class FilteredFunction<S> extends BoundAggregate<S | PresentState<S>> {
 	readonly resultType: DataType;
@@ -59,6 +66,10 @@ export class FilteredFunction<S> extends BoundAggregate<S | PresentState<S>> {
 	}
 
 	readonly countsRows: boolean;
+
+	get negatesOnlyBlocks(): boolean {
+		return this.condition;
+	}
 
 	override get stateKey(): string {
 		if (!this.condition || this.presence !== "none" || this.#writesPresence) return super.stateKey;
@@ -215,7 +226,8 @@ class FilteredGroups<S> implements MaskedStates<S | PresentState<S>> {
 
 	add(groups: Uint32Array, args: readonly Column[], start: number, end: number, delta?: Int8Array): void {
 		if (start >= end) return;
-		if (delta && this.#function.onlyAdds) for (let row = start; row < end; row++) if (delta[row]! < 0) cannotNegate(this.#function.name);
+		const { name, onlyAdds, negate, condition } = this.#function;
+		if (delta && (onlyAdds || !(negate || condition))) checkNoneRemoved(name, delta, start, end);
 		const mask = this.#function.mask(args, start, end);
 		let count = end - start;
 		if (mask) {

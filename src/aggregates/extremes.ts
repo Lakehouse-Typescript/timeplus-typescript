@@ -8,6 +8,7 @@ import {
 	BoundAggregate,
 	BoundStates,
 	type Call,
+	checkNoneRemoved,
 	defineAggregate,
 	grown,
 	illegalType,
@@ -167,7 +168,8 @@ class SingleValueGroups implements MaskedStates<Single> {
 		this.#store.ensure(count);
 	}
 
-	add(groups: Uint32Array, args: readonly Column[], start: number, end: number): void {
+	add(groups: Uint32Array, args: readonly Column[], start: number, end: number, delta?: Int8Array): void {
+		if (delta) checkNoneRemoved(this.#function.name, delta, start, end);
 		this.#store.take(groups, args[0]!, start, end);
 	}
 
@@ -418,7 +420,8 @@ class ArgumentGroups implements MaskedStates<Extreme> {
 		if (count > before) this.#rows = grown(this.#rows, count).fill(-1, before);
 	}
 
-	add(groups: Uint32Array, args: readonly Column[], start: number, end: number): void {
+	add(groups: Uint32Array, args: readonly Column[], start: number, end: number, delta?: Int8Array): void {
+		if (delta) checkNoneRemoved(this.#function.name, delta, start, end);
 		const rows = this.#rows;
 		this.#extremes.take(groups, args[1]!, start, end, rows);
 		const changed = new Uint32Array(end - start);
@@ -440,11 +443,13 @@ class ArgumentGroups implements MaskedStates<Extreme> {
 		if (row >= 0) this.#arguments.set(group, args[0]!.get(row));
 	}
 
-	addToOne(group: number, args: readonly Column[], start: number, end: number): void {
+	addToOne(group: number, args: readonly Column[], start: number, end: number, delta?: Int8Array): void {
+		if (delta) checkNoneRemoved(this.#function.name, delta, start, end);
 		this.#one(group, args, start, end);
 	}
 
-	addToOneWhere(group: number, args: readonly Column[], start: number, end: number, mask: Uint8Array): void {
+	addToOneWhere(group: number, args: readonly Column[], start: number, end: number, mask: Uint8Array, delta?: Int8Array): void {
+		if (delta) checkNoneRemoved(this.#function.name, delta, start, end, mask);
 		this.#one(group, args, start, end, mask);
 	}
 

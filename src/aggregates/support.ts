@@ -141,12 +141,17 @@ export function bindAdd<S>(aggregate: AggregateFunction<S>, args: readonly Colum
 }
 
 export function bindNegate<S>(aggregate: AggregateFunction<S>, args: readonly Column[]): RowStep<S> {
-	if (!aggregate.negate) throw noChangelog(aggregate.name);
+	if (!aggregate.negate) cannotNegate(aggregate.name);
 	return aggregate instanceof BoundAggregate ? aggregate.bindNegate!(args) : (state, row) => aggregate.negate!(state, args, row);
 }
 
-function noChangelog(name: string): DbError {
-	return new DbError("NOT_IMPLEMENTED", `Aggregate function ${name} does not support changelog`);
+export function cannotNegate(name: string): never {
+	throw new DbError("NOT_IMPLEMENTED", `Method negate is not supported for ${name}`);
+}
+
+/** For functions that cannot take rows out again. `mask[0]` stands for row `start`. */
+export function checkNoneRemoved(name: string, delta: Int8Array, start: number, end: number, mask?: Uint8Array): void {
+	for (let row = start; row < end; row++) if (delta[row]! < 0 && mask?.[row - start] !== 0) cannotNegate(name);
 }
 
 /** States of groups whose functions also take rows of one group in a way of their own. */
