@@ -1,10 +1,11 @@
 import { Block } from "../common/block.ts";
+import { toDbError } from "../common/errors.ts";
+import { createOutput } from "../formats/index.ts";
+import type { OutputFormat } from "../formats/output-format.ts";
 import type { QueryContext } from "../interpreter/context.ts";
 import type { QueryResult } from "../interpreter/execute.ts";
 import type { Chunk } from "../processors/chunk.ts";
 import { formatSettingsFrom } from "../serialization/index.ts";
-import { createOutput } from "../formats/index.ts";
-import type { OutputFormat } from "../formats/output-format.ts";
 
 /** The format that writes the rows of a result. */
 export function outputOf(result: QueryResult, context: QueryContext, defaultFormat: string): { name: string; output: OutputFormat } {
@@ -25,6 +26,13 @@ export async function writeRows(
 			header.map(({ name, type }, i) => ({ name, type, column: columns[i]! })),
 			count,
 		);
+	const write = (step: () => void): void => {
+		try {
+			step();
+		} catch (error) {
+			throw output.processor === "" ? error : toDbError(error).addMessage(`While executing ${output.processor}`);
+		}
+	};
 	const passOn = async (): Promise<void> => {
 		output.flush();
 		const bytes = output.take();
@@ -33,7 +41,7 @@ export async function writeRows(
 	try {
 		for await (const chunk of rows) {
 			if (chunk.rows === 0) continue;
-			output.write(blockOf(chunk));
+			write(() => output.write(blockOf(chunk)));
 			await passOn();
 		}
 	} finally {
@@ -45,7 +53,7 @@ export async function writeRows(
 	if (rows.rowsBeforeLimit !== undefined) output.setRowsBeforeLimit(rows.rowsBeforeLimit);
 	const { readRows, readBytes, totalRowsToRead, writtenRows, writtenBytes } = context.progress;
 	output.addProgress({ readRows, readBytes, totalRowsToRead, writtenRows, writtenBytes });
-	output.finish();
+	write(() => output.finish());
 	const bytes = output.take();
 	if (bytes.length > 0) await send(bytes);
 }

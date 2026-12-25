@@ -19,6 +19,8 @@ export interface Progress {
 export abstract class OutputFormat {
 	/** For the header of answers over HTTP. */
 	readonly contentType: string = "text/plain; charset=UTF-8";
+	/** What errors that end a query call the step that writes; empty if they say nothing of it. */
+	readonly processor: string = "";
 	/** What was written so far. The caller may take the bytes and clear it after every call. */
 	readonly output: ByteWriter = new ByteWriter(4096);
 	readonly header: Header;

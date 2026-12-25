@@ -10,6 +10,8 @@ import type { SchemaReader } from "./schema-reader.ts";
 export interface Format {
 	readonly name: string;
 	readonly createOutput?: (header: Header, settings: FormatSettings) => OutputFormat;
+	/** Fetches what an output needs before it is made, from a server for example. */
+	readonly prepareOutput?: (settings: FormatSettings) => Promise<void>;
 	/** False if nothing can be written behind a finished output, for example because it is one document. */
 	readonly canAppend?: (settings: FormatSettings) => boolean;
 	readonly createInput?: (header: Header, settings: FormatSettings, params: InputParams) => InputFormat;
@@ -53,6 +55,11 @@ export function allFormats(): Format[] {
 
 export function isOutputFormat(name: string): boolean {
 	return formats.get(name)?.createOutput !== undefined;
+}
+
+/** Has to be done before {@link createOutput} if the settings can name a server with schemas. */
+export async function prepareOutput(name: string, settings: FormatSettings): Promise<void> {
+	await findFormat(name).prepareOutput?.(settings);
 }
 
 /** Makes an output that turns blocks with this header into bytes. */

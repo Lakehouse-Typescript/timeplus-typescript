@@ -75,6 +75,7 @@ class RowGroups {
 /** Files of the columnar format of Apache Parquet. */
 export class ParquetOutput extends OutputFormat {
 	override readonly contentType = "application/octet-stream";
+	override readonly processor = "ParquetBlockOutputFormat";
 	readonly #plans: readonly Plan[];
 	readonly #schema: readonly SchemaElement[];
 	readonly #options: ChunkOptions;

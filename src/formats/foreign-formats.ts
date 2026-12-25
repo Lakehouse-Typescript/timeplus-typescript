@@ -1,5 +1,6 @@
 import { AvroSchemaReader, ConfluentSchemaReader, createAvroInput, createConfluentInput } from "./avro/input.ts";
 import { parseSchema } from "./avro/schema.ts";
+import { createAvroOutput, prepareAvroOutput } from "./avro/schema-output.ts";
 import { ParquetInput, ParquetSchemaReader } from "./parquet/input.ts";
 import { ParquetOutput } from "./parquet/output.ts";
 import { registerFormat } from "./registry.ts";
@@ -18,6 +19,9 @@ registerFormat("Parquet", {
 });
 
 registerFormat("Avro", {
+	createOutput: createAvroOutput,
+	prepareOutput: prepareAvroOutput,
+	canAppend: never,
 	createInput: createAvroInput,
 	createSchemaReader: (settings) => new AvroSchemaReader(settings),
 	hasFixedColumns: true,

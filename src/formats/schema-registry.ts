@@ -37,6 +37,9 @@ const textOfSchema = ({ schema }: { schema?: string }): ByteString | undefined =
 /** Letters that JSON gives by their number get their bytes. */
 const encodeEscaped = (text: string): ByteString => (/[^\0-\xff]/.test(text) ? encodeUtf8(text) : text);
 
+export const noSubject = (subject: string): DbError =>
+	new DbError("RESOURCE_NOT_FOUND", `Subject '${subject}' is not found in Kafka schema registry`);
+
 /** Schemas of one server. What was asked for once is kept. */
 export class SchemaRegistry {
 	readonly #services: FormatServices;
@@ -109,7 +112,7 @@ export class SchemaRegistry {
 			return found;
 		} catch (error) {
 			if ((error as { status?: number }).status !== 404) throw error;
-			throw new DbError("RESOURCE_NOT_FOUND", `Subject '${subject}' is not found in Kafka schema registry`);
+			throw noSubject(subject);
 		}
 	}
 }

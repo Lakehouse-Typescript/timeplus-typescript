@@ -5,7 +5,10 @@
  */
 import { createServer } from "node:http";
 import type { Header } from "../src/common/block.ts";
-import { encodeUtf8, stringToBytes } from "../src/common/bstr.ts";
+import { bytesToString, decodeUtf8, encodeUtf8, stringToBytes } from "../src/common/bstr.ts";
+import { ByteReader } from "../src/common/bytes.ts";
+import { AvroFileReader } from "../src/formats/avro/file.ts";
+import { headerOfSchema } from "../src/formats/avro/input.ts";
 import { parseColumns } from "../src/parser/index.ts";
 import { makeType } from "../src/types/index.ts";
 import { cleaned, readLocally } from "./read-locally.ts";
@@ -71,6 +74,8 @@ const values: Readonly<Record<string, string>> = {
 	aggregate: `array_reduce('sum_state', [${n}])`,
 };
 
+/** Names of fields that a format can have. */
+const fieldNames: Readonly<Record<string, string>> = { Avro: "b_c" };
 const often = `${n} % 3 = 1`;
 /** What values are put into. */
 const shapes: Readonly<Record<string, (value: string, name: string) => string>> = {
@@ -85,7 +90,7 @@ const shapes: Readonly<Record<string, (value: string, name: string) => string>> 
 		`cast(if(${often}, null, ${value}), 'low_cardinality(nullable(${/fixed/.test(name) ? "fixed_string(5)" : name.replace(/^odd_/, "")}))')`,
 	"map value": (value) => `if(${n} % 3 = 0, map('a', ${value}), map('a', ${value}, 'b', ${value}))`,
 	"map key": (value) => `map(${value}, ${n})`,
-	tuple: (value) => `cast((${value}, ${n}), concat('tuple(a ', to_type_name(${value}), ', \`b c\` uint64)'))`,
+	tuple: (value) => `cast((${value}, ${n}), concat('tuple(a ', to_type_name(${value}), ', \`${fieldNames[format] ?? "b c"}\` uint64)'))`,
 };
 
 interface Case {
@@ -148,6 +153,17 @@ const server = createServer((request, response) => {
 const port = Number(process.env.PORT ?? 18_100 + (process.pid % 900));
 await new Promise<void>((resolve) => server.listen(port, "127.0.0.1", resolve));
 
+/** Proton does not look into files of these formats for their structure. */
+const structures: Readonly<Record<string, (bytes: Uint8Array) => Header>> = {
+	Avro: (bytes) => headerOfSchema(new AvroFileReader(new ByteReader(bytes)).schema),
+};
+/** The marks between the blocks of a file of Avro, which are made by chance. */
+function withoutMarks(bytes: Uint8Array): Uint8Array {
+	if (format !== "Avro") return bytes;
+	const text = bytesToString(bytes);
+	return stringToBytes(text.replaceAll(text.slice(-16), "<mark>"));
+}
+
 const quote = (text: string): string => `'${text.replace(/[\\']/g, "\\$&")}'`;
 const counts = { same: 0, sameBytes: 0, sameRows: 0, different: 0 };
 const isSame = (a: Uint8Array, b: Uint8Array): boolean => a.length === b.length && a.every((byte, i) => byte === b[i]);
@@ -178,31 +194,42 @@ async function check({ name, sql, settings = {} }: Case): Promise<void> {
 	const blocks = blocksFrom(native.bytes);
 	const header: Header = blocks[0]?.header ?? (await headerOf(sql));
 	const ours = writeLocally(format, { blocks: blocks.filter(({ rows }) => rows > 0), header }, all, "");
-	if (theirs.code || ours.startsWith("Code: ")) {
+	if (theirs.code || /^(Code: |std::exception)/.test(ours)) {
 		if (report(name, "error", masked(ours).slice(0, 2000), theirs.code ? masked(theirs.text.trimEnd()) : "(no error)")) counts.same++;
 		else counts.different++;
 		return;
 	}
 	const bytes = stringToBytes(ours);
-	if (isSame(bytes, theirs.bytes)) counts.sameBytes++;
+	const [own, other] = [withoutMarks(bytes), withoutMarks(theirs.bytes)];
+	if (isSame(own, other)) counts.sameBytes++;
 	else if (showsBytes) {
-		const at = theirs.bytes.findIndex((byte, i) => byte !== bytes[i]);
-		console.log(`== ${name} | bytes differ at ${at} of ${bytes.length} and ${theirs.bytes.length}`);
+		const at = other.findIndex((byte, i) => byte !== own[i]);
+		console.log(`== ${name} | bytes differ at ${at} of ${own.length} and ${other.length}`);
 	}
 	const addresses = [bytes, theirs.bytes].map((content) => `http://127.0.0.1:${port}/${contents.push(content) - 1}`) as [string, string];
 	const end = `settings flatten_nested = 0, max_threads = 1, input_format_parquet_preserve_order = 1${Object.entries(all)
 		.map(([key, value]) => `, ${key} = ${quote(value)}`)
 		.join("")}`;
-	const ask = async (address: string): Promise<[string, string]> => {
+	const structureOf = structures[format];
+	const ask = async (address: string, content: Uint8Array): Promise<[string, string]> => {
+		if (structureOf) {
+			const lines = structureOf(content).map(({ name: column, type }) => `${column}\t${type.name}`);
+			const columns = lines.map((line) => `\`${line.replace("\t", "` ")}`).join(", ");
+			const { text } = await reference(`select * from url('${address}', '${format}', ${quote(columns)}) ${end}`, "TSV");
+			return [decodeUtf8(lines.join("\n")), cleaned(text.replaceAll(address, ""))];
+		}
 		const [described, rows] = await Promise.all([
 			reference(`describe url('${address}', '${format}') ${end}`, "TSVRaw"),
 			reference(`select * from url('${address}', '${format}') ${end}`, "TSV"),
 		]);
 		return [cleaned(described.text.replaceAll(address, "")), cleaned(rows.text.replaceAll(address, ""))];
 	};
-	const [described, rows] = await ask(addresses[0]);
-	const [theirDescribed, theirRows] = await ask(addresses[1]);
-	const inferred = await readLocally({ format, settings: { flatten_nested: "0", ...all } }, theirs.bytes, addresses[1]);
+	const [described, rows] = await ask(addresses[0], bytes);
+	const [theirDescribed, theirRows] = await ask(addresses[1], theirs.bytes);
+	const inferred =
+		theirDescribed !== "" && format in structures
+			? theirDescribed
+			: await readLocally({ format, settings: { flatten_nested: "0", ...all } }, theirs.bytes, addresses[1]);
 	const structure = theirDescribed
 		.split("\n")
 		.map((line) => line.split("\t"))

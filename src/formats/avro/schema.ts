@@ -227,7 +227,7 @@ function makeDefined(entity: ObjectEntity, symbols: Symbols, space: ByteString):
 	}
 }
 
-function checkUnique(names: readonly ByteString[], what: string): void {
+export function checkUnique(names: readonly ByteString[], what: string): void {
 	const seen = new Set<ByteString>();
 	for (const name of names) {
 		if (seen.has(name)) throw avroError(`Cannot add duplicate ${what}: ${name}`);

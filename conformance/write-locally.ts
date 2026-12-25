@@ -1,5 +1,6 @@
 /** Writes blocks in a format with our own code. */
 import type { Block, Header } from "../src/common/block.ts";
+import { decodeUtf8 } from "../src/common/bstr.ts";
 import { ByteReader } from "../src/common/bytes.ts";
 import { toDbError } from "../src/common/errors.ts";
 import { Settings } from "../src/common/settings.ts";
@@ -54,8 +55,7 @@ export function writeLocally(
 		format.finish();
 		return format.output.toString();
 	} catch (error) {
-		const { code, message } = toDbError(error);
-		return `Code: ${code}. ${message}`;
+		return decodeUtf8(toDbError(error).display());
 	}
 }
 
@@ -67,6 +67,6 @@ const masks: [RegExp, string][] = [
 	[/ \(version [^)]*\)\s*$/, ""],
 	[/DB::Exception: /, ""],
 	[/: While executing \w+\. \(\w+\)$/, ""],
-	[/ \([A-Z_]+\)$/, ""],
+	[/\.? \([A-Z_]+\)$/, ""],
 ];
 export const masked = (text: string): string => masks.reduce((result, [pattern, value]) => result.replace(pattern, value), text);
