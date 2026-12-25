@@ -56,19 +56,27 @@ function placeActions(dag: ActionsDag): { actions: PlacedAction[]; positions: nu
 	return { actions, positions: dag.outputs.map((node) => infos.get(node)!.position) };
 }
 
+function actionText({ node, args, result }: PlacedAction): string {
+	const places = args.map(({ position, neededLater }) => `${neededLater ? ":" : "::"} ${position}`);
+	let text: string;
+	if (node.kind === "constant") text = `COLUMN ${constantName(node)}`;
+	else if (node.kind === "input") text = `INPUT ${places[0]}`;
+	else if (node.kind === "alias") text = `ALIAS ${node.children[0]!.name} ${places[0]}`;
+	else if (node.kind === "array_join") text = `ARRAY JOIN ${node.children[0]!.name} ${places[0]}`;
+	else text = `FUNCTION ${node.function!.name}(${node.children.map((child, k) => `${child.name} ${places[k]}`).join(", ")})`;
+	return `${text} -> ${node.name} ${node.type.name} : ${result}`;
+}
+
+/** What `EXPLAIN actions = 1` says about one node. */
+export function describeAction(dag: ActionsDag, node: ActionNode): string | undefined {
+	const action = placeActions(dag).actions.find((placed) => placed.node === node);
+	return action && actionText(action);
+}
+
 /** Lines of `EXPLAIN actions = 1` for expressions. */
 export function describeActions(dag: ActionsDag, withPositions = true): string[] {
 	const { actions, positions } = placeActions(dag);
-	const lines = actions.map(({ node, args, result }, i) => {
-		const places = args.map(({ position, neededLater }) => `${neededLater ? ":" : "::"} ${position}`);
-		let text: string;
-		if (node.kind === "constant") text = `COLUMN ${constantName(node)}`;
-		else if (node.kind === "input") text = `INPUT ${places[0]}`;
-		else if (node.kind === "alias") text = `ALIAS ${node.children[0]!.name} ${places[0]}`;
-		else if (node.kind === "array_join") text = `ARRAY JOIN ${node.children[0]!.name} ${places[0]}`;
-		else text = `FUNCTION ${node.function!.name}(${node.children.map((child, k) => `${child.name} ${places[k]}`).join(", ")})`;
-		return `${i === 0 ? "Actions: " : "         "}${text} -> ${node.name} ${node.type.name} : ${result}`;
-	});
+	const lines = actions.map((action, i) => (i === 0 ? "Actions: " : "         ") + actionText(action));
 	if (withPositions) lines.push(`Positions:${positions.map((position) => ` ${position}`).join("")}`);
 	return lines;
 }

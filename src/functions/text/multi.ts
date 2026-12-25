@@ -180,7 +180,8 @@ function matchFunction(name: string, resultType: DataType): FunctionDefinition {
 				const first = needles.offsets[0]!;
 				const end = needles.offsets[1]!;
 				checkLengths(needles.texts, first, end, settings);
-				for (let i = first; i < end; i++) {
+				// Without rows no pattern is compiled, so that a wrong one is no error.
+				for (let i = first; i < end && rows > 0; i++) {
 					const found = isIndex ? i - first + 1 : 1;
 					matcher(i).testAll(texts, rows, (row) => {
 						result[row] = found;

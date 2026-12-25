@@ -16,6 +16,7 @@ import {
 	resolveReturnType,
 } from "../functions/function.ts";
 import { NotReady } from "../functions/not-ready.ts";
+import { describeAction } from "../processors/explain-actions.ts";
 import { ColumnSet } from "../processors/sets.ts";
 import { type DataType, isArray, isLowCardinality, isMap, isNullable } from "../types/index.ts";
 
@@ -124,14 +125,17 @@ export class ActionsDag {
 		const type = resolveReturnType(definition, infos, this.context);
 		let constant: Column | undefined;
 		const isElsewhere = definition.ofServer && this.context.isDistributed;
-		if (!definition.stateful && definition.deterministicInQuery !== false && !isElsewhere) {
+		if (!definition.stateful && !isElsewhere) {
+			const isFixed = definition.deterministicInQuery !== false;
 			if (isFoldable(definition, children) && children.every(isKnown)) {
 				const args = children.map(
 					(child): Argument => ({ type: child.type, name: child.name, column: new ColumnConst(child.constant!, 1) }),
 				);
-				constant = executeFunction(definition, args, type, 1, this.context).full();
-				checkMemory(constant.byteSize(), this.context.settings);
-			} else constant = definition.constantResult?.(infos, type, this.context);
+				// Random values are thrown away, but wrong arguments come up before the query runs.
+				const result = executeFunction(definition, args, type, 1, this.context).full();
+				checkMemory(result.byteSize(), this.context.settings);
+				if (isFixed) constant = result;
+			} else if (isFixed) constant = definition.constantResult?.(infos, type, this.context);
 		}
 		return this.#add({
 			kind: "function",
@@ -532,6 +536,7 @@ interface PausedRun {
 export class CompiledActions {
 	/** What comes out: the outputs, and behind them the columns of the input that were not taken, unless the input is projected. */
 	readonly header: Header;
+	readonly #dag: ActionsDag;
 	readonly #steps: readonly Step[];
 	readonly #places: number;
 	readonly #limitsMemory: boolean;
@@ -543,6 +548,7 @@ export class CompiledActions {
 	#paused: PausedRun | undefined;
 
 	constructor(dag: ActionsDag, input: Header) {
+		this.#dag = dag;
 		const byName = new Map<string, number[]>();
 		input.forEach(({ name }, position) => {
 			const list = byName.get(name);
@@ -708,6 +714,8 @@ export class CompiledActions {
 					} catch (error) {
 						if (error instanceof NotReady) {
 							this.#paused = { columns, step, places, rest, inputs, count, signals: [...signals, error] };
+						} else if (error instanceof DbError && count > 0) {
+							error.addMessage(`while executing '${describeAction(this.#dag, node)}'`);
 						}
 						throw error;
 					}

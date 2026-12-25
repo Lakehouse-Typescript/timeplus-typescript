@@ -182,13 +182,15 @@ register({
 		const source = text!.column.full() as ColumnString | ColumnFixedString;
 		// Only a constant start of 0 is an error, and not if everything is constant.
 		const isChecked = !text!.column.isConst && start!.column.isConst && (!length || length.column.isConst);
+		if (isChecked && Number(start!.column.get(0)) === 0) {
+			throw new DbError("ZERO_ARRAY_OR_TUPLE_INDEX", "Indices in strings are 1-based");
+		}
 		const starts = doubleSource(wholeNumbers(start!));
 		const lengths = length && doubleSource(wholeNumbers(length));
 		const builder = new StringBuilder(rows, source.chars.length);
 		for (let from = 0; from < rows; from += 4096) {
 			const count = Math.min(4096, rows - from);
 			const [first, size] = [starts(from, count), lengths?.(from, count)];
-			if (isChecked && first[0] === 0) throw new DbError("ZERO_ARRAY_OR_TUPLE_INDEX", "Indices in strings are 1-based");
 			for (let i = 0; i < count; i++) {
 				const row = from + i;
 				const isFixed = source instanceof ColumnFixedString;

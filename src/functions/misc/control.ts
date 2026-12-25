@@ -1,6 +1,6 @@
 import type { Column, ColumnVector } from "../../columns/index.ts";
 import { DbError, errorCodeName } from "../../common/errors.ts";
-import { valueToText } from "../../interpreter/convert-value.ts";
+import { float64Text } from "../../serialization/write-text.ts";
 import { type DataType, isDecimal, isNumber, LowCardinalityType, types } from "../../types/index.ts";
 import { dataOf, register } from "../core/define.ts";
 import type { FunctionContext, FunctionDefinition } from "../function.ts";
@@ -44,7 +44,7 @@ function sleep(name: string, eachRow: boolean): FunctionDefinition {
 			}
 			if (rows > 0) {
 				if (seconds > 3) {
-					const text = valueToText(seconds, types.float64);
+					const text = float64Text(seconds);
 					throw new DbError("TOO_SLOW", `The maximum sleep time is 3 seconds. Requested: ${text}`);
 				}
 				pause(seconds * (eachRow ? rows : 1) * 1000, context);

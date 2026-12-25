@@ -113,6 +113,10 @@ const repeat: FunctionDefinition = {
 	},
 	execute(args, _resultType, rows) {
 		const [text, count] = args;
+		if (isFixed(args, 1)) {
+			const times = BigInt(count!.column.get(0) as bigint);
+			if (times > MOST_REPEATS) throw tooLong(times, 0, true);
+		}
 		const { chars, offsets, step } = textsOf(text!.column);
 		const counts = wholeNumbers(count!.column, false);
 		const ends = new Uint32Array(rows + 1);
