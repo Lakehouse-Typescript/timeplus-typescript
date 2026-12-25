@@ -1,11 +1,11 @@
 import { ColumnVector } from "../../columns/index.ts";
 import { ticksPerSecond } from "../../common/date-text.ts";
 import { DbError } from "../../common/errors.ts";
-import { DateTime64Type, isDateTime64, isInteger, types } from "../../types/index.ts";
+import { DateTime64Type, isDateTime64, types } from "../../types/index.ts";
 import { columnName, convertNumbers } from "../core/convert-numbers.ts";
 import { register } from "../core/define.ts";
 import type { FunctionDefinition } from "../function.ts";
-import { resultZone } from "./moments.ts";
+import { isWholeNumber, resultZone } from "./moments.ts";
 
 const largest = 2n ** 63n - 1n;
 const smallest = -(2n ** 63n);
@@ -60,7 +60,7 @@ function fromUnixTicks(unit: string, scale: number): FunctionDefinition {
 			if (args.length < 1 || args.length > 2) {
 				throw new DbError("NUMBER_OF_ARGUMENTS_DOESNT_MATCH", `Function ${name} takes one or two arguments`);
 			}
-			if (!isInteger(args[0]!.type) && args[0]!.type.id !== "bool") {
+			if (!isWholeNumber(args[0]!.type)) {
 				throw new DbError("ILLEGAL_TYPE_OF_ARGUMENT", `The first argument for function ${name} must be integer`);
 			}
 			return new DateTime64Type(scale, args.length === 2 ? resultZone(args, 1) : "");

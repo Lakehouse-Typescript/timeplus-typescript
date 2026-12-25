@@ -757,6 +757,34 @@ const groups: Record<string, () => Promise<void>> = {
 		}
 		console.log(`${compared} calls of tumble with 40 rows`);
 	},
+	/** `bool` stands for a number nearly everywhere. */
+	async bools() {
+		const flags = [constant("true"), constant("false"), randomColumn("bool", rows), randomColumn("nullable(bool)", rows)];
+		const day = randomColumn("date", rows);
+		const time = randomColumn("datetime", rows);
+		const one = constant("1");
+		for (const flag of flags) {
+			for (const unit of ["second", "day", "week", "month", "year"]) {
+				await compare(`add_${unit}s`, [time, flag]);
+				await compare(`subtract_${unit}s`, [day, flag]);
+			}
+			for (const name of ["to_week", "to_year_week", "to_start_of_week", "to_day_of_week"]) await compare(name, [day, flag]);
+			await compare("time_slots", [time, flag, one]);
+			await compare("time_slots", [time, constant("1::uint32"), flag]);
+			await compare("from_unixtime", [flag]);
+			for (const format of ["%Y-%m-%d %H:%i:%S", "%s"]) await compare("from_unixtime", [flag, constant(quote(format))]);
+			for (const name of ["make_date", "make_date32"]) {
+				for (let i = 0; i < 3; i++) await compare(name, [one, one, one].with(i, flag));
+				await compare(name, [constant("2000"), flag, flag]);
+			}
+			const start = [constant("2000"), one, one, one, one, one];
+			for (let i = 0; i < 6; i++) await compare("make_datetime", start.with(i, flag));
+			await compare("make_datetime64", [...start, flag]);
+			await compare("make_datetime64", [...start, one, flag]);
+			await compare("now64", [flag], { normalize: () => 0 });
+			await compare("to_start_of_interval", [time, flag]);
+		}
+	},
 	/** Numbers so large that the arithmetic wraps. */
 	async shiftFar() {
 		for (const unit of ["day", "week", "month", "quarter", "year", "hour", "second", "millisecond"]) {

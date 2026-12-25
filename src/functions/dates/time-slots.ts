@@ -6,7 +6,7 @@ import { type Argument, constantValue, type FunctionDefinition } from "../functi
 import { resultZone } from "./moments.ts";
 
 const isDecimal64 = (type: DataType) => isDecimal(type) && type.kind === "i64";
-const unsignedTypes = new Set(["uint8", "uint16", "uint32", "uint64"]);
+const unsignedTypes = new Set(["bool", "uint8", "uint16", "uint32", "uint64"]);
 
 function wrongType(type: DataType, which: string, what: string): never {
 	const message = `Illegal type ${type.name} of ${which} argument of function time_slots. Must be ${what}.`;

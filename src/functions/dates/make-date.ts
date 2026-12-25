@@ -3,22 +3,13 @@ import { ticksPerSecond } from "../../common/date-text.ts";
 import { epochIndex, indexOfDate, maxYear, minYear } from "../../common/days.ts";
 import { DbError } from "../../common/errors.ts";
 import type { TimeZone } from "../../common/time-zone.ts";
-import {
-	type DataType,
-	DateTime64Type,
-	DateTimeType,
-	isDecimal,
-	isFloat,
-	isInteger,
-	isStringOrFixedString,
-	types,
-} from "../../types/index.ts";
+import { type DataType, DateTime64Type, DateTimeType, isDecimal, isFloat, isStringOrFixedString, types } from "../../types/index.ts";
 import { convertNumbers, fromScaled } from "../core/convert-numbers.ts";
 import { dataOf, register } from "../core/define.ts";
 import { type Argument, type ArgumentInfo, constantValue, type FunctionDefinition } from "../function.ts";
-import { putTicks, typeZone } from "./moments.ts";
+import { isWholeNumber, putTicks, typeZone } from "./moments.ts";
 
-const isNumber = (type: DataType) => isInteger(type) || isFloat(type) || isDecimal(type);
+const isNumber = (type: DataType) => isWholeNumber(type) || isFloat(type) || isDecimal(type);
 
 const partNames = ["year", "month", "day", "hour", "minute", "second"] as const;
 

@@ -3,7 +3,16 @@ import { dayIndex, epochIndex, lastIndex, secondsPerDay } from "../../common/day
 import { SplitTicks, ticksPerSecond } from "../../common/date-text.ts";
 import { DbError } from "../../common/errors.ts";
 import { TimeZone } from "../../common/time-zone.ts";
-import { DateTime64Type, DateTimeType, type DataType, DateType, getServerTimeZone, isDateTime, isDateTime64 } from "../../types/index.ts";
+import {
+	DateTime64Type,
+	DateTimeType,
+	type DataType,
+	DateType,
+	getServerTimeZone,
+	isDateTime,
+	isDateTime64,
+	isInteger,
+} from "../../types/index.ts";
 import { type Argument, type ArgumentInfo, constantValue } from "../function.ts";
 
 /** Seconds of many rows. Those of a `datetime` column are its own data. */
@@ -14,6 +23,9 @@ export type MomentType = DateType | DateTimeType | DateTime64Type;
 export const isMoment = (type: DataType): type is MomentType =>
 	type instanceof DateType || type instanceof DateTimeType || type instanceof DateTime64Type;
 export const isDay = (type: DataType): type is DateType => type instanceof DateType;
+
+/** As in Proton, `bool` counts as an integer. */
+export const isWholeNumber = (type: DataType): boolean => isInteger(type) || type.id === "bool";
 
 /** True for `date` and `datetime`. They have nothing before 1970, and functions give 1970 for them instead of something earlier. */
 export const isUnsigned = (type: DataType): boolean => type.id === "date" || type.id === "datetime";

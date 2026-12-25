@@ -2,10 +2,10 @@ import { type Column, ColumnConst, ColumnVector } from "../../columns/index.ts";
 import { ticksPerSecond } from "../../common/date-text.ts";
 import { epochIndex } from "../../common/days.ts";
 import { DbError } from "../../common/errors.ts";
-import { DateTime64Type, DateTimeType, isInteger, isStringOrFixedString, types } from "../../types/index.ts";
+import { DateTime64Type, DateTimeType, isStringOrFixedString, types } from "../../types/index.ts";
 import { register } from "../core/define.ts";
 import { type ArgumentInfo, constantValue, type FunctionContext, type FunctionDefinition } from "../function.ts";
-import { resultZone, typeZone } from "./moments.ts";
+import { isWholeNumber, resultZone, typeZone } from "./moments.ts";
 
 /** Nanoseconds since 1970, as exact as the clock is. */
 export function currentNanoseconds(): bigint {
@@ -35,7 +35,7 @@ function time64InZone(name: string, args: readonly ArgumentInfo[]): DateTime64Ty
 	const [scaleArgument] = args;
 	if (!scaleArgument) return new DateTime64Type(3);
 	const scale = constantValue(scaleArgument);
-	if (!(isInteger(scaleArgument.type) || scaleArgument.type.id === "bool") || scale === undefined) {
+	if (!isWholeNumber(scaleArgument.type) || scale === undefined) {
 		const message = `Illegal type ${scaleArgument.type.name} of 0 argument of function ${name}. Expected const integer.`;
 		throw new DbError("ILLEGAL_TYPE_OF_ARGUMENT", message);
 	}

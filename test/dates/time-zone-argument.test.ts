@@ -21,7 +21,7 @@ const calls: [name: string, args: Given[], error: { codeName: string; message: s
 	["parse_datetime", [["string", "2020-01-02 03:04:05"], format, zones], mustBeConstant("parse_datetime")],
 	["parse_datetime", [["string", ["2020-01-02 03:04:05", ""]], format, zones], mustBeConstant("parse_datetime")],
 	["parse_datetime_in_joda_syntax", [["string", "2020"], ["string", "yyyy"], zones], mustBeConstant("parse_datetime_in_joda_syntax")],
-	["add_days", [time, ["int32", 1], zones], mustBeConstant("add_days")],
+	["add_days", [time, ["int32", 1], zones], illegalZone("c3")],
 	["to_timezone", [time, zones], illegalZone("c2")],
 	["to_start_of_hour", [time, zones], illegalZone("c2")],
 	["to_start_of_day", [time, zones], illegalZone("c2")],

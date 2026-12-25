@@ -4,11 +4,12 @@ import { putPair } from "../../common/date-text.ts";
 import { civilFromDays, daysFromCivil, isLeapYear } from "../../common/days.ts";
 import { DbError } from "../../common/errors.ts";
 import { expectByte, notExpected } from "../../serialization/read-text.ts";
-import { isInteger, isStringOrFixedString, NullableType, types } from "../../types/index.ts";
+import { isStringOrFixedString, NullableType, types } from "../../types/index.ts";
 import { convertNumbers } from "../core/convert-numbers.ts";
 import { textsOf } from "../core/convert-text.ts";
 import { dataOf, register } from "../core/define.ts";
 import type { FunctionDefinition } from "../function.ts";
+import { isWholeNumber } from "./moments.ts";
 
 /** Modified Julian Days count from 1858-11-17. This is the one of 1970-01-01. */
 const julianEpoch = 40587;
@@ -87,7 +88,7 @@ function fromJulianDay(name: string, orNull: boolean): FunctionDefinition {
 		injective: true,
 		monotonicity: increasing,
 		returnType([day]) {
-			if (!isInteger(day!.type) && day!.type.id !== "bool") {
+			if (!isWholeNumber(day!.type)) {
 				throw new DbError("ILLEGAL_TYPE_OF_ARGUMENT", `The argument of function ${name} must be integral`);
 			}
 			return orNull ? new NullableType(types.string) : types.string;

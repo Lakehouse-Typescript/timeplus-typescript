@@ -1,13 +1,13 @@
 import { type Column, type ColumnConst, type ColumnString, ColumnVector, StringBuilder } from "../../columns/index.ts";
 import { DbError } from "../../common/errors.ts";
 import { TimeZone } from "../../common/time-zone.ts";
-import { DateTimeType, isInteger, types } from "../../types/index.ts";
+import { DateTimeType, types } from "../../types/index.ts";
 import { castColumn } from "../core/cast.ts";
 import { columnName } from "../core/convert-numbers.ts";
 import { register } from "../core/define.ts";
 import { type Argument, constantValue, type FunctionContext, type FunctionDefinition } from "../function.ts";
 import { jodaFormat, Moments, mysqlFormat, type Piece } from "./format-pieces.ts";
-import { isDay, isMoment, typeZone, zoneOf } from "./moments.ts";
+import { isWholeNumber, isDay, isMoment, typeZone, zoneOf } from "./moments.ts";
 
 interface Variant {
 	readonly name: string;
@@ -89,7 +89,7 @@ function defineFormat({ name, aliases, takesNumbers, joda }: Variant): FunctionD
 					`Number of arguments for function ${name} doesn't match: passed ${args.length}, should be ${takesNumbers ? "1, 2 or 3" : "2 or 3"}`,
 				);
 			}
-			const isGood = isInteger(first!) || first!.id === "bool" ? takesNumbers : isMoment(first!) && (args.length > 1 || !takesNumbers);
+			const isGood = isWholeNumber(first!) ? takesNumbers : isMoment(first!) && (args.length > 1 || !takesNumbers);
 			if (!isGood) {
 				const rule = !takesNumbers
 					? ". Should be a date or a date with time"
