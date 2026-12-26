@@ -1,7 +1,9 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import type { MaterializedViewTable } from "../../src/storage/matview/table.ts";
+import { MemoryFiles } from "../../src/storage/files.ts";
 import { StreamClient } from "./client.ts";
+import { copyOf } from "./copied-files.ts";
 
 /** Runs a query until it gives what is wanted, for at most 20 seconds. */
 async function until(client: StreamClient, sql: string, wanted: string): Promise<void> {
@@ -39,6 +41,35 @@ test("a view goes on after a restart, with each row once", async () => {
 	await until(client, "SELECT a FROM table(t) ORDER BY a", "1\n2\n3");
 	await until(client, "SELECT max(total) FROM table(sums)", "6");
 	await client.engine.stop();
+});
+
+test("a new view can recover its starting position before the first periodic checkpoint", async (t) => {
+	const files = new MemoryFiles();
+	const client = await StreamClient.start(files);
+	t.after(() => client.engine.stop());
+	await client.run("CREATE STREAM s (a int32)", "INSERT INTO s (a) VALUES (80)");
+	assert.equal(await client.run("CREATE MATERIALIZED VIEW v AS SELECT sum(a) AS total FROM s EMIT ON UPDATE"), "");
+	assert.ok(viewOf(client, "v").pipeline.facts.checkpoint!.epoch > 0);
+	await client.run("INSERT INTO s (a) VALUES (100)");
+	// Take the files without the final checkpoint of a clean shutdown.
+	const recovered = await StreamClient.start(copyOf(files));
+	t.after(() => recovered.engine.stop());
+	await recovered.run("INSERT INTO s (a) VALUES (5)");
+	await until(recovered, "SELECT max(total) FROM table(v)", "105");
+});
+
+test("creating a view fails if its first checkpoint cannot be committed", async (t) => {
+	class FailingFiles extends MemoryFiles {
+		override write(path: string, bytes: Uint8Array): void {
+			if (path.startsWith("checkpoint/") && path.endsWith("/committed")) throw new Error("cannot commit checkpoint");
+			super.write(path, bytes);
+		}
+	}
+	const client = await StreamClient.start(new FailingFiles());
+	t.after(() => client.engine.stop());
+	await client.run("CREATE STREAM s (a int32)");
+	assert.match(await client.run("CREATE MATERIALIZED VIEW v AS SELECT a FROM s"), /cannot commit checkpoint/);
+	assert.equal(await client.run("CREATE MATERIALIZED VIEW v AS SELECT a FROM s SETTINGS checkpoint_interval = -1"), "");
 });
 
 test("pause and resume", async () => {

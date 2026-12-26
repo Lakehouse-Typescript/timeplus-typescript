@@ -272,7 +272,12 @@ export class ViewPipeline {
 				return writer.idle();
 			},
 		});
-		this.#validate();
+		// A fresh subscription starts at the current end of each stream. Record that
+		// boundary before accepting writes, or a restart can skip the first records.
+		if (this.#validation && attempt.checkpoints && run.sources.length > 0) {
+			attempt.checkpoints.checkpointOnStart(() => this.#validate());
+			run.follow({ complete: () => this.#validate() });
+		} else this.#validate();
 		this.#status = "Executing";
 		attempt.startTime = Date.now();
 		for await (const chunk of run) {

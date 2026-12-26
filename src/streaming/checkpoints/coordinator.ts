@@ -46,6 +46,8 @@ interface Waiter {
 
 /** One round of saving. */
 interface Pending {
+	/** A new view waits for this round before acknowledging CREATE. */
+	onCommitted?: () => void;
 	readonly writer: RoundWriter;
 	readonly start: number;
 	readonly waiters: Waiter[];
@@ -137,6 +139,14 @@ export class QueryCheckpoints {
 		this.#calledOff = this.#engine.background.schedule(() => this.#begin(), milliseconds ?? this.#delay(), "Checkpoint");
 	}
 
+	/** Send a barrier before the view starts reading, even when the first timer has not fired. */
+	checkpointOnStart(onCommitted: () => void): void {
+		this.#calledOff?.();
+		this.#calledOff = undefined;
+		const pending = this.#pending ?? this.#request();
+		pending.onCommitted = onCommitted;
+	}
+
 	/** Asks for a checkpoint, unless there is one on its way or nothing to save. */
 	#begin(): void {
 		this.#calledOff = undefined;
@@ -202,6 +212,10 @@ export class QueryCheckpoints {
 		for (const waiter of waiters) {
 			if (this.#mustRetry) waiter.reject(pending.failure);
 			else waiter.resolve();
+		}
+		if (pending.onCommitted) {
+			if (this.#mustRetry) throw pending.failure;
+			pending.onCommitted();
 		}
 		if (pending.stop && !this.#mustRetry) throw pending.stop;
 		this.#schedule(this.#mustRetry ? this.#retryDelay() : undefined);
