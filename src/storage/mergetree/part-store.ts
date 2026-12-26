@@ -16,7 +16,7 @@ import { partCodec } from "./codecs.ts";
 import { DeduplicationLog } from "./dedup-log.ts";
 import { flushPart, partOfLog, rowsOfPart } from "./memory-parts.ts";
 import type { MergingRules } from "./merging-rules.ts";
-import { type DataPart, loadPart } from "./part.ts";
+import { BrokenPartSequences, type DataPart, loadPart } from "./part.ts";
 import type { PartEvent } from "./part-log.ts";
 import { PartName, parseDetachedName } from "./part-name.ts";
 import { PartOutput } from "./part-output.ts";
@@ -43,6 +43,8 @@ export interface PartStoreOptions {
 	readonly attach: boolean;
 	/** Load the table even if many parts are broken. */
 	readonly restore?: boolean | undefined;
+	/** Whether the stream log can replace a part with damaged sequence metadata. */
+	readonly canReplay?: ((part: DataPart) => boolean) | undefined;
 }
 
 export const DETACHED = "detached";
@@ -151,7 +153,7 @@ export class PartStore {
 		this.#id = id;
 		this.#prepareFolders(attach);
 		if (policy.name !== "default" && !restore) this.#checkOtherDisks();
-		this.#load(restore);
+		this.#load(restore, options.canReplay);
 		if (!attach && this.parts.active.length > 0) {
 			throw new DbError(
 				"INCORRECT_DATA",
@@ -243,7 +245,7 @@ export class PartStore {
 		}
 	}
 
-	#load(restore: boolean): void {
+	#load(restore: boolean, canReplay: PartStoreOptions["canReplay"]): void {
 		const { places, folder, schema, parts } = this;
 		const { settings } = schema;
 		const found: PartFolder[] = [];
@@ -258,6 +260,16 @@ export class PartStore {
 		}
 		const broken: PartFolder[] = [];
 		const outdated: FoundPart[] = [];
+		const replayable = (error: unknown): boolean => {
+			if (!canReplay || !(error instanceof BrokenPartSequences) || error.part.files.prepare) return false;
+			try {
+				verifyLocalData(error.part);
+				return canReplay(error.part);
+			} catch (cause) {
+				this.log("error", `Cannot verify recovery of ${error.part.name}: ${cause}`);
+				return false;
+			}
+		};
 		const load = (part: FoundPart): void => {
 			try {
 				const loaded = loadPart(part.disk.files, `${folder}/${part.folder}`, part.name, schema);
@@ -266,7 +278,7 @@ export class PartStore {
 				outdated.push(...part.covered);
 			} catch (error) {
 				if (error instanceof NotReady) throw new DbError("CANNOT_READ_ALL_DATA", `Files of part ${part.folder} are missing on its disk`);
-				if (!restore && !hasReplacement(part)) {
+				if (!restore && !hasReplacement(part) && !replayable(error)) {
 					throw new UnrecoverablePart(
 						"CANNOT_READ_ALL_DATA",
 						`Cannot recover part ${part.folder} of ${this.#id().name}. ${String(error)}`,

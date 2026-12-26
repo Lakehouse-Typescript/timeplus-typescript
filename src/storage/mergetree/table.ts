@@ -62,6 +62,8 @@ export interface MergeTreeTableOptions {
 	readonly keyed?: boolean | undefined;
 	/** The last record of the log that all rows are in parts for. */
 	readonly committedSequence?: (() => number) | undefined;
+	/** Whether the stream log can replace a part with damaged sequence metadata. */
+	readonly canReplay?: ((part: DataPart) => boolean) | undefined;
 }
 
 /** An `ALTER` that waits for the new definition to be saved. */
@@ -98,6 +100,7 @@ export class MergeTreeTable extends Table {
 			dateColumn,
 			engine: context.engine,
 			id: () => this.id,
+			canReplay: options.canReplay,
 			attach,
 			restore,
 		});

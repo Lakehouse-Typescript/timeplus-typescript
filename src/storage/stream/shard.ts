@@ -124,7 +124,17 @@ export class StreamShard {
 			this.storage = new MergeTreeTable(
 				id,
 				{ ...definition, metadata },
-				{ engine: "MergeTree", path: folder, context, attach, restore, shard, keyed, committedSequence: () => this.#committedFile!.saved },
+				{
+					engine: "MergeTree",
+					path: folder,
+					context,
+					attach,
+					restore,
+					shard,
+					keyed,
+					canReplay: (part) => this.#canReplay(part),
+					committedSequence: () => this.#committedFile!.saved,
+				},
 			);
 		}
 		this.#context = this.storage?.store.backgroundContext() ?? context;
@@ -188,6 +198,40 @@ export class StreamShard {
 
 	#logMessage(level: "error" | "warning" | "information", message: string): void {
 		this.#options.context.engine.log(level, this.#name, message);
+	}
+
+	/** Check the retained inserts before detaching a part with a truncated sn.txt. */
+	#canReplay(part: DataPart): boolean {
+		if (!this.#commits || part.name.level !== 0 || part.name.mutation !== 0) return false;
+		const range = /^1\nseqs:(\d+),(\d+)(?:,\d*)?$/.exec(bytesToString(part.content.sequences!));
+		if (!range) return false;
+		const start = Number(range[1]);
+		const end = Number(range[2]);
+		// The damaged file cannot prove which rows predate a saved checkpoint.
+		if (start < 1 || start > end || this.#committedFile!.saved > 0) return false;
+		const { id, uuid, shard, logs, definition, kind } = this.#options;
+		const log = logs.open(id.database, uuid, shard, logOptions(definition.settings, logs.defaults, kind), () => 0);
+		try {
+			if (log.startSn !== 1 || end > log.committedSn) return false;
+			const reader = log.reader(start);
+			let rows = 0;
+			let next = start;
+			while (next <= end) {
+				const entries = reader.read(readSize);
+				if (!entries.length) return false;
+				for (const entry of entries) {
+					if (entry.sn !== next) return false;
+					const record = this.#read(entry);
+					if (record.operation !== operations.insert) return false;
+					rows += record.block.rows;
+					next++;
+					if (next > end) break;
+				}
+			}
+			return rows === part.rows;
+		} finally {
+			logs.close(uuid, shard);
+		}
 	}
 
 	/** Opens the log and brings the parts up to date. */

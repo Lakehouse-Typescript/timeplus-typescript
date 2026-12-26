@@ -30,6 +30,26 @@ test("a part that does not know its records comes from the log again", async () 
 	await client.engine.stop();
 });
 
+for (const damage of ["missing log", "committed range", "damaged rows", "wrong row count"]) {
+	test(`a truncated sequence file cannot hide a part with ${damage}`, async (t) => {
+		const client = await StreamClient.start();
+		t.after(() => client.engine.stop());
+		await client.fill("a", "create stream a (id int32)", "insert into a (id) values (1), (2)", "insert into a (id) values (3)");
+		let sequence = "";
+		await client.restart((files) => {
+			const paths = allFiles(files, "store");
+			sequence = paths.find((path) => /_1_1_.*sn\.txt$/.test(path))!;
+			cut(files, sequence);
+			if (damage !== "committed range") files.remove(paths.find((path) => path.endsWith("committed_sn.txt"))!);
+			if (damage === "missing log") files.remove("nativelog");
+			if (damage === "wrong row count") files.write(sequence, stringToBytes("1\nseqs:2,2"));
+			if (damage === "damaged rows") cut(files, paths.find((path) => path.endsWith("data.bin"))!);
+		});
+		assert.match(await client.run("select count() from table(a)"), /Cannot recover part/);
+		assert.ok(client.files.exists(sequence));
+	});
+}
+
 test("only what the parts do not have comes from the log again after a crash", async () => {
 	const client = await StreamClient.start();
 	const inserts = [1, 2, 3, 4].map((id) => `(id) values (${id}), (${id + 11})`);

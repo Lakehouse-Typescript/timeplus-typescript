@@ -364,6 +364,16 @@ function guessCodec(files: Files, path: string, checksums: Checksums): PartCodec
 	return blockSize(bytes, 0) === undefined ? partCodec() : partCodec(codecOfMethod(bytes[16]!));
 }
 
+/** The part loaded, but its stream log metadata could not be parsed. */
+export class BrokenPartSequences extends DbError {
+	readonly part: DataPart;
+
+	constructor(part: DataPart, cause: DbError) {
+		super(cause.code, cause.message, { cause });
+		this.part = part;
+	}
+}
+
 /** Loads what is known about a part without reading its rows. */
 export function loadPart(files: Files, path: string, name: PartName, schema: PartSchema, parent?: DataPart): DataPart {
 	const names = files.list(path);
@@ -434,8 +444,6 @@ export function loadPart(files: Files, path: string, name: PartName, schema: Par
 
 	const projections = new Map<string, DataPart>();
 	const sequences = has.has("sn.txt") ? read("sn.txt") : undefined;
-	// If nobody can tell which records of the log the part has, it is as good as broken. The log has its rows too.
-	if (sequences) parseSequenceInfo(bytesToString(sequences));
 	const part = new DataPart(
 		files,
 		path,
@@ -468,6 +476,14 @@ export function loadPart(files: Files, path: string, name: PartName, schema: Par
 		if (!has.has(folder)) continue;
 		const inner = loadPart(files, `${path}/${folder}`, projectionPartName, schema.projection(projection), part);
 		projections.set(projection.name, inner);
+	}
+	if (sequences) {
+		try {
+			parseSequenceInfo(bytesToString(sequences));
+		} catch (error) {
+			if (parent || !(error instanceof DbError)) throw error;
+			throw new BrokenPartSequences(part, error);
+		}
 	}
 	return part;
 }
