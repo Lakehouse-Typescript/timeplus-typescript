@@ -22,17 +22,11 @@ This is an independent project. Timeplus and Proton are names of Timeplus, Inc.
 Use Node.js 22.15 or later.
 
 ```sh
-npm install github:Lakehouse-Typescript/timeplus-typescript
+npm install timeplus-typescript
 ```
 
-npm gets the code from GitHub with git and builds it, which takes about a minute.
-npm 12 does that if the file `.npmrc` of your project has the line
-`allow-git=root`. pnpm tells which line it wants in `pnpm-workspace.yaml`. yarn 1
-builds it from the long address,
-`git+https://github.com/Lakehouse-Typescript/timeplus-typescript.git`.
-
-Save this as `first.mts`, and run it with `node first.mts`. Node.js before 22.18
-wants `node --experimental-strip-types first.mts`.
+Save this as `purchases.mts` and run `node purchases.mts`. On Node.js 22.15–22.17,
+use `node --experimental-strip-types purchases.mts`.
 
 ```ts
 import { Timeplus } from "timeplus-typescript";
@@ -132,8 +126,10 @@ for await (const { symbol, average } of averages) document.querySelector(`#${sym
 
 ## Run it as a server
 
+The installed command is `timeplus`. Its aliases are `timeplus-ts` and `timeplus-typescript`.
+
 ```sh
-npx timeplus-ts server
+npx timeplus server
 ```
 
 It opens the ports of Proton, so the programs that work with Proton work with
@@ -152,6 +148,7 @@ program can also open these ports for the database that it uses itself. See the
 
 ## Guides
 
+- [Features](FEATURES.md)
 - [Programming interface](docs/api.md): opening, queries, live streams, types,
   users, errors
 - [In the browser](docs/browser.md): a first page, workers, bundlers, policies

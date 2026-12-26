@@ -1,4 +1,5 @@
 #!/usr/bin/env node
+import { cliName } from "./cli-name.ts";
 import { readFileSync } from "node:fs";
 import { setFlagsFromString } from "node:v8";
 import { VERSION } from "./common/version.ts";
@@ -27,12 +28,18 @@ const commands: Readonly<Record<string, Command>> = {
 	},
 };
 
-const help = `Use one of the following commands:
+const help = `Usage: ${cliName} <command> [options]
+
+Commands:
 ${Object.entries(commands)
-	.map(([name, command]) => `timeplus-ts ${name.padEnd(6)} [args]   ${command.help}`)
+	.map(([name, command]) => `${cliName} ${name.padEnd(6)} [args]   ${command.help}`)
 	.join("\n")}
 
-timeplus-ts <command> --help shows the options of a command.
+Options:
+  -h, --help  Show this help
+  --version   Print the version
+
+${cliName} <command> --help shows the options of a command.
 `;
 
 /** The oldest Node.js that has all that we need. */
@@ -55,7 +62,7 @@ function ownVersion(): string {
 
 async function main([command = "", ...args]: readonly string[]): Promise<number | undefined> {
 	if (isOldNode()) {
-		process.stderr.write(`timeplus-ts needs Node.js ${OLDEST_NODE.join(".")} or later, and this is ${process.versions.node}.\n`);
+		process.stderr.write(`${cliName} needs Node.js ${OLDEST_NODE.join(".")} or later, and this is ${process.versions.node}.\n`);
 		return 1;
 	}
 	const known = Object.hasOwn(commands, command) ? commands[command] : undefined;
@@ -65,10 +72,10 @@ async function main([command = "", ...args]: readonly string[]): Promise<number 
 		return 0;
 	}
 	if (command === "--version" || command === "-V") {
-		process.stdout.write(`timeplus-ts${ownVersion()}, like Proton ${VERSION}.\n`);
+		process.stdout.write(`${cliName}${ownVersion()}, like Proton ${VERSION}.\n`);
 		return 0;
 	}
-	process.stderr.write(command === "" ? help : `There is no command ${command}. ${help}`);
+	process.stderr.write(command === "" ? help : `There is no command ${command}. Run ${cliName} --help for usage.\n`);
 	return 255;
 }
 

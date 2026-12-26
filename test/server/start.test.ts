@@ -32,7 +32,7 @@ describe("start of the program", () => {
 		assert.throws(() => readServerArguments(["--version=1"]), { message: "Unexpected option argument: version=1" });
 		assert.throws(() => readServerArguments(["-C"]), { message: "Missing option argument: config-file requires <file>" });
 		const misplaced =
-			"Unknown option specified: http_port. Values for the configuration come after --, as in: timeplus-ts server -- --http_port=<value>";
+			"Unknown option specified: http_port. Values for the configuration come after --, as in: timeplus server -- --http_port=<value>";
 		assert.throws(() => readServerArguments(["--http_port=1"]), { message: misplaced });
 		assert.throws(() => readServerArguments(["--confg-file=x"]), { message: /confg-file\. Maybe you meant: \['config-file'\]$/ });
 		assert.throws(() => readServerArguments(["x.yaml"]), { message: /^Unexpected argument: x\.yaml\. .*--config-file=x\.yaml$/ });
@@ -51,9 +51,13 @@ describe("start of the program", () => {
 		assert.ok(last.endsWith(`<Error> Application: Code: 76. DB::Exception: ${message} (CANNOT_OPEN_FILE) (version 3.0.33)`));
 		assert.deepEqual(run("server", "--nope"), { status: 78, stdout: "", stderr: "Unknown option specified: nope\n" });
 		assert.equal(run("server", "--version").stdout, "proton server version 3.0.33.\n");
-		assert.match(run("nope").stderr, /^There is no command nope\. Use one of the following commands:\ntimeplus-ts server /);
+		assert.equal(run("nope").stderr, "There is no command nope. Run timeplus --help for usage.\n");
 		assert.equal(run("nope").status, 255);
 		assert.equal(run("--help").status, 0);
+		const help = run("client", "-h");
+		assert.equal(help.status, 0);
+		assert.match(help.stdout, /^Usage: timeplus client/);
+		assert.deepEqual(help, run("client", "--help"));
 	});
 
 	it("says what is wrong with a configuration, also if messages go only to files", () => {

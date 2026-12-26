@@ -62,8 +62,8 @@ as it does [after a crash](#after-a-crash).
 As a file, which any server can read, Proton too:
 
 ```sh
-npx timeplus-ts client -q "SELECT * FROM table(orders) FORMAT Native" > orders.native
-npx timeplus-ts client -q "INSERT INTO orders FORMAT Native" < orders.native
+npx timeplus client -q "SELECT * FROM table(orders) FORMAT Native" > orders.native
+npx timeplus client -q "INSERT INTO orders FORMAT Native" < orders.native
 ```
 
 `SHOW CREATE orders` gives the statement that makes the stream. The rows keep
@@ -140,7 +140,7 @@ in the past.
 
 1. Stop the server.
 2. Copy the data folder.
-3. Install the new version. `npx timeplus-ts --version` tells which one is there.
+3. Install the new version. `npx timeplus --version` tells which one is there.
 4. Start the server.
 
 With the copy you can go back to the version before.
@@ -265,7 +265,7 @@ reach. Shortly before, the server ends the query that takes most. This gives it
 8 GB:
 
 ```sh
-NODE_OPTIONS=--max-old-space-size=8192 npx timeplus-ts server
+NODE_OPTIONS=--max-old-space-size=8192 npx timeplus server
 ```
 
 ## Users

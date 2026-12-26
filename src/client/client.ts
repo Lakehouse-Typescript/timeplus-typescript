@@ -1,4 +1,5 @@
 import { existsSync } from "node:fs";
+import { cliName } from "../cli-name.ts";
 import { homedir } from "node:os";
 import { bytesToString, decodeUtf8, encodeUtf8 } from "../common/bstr.ts";
 import { DbError, toDbError } from "../common/errors.ts";
@@ -250,6 +251,7 @@ const askPerson =
 
 const helpText = (): string =>
 	[
+		`Usage: ${cliName} client [options]\n`,
 		describeOptions("Main options", [...clientOptions.filter((info) => commonOptions.includes(info) || info.help !== "")]),
 		describeOptions("External tables options", tableOptions),
 		describeOptions("Hosts and ports options", hostOptions),
@@ -261,7 +263,8 @@ export async function runClient(args: readonly string[], input: StandardInput = 
 	let options: GivenOptions;
 	let split: SplitArguments;
 	try {
-		split = splitArguments(args);
+		// A following value keeps the native -h HOST syntax.
+		split = splitArguments(args.length === 1 && args[0] === "-h" ? ["--help"] : args);
 		options = readOptions(split.common, [...clientOptions, ...settingOptions()]);
 	} catch (error) {
 		return refuseArguments(error);

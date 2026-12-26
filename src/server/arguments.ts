@@ -1,3 +1,4 @@
+import { cliName } from "../cli-name.ts";
 import { findHints, hintsSuffix } from "../common/hints.ts";
 
 /** The arguments of `timeplus-ts server`. */
@@ -25,7 +26,7 @@ const options: readonly ServerOption[] = [
 ];
 
 const usage = `usage: 
-timeplus-ts server [OPTION] [-- [ARG]...]
+${cliName} server [OPTION] [-- [ARG]...]
 positional arguments can be used to rewrite config.xml properties, for 
 example, --http_port=8010
 
@@ -69,7 +70,7 @@ function findOption(name: string, isShort: boolean): ServerOption {
 		const known = options.map((option) => option.name);
 		const isValue = /[._]|^path$/.test(name);
 		const advice = isValue
-			? `. Values for the configuration come after --, as in: timeplus-ts server -- --${name}=<value>`
+			? `. Values for the configuration come after --, as in: ${cliName} server -- --${name}=<value>`
 			: hintsSuffix(isShort ? [] : findHints(name, known, 1, 3));
 		throw new ArgumentError(`Unknown option specified: ${name}${advice}`);
 	}

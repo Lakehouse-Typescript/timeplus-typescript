@@ -75,7 +75,7 @@ try {
 	const names = packed.files.map(({ path }) => path);
 	const wanted = [
 		"README.md",
-		"CHANGELOG.md",
+		"FEATURES.md",
 		"LICENSE",
 		"NOTICE",
 		"docs/api.md",

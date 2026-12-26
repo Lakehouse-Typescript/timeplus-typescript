@@ -1,7 +1,7 @@
 # Server and command line
 
 ```sh
-npx timeplus-ts server
+npx timeplus server
 ```
 
 The server keeps its data in `./proton-data` and opens the ports of Proton.
@@ -97,7 +97,7 @@ them one.
 The server reads the configuration files of Proton, in YAML or XML:
 
 ```sh
-npx timeplus-ts server --config-file=/etc/proton-server/config.yaml
+npx timeplus server --config-file=/etc/proton-server/config.yaml
 ```
 
 A small one is enough:
@@ -117,7 +117,7 @@ users_config: users.yaml
 Single values can stand after `--`, by their path in the file:
 
 ```sh
-npx timeplus-ts server -- --path=./data --node.tcp.port=9000 --logger.level=warning
+npx timeplus server -- --path=./data --node.tcp.port=9000 --logger.level=warning
 ```
 
 | Value | |
@@ -197,8 +197,8 @@ in the volume.
 ## The client
 
 ```sh
-npx timeplus-ts client -q "SELECT count() FROM table(orders)"
-npx timeplus-ts client --host db.example.com --user reader --password secret
+npx timeplus client -q "SELECT count() FROM table(orders)"
+npx timeplus client --host db.example.com --user reader --password secret
 ```
 
 It takes the same options as `proton client`, with a query, with queries from a
@@ -210,7 +210,7 @@ file (`--queries-file`), or as a prompt to type into.
 through the pipe is a table. `auto` finds out its columns.
 
 ```sh
-npx timeplus-ts local -q "SELECT count() FROM file('events.parquet')"
-cat events.csv | npx timeplus-ts local --input-format CSVWithNames --structure auto --table events \
+npx timeplus local -q "SELECT count() FROM file('events.parquet')"
+cat events.csv | npx timeplus local --input-format CSVWithNames --structure auto --table events \
 	-q "SELECT kind, count() FROM events GROUP BY kind"
 ```
