@@ -83,6 +83,7 @@ export class StreamSink implements Sink {
 			rows,
 		);
 		const chunk = this.#chunks++;
+		const key = this.#options.context.viewBlockId ?? (this.#key && `${this.#key}-${chunk}`);
 		// Counts the records of each shard.
 		const counts = new Map<number, number>();
 		for (const piece of sharding.split(block, this.#limits)) {
@@ -90,7 +91,7 @@ export class StreamSink implements Sink {
 			counts.set(piece.shard, count + 1);
 			const record: LogRecord = {
 				operation: operations.insert,
-				idempotentKey: this.#key && `${this.#key}-${chunk}-${count}`,
+				idempotentKey: key && `${key}-${count}`,
 				schemaVersion: version,
 				block: piece.block,
 				positions: this.#positions,

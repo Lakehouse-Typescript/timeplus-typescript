@@ -152,6 +152,19 @@ from there. A crash can replay updates since the last checkpoint. Aggregate
 state recovers, but the output stream can contain the same update twice.
 Use the latest value per group when reading cumulative totals.
 
+A checkpointed view with one native stream source and its own target can
+suppress identical replays in the stored history. Add
+`SETTINGS deduplicate_view_replay = 1` to the SELECT when creating the view.
+The default is off. This option cannot be combined with `idempotent_id`.
+
+The key includes the view, checkpoint, source position, output order and a
+digest of the projected block. A later input that produces the same total
+still gets its own row. Computing the digest costs an extra serialization.
+The guard is bounded by `max_idempotent_ids` on the target. Changed block
+boundaries, different output or an evicted key can still produce another
+row. Live subscribers can observe repeated log entries before the storage
+engine filters them. This option gives no exactly-once delivery guarantee.
+
 `CREATE MATERIALIZED VIEW v INTO target
 AS …` writes into a stream of yours or into an external one.
 

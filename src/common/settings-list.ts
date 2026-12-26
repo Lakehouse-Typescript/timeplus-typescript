@@ -3378,6 +3378,12 @@ export const settingsList: readonly (readonly [name: string, type: string, value
 	["insert_retry_max_backoff_ms", "UInt64", "10000", "Max milliseconds for backoff, when retrying insert"],
 	["push_down_predicate", "Bool", "1", "Apply the predicates at source reader layer."],
 	["enable_idempotent_processing", "Bool", "0", "Enable idempotent processing for streaming query. Only work with idempotent ingestion"],
+	[
+		"deduplicate_view_replay",
+		"Bool",
+		"0",
+		"Remember identical output blocks replayed by a checkpointed view with a single stream source and its own target.",
+	],
 	["snapshot_scan_threads", "UInt64", "4", "Number of threads to scan data while reading snapshot"],
 	["asterisk_include_tp_sn_column", "Bool", "0", "Include _tp_sn column for wildcard query"],
 	[

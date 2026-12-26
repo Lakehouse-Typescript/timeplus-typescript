@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import type { MaterializedViewTable } from "../../src/storage/matview/table.ts";
 import { MemoryFiles } from "../../src/storage/files.ts";
+import type { MaterializedViewTable } from "../../src/storage/matview/table.ts";
 import { StreamClient } from "./client.ts";
 import { copyOf } from "./copied-files.ts";
 
@@ -157,4 +157,36 @@ test("a view with a LIMIT keeps that many rows", async () => {
 	while (viewOf(client, "v").pipeline.status !== "Error") await new Promise((resolve) => setTimeout(resolve, 10));
 	assert.equal(await client.run("SELECT count() FROM table(v)"), "2");
 	await client.engine.stop();
+});
+
+test("a view can suppress an identical replay without suppressing a later equal aggregate", async (t) => {
+	const files = new MemoryFiles();
+	const client = await StreamClient.start(files);
+	t.after(() => client.engine.stop());
+	await client.run("CREATE STREAM s (id int32, n int32)");
+	assert.equal(
+		await client.run(
+			"CREATE MATERIALIZED VIEW v AS SELECT id, sum(n) AS total FROM s GROUP BY id EMIT ON UPDATE SETTINGS deduplicate_view_replay = 1",
+		),
+		"",
+	);
+	const read = "SELECT id, total FROM table(v) ORDER BY id, total";
+	await client.run("INSERT INTO s (id, n) VALUES (1, 10), (2, 20)");
+	await until(client, read, "1\t10\n2\t20");
+	const recovered = await StreamClient.start(copyOf(files));
+	t.after(() => recovered.engine.stop());
+	await recovered.run("INSERT INTO s (id, n) VALUES (1, 0), (3, 30)");
+	await until(recovered, read, "1\t10\n1\t10\n2\t20\n3\t30");
+});
+
+test("replay protection requires checkpoints and an internal target", async (t) => {
+	const client = await StreamClient.start();
+	t.after(() => client.engine.stop());
+	await client.run("CREATE STREAM s (a int32)", "CREATE STREAM target (a int32)");
+	for (const sql of [
+		"CREATE MATERIALIZED VIEW one INTO target AS SELECT a FROM s SETTINGS deduplicate_view_replay = 1",
+		"CREATE MATERIALIZED VIEW two AS SELECT a FROM s SETTINGS checkpoint_interval = -1, deduplicate_view_replay = 1",
+	]) {
+		assert.match(await client.run(sql), /deduplicate_view_replay requires/);
+	}
 });

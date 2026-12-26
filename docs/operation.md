@@ -91,7 +91,9 @@ is there, once. The rows of an insert that got no answer may be there too.
 
 Materialized views go on from their last checkpoint, and write the rows after it
 into their target again. `query_state_checkpoint.interval` in the configuration
-says how many seconds lie between two of them.
+says how many seconds lie between two of them. For a single native stream
+source, [replay protection](sql.md#materialized-views) can suppress repeated
+output blocks in the internal target's stored history.
 
 ## A full disk
 

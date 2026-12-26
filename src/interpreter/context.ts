@@ -231,6 +231,8 @@ export class QueryContext implements FunctionContext {
 	readonly scalars: Map<string, Block>;
 	/** Results of table functions, so that each runs once in a query. */
 	readonly tableFunctions: Map<string, Table>;
+	/** Identity of the current output block of a view with replay protection. Never inherited by subqueries. */
+	viewBlockId: string | undefined;
 	/** The table of the running INSERT and its columns. */
 	insertTable: { readonly id: TableId; readonly columns?: readonly string[] } | undefined;
 	/** The text of the query, a byte string. */

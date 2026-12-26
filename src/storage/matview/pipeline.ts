@@ -1,5 +1,6 @@
-import type { Header, NameAndType } from "../../common/block.ts";
+import { Block, type Header, type NameAndType } from "../../common/block.ts";
 import { DbError, toDbError } from "../../common/errors.ts";
+import { digest, sha256 } from "../../common/hash/digest.ts";
 import { castColumn } from "../../interpreter/cast.ts";
 import type { Engine, QueryContext } from "../../interpreter/context.ts";
 import { prepareStatement } from "../../interpreter/execute.ts";
@@ -18,6 +19,8 @@ import { type CheckpointFacts, type QueryCheckpoints, viewQueryId } from "../../
 import { noTraffic, type Traffic } from "../activity.ts";
 import { endlessContext } from "../background-context.ts";
 import type { ColumnDescription } from "../columns.ts";
+import { encodeRecord, operations } from "../nativelog/record.ts";
+import { StreamSource } from "../stream/source.ts";
 import { nameOf, type Table, type TableId } from "../table.ts";
 import { DeadLetters } from "./dead-letters.ts";
 import { backoff, isPassing, isPermanent, isPoison, LONGEST_WAIT } from "./recovery.ts";
@@ -256,6 +259,21 @@ export class ViewPipeline {
 			flush: () => writer.flush(),
 			patience: LAST_TIME,
 		});
+		const protect = settings.bool("deduplicate_view_replay");
+		const source = run.sources[0];
+		if (
+			protect &&
+			(!this.#owner.hasInner ||
+				!attempt.checkpoints ||
+				run.sources.length !== 1 ||
+				!(source instanceof StreamSource) ||
+				settings.string("idempotent_id"))
+		) {
+			throw new DbError(
+				"BAD_ARGUMENTS",
+				"deduplicate_view_replay requires a checkpointed view with one native stream source, an internal target and no idempotent_id",
+			);
+		}
 		if (this.#points) run.restartAt(this.#points);
 		for (const [i, source] of run.sources.entries()) if (this.#leftOut[i]?.length) source.leaveOut(this.#leftOut[i]!);
 		await run.open();
@@ -280,6 +298,8 @@ export class ViewPipeline {
 		} else this.#validate();
 		this.#status = "Executing";
 		attempt.startTime = Date.now();
+		let lastBoundary = "";
+		let ordinal = 0;
 		for await (const chunk of run) {
 			countRead();
 			if (chunk.rows === 0) continue;
@@ -287,6 +307,22 @@ export class ViewPipeline {
 				return castColumn(chunk.columns[from]!.full(), run.header[from]!.type, header[i]!.type, context);
 			});
 			const written = chunk.with(columns);
+			if (protect) {
+				// An equal aggregate at a different input position is a legitimate new update.
+				// Include the exact projected data before insert defaults such as _tp_time are added.
+				const boundary = `${this.#queryId}:${attempt.checkpoints!.facts.epoch}:${source!.position}`;
+				if (lastBoundary !== boundary) {
+					lastBoundary = boundary;
+					ordinal = 0;
+				}
+				const block = new Block(
+					header.map((item, i) => ({ ...item, column: columns[i]! })),
+					written.rows,
+				);
+				const bytes = encodeRecord({ operation: operations.insert, idempotentKey: "", schemaVersion: 0, block });
+				const hash = Array.from(digest(sha256, bytes), (byte) => byte.toString(16).padStart(2, "0")).join("");
+				context.viewBlockId = `${boundary}:${ordinal++}:${hash}`;
+			}
 			await writer.write(written);
 			traffic.writtenRows += written.rows;
 			traffic.writtenBytes += written.byteSize;
