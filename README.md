@@ -1,19 +1,15 @@
-# timeplus-typescript
+# Timeplus TypeScript — Streaming SQL for live and stored data
 
-A streaming SQL database in TypeScript. A query keeps running and gives new
-results while rows come in, and the same query also reads what is stored. It
-speaks the SQL of [Timeplus Proton](https://github.com/timeplus-io/proton)
-3.0.33. Use it inside of a Node.js program, in a web page, or as a server that
-the clients of Proton connect to.
+Query live streams and stored rows in TypeScript with a streaming SQL database based on Timeplus Proton. Run [Timeplus Proton](https://github.com/timeplus-io/proton) 3.0.33 SQL in Node.js, in a browser, or through a server that accepts Proton clients.
 
-[Quick start](#quick-start) · [In the browser](#in-the-browser) · [Server](#run-it-as-a-server) · [Guides](#guides)
+[Quick start](#quick-start) · [Features](https://github.com/Lakehouse-Typescript/timeplus-typescript/blob/main/FEATURES.md) · [In the browser](#in-the-browser) · [Server](#run-it-as-a-server) · [Guides](#guides)
 
 - Streams, time windows, watermarks, joins of streams, changelogs, and
-  materialized views that go on where they were after a restart.
+  materialized views that resume from checkpoints after a restart.
 - More than 1,300 functions, 80 formats from JSON to Parquet, and functions of
   your own in JavaScript and Python.
 - Stores streams in the files of Proton: a log, and columns in parts.
-- Runs on its own: no runtime dependencies, no native code.
+- Runs entirely in TypeScript with zero runtime dependencies.
 
 This is an independent project. Timeplus and Proton are names of Timeplus, Inc.
 

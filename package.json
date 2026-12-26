@@ -1,7 +1,7 @@
 {
 	"name": "timeplus-typescript",
 	"version": "0.1.0",
-	"description": "A streaming SQL database in TypeScript: the engine of Timeplus Proton as a library for Node.js and the browser, and as a server.",
+	"description": "Query live streams and stored rows in TypeScript with a streaming SQL database based on Timeplus Proton.",
 	"repository": {
 		"type": "git",
 		"url": "git+https://github.com/Lakehouse-Typescript/timeplus-typescript.git"
