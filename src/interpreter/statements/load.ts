@@ -1,6 +1,7 @@
 import type { CreateQuery } from "../../parser/ast.ts";
 import type { LocalCatalog } from "../../storage/local-catalog.ts";
 import { makeColumns } from "../../storage/make-columns.ts";
+import { UnrecoverablePart } from "../../storage/mergetree/part-store.ts";
 import { withFolder } from "../../storage/remote-files.ts";
 import { nameWithUuid, type Table, type TableId } from "../../storage/table.ts";
 import { isMaterializedView } from "../../storage/view-kinds.ts";
@@ -60,6 +61,7 @@ export async function loadTables(
 			tables.push(await loadTable(definition, catalog, context));
 		} catch (error) {
 			if (database !== undefined) throw error;
+			if (error instanceof UnrecoverablePart) catalog.recordLoadError(definition.database!, definition.table!, error);
 			fail(`${definition.database}.${definition.table}`, error);
 		}
 	}

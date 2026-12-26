@@ -148,7 +148,11 @@ Alan      11
 ```
 
 The state of a view is written down in checkpoints. After a restart it goes on
-from there, and each row counts once. `CREATE MATERIALIZED VIEW v INTO target
+from there. A crash can replay updates since the last checkpoint. Aggregate
+state recovers, but the output stream can contain the same update twice.
+Use the latest value per group when reading cumulative totals.
+
+`CREATE MATERIALIZED VIEW v INTO target
 AS …` writes into a stream of yours or into an external one.
 
 | | |

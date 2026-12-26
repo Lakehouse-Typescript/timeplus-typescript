@@ -50,6 +50,7 @@ class LocalDatabase implements Database, DatabaseChanges {
 	/** Folder with the definitions of the tables; undefined if they are not kept. */
 	readonly #folder: string | undefined;
 	readonly #tables = new Map<string, Table>();
+	readonly loadErrors = new Map<string, DbError>();
 	/** Definitions of detached tables, if they are not in files. */
 	readonly #detached = new Map<string, CreateQuery>();
 	/** Detached tables whose definitions Proton keeps for all servers of a cluster. Nobody finds them before the next start. */
@@ -79,6 +80,8 @@ class LocalDatabase implements Database, DatabaseChanges {
 	}
 
 	table(name: string): Table | undefined {
+		const failure = this.loadErrors.get(name);
+		if (failure) throw failure.copy();
 		const make = this.#builtIn.get(name);
 		if (make) {
 			this.#builtIn.delete(name);
@@ -148,6 +151,7 @@ class LocalDatabase implements Database, DatabaseChanges {
 
 	/** Adds a table that has its definition already. */
 	attach(table: Table): void {
+		this.loadErrors.delete(table.id.name);
 		this.#tables.set(table.id.name, table);
 		this.#detached.delete(table.id.name);
 		this.#hidden.delete(table.id.name);
@@ -342,6 +346,11 @@ export class LocalCatalog implements Catalog {
 			}
 			yield { path, id, definition };
 		}
+	}
+
+	recordLoadError(database: string, name: string, error: DbError): void {
+		const db = this.getDatabase(database);
+		if (db instanceof LocalDatabase) db.loadErrors.set(name, error);
 	}
 
 	/** Adds a table that was in the files. */

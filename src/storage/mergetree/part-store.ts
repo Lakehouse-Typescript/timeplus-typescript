@@ -11,6 +11,7 @@ import { type Files, MemoryFiles } from "../files.ts";
 import { fullPath } from "../full-path.ts";
 import { removeWhenUnread, settled } from "../remote-files.ts";
 import type { TableId } from "../table.ts";
+import { FileHasher } from "./checksums.ts";
 import { partCodec } from "./codecs.ts";
 import { DeduplicationLog } from "./dedup-log.ts";
 import { flushPart, partOfLog, rowsOfPart } from "./memory-parts.ts";
@@ -81,6 +82,41 @@ function arrangeParts(found: PartFolder[]): FoundPart[] {
 		list.push({ name, folder, disk, covered: [] });
 	}
 	return top;
+}
+
+/** Keep the stream unavailable across restarts until its data are repaired. */
+export class UnrecoverablePart extends DbError {}
+
+/** A partial set of old parts or a pre-mutation version is unsafe to serve. */
+function hasReplacement(part: FoundPart): boolean {
+	let next = part.name.minBlock;
+	for (const { name } of [...part.covered].sort((a, b) => a.name.minBlock - b.name.minBlock)) {
+		if (name.minBlock !== next || name.mutation !== part.name.mutation) return false;
+		next = name.maxBlock + 1;
+	}
+	return next === part.name.maxBlock + 1;
+}
+
+/** Check local data before even count-only queries can see the part. Remote files are fetched lazily. */
+function verifyLocalData(part: DataPart): void {
+	if (part.files.prepare) return;
+	for (const [name, { size, hash }] of part.content.checksums.entries()) {
+		if (!name.endsWith(".bin")) continue;
+		const path = `${part.path}/${name}`;
+		const file = part.files.open(path, "read");
+		try {
+			const hasher = new FileHasher();
+			while (hasher.size < size) {
+				const chunk = file.read(hasher.size, Math.min(1024 * 1024, size - hasher.size));
+				if (!chunk.length) throw new DbError("CANNOT_READ_ALL_DATA", `Short read of ${path}`);
+				hasher.update(chunk);
+			}
+			if (!hasher.digest().every((byte, i) => byte === hash[i]))
+				throw new DbError("CHECKSUM_DOESNT_MATCH", `Checksum mismatch for ${path}`);
+		} finally {
+			file.close();
+		}
+	}
 }
 
 /** The parts of a table on its disks: loads them, puts new ones in the place of old ones, and removes what nobody needs. */
@@ -224,10 +260,19 @@ export class PartStore {
 		const outdated: FoundPart[] = [];
 		const load = (part: FoundPart): void => {
 			try {
-				this.parts.add(loadPart(part.disk.files, `${folder}/${part.folder}`, part.name, schema));
+				const loaded = loadPart(part.disk.files, `${folder}/${part.folder}`, part.name, schema);
+				verifyLocalData(loaded);
+				this.parts.add(loaded);
 				outdated.push(...part.covered);
 			} catch (error) {
 				if (error instanceof NotReady) throw new DbError("CANNOT_READ_ALL_DATA", `Files of part ${part.folder} are missing on its disk`);
+				if (!restore && !hasReplacement(part)) {
+					throw new UnrecoverablePart(
+						"CANNOT_READ_ALL_DATA",
+						`Cannot recover part ${part.folder} of ${this.#id().name}. ${String(error)}`,
+						{ cause: error },
+					);
+				}
 				this.log("error", `Detaching broken part ${part.folder}: ${error}`);
 				broken.push(part);
 				for (const one of part.covered) load(one);

@@ -301,3 +301,12 @@ CREATE QUOTA daily FOR INTERVAL 1 day MAX queries = 1000 TO alice;
 
 The second grant lets Alice use `table(…)`. Users from the file are changed in
 the file, those made with SQL by `ALTER USER`.
+
+### Damaged local parts
+
+Startup checks the stored hashes of active local MergeTree data files, including
+files that count-only queries would skip. This adds sequential reads at startup.
+If a broken part has no complete replacement at the same mutation version,
+queries to that stream fail and the damaged files stay in place. Other streams
+remain available. Preserve the directory and restore the part from a consistent
+backup before restarting. Remote data still loads on demand.
