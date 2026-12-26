@@ -92,6 +92,12 @@ export function isPart(sql: string, tables: readonly Table[], before: View, now:
 			JSON.stringify([...view].flatMap(([key, text]) => (key.startsWith("rows of ") ? [text] : [])).sort());
 		return rows(now) === rows(before);
 	}
+	const [, altered] = /^ALTER STREAM (\w+) .*\b(?:ADD|MODIFY|DROP|RENAME) COLUMN\b.*\b(?:DELETE|UPDATE)\b/.exec(sql) ?? [];
+	if (altered !== undefined && now.get(`SHOW CREATE ${altered}`) === before.get(`SHOW CREATE ${altered}`)) {
+		// The rows change before the columns do.
+		const count = (view: View): number => [...countRows(view, altered).values()].reduce((sum, times) => sum + times, 0);
+		return count(now) === count(after);
+	}
 	const [, replaced] = /^CREATE OR REPLACE (?:MATERIALIZED )?VIEW (\w+)/.exec(sql) ?? [];
 	if (replaced !== undefined) {
 		// The old view goes before the new one comes.
@@ -101,7 +107,8 @@ export function isPart(sql: string, tables: readonly Table[], before: View, now:
 	// A table that is made with the rows of a query is there before they are.
 	const [, inserted] = /^(?:INSERT INTO|CREATE STREAM(?=.* AS SELECT)) (\w+)/.exec(sql) ?? [];
 	const [, cleared] = /^(?:TRUNCATE|OPTIMIZE) STREAM (?:IF EXISTS )?(\w+)/.exec(sql) ?? [];
-	const [, changed, target] = /^ALTER STREAM (\w+) (?=.*(?:DROP|DETACH|DETACHED|REPLACE|MOVE) PARTITION)(?:.* TO TABLE (\w+))?/.exec(sql) ?? [];
+	const [, changed, target] =
+		/^ALTER STREAM (\w+) (?=.*(?:DROP|DETACH|DETACHED|REPLACE|MOVE) PARTITION)(?:.* TO TABLE (\w+))?/.exec(sql) ?? [];
 	// Each shard is told on its own.
 	const [, updated] = /^(?:ALTER STREAM|DELETE FROM) (\w+) .*\b(?:UPDATE|DELETE|WHERE|MATERIALIZE)\b/.exec(sql) ?? [];
 	const hasShards = (name: string): boolean => /shards = [2-9]/.test(after.get(`SHOW CREATE ${name}`) ?? "");
