@@ -37,9 +37,10 @@ try {
 	);
 	await db.insert("purchases", [{ customer: "Ada", amount: 12 }]);
 
+	let updates = 0;
 	for await (const { customer, total } of totals) {
 		console.log(`${customer}: ${total}`);
-		if (total !== "12") break;
+		if (++updates === 2) break;
 		await db.insert("purchases", [{ customer: "Ada", amount: "34.50" }]);
 	}
 
@@ -56,6 +57,10 @@ Ada: 12
 Ada: 46.5
 [ { orders: 2n, largest: '34.5' } ]
 ```
+
+The stream stays open for future purchases. Counting updates lets the
+loop finish after the second result regardless of how the decimal is
+formatted. Use `table(purchases)` for a finite query over stored rows.
 
 `Timeplus.open({ path: "./data" })` keeps everything in a folder and goes on
 where it was the next time.
