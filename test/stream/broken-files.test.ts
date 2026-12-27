@@ -74,9 +74,9 @@ test("only what the parts do not have comes from the log again after a crash", a
 		sequences("mixed", (text) => text.replace("seqs:2,2,0,2", "seqs:2,2,0,3"));
 	});
 	const ids = (name: string): Promise<string> => client.run(`select array_sort(group_array(id)) from table(${name})`);
-	assert.equal(await ids("broken"), "[1,1,2,3,4,12,13,14,15]");
+	assert.match(await ids("broken"), /Cannot recover part/);
 	assert.equal(await ids("gone"), "[1,2,3,4,12,13,14,15]");
-	assert.equal(await ids("mixed"), "[1,2,2,3,4,12,13,13,14,15]");
+	assert.match(await ids("mixed"), /Cannot recover part/);
 	await client.engine.stop();
 });
 

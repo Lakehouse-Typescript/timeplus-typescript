@@ -44,6 +44,8 @@ abstract class SpillingOperator extends GeneratorOperator {
 	}
 
 	override close(): void {
+		// The query can outlive its inputs. Release the closure that holds all groups on cancellation.
+		this.heldBytes = () => 0;
 		this.#data?.close();
 		super.close();
 	}

@@ -15,6 +15,8 @@ export interface MemoryLimits {
 	readonly query: number;
 	/** No merge begins while those that run have this much. */
 	readonly merges: number;
+	/** Check the server heap between blocks, even when the event loop is busy. */
+	checkHeap?: () => void;
 }
 
 /** Whose memory is limited. */

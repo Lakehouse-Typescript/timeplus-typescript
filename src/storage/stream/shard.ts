@@ -3,10 +3,11 @@ import { DbError } from "../../common/errors.ts";
 import type { QueryContext } from "../../interpreter/context.ts";
 import { writeParts } from "../mergetree/insert-sink.ts";
 import type { DataPart } from "../mergetree/part.ts";
+import { UnrecoverablePart } from "../mergetree/part-store.ts";
 import { type IdempotentKey, isValidRange, parseSequenceInfo, type SequenceInfo } from "../mergetree/sequence-info.ts";
 import type { StorageSettings } from "../mergetree/settings.ts";
 import { MergeTreeTable } from "../mergetree/table.ts";
-import type { LogEntry } from "../nativelog/entry.ts";
+import { FIRST_SN, type LogEntry } from "../nativelog/entry.ts";
 import type { LogOptions, LogReader, StreamLog } from "../nativelog/log.ts";
 import type { LogStore } from "../nativelog/log-store.ts";
 import { headOf, type LogRecord, operations, RecordReader } from "../nativelog/record.ts";
@@ -262,6 +263,17 @@ export class StreamShard {
 			infos.flatMap((info) => info.ranges),
 			saved,
 		);
+		const gap = ranges.find(({ start, end }) => start <= log.committedSn && end >= log.startSn);
+		if (gap) {
+			// A merge can drop ranges covered by the checkpoint. If it went missing, the apparent gap may already be in that part.
+			const merged = this.storage!.store.parts.active.find(
+				(part, i) => part.name.level > 0 && infos[i]!.ranges.every(({ start }) => start > gap.start),
+			);
+			if (merged || last >= log.nextSn) {
+				const reason = merged ? `merged part ${merged.name} may contain its rows` : `parts extend beyond the log at ${log.committedSn}`;
+				throw new UnrecoverablePart("CANNOT_READ_ALL_DATA", `Cannot recover parts at record ${gap.start} of ${this.#name}. The ${reason}`);
+			}
+		}
 		this.#committed = committed;
 		for (const range of ranges) this.#leave(await this.#recoverRange(range));
 		if (ranges.length > 0 && !this.hasRowsLeft) {
@@ -276,16 +288,20 @@ export class StreamShard {
 		this.#save();
 	}
 
-	/** Which records are in the parts. What makes no sense is left out, so that these records are read again. */
+	/** A live part without a range can already contain any of the rows we would replay. */
 	#sequencesOfParts(): SequenceInfo[] {
-		return this.storage!.store.parts.active.flatMap(({ content, name }) => {
-			if (!content.sequences) return [];
-			const { ranges, keys } = parseSequenceInfo(bytesToString(content.sequences));
-			const valid = ranges.filter(isValidRange);
-			for (const { start, end, index, parts } of ranges.filter((range) => !isValidRange(range))) {
-				this.#logMessage("error", `Part ${name} has a broken range of records (${start}, ${end}, ${index}, ${parts})`);
+		return this.storage!.store.parts.active.map(({ content, name }) => {
+			const info = content.sequences && parseSequenceInfo(bytesToString(content.sequences));
+			if (
+				!info?.ranges.length ||
+				info.ranges.some((range) => range.start < FIRST_SN || !Number.isSafeInteger(range.end) || !isValidRange(range))
+			) {
+				throw new UnrecoverablePart(
+					"CANNOT_READ_ALL_DATA",
+					`Cannot recover part ${name} of ${this.#name}. Missing or invalid sequences in sn.txt`,
+				);
 			}
-			return [{ ranges: valid, keys }];
+			return info;
 		});
 	}
 
@@ -537,9 +553,16 @@ export class StreamShard {
 				const written = (isNew && (await this.#writeElsewhere(batch, entries))) || this.#writeHere(batch, entries);
 				await store.settled(written);
 				count = written.length;
+				if (range?.parts && count !== range.parts.count) {
+					for (const part of written) store.discard(part);
+					throw new UnrecoverablePart(
+						"CANNOT_READ_ALL_DATA",
+						`Cannot recover parts for records ${first} to ${last}. Expected ${range.parts.count} parts, got ${count}`,
+					);
+				}
 				for (const part of written) {
-					const { index, parts } = parseSequenceInfo(bytesToString(part.content.sequences!)).ranges[0]!;
-					const isThere = range?.parts?.count === parts && !range.parts.missing.includes(index);
+					const { index } = parseSequenceInfo(bytesToString(part.content.sequences!)).ranges[0]!;
+					const isThere = range?.parts && !range.parts.missing.includes(index);
 					if (isThere || done.has(index)) {
 						store.discard(part);
 						continue;
@@ -552,6 +575,7 @@ export class StreamShard {
 				maintenance.trigger();
 				return undefined;
 			} catch (error) {
+				if (error instanceof UnrecoverablePart) throw error;
 				const message = `Failed to write records from ${first} to ${last} into parts: ${error}`;
 				this.#logMessage("error", message);
 			}

@@ -276,6 +276,7 @@ export class Server implements ServerCore {
 	async start(): Promise<void> {
 		if (this.#ownsEngine) {
 			this.#heapWatch = new HeapWatch((used, limit) => makeRoom(this.engine, used, limit));
+			if (this.engine.memoryLimits) this.engine.memoryLimits.checkHeap = () => this.#heapWatch?.check();
 			this.#followRequirements();
 			await this.engine.start();
 			this.#watch();
@@ -437,6 +438,7 @@ export class Server implements ServerCore {
 		for (const socket of this.#sockets) socket.destroy();
 		this.#sessions.clear();
 		this.#collector.stop();
+		if (this.#heapWatch && this.engine.memoryLimits) delete this.engine.memoryLimits.checkHeap;
 		this.#heapWatch?.stop();
 		await this.#requirements?.stop();
 		if (this.#ownsEngine) await this.engine.stop();

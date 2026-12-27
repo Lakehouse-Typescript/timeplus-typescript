@@ -110,6 +110,7 @@ class QueryPace implements Pace {
 
 	/** Must be asked before a source is read. Returns false if there was enough reading. */
 	mayRead(): boolean {
+		this.#context.engine.memoryLimits?.checkHeap?.();
 		this.#context.checkCancelled();
 		if (!this.#speed.checkTime(this.#elapsed)) return false;
 		const { readRows, readBytes, totalRowsToRead } = this.#context.progress;

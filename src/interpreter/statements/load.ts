@@ -73,6 +73,7 @@ export async function loadTables(
 			if (database !== undefined) throw error;
 			fail(`${table.id.database}.${table.id.name}`, error);
 			catalog.forget(table);
+			if (error instanceof UnrecoverablePart) catalog.recordLoadError(table.id.database, table.id.name, error);
 			try {
 				await table.shutdown();
 			} catch (error) {

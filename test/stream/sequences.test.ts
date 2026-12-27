@@ -37,12 +37,20 @@ test("parts that were not written are named", () => {
 	});
 });
 
-test("ranges that do not fit together count as missing", () => {
-	assert.deepEqual(missingRanges([range(1, 3, 0, 2), range(1, 4, 1, 2)], 0).ranges, [{ start: 1, end: 3 }]);
-	// The same part twice does not make up for the other.
-	assert.deepEqual(missingRanges([range(1, 3, 0, 2), range(1, 3, 0, 2)], 0).ranges, [
-		{ start: 1, end: 3, parts: { count: 2, missing: [1] } },
-	]);
+test("conflicting live parts cannot be replayed on top of their own rows", () => {
+	for (const ranges of [
+		[range(1, 3, 0, 2), range(1, 4, 1, 2)],
+		[range(1, 3, 0, 2), range(1, 3, 0, 2)],
+		[range(10, 20, 0, 2_000_000)],
+		[range(10, 20, 5, 3)],
+		[range(10, 20, 0, 3), range(10, 20, 1, 5)],
+		[range(10, 20, 0, 2), range(10, 10, 1, 2)],
+		[range(10, 20), range(10, 20)],
+		[range(1, 3, 0, 2), range(1, 1, 1, 2), range(2, 2, 1, 2)],
+		[range(2, 10), range(5, 7), range(12, 12)],
+	]) {
+		assert.throws(() => missingRanges(ranges, ranges[0]!.start - 1), /Cannot recover parts/);
+	}
 });
 
 /** [ranges of the parts, committed before, missing, committed, last], as in the unit tests of Proton. */
@@ -60,16 +68,7 @@ const cases: readonly (readonly [ranges: SequenceRange[], before: number, missin
 	// The number that was saved is in the middle of a range.
 	[[range(10, 20, 2, 3)], 15, [part(10, 20, 3, [0, 1])], 15, 20],
 	[[range(6, 10)], 8, [], 8, 10],
-	// Files that are broken.
-	[[range(10, 20, 0, 2_000_000)], 9, [{ start: 10, end: 20 }], 9, 20],
-	[[range(10, 20, 5, 3)], 9, [{ start: 10, end: 20 }], 9, 20],
-	[[range(10, 20, 0, 3), range(10, 20, 1, 5)], 9, [{ start: 10, end: 20 }], 9, 20],
-	[[range(10, 20, 0, 2), range(10, 10, 1, 2)], 9, [{ start: 10, end: 20 }], 9, 20],
-	[[range(10, 20), range(10, 20)], 9, [], 20, 20],
 	[[range(4, 4, 1, 2)], 3, [part(4, 4, 2, [0])], 3, 4],
-	[[range(1, 3, 0, 2), range(1, 1, 1, 2), range(2, 2, 1, 2)], 0, [{ start: 1, end: 3 }], 0, 3],
-	// Records that were written twice. Proton would write those from 8 to 10 once more.
-	[[range(2, 10), range(5, 7), range(12, 12)], 1, [{ start: 11, end: 11 }], 10, 12],
 ];
 
 test("records that are missing after a crash", () => {

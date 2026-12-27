@@ -1,5 +1,6 @@
 import type { Files } from "../files.ts";
-import { compareRanges, type IdempotentKey, type SequenceRange } from "../mergetree/sequence-info.ts";
+import { UnrecoverablePart } from "../mergetree/part-store.ts";
+import { compareRanges, type IdempotentKey, isValidRange, type SequenceRange } from "../mergetree/sequence-info.ts";
 
 /** Records of the log whose rows are not in the parts, or not all of them. */
 export interface MissingRange {
@@ -21,42 +22,37 @@ export interface MissingRanges {
 /** More partitions than any one block is split into. A larger number is a sign of a broken file. */
 const mostParts = 1 << 16;
 
-/** What of a range is not there, if anything. `group` has the ranges with the same start. */
-function missingOf(group: readonly SequenceRange[]): MissingRange | undefined {
-	const [{ start, end, parts }] = group as [SequenceRange];
-	const isConsistent = group.every((range) => range.end === end && range.parts === parts);
-	const present = new Set(group.map(({ index }) => index));
-	if (isConsistent && present.size === Math.max(parts, 1)) return undefined;
-	if (isConsistent && parts === 0) return undefined;
-	if (!isConsistent || parts < 0 || parts > mostParts || group.some(({ index }) => index < 0 || index >= parts)) return { start, end };
-	const missing: number[] = [];
-	for (let index = 0; index < parts; index++) if (!present.has(index)) missing.push(index);
-	return { start, end, parts: { count: parts, missing } };
-}
-
-/** Finds the records that have to be read again after a crash. `ranges` are those of all parts; records up to `committed` are in them. */
+/** Finds the records that have to be read again after a crash. All ranges come from parts whose rows are still visible. */
 export function missingRanges(ranges: readonly SequenceRange[], committed: number): MissingRanges {
-	// Merged parts keep one range even if it is not needed any more. The records between it and the next one are not missing.
+	// Merged parts may retain one range even when it is already committed.
 	const sorted = ranges.filter((range) => range.end > committed).sort(compareRanges);
 	const missing: MissingRange[] = [];
 	let next = committed + 1;
-	let end = committed;
-	// All rows of the records up to this one are read again.
-	let readAgain = committed;
+	let last = committed;
 	for (let i = 0; i < sorted.length; ) {
-		const { start } = sorted[i]!;
-		const group: SequenceRange[] = [];
-		while (sorted[i]?.start === start) group.push(sorted[i++]!);
-		if (end + 1 < start) missing.push({ start: end + 1, end: start - 1 });
-		const found = missingOf(group);
-		if (found) {
-			if (found.end > readAgain) missing.push(found);
-			if (!found.parts) readAgain = Math.max(readAgain, found.end);
-		} else if (start === next) next = group[0]!.end + 1;
-		// Ranges overlap if records were written twice. Those of the longer one are there.
-		end = Math.max(end, group[0]!.end);
+		const { start, end, parts } = sorted[i]!;
+		const present = new Set<number>();
+		// Replaying a whole range on conflicting metadata would duplicate the rows of the surviving parts.
+		const overlaps = i > 0 && start <= last;
+		while (sorted[i]?.start === start) {
+			const range = sorted[i++]!;
+			if (overlaps || !isValidRange(range) || parts > mostParts || range.end !== end || range.parts !== parts || present.has(range.index)) {
+				throw new UnrecoverablePart(
+					"CANNOT_READ_ALL_DATA",
+					`Cannot recover parts with conflicting sequence information at record ${start}`,
+				);
+			}
+			present.add(range.index);
+		}
+		if (last + 1 < start) missing.push({ start: last + 1, end: start - 1 });
+		if (present.size < parts) {
+			const absent: number[] = [];
+			for (let index = 0; index < parts; index++) if (!present.has(index)) absent.push(index);
+			missing.push({ start, end, parts: { count: parts, missing: absent } });
+		} else if (start === next) next = end + 1;
+		last = end;
 	}
-	return { ranges: missing, committed: next - 1, last: Math.max(end, committed) };
+	return { ranges: missing, committed: next - 1, last };
 }
 
 /** Names of blocks that were inserted lately, so that a block that comes twice is taken once. The oldest names are forgotten first. */
