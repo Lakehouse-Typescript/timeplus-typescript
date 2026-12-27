@@ -4,6 +4,7 @@ import { build } from "esbuild";
 // and shared chunks beside the worker it resolves relative to import.meta.url.
 await build({
 	entryPoints: [
+		"src/error-catalog.ts",
 		"src/index.ts",
 		"src/node.ts",
 		"src/server/index.ts",

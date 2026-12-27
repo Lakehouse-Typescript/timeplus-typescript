@@ -168,6 +168,11 @@ program can also open these ports for the database that it uses itself. See the
   Proton
 - [How the code is laid out](docs/architecture.md)
 
+## Handle errors
+
+Import `TimeplusError` from
+`timeplus-typescript/errors`. Use `codeName` for the symbolic name and `code` for the corresponding server number.
+
 ## License
 
 Apache-2.0. The engine follows the source code of Timeplus Proton, which is
