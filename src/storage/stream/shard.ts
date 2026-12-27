@@ -65,6 +65,11 @@ export function logOptions(settings: StorageSettings, defaults: LogOptions, kind
 	};
 }
 
+/** During startup a gap may contain retries or commands that need no new rows. */
+interface ReplayRange extends MissingRange {
+	readonly checkInsert?: (sn: number) => void;
+}
+
 /** Records with the same columns that go into parts together. */
 interface Batch {
 	readonly start: number;
@@ -263,19 +268,22 @@ export class StreamShard {
 			infos.flatMap((info) => info.ranges),
 			saved,
 		);
-		const gap = ranges.find(({ start, end }) => start <= log.committedSn && end >= log.startSn);
-		if (gap) {
-			// A merge can drop ranges covered by the checkpoint. If it went missing, the apparent gap may already be in that part.
-			const merged = this.storage!.store.parts.active.find(
-				(part, i) => part.name.level > 0 && infos[i]!.ranges.every(({ start }) => start > gap.start),
-			);
-			if (merged || last >= log.nextSn) {
-				const reason = merged ? `merged part ${merged.name} may contain its rows` : `parts extend beyond the log at ${log.committedSn}`;
-				throw new UnrecoverablePart("CANNOT_READ_ALL_DATA", `Cannot recover parts at record ${gap.start} of ${this.#name}. The ${reason}`);
+		// A merge can omit ranges covered by a checkpoint. If it went missing, earlier inserts may already be in that part.
+		let mergedBefore = 0;
+		if (ranges.length) {
+			for (const [i, part] of this.storage!.store.parts.active.entries()) {
+				if (part.name.level === 0) continue;
+				const first = infos[i]!.ranges.reduce((min, range) => Math.min(min, range.start), Infinity);
+				mergedBefore = Math.max(mergedBefore, first);
 			}
 		}
+		const checkInsert = (sn: number): void => {
+			if (sn >= mergedBefore && last < log.nextSn) return;
+			const reason = sn < mergedBefore ? "a merged part may contain its rows" : `parts extend beyond the log at ${log.committedSn}`;
+			throw new UnrecoverablePart("CANNOT_READ_ALL_DATA", `Cannot recover parts at record ${sn} of ${this.#name} because ${reason}`);
+		};
 		this.#committed = committed;
-		for (const range of ranges) this.#leave(await this.#recoverRange(range));
+		for (const range of ranges) this.#leave(await this.#recoverRange({ ...range, checkInsert }));
 		if (ranges.length > 0 && !this.hasRowsLeft) {
 			this.#logMessage("information", `Recovered ${ranges.length} missing ranges of records up to ${last}`);
 		}
@@ -313,7 +321,7 @@ export class StreamShard {
 	}
 
 	/** Reads records again whose parts, or some of them, are missing. Gives those that cannot be written. */
-	async #recoverRange(range: MissingRange): Promise<MissingRange[]> {
+	async #recoverRange(range: ReplayRange): Promise<MissingRange[]> {
 		const log = this.#log!;
 		const start = Math.max(range.start, log.startSn);
 		const end = Math.min(range.end, log.committedSn);
@@ -328,10 +336,10 @@ export class StreamShard {
 			entries.push(...reader.read(readSize).filter(({ sn }) => sn <= end));
 			// Records of parts that are there have to stay together.
 			if (range.parts) continue;
-			left.push(...(await this.#commit(entries, { ...range, skipsCommands: true })));
+			left.push(...(await this.#commit(entries, range)));
 			entries = [];
 		}
-		if (entries.length > 0) left.push(...(await this.#commit(entries, { ...range, skipsCommands: true })));
+		if (entries.length > 0) left.push(...(await this.#commit(entries, range)));
 		return left;
 	}
 
@@ -481,7 +489,7 @@ export class StreamShard {
 	}
 
 	/** Moves records to the parts. With a `range` they are those of parts that are gone, and those that cannot be written are given back. */
-	async #commit(entries: readonly LogEntry[], range?: MissingRange & { readonly skipsCommands: boolean }): Promise<MissingRange[]> {
+	async #commit(entries: readonly LogEntry[], range?: ReplayRange): Promise<MissingRange[]> {
 		const left: MissingRange[] = [];
 		let batch: Batch | undefined;
 		const finish = async (end: number): Promise<void> => {
@@ -504,10 +512,11 @@ export class StreamShard {
 			if (operation !== operations.insert) {
 				await finish(last || sn - 1);
 				// Parts that come after a command show that it was carried out.
-				if (!range?.skipsCommands) await this.#runCommand(entry);
+				if (!range) await this.#runCommand(entry);
 				last = sn;
 				continue;
 			}
+			range?.checkInsert?.(sn);
 			if (batch && batch.version !== schemaVersion) await finish(last);
 			batch ??= { start: sn, version: schemaVersion, entries: [], keys: [] };
 			batch.entries.push(entry);
