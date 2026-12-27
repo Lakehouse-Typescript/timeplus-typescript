@@ -173,6 +173,17 @@ program can also open these ports for the database that it uses itself. See the
 Import `TimeplusError` from
 `timeplus-typescript/errors`. Use `codeName` for the symbolic name and `code` for the corresponding server number.
 
+## Count shards in a query plan
+
+Use `EXPLAIN PIPELINE` with `optimize_skip_unused_shards` enabled. The
+three-shard fixture reads one shard for `id = 1` and zero for contradictory
+conditions on the same key.
+
+```sh
+npm ci
+node --experimental-strip-types --test test/stream/prune.test.ts
+```
+
 ## License
 
 Apache-2.0. The engine follows the source code of Timeplus Proton, which is
