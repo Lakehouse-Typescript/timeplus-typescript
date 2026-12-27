@@ -17,3 +17,4 @@ export type { ValueOptions } from "./library/from-columns.ts";
 export type { Parameters } from "./library/parameters.ts";
 export { type ConnectOptions, type OpenOptions, Timeplus } from "./library/timeplus.ts";
 export { type Files, MemoryFiles, type OpenFile } from "./storage/files.ts";
+export { isTimeplusError } from "./library/errors.ts";

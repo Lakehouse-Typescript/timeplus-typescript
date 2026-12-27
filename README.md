@@ -170,8 +170,10 @@ program can also open these ports for the database that it uses itself. See the
 
 ## Handle errors
 
-Import `TimeplusError` from
-`timeplus-typescript/errors`. Use `codeName` for the symbolic name and `code` for the corresponding server number.
+Import `isTimeplusError` from `timeplus-typescript` or
+`timeplus-typescript/errors`. `isTimeplusError(error, 60)` narrows
+`error.code` to `60`. Pass several values to match any of them, or just
+`error` to match the class. Read `codeName` for the symbolic name.
 
 ## Count shards in a query plan
 

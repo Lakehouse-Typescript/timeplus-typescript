@@ -35,3 +35,14 @@ export function publicError(error: unknown, signal?: AbortSignal): unknown {
 	const isLimit = error instanceof RangeError || (error instanceof Error && error.name === "InternalError");
 	return isLimit ? new TimeplusError(toDbError(error)) : error;
 }
+
+/** Match TimeplusError and optionally narrow its code. */
+export function isTimeplusError<Value extends TimeplusError["code"]>(
+	error: unknown,
+	code: Value,
+	...others: Value[]
+): error is TimeplusError & { readonly code: Value };
+export function isTimeplusError(error: unknown, ...codes: TimeplusError["code"][]): error is TimeplusError;
+export function isTimeplusError(error: unknown, ...codes: TimeplusError["code"][]): error is TimeplusError {
+	return error instanceof TimeplusError && (codes.length === 0 || codes.includes(error.code));
+}
