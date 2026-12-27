@@ -12,7 +12,7 @@ types, the same column names and the same errors.
 | The same tests in Chromium | 1,764 of 1,773, see [In the browser](#in-the-browser) |
 | Proton's tests with shell scripts | 256 of 257, run with the real `proton client` |
 | Proton's streaming tests | 826 of 828: the same rows, rows in another order where the order is free, or the rows that the test expects. The last two change from run to run in Proton too: one reads a stream three times in one query, and any reader can be first; the other shows a sum every millisecond while rows reach three shards |
-| Examples in the documentation of Timeplus | 1,285 of 1,291, not counting what differs by nature: random values, times, paths |
+| Examples in the documentation of Timeplus | 1,285 of 1,291 after excluding variable output such as random values, times and paths |
 | Files | 40 streams, tables and logs, written by one and read by the other, in both directions |
 | Crashes | Killed over 1,000 times in the middle of inserts, merges, views and changes of tables: every row of a stream or table whose insert was answered is there, once. Views go on from their last checkpoint and write what came after it again, as in Proton |
 | Long run | 17 million rows in 14 minutes with live queries, none lost or doubled, level memory |
@@ -28,15 +28,14 @@ tables and the 94 of the server, with the types, defaults and checks of Proton.
 Statements, profiles, drivers and configuration files work as they are. What
 changes rows, errors, texts, limits or stored data does the same as in Proton.
 
-Some settings are for things that this engine decides itself, so there is
-nothing to tune:
+The engine manages the following settings automatically.
 
 | Settings for | What the engine does |
 |---|---|
 | Threads, caches, sizes of buffers, compiled code, ways to read files | It chooses them. The rows are the same with every value. |
 | Replicas, shards and clusters | One server has all data. `remote` reads from other servers. |
 | Profilers and traces of the program | The tools of Node.js look inside, for example `node --prof`. |
-| What the code of Proton has a name for, but no query reaches | The value is kept and shown in `system.settings`. |
+| Settings reserved by Proton for internal use | The value is kept and shown in `system.settings`. |
 
 `test/settings/without-effect.ts` lists each of these names with its reason, and
 a test takes care that the list is right.
@@ -112,5 +111,5 @@ of esbuild and of webpack are both tested this way.
 - A copy of the data folder is a complete backup, and a server that starts with
   it goes on from there. [Operation](operation.md) says how to make one;
   `BACKUP` and `RESTORE` answer with that advice.
-- Int64 values come to JavaScript as `bigint` and decimals as strings, so that
-  no digit is lost. [Options](api.md) turn them into numbers.
+- To preserve all digits, JavaScript receives Int64 values as `bigint` and
+  decimals as strings. [Options](api.md) convert them to numbers.

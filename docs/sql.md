@@ -81,7 +81,7 @@ window_start             n  total
 |---|---|
 | `tumble(s, at, 5s)` | One after the other, 5 seconds each. |
 | `hop(s, at, 1s, 5s)` | 5 seconds long, and a new one starts every second. |
-| `session(s, at, 5s)` | Lasts until no row has come for 5 seconds. |
+| `session(s, at, 5s)` | Ends after 5 seconds of inactivity. |
 
 Each has the columns `window_start` and `window_end`. The column with the time
 can be left out, and is `_tp_time` then.
@@ -92,12 +92,12 @@ can be left out, and is `_tp_time` then.
 
 | | |
 |---|---|
-| `EMIT PERIODIC 2s` | Every two seconds. This is what aggregates without a window do if you say nothing. |
+| `EMIT PERIODIC 2s` | Every two seconds. The default for unwindowed aggregates. |
 | `EMIT ON UPDATE` | As soon as a result changes, and only what has changed. |
 | `EMIT ON UPDATE WITH BATCH 100ms` | The same, at most ten times a second. |
-| `EMIT AFTER WINDOW CLOSE` | When a window ends. This is what windows do if you say nothing. |
+| `EMIT AFTER WINDOW CLOSE` | When the window ends. The default for windowed aggregates. |
 | `EMIT AFTER WINDOW CLOSE WITH DELAY 2s` | Two seconds later, so that rows can come late. |
-| `EMIT TIMEOUT 5s` | Closes a window when nothing has come for five seconds. |
+| `EMIT TIMEOUT 5s` | Closes the window after five seconds of inactivity. |
 | `EMIT CHANGELOG` | Results with `_tp_delta`: -1 takes back an earlier result, 1 gives the new one. |
 
 ```sql live
@@ -155,7 +155,7 @@ Use the latest value per group when reading cumulative totals.
 A checkpointed view with one native stream source and its own target can
 suppress identical replays in the stored history. Add
 `SETTINGS deduplicate_view_replay = 1` to the SELECT when creating the view.
-The default is off. This option cannot be combined with `idempotent_id`.
+The default is off. Choose either `deduplicate_view_replay = 1` or `idempotent_id`.
 
 The key includes the view, checkpoint, source position, output order and a
 digest of the projected block. A later input that produces the same total
@@ -163,7 +163,8 @@ still gets its own row. Computing the digest costs an extra serialization.
 The guard is bounded by `max_idempotent_ids` on the target. Changed block
 boundaries, different output or an evicted key can still produce another
 row. Live subscribers can observe repeated log entries before the storage
-engine filters them. This option gives no exactly-once delivery guarantee.
+engine filters them. Replay protection is best effort. For exactly-once effects,
+make downstream processing idempotent.
 
 `CREATE MATERIALIZED VIEW v INTO target
 AS …` writes into a stream of yours or into an external one.
@@ -282,11 +283,11 @@ Grace     2
 | `default_hash_table = 'hybrid'` | For `GROUP BY` |
 | `default_hash_join = 'hybrid'` | For joins |
 | `max_hot_keys` | So many keys stay in memory. It is 100000 if you leave it out. |
-| `aggregate_state_ttl_sec`, `join_state_ttl_sec` | Keys in the files can be forgotten so many seconds after they were last written there. A key that comes again then starts from nothing. |
+| `aggregate_state_ttl_sec`, `join_state_ttl_sec` | Seconds after the last write before a stored key becomes eligible for eviction. After eviction the key starts with fresh state. |
 
-Keys are forgotten when files are put together, as in Proton: later than the
-time says, and not at all while there is little in the files. In the browser
-all keys are in memory, and are forgotten in the same way.
+As in Proton, eviction runs during file merges. Keys can remain past their
+TTL indefinitely when files stay small enough to skip merging. Browser
+queries keep all keys in memory and apply the same eviction rules.
 
 ## Look back
 

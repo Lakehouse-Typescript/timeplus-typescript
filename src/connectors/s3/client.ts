@@ -146,9 +146,14 @@ export class S3Client {
 		if (delimiter) query.push(["delimiter", delimiter]);
 		if (startAfter) query.push(["start-after", startAfter]);
 		if (most) query.push(["max-keys", String(most)]);
+		const seen = new Set<string>();
 		for (let next: string | undefined; ; ) {
 			const own: [string, string][] = next === undefined ? [] : [["continuation-token", next]];
 			const page = readPage(await this.#body({ method: "GET", query: [...query, ...own], signal }));
+			if (page.next !== undefined) {
+				if (seen.has(page.next)) throw new S3Error(200, "InvalidResponse", "The listing repeated a continuation token");
+				seen.add(page.next);
+			}
 			yield page;
 			next = page.next;
 			if (next === undefined) return;
@@ -188,11 +193,9 @@ export class S3Client {
 		if (end !== undefined && end <= start) return new Uint8Array();
 		const chunks: Uint8Array[] = [];
 		let size = 0;
-		const reader = (await this.open(key, { start, end, signal })).getReader();
-		for (;;) {
-			const { done, value } = await reader.read();
-			if (done) break;
-			chunks.push(value);
+		for await (const value of await this.open(key, { start, end, signal })) {
+			// Transports can reuse the same buffer for the next read.
+			chunks.push(new Uint8Array(value));
 			size += value.length;
 		}
 		if (chunks.length === 1) return chunks[0]!;
@@ -206,8 +209,11 @@ export class S3Client {
 	}
 
 	/** Reads an object piece by piece. If the connection breaks, it goes on where it was, unless the object has changed. */
-	async open(key: string, { start = 0, end, signal }: S3Range & Stoppable = {}): Promise<ReadableStream<Uint8Array>> {
+	async open(key: string, { start = 0, end, signal: caller }: S3Range & Stoppable = {}): Promise<ReadableStream<Uint8Array>> {
+		const stop = new AbortController();
+		const signal = caller ? AbortSignal.any([caller, stop.signal]) : stop.signal;
 		let at = start;
+		let skipped = 0;
 		let etag: string | null = null;
 		/** What the server has said of the length, so that an answer that is too short is noticed. */
 		let last = end;
@@ -218,19 +224,16 @@ export class S3Client {
 			etag ??= answer.headers.get("etag");
 			const length = answer.headers.get("content-length");
 			// A server that does not know ranges sends everything.
-			let skipped = answer.status === 200 ? at : 0;
+			skipped = answer.status === 200 ? at : 0;
 			if (length !== null && !answer.headers.has("content-encoding")) {
 				const until = at - skipped + Number(length);
 				last = end === undefined ? until : Math.min(end, until);
 			}
-			const reader = answer.body?.getReader();
-			while (reader && skipped > 0) {
-				const { done, value } = await this.#inTime(reader.read());
-				if (done) break;
-				if (value.length > skipped) return withFirst(reader, value.subarray(skipped));
-				skipped -= value.length;
+			if (signal.aborted) {
+				void answer.body?.cancel(signal.reason).catch(() => {});
+				signal.throwIfAborted();
 			}
-			return reader;
+			return answer.body?.getReader();
 		};
 		const { readTries, limits } = this.#options;
 		const most = readTries ?? this.#retries + 1;
@@ -254,34 +257,51 @@ export class S3Client {
 			}
 		};
 		let reader = await askAgain();
+		const release = (reason?: unknown): void => {
+			if (!reader) return;
+			void reader.cancel(reason).catch(() => {});
+			reader.releaseLock();
+			reader = undefined;
+		};
+		const abort = (): void => release(signal.reason);
+		signal.addEventListener("abort", abort, { once: true });
+		if (signal.aborted) abort();
 		return new ReadableStream<Uint8Array>(
 			{
 				pull: async (controller) => {
-					while (reader) {
-						try {
-							signal?.throwIfAborted();
-							const { done, value } = await this.#inTime(reader.read());
-							if (done && last !== undefined && at < last) throw new Error(`The answer ends after ${at} of ${last} bytes`);
-							const rest = last === undefined ? Number.POSITIVE_INFINITY : last - at;
-							if (done || rest <= 0) break;
-							const piece = value.length > rest ? value.subarray(0, rest) : value;
-							at += piece.length;
-							progress += piece.length;
-							if (progress >= 2 ** 20) failures = progress = 0;
-							await limits?.read?.pass(piece.length, limits.counters, signal);
-							controller.enqueue(piece);
-							return;
-						} catch (error) {
-							reader.cancel().catch(() => {});
-							reader = await askAgain(error);
+					try {
+						while (reader && (last === undefined || at < last)) {
+							try {
+								const { done, value } = await this.#inTime(reader.read());
+								signal.throwIfAborted();
+								if (done && last !== undefined && at < last) throw new Error(`The answer ends after ${at} of ${last} bytes`);
+								if (done) break;
+								if (skipped >= value.length) {
+									skipped -= value.length;
+									continue;
+								}
+								const piece = value.subarray(skipped, last === undefined ? undefined : skipped + last - at);
+								skipped = 0;
+								await limits?.read?.pass(piece.length, limits.counters, signal);
+								signal.throwIfAborted();
+								at += piece.length;
+								progress += piece.length;
+								if (progress >= 2 ** 20) failures = progress = 0;
+								controller.enqueue(piece);
+								if (last === undefined || at < last) return;
+							} catch (error) {
+								release(error);
+								reader = await askAgain(error);
+							}
 						}
+						signal.throwIfAborted();
+						controller.close();
+						release();
+					} finally {
+						if (!reader) signal.removeEventListener("abort", abort);
 					}
-					reader?.cancel().catch(() => {});
-					controller.close();
 				},
-				cancel: async (reason) => {
-					await reader?.cancel(reason);
-				},
+				cancel: (reason) => stop.abort(reason),
 			},
 			{ highWaterMark: 0 },
 		);
@@ -400,7 +420,7 @@ export class S3Client {
 		] as const;
 		await this.#waitToWrite(bytes, signal);
 		const { headers, body } = await this.#send({ method: "PUT", key, query, body: bytes, signal });
-		await body?.cancel();
+		void body?.cancel().catch(() => {});
 		return headers.get("etag") ?? "";
 	}
 
@@ -448,11 +468,19 @@ export class S3Client {
 		}
 	}
 
-	#inTime<Value>(work: Promise<Value>, extra = 0): Promise<Value> {
+	#inTime<Value>(work: Promise<Value>, extra = 0, signal?: AbortSignal): Promise<Value> {
 		const { timeout = 30_000 } = this.#options;
-		return new Promise((done, failed) => {
-			const timer = setTimeout(() => failed(new Error("Timeout")), timeout + extra);
-			work.then(done, failed).finally(() => clearTimeout(timer));
+		let timer: ReturnType<typeof setTimeout> | undefined;
+		let abort: () => void;
+		return new Promise<Value>((done, failed) => {
+			timer = setTimeout(() => failed(new Error("Timeout")), timeout + extra);
+			abort = () => failed(signal!.reason);
+			if (signal?.aborted) abort();
+			else signal?.addEventListener("abort", abort, { once: true });
+			work.then(done, failed);
+		}).finally(() => {
+			clearTimeout(timer);
+			signal?.removeEventListener("abort", abort);
 		});
 	}
 
@@ -471,6 +499,7 @@ export class S3Client {
 				const answer = await this.#inTime(
 					this.#fetch(request, signal ? AbortSignal.any([signal, stop.signal]) : stop.signal),
 					(body?.length ?? 0) / 1000,
+					signal,
 				);
 				if (answer.ok) return answer;
 				error = readError(answer.status, answer.statusText, new Uint8Array(await this.#inTime(answer.arrayBuffer())));
@@ -546,28 +575,20 @@ export class S3Client {
 			own.push(...signHeaders({ method, host, path, query }, signed, payload, keys, { region: this.#regionNow, service: "s3" }));
 		}
 		const search = query.length > 0 ? `?${encodeQuery(query)}` : "";
-		return fetch(`${protocol}//${host}${encodePath(path)}${search}`, {
+		signal.throwIfAborted();
+		const response = await fetch(`${protocol}//${host}${encodePath(path)}${search}`, {
 			method,
 			headers: own,
 			redirect: "manual",
 			signal,
 			...(body && { body: body as Uint8Array<ArrayBuffer> }),
 		});
+		if (signal.aborted) {
+			void response.body?.cancel(signal.reason).catch(() => {});
+			signal.throwIfAborted();
+		}
+		return response;
 	}
-}
-
-/** Puts a piece that was read already before the others. */
-function withFirst(reader: ReadableStreamDefaultReader<Uint8Array>, piece: Uint8Array): ReadableStreamDefaultReader<Uint8Array> {
-	const stream = new ReadableStream<Uint8Array>({
-		start: (controller) => controller.enqueue(piece),
-		async pull(controller) {
-			const { done, value } = await reader.read();
-			if (done) controller.close();
-			else controller.enqueue(value);
-		},
-		cancel: (reason) => reader.cancel(reason),
-	});
-	return stream.getReader();
 }
 
 /** XML cannot hold all letters. */

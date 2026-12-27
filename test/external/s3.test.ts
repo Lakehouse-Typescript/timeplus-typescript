@@ -197,3 +197,96 @@ test("stops when it is told to", async () => {
 	assert.ok(Date.now() - start < 1000);
 	await assert.rejects(client.get("a/../b"), S3Error);
 });
+
+test("a range closes on its last byte even when the server ignores the range and keeps streaming", async () => {
+	let canceled = false;
+	const body = new ReadableStream<Uint8Array>({
+		start(controller) {
+			controller.enqueue(stringToBytes("01"));
+			controller.enqueue(stringToBytes("23456789"));
+		},
+		cancel() {
+			canceled = true;
+			return new Promise<void>(() => {});
+		},
+	});
+	const { client, asked } = clientWith([() => new Response(body)]);
+	assert.equal(bytesToString(await client.get("k", { start: 3, end: 6 })), "345");
+	assert.equal(canceled, true);
+	assert.equal(body.locked, false);
+	assert.equal(asked.length, 1);
+});
+
+test("an aborted read releases even a stalled server and skips retries", async () => {
+	const stop = new AbortController();
+	const reason = new Error("stop reading");
+	let canceled: unknown;
+	const body = new ReadableStream<Uint8Array>(
+		{
+			pull() {
+				stop.abort(reason);
+			},
+			cancel(error) {
+				canceled = error;
+			},
+		},
+		{ highWaterMark: 0 },
+	);
+	const { client, asked } = clientWith([() => new Response(body)]);
+	await assert.rejects(client.get("k", { signal: stop.signal }), (error) => error === reason);
+	assert.equal(body.locked, false);
+	assert.equal(canceled, reason);
+	assert.equal(asked.length, 1);
+});
+
+test("object reads preserve bytes from a reused buffer and release on early cancellation", async () => {
+	const chunk = new Uint8Array(1);
+	const bytes = new ReadableStream<Uint8Array>(
+		{
+			pull(controller) {
+				if (chunk[0] === 3) return controller.close();
+				chunk[0]++;
+				controller.enqueue(chunk);
+			},
+		},
+		{ highWaterMark: 0 },
+	);
+	const unused = new ReadableStream<Uint8Array>();
+	const { client } = clientWith([() => new Response(bytes), () => new Response(unused)]);
+	assert.deepEqual(await client.get("k"), Uint8Array.of(1, 2, 3));
+	assert.equal(bytes.locked, false);
+	await (await client.open("k")).cancel();
+	assert.equal(unused.locked, false);
+});
+
+test("object pagination rejects missing and repeated continuation tokens", async () => {
+	for (const tokens of [["a", "b", "a"], [""]]) {
+		const { client, asked } = clientWith(
+			tokens.map((token) => () => new Response(`<IsTruncated>true</IsTruncated><NextContinuationToken>${token}</NextContinuationToken>`)),
+		);
+		const pages = client.list();
+		for (let index = 1; index < tokens.length; index++) assert.equal((await pages.next()).done, false);
+		await assert.rejects(pages.next(), { code: "InvalidResponse" });
+		assert.equal(asked.length, tokens.length);
+	}
+});
+
+test("cancellation stops a pending request and discards a late response", async () => {
+	const stop = new AbortController();
+	const reason = new Error("stopped");
+	let send!: (response: Response) => void;
+	const waiting = new Promise<Response>((resolve) => {
+		send = resolve;
+	});
+	const { client } = clientWith([], {
+		fetch: async () => {
+			stop.abort(reason);
+			return waiting;
+		},
+	});
+	await assert.rejects(client.get("k", { signal: stop.signal }), (error) => error === reason);
+	const canceled = new Promise<void>((resolve) => {
+		send(new Response(new ReadableStream({ cancel: () => resolve() })));
+	});
+	await canceled;
+});

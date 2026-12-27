@@ -24,24 +24,27 @@ types, the same column names and the same errors as Proton does.
 **Text is bytes.** Inside the engine a string is a byte string: a JavaScript string whose characters are the bytes of the text
 (`src/common/bstr.ts`). Conversion happens at the edges. `"é"` in source code is one character and two bytes, so write `encodeUtf8("é")`.
 
-**Columns do not change.** Functions make new columns. Slices share memory, so offsets of arrays and strings need not start at zero: use
-`compact()` before working on `data` as a whole.
+**Columns are immutable.** Functions return new columns. Slices share memory and may start at a nonzero array or string offset. Call
+`compact()` before processing `data` as a whole.
 
-**No bigint in hot loops.** 64-bit columns give access to their 32-bit words (`ColumnVector.words`). A loop over rows works on typed arrays.
+**Use typed arrays in hot loops.** For 64-bit columns, access the 32-bit words through `ColumnVector.words` to keep `bigint` conversion outside the row loop.
 
 **The core runs in browsers.** Only `src/server`, `src/connectors` and the disk part of `src/storage` may import `node:` modules.
 
-**One thread does all but write large parts and group many rows.** Work that takes long lets others have their turn
-(`src/processors/turns.ts`). In Node.js, larger merges of parts on a local disk run in worker threads (`src/storage/threads`). While there is
-such a thread, it also writes the rows of streams that come from the log. A worker knows nothing but files and the definition of the table: it
-writes new parts into temporary folders, and all else is done by the main thread. What needs more than that is done there too, and so is what a
-worker that dies leaves undone.
+**Worker threads handle large merges and aggregations.** Long operations periodically
+yield to other work (`src/processors/turns.ts`). In Node.js, workers merge large parts on
+local disk and write stream rows from the log (`src/storage/threads`). Workers use the
+files and table definition to write new parts in temporary directories. The main
+thread handles the remaining work and picks up interrupted tasks when a worker exits.
 
-**Threads change nothing but the time that a query takes.** A `GROUP BY` over 500,000 rows or more of parts on a local disk is cut into pieces.
-Threads that have nothing else to do group some of them, the main thread groups others and puts the groups of all together in the order of the
-rows. So the answer, the order of its rows, errors and what is counted are those of one thread. Where that would not be so, a query stays in the
-main thread: with sums of floats, with functions that keep many values, and with a limit for memory. No query waits for a thread to start or for
-a merge to end: it begins alone, and threads that are ready or free later join it. New ones are started only if the rest of the query will take
-half a second or more, or if short queries have taken so long together within a minute.
+**Parallel grouping preserves query results.** For a `GROUP BY` over at least 500,000
+rows in local parts, the main thread and available workers each group a portion of
+the input. The main thread combines their results in input order to preserve row
+order, error reporting and counters. Queries with floating-point sums, functions
+that retain many values, or a memory limit run on the main thread.
+
+Grouping starts immediately. Workers can join as they finish a merge or start up.
+The engine starts new workers when the estimated remaining time reaches half a
+second, or when shorter queries together reach that threshold within a minute.
 
 **Errors have Proton's code and text.** `throw new DbError("ILLEGAL_TYPE_OF_ARGUMENT", "…")`.

@@ -1,14 +1,9 @@
 # Server and command line
 
-```sh
-npx timeplus server
-```
-
-The server keeps its data in `./proton-data` and opens the ports of Proton.
-Programs that work with Proton find everything in its place.
-
-It listens to other machines too, and the user `default` has no password. To keep
-it to this machine:
+`timeplus server` stores data in `./proton-data` and uses Proton’s standard ports.
+The CLI accepts remote connections by default and the `default` account starts
+with an empty password. Set a password before opening access to other hosts.
+For local development, bind the server to loopback.
 
 ```sh
 npx timeplus-ts server -- --listen_host=127.0.0.1
@@ -88,9 +83,9 @@ await db.close();
 | `ports` | `tcp`, `http`, `tableTcp`, `tableHttp`, `postgresql` and `prometheus`. The system chooses a free port for 0, and `server.ports` tells which. Without `ports` the first four open with the numbers of Proton. |
 | `host` | The address to listen on. It is `127.0.0.1` if you leave it out; `0.0.0.0` lets other machines in. |
 
-The users are those of the database. At first there is `default`, who has no
-password and may do everything. `ALTER USER default IDENTIFIED BY '…'` gives
-them one.
+The server uses the database’s user accounts. The initial `default` account
+has full privileges and an empty password. Assign a password with
+`ALTER USER default IDENTIFIED BY '…'`.
 
 ## Configuration
 
@@ -128,12 +123,12 @@ npx timeplus server -- --path=./data --node.tcp.port=9000 --logger.level=warning
 | `users_config` | The file with the users, their passwords, networks and profiles. |
 | `settings.global` | Settings that every query starts with. Those of the default profile come before them. Views, alerts, tasks and changes of tables have both. |
 | `openSSL.server`, `openSSL.client` | Certificates and keys: for ports with `is_tls_port`, and for connections to other servers. |
-| `tmp_path` | The folder for what queries do not keep in memory, such as large sorts, groups and joins, and answers that wait for the end of their query. It is `tmp` in `path` if you leave it out. Files there have no name while they are used, so none stays when the server ends. |
-| `query_state_spill_path` | The folder for the keys of streaming queries with `default_hash_table = 'hybrid'` that are not in memory. It is `query_states_spilled` in `path` if you leave it out. Files there have no name either. |
+| `tmp_path` | Temporary disk space for large sorts, groups, joins and buffered results. Defaults to `tmp` under `path`. Anonymous files are released automatically when the server exits. |
+| `query_state_spill_path` | Anonymous spill files for streaming queries using `default_hash_table = 'hybrid'`. Defaults to `query_states_spilled` under `path`. |
 | `max_server_memory_usage` | Bytes that all queries together may take. |
 | `shutdown_wait_unfinished` | Seconds that running queries have to end when the server stops. It is 5 if you leave it out. |
-| `max_temporary_data_on_disk_size` | The most bytes that all queries together put there. 0 is no limit. |
-| `background_pool_size` | The most threads that merge parts and help with a `GROUP BY` over many rows. There are never more than half as many as the machine has cores. With the setting `max_threads = 1` a query does without them. |
+| `max_temporary_data_on_disk_size` | Maximum bytes of temporary disk storage across all queries. Set `0` for unlimited storage. |
+| `background_pool_size` | Maximum worker count for part merges and large `GROUP BY` queries, capped at half the machine’s cores. Set `max_threads = 1` for a single-threaded query. |
 | `node.query_threads` | The most of these threads that help with one `GROUP BY`. If you leave it out, all may that are free. 0 is none, and so it is on machines with less than three cores. |
 | `python_requirements` | `url` names a `requirements.txt` in S3 whose packages the server installs for functions in Python. It looks every `poll_interval_sec` seconds (300, 0 for only once) whether the file has changed. `index_url` and `extra_index_url` say where `pip` looks. |
 | `logger.level` | How much the server tells: from `trace` to `fatal`. |

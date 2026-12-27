@@ -69,8 +69,8 @@ npx timeplus client -q "INSERT INTO orders FORMAT Native" < orders.native
 `SHOW CREATE orders` gives the statement that makes the stream. The rows keep
 their `_tp_time`.
 
-Tables with `ENGINE = MergeTree` can be frozen while they are used. This makes
-links to the files, so it is done at once and takes no space:
+Tables with `ENGINE = MergeTree` can be frozen while they are used. The snapshot
+uses hard links so it shares the existing data blocks.
 
 ```sql ignore
 ALTER STREAM visits FREEZE WITH NAME 'monday'
@@ -86,8 +86,9 @@ ALTER STREAM visits ATTACH PART 'all_1_1_0'
 
 ## After a crash
 
-Start the server again. Every row of a stream or table whose insert was answered
-is there, once. The rows of an insert that got no answer may be there too.
+After restart, each acknowledged insert into a stream or table appears once.
+An insert interrupted before acknowledgement may also have reached storage.
+Check the stored rows before retrying it.
 
 Materialized views go on from their last checkpoint, and write the rows after it
 into their target again. `query_state_checkpoint.interval` in the configuration
@@ -97,10 +98,10 @@ output blocks in the internal target's stored history.
 
 ## A full disk
 
-The server stays up, and queries go on. Inserts get the error 1001, `Failed to
-ingest data`, and leave no rows. Rows that were answered before stay in the log
-until there is space to sort them into `store`; until then, `table(orders)` shows
-those that are there already.
+Queries continue while the disk is full. Inserts return error 1001,
+`Failed to ingest data`, and leave the stored rows unchanged. The log retains
+previously acknowledged rows until space is available to move them into
+`store`. Until then, `table(orders)` shows the rows already in `store`.
 
 `DROP STREAM` works on a full disk and gives the space back at once. Then
 everything goes on by itself: inserts, waiting rows, and views.
@@ -207,8 +208,8 @@ SELECT query, query_duration_ms, read_rows, exception FROM system.query_log
 WHERE type != 'QueryStart' ORDER BY query_duration_ms DESC LIMIT 10
 ```
 
-It has no passwords and keys. The rules for masks hold for all messages of the
-server. `log_queries = 0` leaves a query out, `log_insert_query = 1` takes inserts
+The query log excludes passwords and keys. Masking rules apply to all server
+messages. `log_queries = 0` leaves a query out, `log_insert_query = 1` takes inserts
 in, `log_queries_min_query_duration_ms` asks only for slow ones, and
 `log_comment` puts a text of yours beside it.
 
@@ -224,7 +225,7 @@ Prometheus finds all numbers at `http://localhost:9363/metrics`.
 |---|---|
 | `ProtonAsyncMetrics_DiskAvailable_default` | Bytes that are free on the disk get few |
 | `ProtonAsyncMetrics_MemoryResident` | The memory of the server comes near that of the machine |
-| `ProtonMaterializedView_QueryStatus` | Is not 3 for some minutes: the view does not run |
+| `ProtonMaterializedView_QueryStatus` | A value other than 3 for several minutes indicates a stopped view |
 | `ProtonProfileEvents_FailedInsertQuery` | Grows |
 
 `http://localhost:3218/proton/ping` answers `{"status":"UP"}`, for a load balancer
@@ -248,17 +249,17 @@ all queries together: if they want more, the one that takes most ends with the
 error 241. Without it, that is 80 % of the memory of the machine or container
 (`max_server_memory_usage_to_ram_ratio`).
 
-This counts what queries hold, not the whole process as Proton does. The process
-took up to twice as much in our tests, so half of what the server may take is a
-good value.
+The limit covers query memory. In our tests the whole process used up to
+twice that amount. Start with half of the memory available to the server.
 
-A `GROUP BY` over 500,000 rows or more gets help from the threads that merge
-parts, from as many as `node.query_threads` in the configuration allows (all that
-are free if it is left out, none with 0; not for queries with `max_memory_usage`
-or another limit for memory). They are started for queries that take longer than
-half a second, or for many short ones. Each such thread takes about 55 MB until
-it has had nothing to do for a minute, and merges and new rows that come while it
-works for a long query wait a little: a merge of 0.6 seconds took 0.8 in our tests.
+A `GROUP BY` over at least 500,000 rows can use idle merge workers. Set
+`node.query_threads` to cap the worker count, omit it to use all available
+workers, or set it to `0` for single-threaded grouping. Queries with
+`max_memory_usage` or another memory limit use the main thread. Workers start
+for queries lasting over half a second or for many short queries. Each worker
+uses about 55 MB and exits after a minute of inactivity. Long queries can
+delay merges and inserts. In our tests, one merge took 0.8 seconds during
+a long query and 0.6 seconds on its own.
 
 Node.js itself has a limit for its objects, which large states of views can
 reach. Shortly before, the server ends the query that takes most. This gives it

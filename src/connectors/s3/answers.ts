@@ -68,7 +68,9 @@ export function readPage(body: Uint8Array): S3Page {
 		etag: textOf(entry, "ETag") ?? "",
 	}));
 	const folders = elementsOf(xml, "CommonPrefixes").map((entry) => decoded(textOf(entry, "Prefix")));
-	const next = textOf(xml, "IsTruncated") === "true" ? textOf(xml, "NextContinuationToken") : undefined;
+	const truncated = textOf(xml, "IsTruncated") === "true";
+	const next = truncated ? textOf(xml, "NextContinuationToken") : undefined;
+	if (truncated && !next) throw new S3Error(200, "InvalidResponse", "The listing has no continuation token");
 	return { objects, folders, next };
 }
 

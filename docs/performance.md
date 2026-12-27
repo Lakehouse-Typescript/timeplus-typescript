@@ -54,9 +54,8 @@ to the default of Proton than the time of the processor does.
 | insert: 1,000,000 rows | 1,227 | 575 | 535 | 2,410 | 970 | 1,240 |
 
 A thread that merges also writes the rows of streams from their log to the disk.
-With 65,000 new rows every 250 ms, that takes a third off the main thread (407
-ms of its time for a million rows, not 614), and the longest time in which it
-does not answer goes from 52 ms to 20 ms.
+At 65,000 new rows every 250 ms, this reduced main-thread time per million
+rows from 614 ms to 407 ms. The longest pause fell from 52 ms to 20 ms.
 
 ## How it was measured
 
@@ -75,9 +74,9 @@ does not answer goes from 52 ms to 20 ms.
   Node.js 22.24.
 - Node.js had its usual limit for the heap, and Proton its usual settings.
 - Other programs used about an eighth of one processor just before these numbers
-  were taken. On a busy machine the distance to the default of Proton is smaller,
-  since it does not get all processors then: an older version took 6.4 times as
-  long on the clock on a quiet machine, and 3.5 times with a load between 7 and 24.
+  were taken. CPU contention narrows the difference from Proton’s default settings.
+  An earlier version took 6.4 times as long as Proton on an idle machine
+  and 3.5 times as long at a load between 7 and 24.
 - The server had just been started, and it starts the threads that help only when
   queries have taken half a second. So the first line of the large table is
   without them, and the third has their start in it. All others with a `GROUP BY`

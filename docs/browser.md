@@ -64,9 +64,10 @@ onmessage = async ({ data }: MessageEvent<{ symbol: string; price: number }[]>) 
 };
 ```
 
-The page shows `A: 2.5`. The worker keeps the promise of `start()` and has no
-`await` outside of a function, because bundlers write workers in a form that
-does not allow it, and because messages wait only until its code has run once.
+The page shows `A: 2.5`. The worker saves the promise from `start()` and
+registers `onmessage` immediately so it can receive messages during startup.
+Awaiting that promise inside the handler also works with bundlers that require
+`await` to appear inside a function.
 
 ## Bundlers
 

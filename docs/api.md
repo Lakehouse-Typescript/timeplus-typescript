@@ -26,7 +26,7 @@ await db.close();
 | `settings` | [Settings](https://docs.timeplus.com/query-settings) that every connection starts with. |
 | `values` | [What some types become](#types). |
 | `timeZone` | The time zone of times that name none. It is `UTC` if you leave it out. |
-| `workers` | `false` if Node.js is not to start worker threads, which merge and write data on the disk while queries go on, and help with a `GROUP BY` over many rows. |
+| `workers` | Worker threads merge parts, write data to disk and assist large `GROUP BY` queries. Set `false` to run these tasks on the main thread. |
 | `log`, `logLevel` | Gets the messages of the engine, such as that a view starts again after an error. |
 
 Materialized views and tasks run from `open()` to `close()`. `close()` ends all
@@ -97,7 +97,7 @@ A query sees what was inserted before it, in `table(…)` too. The type in
 | `values` | [What some types become](#types), for `query` and `stream`. |
 | `rowMode` | `"array"` gives rows as arrays, for `query` and `stream`. |
 | `columns` | The columns to fill, for `insert`. Rows that are arrays have their values in this order. |
-| `ignoreUnknown` | Lets `insert` skip properties that are no columns. |
+| `ignoreUnknown` | Lets `insert` skip properties outside the table schema. |
 
 ## Live queries
 
@@ -199,8 +199,8 @@ of a request. What comes out is `text()`, `bytes()`, or pieces in a
 
 `insert()` and parameters take the same values. They also take text as SQL
 reads it, numbers for `bigint` and the other way round, objects for maps, and
-ISO strings for times. A value that does not fit its column is an error that
-names the column and the row, and none of the rows is stored.
+ISO strings for times. Type validation covers the entire batch before storage.
+A type mismatch reports the column and row and rejects the whole batch.
 
 `count()` is a `uint64` and so a `bigint`. `values: { int64: "number" }` in
 `open()` makes it a number everywhere, which `JSON.stringify` can write.

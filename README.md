@@ -2,20 +2,21 @@
 
 Query live streams and stored rows in TypeScript with a streaming SQL database based on Timeplus Proton. Run [Timeplus Proton](https://github.com/timeplus-io/proton) 3.0.33 SQL in Node.js, in a browser, or through a server that accepts Proton clients.
 
-[Quick start](#quick-start) · [Features](https://github.com/Lakehouse-Typescript/timeplus-typescript/blob/main/FEATURES.md) · [In the browser](#in-the-browser) · [Server](#run-it-as-a-server) · [Guides](#guides)
+[Quick start](#quick-start) · [Query plans](#count-shards-in-a-query-plan) · [Features](https://github.com/Lakehouse-Typescript/timeplus-typescript/blob/main/FEATURES.md) · [In the browser](#in-the-browser) · [Server](#run-it-as-a-server) · [Guides](#guides)
 
 - Streams, time windows, watermarks, joins of streams, changelogs, and
   materialized views that resume from checkpoints after a restart.
 - More than 1,300 functions, 80 formats from JSON to Parquet, and functions of
   your own in JavaScript and Python.
-- Stores streams in the files of Proton: a log, and columns in parts.
+- Store streams in Proton’s on-disk format, with an append log and columnar parts.
 - Runs entirely in TypeScript with zero runtime dependencies.
 
 This is an independent project. Timeplus and Proton are names of Timeplus, Inc.
 
 ## Quick start
 
-Use Node.js 22.15 or later.
+Follow two purchases as they change a running total, then query the stored
+rows. This example runs in memory on Node.js 22.15 or later.
 
 ```sh
 npm install timeplus-typescript
@@ -62,8 +63,8 @@ The stream stays open for future purchases. Counting updates lets the
 loop finish after the second result regardless of how the decimal is
 formatted. Use `table(purchases)` for a finite query over stored rows.
 
-`Timeplus.open({ path: "./data" })` keeps everything in a folder and goes on
-where it was the next time.
+Pass `Timeplus.open({ path: "./data" })` to keep data on disk. Reopen the
+same directory to resume from the saved state.
 
 The types are for TypeScript 5.2 or later. `require("timeplus-typescript")`
 works too.
@@ -132,22 +133,20 @@ for await (const { symbol, average } of averages) document.querySelector(`#${sym
 The installed command is `timeplus`. Its aliases are `timeplus-ts` and `timeplus-typescript`.
 
 ```sh
-npx timeplus server
+npx timeplus-ts server -- --listen_host=127.0.0.1
 ```
 
-It opens the ports of Proton, so the programs that work with Proton work with
-it: `proton client`, the drivers for Go, Java and Python, HTTP, and the
-clients of ClickHouse on port 8123.
+This command binds the server to loopback for local use. Connect with `proton client`,
+the Go, Java or Python drivers, HTTP, or a ClickHouse client on port 8123.
 
 ```sh
 proton client -q "SELECT version()"
 curl http://localhost:3218 -d "SELECT 1 + 1"
 ```
 
-The server listens to other machines too, and the user `default` has no password.
-`npx timeplus-ts server -- --listen_host=127.0.0.1` keeps it to this machine. A
-program can also open these ports for the database that it uses itself. See the
-[server guide](docs/server.md).
+The default configuration accepts remote connections and uses an empty password for `default`.
+Set a password before exposing the server to a network. The [server guide](docs/server.md)
+also covers opening these ports from your application.
 
 ## Guides
 
