@@ -15,8 +15,7 @@ npm install github:Lakehouse-Typescript/timeplus-typescript
 npm run dev
 ```
 
-The example of the [README](../README.md#in-the-browser) can stand in
-`src/main.ts`.
+Use the [WebSocket example](usage.md#in-the-browser) in `src/main.ts`. Supply your stream URL and an element for each symbol.
 
 The code is about 4.8 MB, or 1.6 MB with gzip, as servers send it. `import()`
 gets it when it is needed, so that the page itself is there at once:
