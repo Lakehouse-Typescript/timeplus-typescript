@@ -2,7 +2,7 @@
 
 Query events as they arrive, then read the same rows as a table. This independent TypeScript implementation of [Timeplus Proton](https://github.com/timeplus-io/proton) SQL runs in Node.js and browsers and serves Proton clients.
 
-Node.js 22.15+ · [`timeplus-typescript` on npm](https://www.npmjs.com/package/timeplus-typescript) · [Features](https://github.com/Lakehouse-Typescript/timeplus-typescript/blob/main/FEATURES.md) · [Views, browsers and servers](docs/usage.md) · [Ecosystem](https://github.com/Lakehouse-Typescript/lakehouse-ecosystem-docs) · [Apache 2.0](LICENSE) · [Notices](NOTICE)
+Node.js 22.15+ · [`timeplus-typescript` on npm](https://www.npmjs.com/package/timeplus-typescript) · [Quick start](#quick-start) · [Features](https://github.com/Lakehouse-Typescript/timeplus-typescript/blob/main/FEATURES.md) · [Views, browsers and servers](docs/usage.md) · [Ecosystem](https://github.com/Lakehouse-Typescript/lakehouse-ecosystem-docs) · [Apache 2.0](LICENSE) · [Notices](NOTICE)
 
 ## Quick start
 
