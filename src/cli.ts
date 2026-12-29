@@ -40,6 +40,9 @@ Options:
   --version   Print the version
 
 ${cliName} <command> --help shows the options of a command.
+
+Example:
+  ${cliName} local -q "SELECT 1"
 `;
 
 /** The oldest Node.js that has all that we need. */

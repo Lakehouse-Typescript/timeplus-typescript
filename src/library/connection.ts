@@ -18,8 +18,8 @@ import { StreamTable } from "../storage/stream/table.ts";
 import { checkParameters, checkRows, sqlOf } from "./arguments.ts";
 import { publicError } from "./errors.ts";
 import { makeArrays, objectMaker, toValues, type ValueOptions } from "./from-columns.ts";
-import { type Parameters, parameterTexts } from "./parameters.ts";
-import { type Append, appenderOf, takesNull } from "./to-columns.ts";
+import { type Parameters, parameterValues } from "./parameters.ts";
+import { type Append, appenderOf, memberOf, takesNull } from "./to-columns.ts";
 
 declare global {
 	/** Empty here, for programs that have neither the types of browsers nor those of Node.js. With them it is theirs. */
@@ -278,46 +278,53 @@ class RowWriter {
 	readonly #insert: RunningInsert;
 	readonly #names: readonly string[];
 	readonly #appends: readonly Append[];
-	readonly #ignoresUnknown: boolean;
+	readonly #known: ReadonlySet<string> | undefined;
 	#builders;
 	#missing = new MissingValues();
 	#rows = 0;
+	#offset = 0;
+	readonly #ready: [Block, MissingValues | undefined][] = [];
 
 	constructor(insert: RunningInsert, ignoresUnknown: boolean) {
 		this.#insert = insert;
 		this.#names = insert.header.map(({ name }) => decodeUtf8(name));
 		this.#appends = insert.header.map(({ type }) => appenderOf(type));
 		this.#builders = this.#newBuilders();
-		this.#ignoresUnknown = ignoresUnknown;
+		this.#known = ignoresUnknown ? undefined : new Set(this.#names);
 	}
 
 	#newBuilders() {
 		return this.#insert.header.map(({ type }) => type.builder());
 	}
 
-	#checkNames(row: object): void {
+	#checkNames(row: object, index: number): void {
+		if (!this.#known) return;
 		for (const name of Object.keys(row)) {
-			if (this.#names.includes(name)) continue;
+			if (this.#known.has(name)) continue;
 			const known = this.#names.join(", ");
-			throw new DbError("NO_SUCH_COLUMN_IN_STREAM", encodeUtf8(`There is no column ${name} to write to. There are: ${known}`));
+			throw new DbError(
+				"NO_SUCH_COLUMN_IN_STREAM",
+				encodeUtf8(`There is no column ${name} to write to in row ${index}. There are: ${known}`),
+			);
 		}
 	}
 
-	/** Returns true when it is time to call {@link flush}. */
+	/** Returns true when another block is ready to write. */
 	add(row: unknown): boolean {
+		const index = this.#offset + this.#rows;
 		if (row === null || typeof row !== "object") {
 			const what = row === null ? "null" : `${typeof row} ${String(row).slice(0, 60)}`;
-			throw new DbError("TYPE_MISMATCH", encodeUtf8(`A row must be an object or an array, and row ${this.#rows} is ${what}`));
+			throw new DbError("TYPE_MISMATCH", encodeUtf8(`A row must be an object or an array, and row ${index} is ${what}`));
 		}
 		const { header } = this.#insert;
 		const isArray = Array.isArray(row);
 		if (isArray && row.length > header.length) {
-			throw new DbError("NUMBER_OF_COLUMNS_DOESNT_MATCH", `The row has ${row.length} values for ${header.length} columns`);
+			throw new DbError("NUMBER_OF_COLUMNS_DOESNT_MATCH", `Row ${index} has ${row.length} values for ${header.length} columns`);
 		}
-		let found = 0;
+		if (!isArray) this.#checkNames(row, index);
 		for (let i = 0; i < header.length; i++) {
-			const value = isArray ? row[i] : (row as Record<string, unknown>)[this.#names[i]!];
-			if (value !== undefined) found++;
+			const name = this.#names[i]!;
+			const value = isArray ? row[i] : memberOf(row, name);
 			if (value === undefined || (value === null && !takesNull(header[i]!.type))) {
 				this.#builders[i]!.append(header[i]!.type.defaultValue());
 				this.#missing.add(i, this.#rows);
@@ -326,22 +333,27 @@ class RowWriter {
 			try {
 				this.#appends[i]!(this.#builders[i]!, value);
 			} catch (error) {
-				throw error instanceof DbError ? error.addMessage(encodeUtf8(`column ${this.#names[i]} of row ${this.#rows}`)) : error;
+				throw error instanceof DbError ? error.addMessage(encodeUtf8(`column ${name} of row ${index}`)) : error;
 			}
 		}
-		if (!isArray && !this.#ignoresUnknown && found < Object.keys(row).length) this.#checkNames(row);
-		this.#rows++;
-		return this.#rows >= BATCH;
+		if (++this.#rows < BATCH) return false;
+		this.#seal();
+		return true;
 	}
 
-	async flush(): Promise<void> {
-		if (this.#rows === 0) return;
+	#seal(): void {
 		const columns = this.#insert.header.map(({ name, type }, i) => ({ name, type, column: this.#builders[i]!.finish() }));
-		const [rows, missing] = [this.#rows, this.#missing];
+		this.#ready.push([new Block(columns, this.#rows), this.#missing.isEmpty ? undefined : this.#missing]);
+		this.#offset += this.#rows;
 		this.#builders = this.#newBuilders();
 		this.#missing = new MissingValues();
 		this.#rows = 0;
-		await this.#insert.write(new Block(columns, rows), missing.isEmpty ? undefined : missing);
+	}
+
+	async flush(): Promise<void> {
+		if (this.#rows > 0) this.#seal();
+		for (const [block, missing] of this.#ready) await this.#insert.write(block, missing);
+		this.#ready.length = 0;
 	}
 }
 
@@ -377,7 +389,7 @@ export class Connection implements AsyncDisposable {
 		const context = new QueryContext(session, {
 			queryId: options.queryId === undefined ? randomUuid() : encodeUtf8(options.queryId),
 			settings,
-			parameters: new Map([...session.parameters, ...parameterTexts(parameters)]),
+			parameters: new Map([...session.parameters, ...parameterValues(parameters)]),
 			...(input !== undefined && { input: piecesOf(input) }),
 		});
 		const abort = (): void => context.abort.abort(new DbError("QUERY_WAS_CANCELLED", "Query was cancelled"));
@@ -509,9 +521,13 @@ export class Connection implements AsyncDisposable {
 			try {
 				if (Symbol.asyncIterator in rows) {
 					for await (const row of rows) if (writer.add(row)) await writer.flush();
+				} else if (Array.isArray(rows)) {
+					// Validate the whole array before writing. Other iterables can be unbounded.
+					for (const row of rows) writer.add(row);
 				} else {
 					for (const row of rows) if (writer.add(row)) await writer.flush();
 				}
+				options.signal?.throwIfAborted();
 				await writer.flush();
 				options.signal?.throwIfAborted();
 				await insert.finish();

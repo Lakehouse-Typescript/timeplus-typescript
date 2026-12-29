@@ -341,7 +341,8 @@ function toTicks({ seconds, fraction, fractionDigits }: BestEffortParser, scale:
 		fractionDigits > scale ? fraction / 10n ** BigInt(fractionDigits - scale) : fraction * 10n ** BigInt(scale - fractionDigits);
 	const perSecond = 10n ** BigInt(scale);
 	const whole = BigInt(seconds) * perSecond;
-	const value = seconds < 0 ? whole - (BigInt.asIntN(64, ticks) % perSecond) : whole + (BigInt.asIntN(64, ticks) % perSecond);
+	// A calendar fraction counts forward from the whole second, also before 1970.
+	const value = whole + (BigInt.asIntN(64, ticks) % perSecond);
 	if (BigInt.asIntN(64, value) !== value) throw new DbError("DECIMAL_OVERFLOW", "Decimal math overflow");
 	return value;
 }

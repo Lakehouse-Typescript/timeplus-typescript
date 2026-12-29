@@ -30,6 +30,7 @@ import type { CheckpointCoordinator } from "../streaming/checkpoints/index.ts";
 import type { Tasks } from "../tasks/tasks.ts";
 import type { UserFunctionStore } from "../udf/store.ts";
 import type { Stage } from "./query.ts";
+import type { ParameterValue } from "./rewrite/parameters.ts";
 import type { TimeRange } from "./time-range.ts";
 
 /** Counts what a query has done so far; sent to clients while it runs. */
@@ -195,7 +196,7 @@ export class Session {
 export interface QueryOptions {
 	readonly queryId?: string;
 	readonly settings?: Settings;
-	readonly parameters?: ReadonlyMap<string, string>;
+	readonly parameters?: ReadonlyMap<string, ParameterValue>;
 	/** Not asked for by a client but by the engine itself. */
 	readonly internal?: boolean;
 	/** Bytes that follow the text of the query, for an `INSERT`. */
@@ -220,7 +221,7 @@ export class QueryContext implements FunctionContext {
 	isRecovery = false;
 	readonly queryStart: bigint;
 	/** Values of `{name:type}`. */
-	readonly parameters: ReadonlyMap<string, string>;
+	readonly parameters: ReadonlyMap<string, ParameterValue>;
 	readonly storage: Map<string, unknown>;
 	readonly progress: Progress;
 	/** What the query does; it counts for the engine too. */

@@ -199,8 +199,19 @@ of a request. What comes out is `text()`, `bytes()`, or pieces in a
 
 `insert()` and parameters take the same values. They also take text as SQL
 reads it, numbers for `bigint` and the other way round, objects for maps, and
-ISO strings for times. Type validation covers the entire batch before storage.
-A type mismatch reports the column and row and rejects the whole batch.
+ISO strings for times. A JavaScript `Date` gives the same instant in every
+time zone. The declared type sets the precision, including inside arrays,
+tuples and maps. Values between ticks round down to the preceding tick.
+
+For an array of rows, `insert()` validates the entire array in memory before
+writing the first row. A type mismatch rejects the array and reports the
+column and the zero-based row number. This guarantee covers input validation.
+Once writing starts, storage and downstream writers determine which blocks
+are committed.
+
+For bounded memory, pass a generator or another iterable. Each block is
+validated and written as it arrives. Earlier blocks stay written if a later
+row fails validation. Row numbers count from the start of the input.
 
 `count()` is a `uint64` and so a `bigint`. `values: { int64: "number" }` in
 `open()` makes it a number everywhere, which `JSON.stringify` can write.

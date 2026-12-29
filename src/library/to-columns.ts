@@ -1,6 +1,7 @@
 import type { ColumnBuilder, Value } from "../columns/index.ts";
-import { type ByteString, bytesToString, encodeUtf8, stringToBytes } from "../common/bstr.ts";
+import { type ByteString, bytesToString, decodeUtf8, encodeUtf8, stringToBytes } from "../common/bstr.ts";
 import { ByteReader } from "../common/bytes.ts";
+import { maxDay, minDay } from "../common/days.ts";
 import { DbError } from "../common/errors.ts";
 import { Settings } from "../common/settings.ts";
 import { type FormatSettings, formatSettingsFrom, getSerialization } from "../serialization/index.ts";
@@ -112,14 +113,20 @@ function listOf(value: unknown, type: DataType): unknown[] {
 	return [...(value as Iterable<unknown>)];
 }
 
+/** Class getters can supply fields. Built-in Object methods are not input values. */
+export function memberOf(value: object, name: string): unknown {
+	if (Object.hasOwn(Object.prototype, name) && !Object.hasOwn(value, name)) return undefined;
+	return (value as Record<string, unknown>)[name];
+}
+
 function appendTuple(type: TupleType): Append {
 	const parts = type.elements.map(valueOf);
+	const names = type.names.map(decodeUtf8);
 	return (builder, value) => {
 		if (value !== null && typeof value === "object" && !(Symbol.iterator in value)) {
-			const names = type.names;
 			builder.append(
 				parts.map((part, i) => {
-					const item = (value as Record<string, unknown>)[names[i]!];
+					const item = memberOf(value, names[i]!);
 					return item === undefined ? type.elements[i]!.defaultValue() : part(item);
 				}),
 			);
@@ -158,12 +165,15 @@ export function appenderOf(type: DataType): Append {
 		else if (typeof value === "number" || typeof value === "bigint") text(builder, String(value));
 		else refuse(value, type);
 	};
-	const fromTime = (convert: (milliseconds: number) => Value): Append => {
+	const fromTime = (convert: (milliseconds: number) => Value | undefined): Append => {
 		return (builder, value) => {
 			if (!(value instanceof Date)) return fromText(builder, value);
 			const time = value.getTime();
 			if (Number.isNaN(time)) refuse(value, type);
-			builder.append(convert(time));
+			// Typed arrays wrap out-of-range values into unrelated dates.
+			const ticks = convert(time);
+			if (ticks === undefined) refuse(value, type);
+			builder.append(ticks);
 		};
 	};
 	switch (type.id) {
@@ -205,15 +215,19 @@ export function appenderOf(type: DataType): Append {
 				else getSerialization(type).readText("plain", new ByteReader(stringToBytes(bytes)), builder, settings);
 			};
 		case "date":
+			return fromTime((time) => (time >= 0 && time < 2 ** 16 * DAY ? Math.floor(time / DAY) : undefined));
 		case "date32":
-			return fromTime((time) => Math.floor(time / DAY));
+			return fromTime((time) => (time >= minDay * DAY && time < (maxDay + 1) * DAY ? Math.floor(time / DAY) : undefined));
 		case "datetime":
-			return fromTime((time) => Math.floor(time / 1000));
+			return fromTime((time) => (time >= 0 && time < 2 ** 32 * 1000 ? Math.floor(time / 1000) : undefined));
 		case "datetime64": {
 			const { scale } = type as DateTime64Type;
 			const up = 10n ** BigInt(Math.max(scale - 3, 0));
 			const down = 10 ** Math.max(3 - scale, 0);
-			return fromTime((time) => BigInt(Math.floor(time / down)) * up);
+			return fromTime((time) => {
+				const ticks = BigInt(Math.floor(time / down)) * up;
+				return BigInt.asIntN(64, ticks) === ticks ? ticks : undefined;
+			});
 		}
 		case "enum8":
 		case "enum16":

@@ -7,6 +7,9 @@ import { castTo } from "./types.ts";
 /** Reads the text of a value, written as in the TSV format. Gives the value and how many characters it took. */
 export type ParseValue = (text: string, type: string) => { value: LiteralValue; length: number };
 
+/** Text from a client, or a library value whose representation depends on the declared type. */
+export type ParameterValue = string | ((type: string) => LiteralValue | string);
+
 type Tree = Record<string, unknown>;
 
 /** Goes through a statement of any kind and puts what `replace` gives in place of parameters and of names that have them. */
@@ -23,18 +26,15 @@ function mapParameters<T>(node: T, replace: (node: QueryParameter | Identifier) 
 }
 
 /** Puts values in place of `{name:type}` and `{name:identifier}`. Throws if a value is missing or does not fit its type. */
-export function replaceQueryParameters<T extends object>(statement: T, values: ReadonlyMap<string, string>, parse: ParseValue): T {
-	const textOf = ({ name }: QueryParameter): string => {
-		const text = values.get(name);
-		if (text === undefined) throw new DbError("UNKNOWN_QUERY_PARAMETER", `Substitution ${backQuote(name)} is not set`);
-		return text;
+export function replaceQueryParameters<T extends object>(statement: T, values: ReadonlyMap<string, ParameterValue>, parse: ParseValue): T {
+	const supplied = ({ name, type }: QueryParameter): LiteralValue | string => {
+		const value = values.get(name);
+		if (value === undefined) throw new DbError("UNKNOWN_QUERY_PARAMETER", `Substitution ${backQuote(name)} is not set`);
+		return typeof value === "string" ? value : value(type);
 	};
-	return mapParameters(statement, (node) => {
-		if (node.kind === "identifier") {
-			const { parameters = {}, ...rest } = node;
-			return { ...rest, parts: node.parts.map((part, i) => (parameters[i] ? textOf(parameters[i]) : part)) };
-		}
-		const text = textOf(node);
+	const literal = (node: QueryParameter): LiteralValue => {
+		const text = supplied(node);
+		if (typeof text !== "string") return text;
 		const { value, length } = parse(text, node.type);
 		if (length !== text.length) {
 			throw new DbError(
@@ -43,7 +43,21 @@ export function replaceQueryParameters<T extends object>(statement: T, values: R
 					`only ${length} of ${text.length} bytes was parsed: ${text.slice(0, length)}`,
 			);
 		}
-		const cast = castTo({ kind: "literal", value }, node.type);
+		return value;
+	};
+	return mapParameters(statement, (node) => {
+		if (node.kind === "identifier") {
+			const { parameters = {}, ...rest } = node;
+			const parts = node.parts.map((part, i) => {
+				const parameter = parameters[i];
+				if (!parameter) return part;
+				const name = supplied(parameter);
+				if (typeof name !== "string") throw new DbError("BAD_QUERY_PARAMETER", "An identifier must be text");
+				return name;
+			});
+			return { ...rest, parts };
+		}
+		const cast = castTo({ kind: "literal", value: literal(node) }, node.type);
 		if (node.alias) cast.alias = node.alias;
 		return cast;
 	});

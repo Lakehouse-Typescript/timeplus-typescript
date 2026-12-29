@@ -274,7 +274,12 @@ export function toValues(given: Column, type: DataType, options: Inner): Values 
 		case "low_cardinality": {
 			const { dictionary, indexes } = column as ColumnLowCardinality;
 			const values = toValues(dictionary, (type as LowCardinalityType).nested, options);
-			return Array.from(indexes, (index) => values[index]);
+			return Array.from(indexes, (index) => {
+				const value = values[index];
+				// Only immutable values may be shared between rows.
+				if (value instanceof Date) return new Date(value.getTime());
+				return value instanceof Uint8Array ? value.slice() : value;
+			});
 		}
 		case "variant":
 			return variants(column as ColumnVariant, (index) => (type as VariantType).variants[index]!, options);

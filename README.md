@@ -1,18 +1,18 @@
-# Timeplus TypeScript — Streaming SQL for live and stored data
+# Timeplus TypeScript
 
-Query events as they arrive, then read the same rows as a table. This independent TypeScript implementation of [Timeplus Proton](https://github.com/timeplus-io/proton) SQL runs in Node.js and browsers and serves Proton clients.
+Follow new events with a streaming query, then use SQL to read the event history as a table. This independent implementation of [Timeplus Proton](https://github.com/timeplus-io/proton) SQL runs in Node.js and browsers. Proton clients can also connect to the Node.js server.
 
 Node.js 22.15+ · [`timeplus-typescript` on npm](https://www.npmjs.com/package/timeplus-typescript) · [Quick start](#quick-start) · [Features](https://github.com/Lakehouse-Typescript/timeplus-typescript/blob/main/FEATURES.md) · [Views, browsers and servers](docs/usage.md) · [Ecosystem](https://github.com/Lakehouse-Typescript/lakehouse-ecosystem-docs) · [Apache 2.0](LICENSE) · [Notices](NOTICE)
 
 ## Quick start
 
-Install the package and follow two purchases in memory.
+Track Ada’s running total across two purchases. The data stays in memory.
 
 ```sh
 npm install timeplus-typescript
 ```
 
-Save this as `purchases.mts` and run `node --experimental-strip-types purchases.mts`. The subscription emits a new total for each purchase. The final query reads the stored rows.
+Save this as `purchases.mts` and run `node --experimental-strip-types purchases.mts`. The subscription starts before the first insert so it sees both purchases.
 
 ```ts
 import { Timeplus } from "timeplus-typescript";
@@ -41,6 +41,8 @@ try {
 	await db.close();
 }
 ```
+
+Ada spends 12, then 34.50. The running total reaches 46.50. The final query reads both purchases with `table(purchases)` and returns the order count and largest amount.
 
 ```text
 Ada: 12

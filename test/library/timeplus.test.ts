@@ -154,6 +154,169 @@ describe("library", () => {
 			await assert.rejects(db.query("SELECT {x:int32}"), failure("UNKNOWN_QUERY_PARAMETER", /x/));
 		}));
 
+	test("Date parameters keep the instant and use the precision of each placeholder", () =>
+		withDatabase(async (db) => {
+			const dates = [-1001, -1, 0, 1, 1000, 86_400_000, 1_700_000_000_123].map((t) => new Date(t));
+			for (const d of dates) {
+				const { rows } = await db.query(
+					"SELECT {d:datetime64(3)} AS at, {d:datetime64(9,'Asia/Tokyo')} AS fine, {d:nullable(datetime64(1))} AS coarse",
+					{ d },
+				);
+				assert.deepEqual(rows, [{ at: d, fine: d, coarse: new Date(Math.floor(d.getTime() / 100) * 100) }]);
+			}
+			const m = new Map([
+				["start", new Date(-1)],
+				["end", new Date(1)],
+			]);
+			const values = { a: [...dates, null], m };
+			const sql = "SELECT {a:array(nullable(datetime64(3)))} AS a, {m:map(string,datetime64(3))} AS m";
+			assert.deepEqual((await db.query(sql, values)).rows, [values]);
+			await db.exec("CREATE STREAM events (t datetime64(3))");
+			await db.insert(
+				"events",
+				dates.map((t) => ({ t })),
+			);
+			const range = "SELECT t FROM table(events) WHERE t >= {lo:datetime64(3)} AND t < {hi:datetime64(3)} ORDER BY t";
+			assert.deepEqual((await db.query(range, { lo: new Date(-1), hi: new Date(1) })).rows, [{ t: new Date(-1) }, { t: new Date(0) }]);
+			const pair = await db.query("SELECT {d:datetime} AS t, {d:datetime64(3)} AS ms", { d: new Date(1234) });
+			assert.deepEqual(pair.rows, [{ t: new Date(1000), ms: new Date(1234) }]);
+			const numeric = await db.query("SELECT {a:array(datetime64(3))} AS a", { a: [1234, 1_700_000_000_123] });
+			assert.deepEqual(numeric.rows, [{ a: [new Date(1_234_000), new Date(1_700_000_000_123)] }]);
+			await assert.rejects(
+				db.query("SELECT {d:datetime64(3)}", { d: new Date(Number.NaN) }),
+				failure("BAD_QUERY_PARAMETER", /parameter d/),
+			);
+		}));
+
+	test("ISO fractions count forward from a whole second before the epoch, including with an offset", () =>
+		withDatabase(async (db) => {
+			await db.exec("CREATE STREAM moments (id int32, t datetime64(9,'UTC'))");
+			const times = ["1969-12-31T23:59:58.123456789Z", "1970-01-01T01:59:59.500+02:00", "2025-05-06T07:08:09.123Z"];
+			const expected = ["1969-12-31 23:59:58.123456789", "1969-12-31 23:59:59.500000000", "2025-05-06 07:08:09.123000000"];
+			const options = { values: { datetime: "string" } } as const;
+			await db.insert(
+				"moments",
+				times.map((t, id) => ({ id, t })),
+			);
+			assert.deepEqual(
+				(await db.query("SELECT t FROM table(moments) ORDER BY id", {}, options)).rows,
+				expected.map((t) => ({ t })),
+			);
+			const query = "SELECT {t:datetime64(9,'UTC')} AS t, {times:array(datetime64(9,'UTC'))} AS times, {t:string} AS original";
+			assert.deepEqual((await db.query(query, { t: times[0], times }, options)).rows, [
+				{ t: expected[0], times: expected, original: times[0] },
+			]);
+		}));
+
+	test("Date values outside the storage range fail validation before they can wrap", () =>
+		withDatabase(async (db) => {
+			await db.exec("CREATE STREAM times (d date, day date32, t datetime, fine datetime64(9))");
+			const lastDay = 2 ** 16 * 86_400_000;
+			const lastSecond = 2 ** 32 * 1000;
+			const limit = 9_223_372_036_855;
+			for (const [column, ms] of [
+				["d", -1],
+				["d", lastDay],
+				["day", Date.UTC(1900, 0, 1) - 1],
+				["day", Date.UTC(2300, 0, 1)],
+				["t", -1],
+				["t", lastSecond],
+				["fine", -limit],
+				["fine", limit],
+			] as const) {
+				await assert.rejects(
+					db.insert("times", [{ [column]: new Date(0) }, { [column]: new Date(ms) }]),
+					failure("TYPE_MISMATCH", new RegExp(`column ${column} of row 1`)),
+				);
+			}
+			await assert.rejects(db.query("SELECT {x:datetime64(9)}", { x: new Date(limit) }), failure("TYPE_MISMATCH", /parameter x/));
+			const bounds = await db.query("SELECT {lo:date32} AS lo, {hi:date32} AS hi", {
+				lo: new Date("1900-01-01"),
+				hi: new Date("2299-12-31"),
+			});
+			assert.deepEqual(bounds.rows, [{ lo: "1900-01-01", hi: "2299-12-31" }]);
+			const early = { d: new Date(0), t: new Date(0), fine: new Date(1 - limit) };
+			const late = { d: new Date(lastDay - 1), t: new Date(lastSecond - 1), fine: new Date(limit - 1) };
+			await db.insert("times", [early, late]);
+			assert.deepEqual((await db.query("SELECT d, t, fine FROM table(times) ORDER BY t")).rows, [
+				{ ...early, d: "1970-01-01" },
+				{ ...late, d: "2149-06-06", t: new Date(lastSecond - 1000) },
+			]);
+		}));
+
+	test("named tuples read JavaScript field names and omitted members use their defaults", () =>
+		withDatabase(async (db) => {
+			const type = "tuple(`café` int32, `価格` string, toString string)";
+			await db.exec(`CREATE STREAM labels (constructor string DEFAULT 'stored', info ${type})`);
+			const info = { café: 65, 価格: "東京" };
+			const complete = { ...info, toString: "" };
+			await db.insert("labels", [{ info }, { constructor: "explicit", info: [2, "two", "given"] }]);
+			assert.deepEqual((await db.query("SELECT constructor, info FROM table(labels) ORDER BY constructor")).rows, [
+				{ constructor: "explicit", info: { café: 2, 価格: "two", toString: "given" } },
+				{ constructor: "stored", info: complete },
+			]);
+			const { rows } = await db.query(`SELECT {v:${type}} AS info, {a:array(${type})} AS items`, { v: info, a: [info] });
+			assert.deepEqual(rows, [{ info: complete, items: [complete] }]);
+		}));
+
+	test("low cardinality values give each row its own bytes and Date", () =>
+		withDatabase(async (db) => {
+			await db.exec("CREATE STREAM repeated (s low_cardinality(string), t low_cardinality(datetime))", {
+				settings: { allow_suspicious_low_cardinality_types: 1 },
+			});
+			const row = { s: "abc", t: new Date(1000) };
+			await db.insert("repeated", [row, row]);
+			const { rows } = await db.query<{ s: Uint8Array; t: Date }>("SELECT s, t FROM table(repeated)", {}, { values: { string: "bytes" } });
+			rows[0]!.s[0] = 0;
+			rows[0]!.t.setTime(0);
+			assert.deepEqual(rows[1], { s: new Uint8Array([97, 98, 99]), t: row.t });
+		}));
+
+	test("an array is validated once in full before the first block is written", () =>
+		withDatabase(async (db) => {
+			await db.exec("CREATE STREAM orders (id uint8, qty uint8 DEFAULT 7)");
+			const block = Array(65_536).fill({ id: 1 });
+			await assert.rejects(db.insert("orders", [...block, { id: 256 }]), failure("TYPE_MISMATCH", /column id of row 65536/));
+			await assert.rejects(db.insert("orders", [...block, { extra: 1 }]), failure("NO_SUCH_COLUMN_IN_STREAM", /extra.*row 65536/));
+			await assert.rejects(
+				db.insert("orders", [...block, [1, 2, 3]], { columns: ["id", "qty"] }),
+				failure("NUMBER_OF_COLUMNS_DOESNT_MATCH", /row 65536/i),
+			);
+			assert.deepEqual((await db.query("SELECT count() AS n FROM table(orders)")).rows, [{ n: 0n }]);
+			let reads = 0;
+			class Next {
+				get id() {
+					return ++reads + 1;
+				}
+				qty = 11;
+			}
+			const typo = Object.assign(new Next(), { qtty: 50 });
+			await assert.rejects(db.insert("orders", [typo]), failure("NO_SUCH_COLUMN_IN_STREAM", /qtty.*row 0/));
+			await db.insert("orders", [...block, new Next(), { id: 3 }]);
+			assert.equal(reads, 1);
+			assert.deepEqual((await db.query("SELECT id, qty, count() AS n FROM table(orders) GROUP BY id, qty ORDER BY id")).rows, [
+				{ id: 1, qty: 7, n: 65_536n },
+				{ id: 2, qty: 11, n: 1n },
+				{ id: 3, qty: 7, n: 1n },
+			]);
+		}));
+
+	test("other iterables write as they go and report the position across blocks", () =>
+		withDatabase(async (db) => {
+			await db.exec("CREATE STREAM readings (n uint8)");
+			function* rows() {
+				yield* Array(65_536).fill({ n: 1 });
+				yield { n: 256 };
+			}
+			await assert.rejects(db.insert("readings", rows()), failure("TYPE_MISMATCH", /column n of row 65536/));
+			assert.deepEqual((await db.query("SELECT count() AS n FROM table(readings)")).rows, [{ n: 65_536n }]);
+			async function* more() {
+				yield* rows();
+			}
+			await assert.rejects(db.insert("readings", more()), failure("TYPE_MISMATCH", /column n of row 65536/));
+			assert.deepEqual((await db.query("SELECT count() AS n FROM table(readings)")).rows, [{ n: 131_072n }]);
+		}));
+
 	test("rows that do not fit are named, and none of them is stored", () =>
 		withDatabase(async (db) => {
 			await db.exec("CREATE STREAM t (id uint8, e enum8('a' = 1))");

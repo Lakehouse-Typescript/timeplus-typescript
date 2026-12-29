@@ -1,5 +1,19 @@
 import { bytesToString, encodeUtf8 } from "../common/bstr.ts";
 import { DbError } from "../common/errors.ts";
+import { valueToLiteral } from "../interpreter/literal.ts";
+import type { ParameterValue } from "../interpreter/rewrite/parameters.ts";
+import type { LiteralValue } from "../parser/ast.ts";
+import {
+	type DataType,
+	isArray,
+	isDateOrDateTime,
+	isMap,
+	isTuple,
+	parseType,
+	removeLowCardinality,
+	removeNullable,
+} from "../types/index.ts";
+import { appenderOf } from "./to-columns.ts";
 
 /** Values for `{name:type}` in a statement, by name. */
 export type Parameters = Readonly<Record<string, unknown>>;
@@ -39,7 +53,7 @@ function textOf(value: unknown, quoted: boolean): string {
 		const time = value.getTime();
 		if (Number.isNaN(time)) throw new DbError("BAD_QUERY_PARAMETER", "The time is not valid");
 		// As a number, so that it does not depend on a time zone.
-		const text = `${Math.floor(time / 1000)}${time % 1000 === 0 ? "" : (((time % 1000) + 1000) % 1000).toString().padStart(3, "0").replace(/^/, ".")}`;
+		const text = (time / 1000).toFixed(time % 1000 ? 3 : 0);
 		return quoted ? `'${text}'` : text;
 	}
 	if (value instanceof Uint8Array)
@@ -50,14 +64,55 @@ function textOf(value: unknown, quoted: boolean): string {
 	throw new DbError("BAD_QUERY_PARAMETER", `A parameter cannot be made of the ${typeof value} ${value?.constructor?.name ?? ""}`.trim());
 }
 
-/** The texts from which the engine reads the values of parameters. */
-export const parameterTexts = (parameters: Parameters = {}): Map<string, string> =>
-	new Map(
-		Object.entries(parameters).map(([name, value]) => {
-			try {
-				return [encodeUtf8(name), textOf(value, false)];
-			} catch (error) {
-				throw error instanceof DbError ? error.addMessage(encodeUtf8(`parameter ${name}`)) : error;
-			}
-		}),
-	);
+const isoTime = (value: unknown): value is string =>
+	typeof value === "string" && /^\d{4}-\d\d-\d\d[T ]\d\d:\d\d:\d\d(?:\.\d+)?(?:Z|[+-]\d\d:?\d\d)?$/.test(value);
+
+/** Dates need their unit and tuples need their field names, even inside collections. */
+function needsType(value: unknown, type: DataType): boolean {
+	if (value instanceof Date || isoTime(value)) return isDateOrDateTime(removeNullable(removeLowCardinality(type)));
+	if (value === null || typeof value !== "object") return false;
+	if (isArray(type) && Array.isArray(value)) return value.some((item) => needsType(item, type.nested));
+	if (isMap(type)) {
+		if (!(value instanceof Map)) return true;
+		for (const [key, item] of value) if (needsType(key, type.key) || needsType(item, type.value)) return true;
+	}
+	return isTuple(type);
+}
+
+function bind(value: object | string, typeName: string): LiteralValue | string {
+	if (typeName === "Identifier") return textOf(value, false);
+	const type = parseType(typeName);
+	if (!needsType(value, type)) return textOf(value, false);
+	const builder = type.builder(1);
+	appenderOf(type)(builder, value);
+	const literal = valueToLiteral(builder.finish().get(0), type);
+	if (!literal) throw new DbError("BAD_QUERY_PARAMETER", `A query parameter cannot have the type ${typeName}`);
+	return literal;
+}
+
+function parameterValue(name: string, value: unknown): ParameterValue {
+	const named = (error: unknown): never => {
+		throw error instanceof DbError ? error.addMessage(encodeUtf8(`parameter ${name}`)) : error;
+	};
+	try {
+		if (!isoTime(value) && (value === null || typeof value !== "object" || ArrayBuffer.isView(value))) return textOf(value, false);
+		if (value instanceof Date && Number.isNaN(value.getTime())) throw new DbError("BAD_QUERY_PARAMETER", "The time is not valid");
+	} catch (error) {
+		return named(error);
+	}
+	// The query log and the statement both ask for this value. A name can occur with different types.
+	const bound = new Map<string, LiteralValue | string>();
+	return (type) => {
+		try {
+			const result = bound.get(type) ?? bind(value, type);
+			bound.set(type, result);
+			return result;
+		} catch (error) {
+			return named(error);
+		}
+	};
+}
+
+/** Values of a statement, keyed by their names in SQL. */
+export const parameterValues = (parameters: Parameters = {}): Map<string, ParameterValue> =>
+	new Map(Object.entries(parameters).map(([name, value]) => [encodeUtf8(name), parameterValue(name, value)]));
