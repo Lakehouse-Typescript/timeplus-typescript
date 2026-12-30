@@ -34,7 +34,9 @@ class ArrayLoader {
 
 	constructor(places: BatchPlaces, body: Uint8Array) {
 		this.#places = places;
-		this.#body = body;
+		// Node Buffer.slice aliases the entire backing store. Borrow just the body
+		// as a plain view so numeric and offset slices own exactly their bytes.
+		this.#body = new Uint8Array(body.buffer, body.byteOffset, body.byteLength);
 	}
 
 	#bytes(): Uint8Array {

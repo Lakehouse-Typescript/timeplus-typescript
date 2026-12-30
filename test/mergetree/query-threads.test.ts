@@ -308,6 +308,31 @@ await engine.stop();`,
 		assert.deepEqual([threads.threads, messages], [0, [shared(13, 0), shared(13, 0), shared(13, 0)]]);
 	});
 
+	test("query time during startup pays for the pending worker once", async (t) => {
+		const leastTime = 100_000;
+		const { engine, threads } = await open(t, { queries: { ...forced, onlyThreads: false, leastTime } }, table, false);
+		const context = new QueryContext(new Session(engine));
+		// Complete each burst synchronously, before the worker can post its ready message.
+		const burst = () => {
+			const work = { threads: 0, wanted: 2, join: () => assert.fail("the worker is still starting") };
+			threads.help(context, work);
+			threads.endHelp(work, leastTime, false);
+		};
+		burst();
+		assert.equal(threads.threads, 0);
+		burst();
+		assert.equal(threads.threads, 1);
+		const signal = AbortSignal.timeout(60_000);
+		while (threads.idle === 0) {
+			signal.throwIfAborted();
+			await pause(5);
+		}
+
+		const result = await ask(engine, "SELECT k, count() FROM t GROUP BY k");
+		assert.equal(result.rows.length, 7);
+		assert.equal(threads.threads, 1);
+	});
+
 	test("start after many short queries", async (t) => {
 		const { engine, messages, threads } = await open(t, { queries: { ...forced, onlyThreads: false, leastTime: 1500 } }, table, false);
 		while (!/ with 1 threads/.test(messages.at(-1) ?? ""))

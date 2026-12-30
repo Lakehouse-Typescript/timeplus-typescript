@@ -582,7 +582,9 @@ export class MergeThreads implements MergeRunner {
 	/** The query has ended after so many milliseconds. */
 	endHelp(work: PieceWork, time: number, hadAll: boolean): void {
 		this.#works.delete(work);
-		if (hadAll) return;
+		// Give a pending worker a chance to help before timing the next short-query burst.
+		// A long query can still request its own additional workers through startFor.
+		if (hadAll || this.#starting > 0) return;
 		this.#missed += time;
 		this.#missedAt = performance.now();
 	}
@@ -594,7 +596,9 @@ export class MergeThreads implements MergeRunner {
 
 	/** Threads that load their code. */
 	get #starting(): number {
-		return [...this.#threads].filter((thread) => !thread.isReady).length;
+		let count = 0;
+		for (const thread of this.#threads) if (!thread.isReady) count++;
+		return count;
 	}
 
 	/** Starts so many threads, or fewer if there would be too many. */
