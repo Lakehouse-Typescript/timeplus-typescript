@@ -1,6 +1,6 @@
 {
 	"name": "timeplus-typescript",
-	"version": "0.2.0",
+	"version": "0.3.0",
 	"description": "Query live streams and stored rows in TypeScript with a streaming SQL database based on Timeplus Proton.",
 	"repository": {
 		"type": "git",
