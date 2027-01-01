@@ -1,5 +1,9 @@
 # Compatibility with Proton
 
+[Project overview](../README.md) · [Quick start](../README.md#quick-start) · [CLI](../README.md#command-line) · [Features](../FEATURES.md) · [Guide](usage.md)
+
+[What is compared](#what-is-compared) · [Settings](#settings) · [Data folders](#data-folders) · [Where it goes a step further](#where-it-goes-a-step-further) · [In the browser](#in-the-browser) · [Numbers](#numbers) · [Good to know](#good-to-know)
+
 The engine is written after the source code of Timeplus Proton 3.0.33 and is
 compared with the real one all the time. The measure is the same rows, the same
 types, the same column names and the same errors.

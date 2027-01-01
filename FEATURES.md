@@ -1,6 +1,6 @@
 # Timeplus TypeScript features
 
-[Quick start](README.md#quick-start) · [timeplus-typescript](README.md)
+[Project overview](README.md) · [Quick start](README.md#quick-start) · [CLI](README.md#command-line) · [Guide](docs/usage.md)
 
 - A library for Node.js and the browser: queries, live streams, inserts, all
   formats, functions in JavaScript, data in memory or in a folder.

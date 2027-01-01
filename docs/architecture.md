@@ -1,5 +1,7 @@
 # How the code is laid out
 
+[Project overview](../README.md) · [Quick start](../README.md#quick-start) · [CLI](../README.md#command-line) · [Features](../FEATURES.md) · [Guide](usage.md)
+
 The engine is a port of [Timeplus Proton](https://github.com/timeplus-io/proton) 3.0.33 to TypeScript. Queries give the same rows, the same
 types, the same column names and the same errors as Proton does.
 

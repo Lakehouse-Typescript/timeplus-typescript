@@ -1,5 +1,7 @@
 # Performance
 
+[Project overview](../README.md) · [Quick start](../README.md#quick-start) · [CLI](../README.md#command-line) · [Features](../FEATURES.md) · [Guide](usage.md)
+
 How long usual queries take here and on Proton 3.0.33, both asked over HTTP on
 the same machine. Times are milliseconds, medians of five runs. These are
 numbers of a quiet machine, taken on 25 December 2026 with commit 1f7842a and

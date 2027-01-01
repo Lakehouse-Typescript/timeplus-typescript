@@ -62,13 +62,28 @@ Timeplus and Proton are names of Timeplus, Inc.
 
 ## Command line
 
-Use `npx timeplus --help` for options and `npx timeplus --version` to check the installed version.
+Run `npx timeplus --help` to see available options. Run `npx timeplus --version` to check the installed version.
 
 Try `npx timeplus local -q "SELECT 40 + 2 AS answer"` for a one-row local query. Use `npx timeplus local --help` to find the options for reading a file or a pipe.
 
+## Run the example locally
+
+From the repository root, run `npm run demo` after installing dependencies to try the [local example](examples/quickstart.mts). Ada’s running total moves from 12 to 46.5.
+
 ## Install from source
 
-From the repository root, install this checkout in a temporary project. The last command prints the version of the installed `timeplus` CLI.
+### Run the local CLI
+
+After `npm install` and `npm run build` in the repository root, use these commands to see the options and version for `timeplus`.
+
+```sh
+npm run --silent cli -- --help
+npm run --silent cli -- --version
+```
+
+### Test the npm archive
+
+Pack the checkout and install the archive in a temporary project. The final command prints the version of `timeplus` from that project.
 
 ```sh
 npm install

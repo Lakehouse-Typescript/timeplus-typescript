@@ -1,5 +1,9 @@
 # Streaming SQL
 
+[Project overview](../README.md) · [Quick start](../README.md#quick-start) · [CLI](../README.md#command-line) · [Features](../FEATURES.md) · [Guide](usage.md)
+
+[Streams](#streams) · [Time windows](#time-windows) · [When results come](#when-results-come) · [Materialized views](#materialized-views) · [Streams with keys](#streams-with-keys) · [Joins](#joins) · [Millions of keys](#millions-of-keys) · [Look back](#look-back) · [Functions of your own](#functions-of-your-own) · [Look inside](#look-inside)
+
 The SQL is that of Timeplus Proton 3.0.33, and its
 [documentation](https://docs.timeplus.com/query-syntax) holds here too. This
 page shows the parts that make it a streaming database.

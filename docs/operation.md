@@ -1,7 +1,11 @@
 # Operation
 
-For whoever runs a server and looks after its data. How to start and configure
-one is in the [server guide](server.md).
+[Project overview](../README.md) · [Quick start](../README.md#quick-start) · [CLI](../README.md#command-line) · [Features](../FEATURES.md) · [Guide](usage.md)
+
+[The data folder](#the-data-folder) · [Backup](#backup) · [After a crash](#after-a-crash) · [A full disk](#a-full-disk) · [Updates](#updates) · [Logs](#logs) · [System tables](#system-tables) · [Metrics](#metrics) · [Memory and limits](#memory-and-limits) · [Users](#users)
+
+Use this guide to manage server data, logs and resource limits. Start with the
+[server guide](server.md) to configure and launch a server.
 
 ## The data folder
 

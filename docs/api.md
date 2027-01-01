@@ -1,5 +1,9 @@
 # Programming interface
 
+[Project overview](../README.md) · [Quick start](../README.md#quick-start) · [CLI](../README.md#command-line) · [Features](../FEATURES.md) · [Guide](usage.md)
+
+[Open and close](#open-and-close) · [Run statements](#run-statements) · [Live queries](#live-queries) · [Files and formats](#files-and-formats) · [Types](#types) · [Users and connections](#users-and-connections) · [Errors](#errors)
+
 Everything here comes from `timeplus-typescript`, in Node.js and in browsers.
 Ports for clients are in `timeplus-typescript/server`, see
 [server](server.md#ports-for-the-database-of-a-program).
@@ -21,7 +25,7 @@ await db.close();
 
 | Option | |
 |---|---|
-| `path` | The folder for the data, in Node.js. Without it everything is in memory. |
+| `path` | In Node.js, set a directory to persist data. The default keeps all data in memory. |
 | `files` | A place of your own for the data: an object with the methods of `Files`. |
 | `settings` | [Settings](https://docs.timeplus.com/query-settings) that every connection starts with. |
 | `values` | [What some types become](#types). |

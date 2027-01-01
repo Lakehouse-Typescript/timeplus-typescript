@@ -1,5 +1,7 @@
 # Other systems
 
+[Project overview](../README.md) · [Quick start](../README.md#quick-start) · [CLI](../README.md#command-line) · [Features](../FEATURES.md) · [Guide](usage.md)
+
 A stream or a table can stand for data that lives in another system. You query
 it with SQL, join it with your streams, and let a materialized view move rows
 from one system to another. The rows stay where they are.

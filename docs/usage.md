@@ -1,6 +1,6 @@
 # Timeplus TypeScript — Views, browsers and servers
 
-[Project and setup](../README.md)
+[Project overview](../README.md) · [Quick start](../README.md#quick-start) · [CLI](../README.md#command-line) · [Features](../FEATURES.md)
 
 The types are for TypeScript 5.2 or later. `require("timeplus-typescript")`
 works too.
@@ -104,8 +104,7 @@ also covers opening these ports from your application.
 
 Import `isTimeplusError` from `timeplus-typescript` or
 `timeplus-typescript/errors`. `isTimeplusError(error, 60)` narrows
-`error.code` to `60`. Pass several values to match any of them, or just
-`error` to match the class. Read `codeName` for the symbolic name.
+`error.code` to `60`. Pass `error` alone to match the class. Pass several values to match any one of them. Read `codeName` for the symbolic name.
 
 ## Count shards in a query plan
 

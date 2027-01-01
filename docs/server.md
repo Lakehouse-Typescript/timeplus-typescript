@@ -1,5 +1,9 @@
 # Server and command line
 
+[Project overview](../README.md) · [Quick start](../README.md#quick-start) · [CLI](../README.md#command-line) · [Features](../FEATURES.md) · [Guide](usage.md)
+
+[Drivers](#drivers) · [Ports for the database of a program](#ports-for-the-database-of-a-program) · [Configuration](#configuration) · [In a container](#in-a-container) · [The client](#the-client) · [Query files locally](#query-files-locally)
+
 `timeplus server` stores data in `./proton-data` and uses Proton’s standard ports.
 The CLI accepts remote connections by default and the `default` account starts
 with an empty password. Set a password before opening access to other hosts.
@@ -199,10 +203,12 @@ npx timeplus client --host db.example.com --user reader --password secret
 It takes the same options as `proton client`, with a query, with queries from a
 file (`--queries-file`), or as a prompt to type into.
 
-## Queries on files, without a server
+<a id="queries-on-files-without-a-server"></a>
 
-`local` runs a query in its own process. With `--structure`, what comes in
-through the pipe is a table. `auto` finds out its columns.
+## Query files locally
+
+Run `local` to query files in the current process. Use `--structure` to describe
+the columns of piped input, or choose `auto` to infer them.
 
 ```sh
 npx timeplus local -q "SELECT count() FROM file('events.parquet')"

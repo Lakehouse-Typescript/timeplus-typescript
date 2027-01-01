@@ -37,7 +37,7 @@ ${Object.entries(commands)
 
 Options:
   -h, --help  Show this help
-  --version   Print the version
+  --version   Print the installed version
 
 ${cliName} <command> --help shows the options of a command.
 

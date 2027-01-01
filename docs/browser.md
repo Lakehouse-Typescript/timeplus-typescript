@@ -1,5 +1,7 @@
 # In the browser
 
+[Project overview](../README.md) · [Quick start](../README.md#quick-start) · [CLI](../README.md#command-line) · [Features](../FEATURES.md) · [Guide](usage.md)
+
 The library is the same in a web page as in Node.js: streams, windows, joins,
 materialized views, all functions and formats. Its data is in memory and lasts as
 long as the page.
