@@ -239,7 +239,7 @@ Limits are settings of queries, best in the profiles of the users:
 |---|---|
 | `max_memory_usage` | Bytes that one query may take. One that wants more ends with the error 241. |
 | `max_memory_usage_for_user` | Bytes for all queries of a user together. |
-| `max_bytes_before_external_group_by`, `max_bytes_before_external_sort` | From so many bytes on, a `GROUP BY` or `ORDER BY` uses the disk. Memory stays level then, but this is no hard limit. Half of `max_memory_usage` is a good value. |
+| `max_bytes_before_external_group_by`, `max_bytes_before_external_sort` | At this threshold, `GROUP BY` or `ORDER BY` starts using disk to steady memory use. Memory can still grow beyond the threshold. Start with half of `max_memory_usage`. |
 | `max_bytes_in_join`, `join_algorithm` | The most bytes of the right side of a join. With `grace_hash`, `partial_merge` or `auto` as algorithm, a larger one goes to the disk; the usual algorithm ends with the error 191. |
 | `max_execution_time` | Seconds that a query may take. Live queries count too, so set it for users without them. |
 
@@ -305,11 +305,13 @@ CREATE QUOTA daily FOR INTERVAL 1 day MAX queries = 1000 TO alice;
 The second grant lets Alice use `table(…)`. Users from the file are changed in
 the file, those made with SQL by `ALTER USER`.
 
-### Damaged local parts
+<a id="damaged-local-parts"></a>
+
+### Recover local parts
 
 Startup checks the stored hashes of active local MergeTree data files, including
 files that count-only queries would skip. This adds sequential reads at startup.
-If a broken part has no complete replacement at the same mutation version,
-queries to that stream fail and the damaged files stay in place. Other streams
-remain available. Preserve the directory and restore the part from a consistent
+A damaged part needs a complete replacement at the same mutation version.
+Until then, queries to that stream return an error and the original files stay
+in place. Other streams remain available. Preserve the directory and restore the part from a consistent
 backup before restarting. Remote data still loads on demand.

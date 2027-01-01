@@ -81,7 +81,7 @@ rows from 614 ms to 407 ms. The longest pause fell from 52 ms to 20 ms.
   queries have taken half a second. So the first line of the large table is
   without them, and the third has their start in it. All others with a `GROUP BY`
   found them there.
-- A long query that finds no threads begins alone, and they join it: one of 1.0
+- A long query can start alone and gain threads as they become available. One of 1.0
   seconds took 0.8 then, and one of 1.5 took 1.0, with twice the time of the
   processor or more.
 - The insert goes into a table whose parts are merged meanwhile. These merges
