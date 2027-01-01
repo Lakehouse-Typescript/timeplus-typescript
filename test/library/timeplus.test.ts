@@ -3,7 +3,7 @@ import { mkdtempSync, readdirSync, readFileSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join, resolve } from "node:path";
 import { describe, test } from "node:test";
-import { Timeplus, TimeplusError } from "../../src/node.ts";
+import { type QueryOptions, Timeplus, TimeplusError } from "../../src/node.ts";
 
 const wait = (milliseconds: number): Promise<void> => new Promise((resolve) => setTimeout(resolve, milliseconds));
 
@@ -27,6 +27,29 @@ const failure = (code: string, message: RegExp) => (error: unknown) => {
 };
 
 describe("library", () => {
+	test("row mode determines the shape of collected and streamed rows", () =>
+		withDatabase(async (db) => {
+			const sql = "SELECT 1 AS id";
+			const { rows } = await db.query(sql, undefined, { rowMode: "array" });
+			const values: unknown[] = rows[0];
+			assert.deepEqual(values, [1]);
+			// @ts-expect-error Positional rows expose their values by index.
+			assert.equal(rows[0].id, undefined);
+			const stream = await db.stream(sql, {}, { rowMode: "array" });
+			for await (const batch of stream.batches()) {
+				const arrays: unknown[][] = batch;
+				assert.deepEqual(arrays, [[1]]);
+			}
+			const object = await db.query(sql);
+			assert.equal(object.rows[0].id, 1);
+			const dynamic = async (options: QueryOptions) => {
+				const row = (await db.query(sql, {}, options)).rows[0];
+				return Array.isArray(row) ? row[0] : row.id;
+			};
+			assert.equal(await dynamic({ rowMode: "array" }), 1);
+			assert.equal(await dynamic({ rowMode: "object" }), 1);
+		}));
+
 	test("rows that are inserted are there for the next query", () =>
 		withDatabase(async (db) => {
 			await db.exec("CREATE STREAM orders (id int32, customer string DEFAULT 'nobody', amount decimal(10, 2)); -- a; b\n SELECT 1;");
@@ -134,11 +157,15 @@ describe("library", () => {
 			await db.insert("t", [row]);
 			const columns = Object.keys(row).join(", ");
 			assert.deepEqual((await db.query(`SELECT ${columns} FROM table(t)`)).rows, [row]);
-			const other = await db.query("SELECT 1::int64 AS i, now64(6) AS t, unhex('ff') AS s, to_decimal64('1.5', 3) AS d", undefined, {
-				values: { int64: "number", datetime: "string", string: "bytes", decimal: "number" },
-				rowMode: "array",
-			});
-			const [[i, t, s, d]] = other.rows as unknown as [[number, string, Uint8Array, number]];
+			const other = await db.query<[number, string, Uint8Array, number]>(
+				"SELECT 1::int64 AS i, now64(6) AS t, unhex('ff') AS s, to_decimal64('1.5', 3) AS d",
+				undefined,
+				{
+					values: { int64: "number", datetime: "string", string: "bytes", decimal: "number" },
+					rowMode: "array",
+				},
+			);
+			const [[i, t, s, d]] = other.rows;
 			assert.deepEqual([i, s, d], [1, new Uint8Array([255]), 1.5]);
 			assert.match(t, /^\d{4}-\d\d-\d\d \d\d:\d\d:\d\d\.\d{6}$/);
 		}));

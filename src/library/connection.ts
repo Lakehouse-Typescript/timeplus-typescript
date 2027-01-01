@@ -44,6 +44,10 @@ export interface QueryOptions extends StatementOptions {
 	readonly rowMode?: "object" | "array";
 }
 
+type ArrayOptions = QueryOptions & { readonly rowMode: "array" };
+type ObjectOptions = QueryOptions & { readonly rowMode?: "object" };
+type QueryRow = Record<string, unknown> | unknown[];
+
 export interface InsertOptions extends StatementOptions {
 	/** The columns to write. Rows that are arrays have their values in this order. */
 	readonly columns?: readonly string[];
@@ -453,7 +457,10 @@ export class Connection implements AsyncDisposable {
 	 * @example
 	 * const { rows } = await db.query<{ id: number }>("SELECT id FROM table(users) WHERE name = {name:string}", { name: "Ada" });
 	 */
-	query<Row = Record<string, unknown>>(sql: string, parameters?: Parameters, options: QueryOptions = {}): Promise<QueryResult<Row>> {
+	query(sql: string, parameters?: Parameters, options?: ObjectOptions): Promise<QueryResult<Record<string, unknown>>>;
+	query(sql: string, parameters: Parameters | undefined, options: ArrayOptions): Promise<QueryResult<unknown[]>>;
+	query<Row = QueryRow>(sql: string, parameters?: Parameters, options?: QueryOptions): Promise<QueryResult<Row>>;
+	query<Row>(sql: string, parameters?: Parameters, options: QueryOptions = {}): Promise<QueryResult<Row>> {
 		return this.#run(options, async () => {
 			const running = await this.#startQuery(sql, parameters, options);
 			const { header, insert } = running.result;
@@ -476,7 +483,10 @@ export class Connection implements AsyncDisposable {
 	 * 	console.log(page, n);
 	 * }
 	 */
-	stream<Row = Record<string, unknown>>(sql: string, parameters?: Parameters, options: QueryOptions = {}): Promise<RowStream<Row>> {
+	stream(sql: string, parameters?: Parameters, options?: ObjectOptions): Promise<RowStream<Record<string, unknown>>>;
+	stream(sql: string, parameters: Parameters | undefined, options: ArrayOptions): Promise<RowStream<unknown[]>>;
+	stream<Row = QueryRow>(sql: string, parameters?: Parameters, options?: QueryOptions): Promise<RowStream<Row>>;
+	stream<Row>(sql: string, parameters?: Parameters, options: QueryOptions = {}): Promise<RowStream<Row>> {
 		return this.#run(options, async () => {
 			const running = await this.#startQuery(sql, parameters, options);
 			if (running.result.insert) await this.#finish(running);

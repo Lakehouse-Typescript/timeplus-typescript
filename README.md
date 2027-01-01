@@ -2,7 +2,7 @@
 
 Follow new events with a streaming query, then use SQL to read the event history as a table. This independent implementation of [Timeplus Proton](https://github.com/timeplus-io/proton) SQL runs in Node.js and browsers. Proton clients can also connect to the Node.js server.
 
-Node.js 22.15+ · [`timeplus-typescript` on npm](https://www.npmjs.com/package/timeplus-typescript) · [Quick start](#quick-start) · [CLI](#command-line) · [Features](https://github.com/Lakehouse-Typescript/timeplus-typescript/blob/main/FEATURES.md) · [Views, browsers and servers](docs/usage.md) · [Ecosystem](https://github.com/Lakehouse-Typescript/lakehouse-ecosystem-docs) · [Apache 2.0](LICENSE) · [Notices](NOTICE)
+Node.js 22.15+ · [`timeplus-typescript` on npm](https://www.npmjs.com/package/timeplus-typescript) · [Quick start](#quick-start) · [Install from source](#install-from-source) · [CLI](#command-line) · [Features](https://github.com/Lakehouse-Typescript/timeplus-typescript/blob/main/FEATURES.md) · [Views, browsers and servers](docs/usage.md) · [Ecosystem](https://github.com/Lakehouse-Typescript/lakehouse-ecosystem-docs) · [Apache 2.0](LICENSE) · [Notices](NOTICE)
 
 ## Quick start
 
@@ -65,3 +65,15 @@ Timeplus and Proton are names of Timeplus, Inc.
 Use `npx timeplus --help` for options and `npx timeplus --version` to check the installed version.
 
 Try `npx timeplus local -q "SELECT 40 + 2 AS answer"` for a one-row local query. Use `npx timeplus local --help` to find the options for reading a file or a pipe.
+
+## Install from source
+
+From the repository root, install this checkout in a temporary project. The last command prints the version of the installed `timeplus` CLI.
+
+```sh
+npm install
+app=$(mktemp -d)
+npm pack --silent --pack-destination "$app"
+npm --prefix "$app" install "$app"/*.tgz
+"$app/node_modules/.bin/timeplus" --version
+```
