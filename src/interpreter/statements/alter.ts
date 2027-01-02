@@ -21,6 +21,7 @@ import { isMaterializedView } from "../../storage/view-kinds.ts";
 import { type DataType, makeType, types } from "../../types/index.ts";
 import type { QueryContext } from "../context.ts";
 import { addDefaultDatabase } from "../default-database.ts";
+import { checkNoViews } from "../dependent-views.ts";
 import { registerStatement } from "../execute.ts";
 import { applyWithSubquery, collectRequiredColumns, normalizeFunctionNames } from "../rewrite/index.ts";
 import { QueryRewriteContext } from "../rewrite-context.ts";
@@ -375,7 +376,7 @@ const forShared: ReadonlySet<AlterCommand["kind"]> = new Set([
 
 async function alterDefinition(table: Table, commands: readonly AlterCommand[], context: QueryContext): Promise<void> {
 	await new CommandChecker(table, context).check(commands);
-	await table.checkAlter(commands, context);
+	await table.checkAlter(commands, context, (target, column) => checkNoViews(target, column, context));
 	const metadata = applyCommands(table.metadata, commands, context);
 	const [first] = commands;
 	if (sharedEngines.has(table.engine) && !forShared.has(first!.kind)) {

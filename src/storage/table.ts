@@ -361,6 +361,9 @@ export function isCommentChange(command: AlterCommand): boolean {
 	return comment !== undefined && !codec && !type && !made && !ttl;
 }
 
+/** Checks the views that read a column before an engine drops it. */
+export type CheckViews = (table: Table, column: string) => Promise<void>;
+
 /** An `ALTER` that changes the definition of a table. */
 export interface TableChange {
 	readonly commands: readonly AlterCommand[];
@@ -601,7 +604,7 @@ export abstract class Table {
 	}
 
 	/** Throws if the definition cannot be changed in this way. An engine that takes more than comments overrides it. */
-	checkAlter(commands: readonly AlterCommand[], _context: QueryContext): void | Promise<void> {
+	checkAlter(commands: readonly AlterCommand[], _context: QueryContext, _checkViews: CheckViews): void | Promise<void> {
 		this.allowOnly(commands, isCommentChange);
 	}
 

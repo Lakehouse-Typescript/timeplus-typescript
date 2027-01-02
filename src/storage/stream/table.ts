@@ -22,6 +22,7 @@ import { ROW_EXISTS } from "../mergetree/virtuals.ts";
 import {
 	alterTypeOf,
 	type CheckResult,
+	type CheckViews,
 	type MutationCommand,
 	type OptimizeRequest,
 	type PartitionCommand,
@@ -300,7 +301,7 @@ export class StreamTable extends Table {
 		return [];
 	}
 
-	override async checkAlter(commands: readonly AlterCommand[], context: QueryContext): Promise<void> {
+	override async checkAlter(commands: readonly AlterCommand[], context: QueryContext, checkViews: CheckViews): Promise<void> {
 		const { engine } = this;
 		const [{ kind }] = commands as [AlterCommand];
 		if (commands.some((command) => command.kind !== kind)) {
@@ -324,7 +325,7 @@ export class StreamTable extends Table {
 				throw unsupported(`Modify setting ${name} is not supported, only ${changeableSettings.join(", ")} settings can be modified`);
 			}
 		}
-		await this.#storages[0]?.checkAlter(commands, context);
+		await this.#storages[0]?.checkAlter(commands, context, checkViews);
 	}
 
 	/** Does something to the parts of all shards while none of them gets new rows. */

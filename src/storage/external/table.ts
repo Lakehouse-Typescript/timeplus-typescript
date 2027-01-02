@@ -3,7 +3,7 @@ import type { QueryContext } from "../../interpreter/context.ts";
 import type { AlterCommand } from "../../parser/ast.ts";
 import type { ColumnsDescription } from "../columns.ts";
 import type { EngineArguments } from "../engines/registry.ts";
-import { Table, type TableFeatures, type TableMetadata } from "../table.ts";
+import { type CheckViews, Table, type TableFeatures, type TableMetadata } from "../table.ts";
 import type { ExternalSettings } from "./settings.ts";
 
 /** What stands behind `CREATE EXTERNAL TABLE`: a table whose rows are in another system. */
@@ -71,11 +71,11 @@ export abstract class ExternalTable extends Table {
 	}
 
 	/** Only the comment can be changed. */
-	override checkAlter(commands: readonly AlterCommand[], context: QueryContext): void | Promise<void> {
+	override checkAlter(commands: readonly AlterCommand[], context: QueryContext, checkViews: CheckViews): void | Promise<void> {
 		if (commands.some(({ kind }) => kind === "modify_setting" || kind === "reset_setting")) {
 			throw new DbError("BAD_ARGUMENTS", "Cannot alter settings, because the engine doesn't support settings changes");
 		}
-		return super.checkAlter(commands, context);
+		return super.checkAlter(commands, context, checkViews);
 	}
 
 	/** Tells the log of the server something about this table. */

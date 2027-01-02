@@ -4,9 +4,8 @@ import { columnsOf } from "../../interpreter/table-reading.ts";
 import type { AlterCommand } from "../../parser/ast.ts";
 import type { PlanStep } from "../../processors/plan.ts";
 import { alterName } from "../alter-commands.ts";
-import { checkNoViews } from "../dependent-views.ts";
 import { readFromStorage } from "../rows-table.ts";
-import { type ReadRequest, type Sink, Table, type TableFeatures } from "../table.ts";
+import { type CheckViews, type ReadRequest, type Sink, Table, type TableFeatures } from "../table.ts";
 import { plainMetadata } from "./plain-metadata.ts";
 import { registerTableEngine } from "./registry.ts";
 
@@ -44,9 +43,9 @@ export class NullTable extends Table {
 		return 0;
 	}
 
-	override async checkAlter(commands: readonly AlterCommand[], context: QueryContext): Promise<void> {
+	override async checkAlter(commands: readonly AlterCommand[], _context: QueryContext, checkViews: CheckViews): Promise<void> {
 		this.allowOnly(commands, ({ kind }) => alterable.has(kind));
-		for (const command of commands) if (command.kind === "drop_column") await checkNoViews(this, alterName(command.name), context);
+		for (const command of commands) if (command.kind === "drop_column") await checkViews(this, alterName(command.name));
 	}
 }
 

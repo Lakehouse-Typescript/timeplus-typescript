@@ -22,8 +22,8 @@ import { resolveSubcolumn } from "../../types/subcolumns.ts";
 import { alterName } from "../alter-commands.ts";
 import { backgroundContext } from "../background-context.ts";
 import { DefaultsFiller } from "../defaults.ts";
-import { checkNoViews } from "../dependent-views.ts";
 import {
+	type CheckViews,
 	nameWithUuid,
 	type OptimizeRequest,
 	type ReadRequest,
@@ -406,9 +406,9 @@ export class BufferTable extends Table {
 		return true;
 	}
 
-	override async checkAlter(commands: readonly AlterCommand[], context: QueryContext): Promise<void> {
+	override async checkAlter(commands: readonly AlterCommand[], _context: QueryContext, checkViews: CheckViews): Promise<void> {
 		this.allowOnly(commands, ({ kind }) => alterable.has(kind));
-		for (const command of commands) if (command.kind === "drop_column") await checkNoViews(this, alterName(command.name), context);
+		for (const command of commands) if (command.kind === "drop_column") await checkViews(this, alterName(command.name));
 	}
 
 	override async alter(change: TableChange, context: QueryContext): Promise<void> {

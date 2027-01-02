@@ -7,11 +7,11 @@ import type { SelectQuery } from "../../parser/ast.ts";
 import type { AlterCommand, Partition } from "../../parser/index.ts";
 import type { PlanStep } from "../../processors/plan.ts";
 import { mutationsOf } from "../alter-commands.ts";
-import { checkNoViews } from "../dependent-views.ts";
 import type { StoragePolicy } from "../disks/policy.ts";
 import { finishLater } from "../remote-files.ts";
 import {
 	type CheckResult,
+	type CheckViews,
 	type ColumnSize,
 	type MutationCommand,
 	type OptimizeRequest,
@@ -262,7 +262,7 @@ export class MergeTreeTable extends Table {
 		await this.#startMutation(this.mutations.prepare(commands), context, context.settings.number("mutations_sync") > 0);
 	}
 
-	override checkAlter(commands: readonly AlterCommand[], context: QueryContext): Promise<void> {
+	override checkAlter(commands: readonly AlterCommand[], context: QueryContext, checkViews: CheckViews): Promise<void> {
 		const { engine, metadata, store } = this;
 		return checkAlter(commands, context, {
 			engine,
@@ -273,7 +273,7 @@ export class MergeTreeTable extends Table {
 			isOld: store.dateColumn !== undefined,
 			parts: store.parts.active,
 			partitionId: (partition) => partitionIdOf(partition, store, context),
-			checkDrop: (column) => checkNoViews(this, column, context),
+			checkDrop: (column) => checkViews(this, column),
 		});
 	}
 

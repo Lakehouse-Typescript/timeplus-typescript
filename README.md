@@ -1,4 +1,4 @@
-# Timeplus TypeScript
+# Timeplus TypeScript - Query live streams and historical data with SQL
 
 Follow new events with a streaming query, then use SQL to read the event history as a table. This independent implementation of [Timeplus Proton](https://github.com/timeplus-io/proton) SQL runs in Node.js and browsers. Proton clients can also connect to the Node.js server.
 

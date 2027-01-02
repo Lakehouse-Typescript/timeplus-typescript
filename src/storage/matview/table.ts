@@ -14,6 +14,7 @@ import type { StoragePolicy } from "../disks/policy.ts";
 import type { StreamTable } from "../stream/table.ts";
 import {
 	alterTypeOf,
+	type CheckViews,
 	type ColumnSize,
 	type ControlAction,
 	nameOf,
@@ -208,7 +209,7 @@ export class MaterializedViewTable extends Table implements PipelineOwner {
 
 	// Changes of the definition.
 
-	override async checkAlter(commands: readonly AlterCommand[], context: QueryContext): Promise<void> {
+	override async checkAlter(commands: readonly AlterCommand[], context: QueryContext, checkViews: CheckViews): Promise<void> {
 		if (commands.length > 1) {
 			const names = commands.map(alterTypeOf).join(", ");
 			throw notImplemented(`Multi alter commands are not supported for ${this.engine} storage engine. Alter commands=${names}`);
@@ -233,7 +234,7 @@ export class MaterializedViewTable extends Table implements PipelineOwner {
 			case "reset_setting":
 			case "modify_ttl":
 			case "remove_ttl":
-				if (this.inner) return this.inner.checkAlter(commands, context);
+				if (this.inner) return this.inner.checkAlter(commands, context, checkViews);
 				throw notImplemented(
 					"Materialized view with provided target stream can't be altered its settings or TTL. Update the settings or TTL on target stream directly",
 				);
